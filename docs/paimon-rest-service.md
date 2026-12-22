@@ -176,7 +176,9 @@ Fill `token` with the identity provider's JWT access token. The Paimon client ad
 HTTP `Bearer` prefix and continues to use that token until it is reconfigured.
 
 For local testing with static tokens, set `gravitino.paimon-rest.token` and use the same
-value in the client. The service also accepts explicitly configured per-principal static tokens.
+value in the client. The service also accepts per-principal static tokens. Assign a unique
+value to each principal and to the shared token. Duplicate values after trimming whitespace
+prevent the service from starting.
 
 ### Registered Gravitino catalogs
 
@@ -195,9 +197,16 @@ gravitino.paimon-rest.catalog-cache-ttl-ms = 30000
 ```
 
 The provider resolves catalogs through `CatalogManager.doWithCatalog` in the same process.
-Catalog changes and drops invalidate the REST cache. The fixed cache lifetime is measured
-from load time, so continued traffic also observes refreshed configuration.
-Active requests retain their leased backend until they complete.
+Requests for the same catalog and principal share one load. A change or drop notification
+invalidates cached and in-flight entries for every principal in this service. A request that
+was loading an invalidated configuration retries the lookup before it receives a lease.
+The service checks that the catalog is in use on every lookup, including cache hits.
+Readers that already hold a lease finish with their original backend. Before a write,
+the service checks the registration and availability again under Gravitino's tree lock.
+If the catalog was disabled, changed or recreated, the request fails with HTTP 409 before any
+native write or metadata update. Reload the catalog and verify the destination before
+retrying. A dropped catalog returns HTTP 404. The fixed cache lifetime starts when the
+backend opens and does not extend on access.
 
 Auxiliary metadata mutations validate schema and table names before changing the backend.
 Names containing `.` are rejected because Gravitino reserves it as a qualified-name separator.
@@ -213,10 +222,17 @@ tags and privileges. Schema creation applies the same check to existing schema r
 including registrations left behind by an out-of-band move or drop. It returns HTTP 409
 before creating a directory, preserving the old schema's ownership, tags and child registrations. A missing source or destination database returns HTTP 404.
 Successful renames preserve the registered table ID and ownership and notify the authorization
-hooks. Column renames on the main branch preserve column IDs and their associated tags in
-Gravitino. The service omits `gravitino.identifier` from loaded table options so clients can
+hooks. Main-branch column renames preserve column IDs and their associated tags in
+Gravitino. Branch names are case-sensitive. Changes to a branch such as `MAIN` leave the
+registered `main` schema alone. On fast-forward, the service reads the main schema before
+and after the operation, including when the table path names a branch. When advancing
+`main`, it preserves tags across renames for top-level field IDs present in the most recent
+common schema. Columns added independently on each branch can have the same field ID
+and do not inherit each other's tags.
+The service omits `gravitino.identifier` from loaded table options so clients can
 copy a returned schema when creating another table. Requests to create, set or remove the
 internal identity options `gravitino.identifier` and `rest.uuid` return HTTP 400.
+The Gravitino `lakehouse-paimon` catalog also reserves `rest.uuid` on create and alter.
 Deletes also notify the authorization hooks. Table listings follow the main API's visibility rules, including
 creation and probe privileges, with authorization filtering applied before pagination.
 
@@ -258,7 +274,10 @@ These settings authenticate the service's outgoing Gravitino client. Configure e
 authentication using the authentication section above. In standalone mode, Gravitino evaluates
 the configured service account when resolving catalog properties, secrets and credentials.
 Auxiliary mode evaluates per-request metadata permissions using the in-process authorizer.
-Standalone lookups observe catalog edits and drops when their fixed cache lifetime expires.
+Standalone dynamic mode checks the catalog registration over HTTP on every lookup.
+Disabled catalogs return HTTP 409 and dropped catalogs return HTTP 404, even on cache hits.
+The service reuses cached backend options and storage credentials until refresh, so edits to
+those properties can take up to the configured cache lifetime to take effect.
 
 The provider reuses the catalog's property conversion, including `gravitino.bypass.*`,
 `token-provider` and DLF options. Kerberos catalogs return a clear unsupported-operation
@@ -370,7 +389,9 @@ prefixes in that bucket. A warehouse with a nonempty prefix keeps its scoped lis
 
 Paimon's Hadoop FileIO probes the warehouse root before accessing its directory marker.
 S3 credentials therefore include read access to the exact warehouse-root object and allow
-listing with the bare warehouse prefix. The latter can enumerate sibling key names that
+listing with the bare warehouse prefix. For example, `s3://bucket/warehouse` and
+`s3://bucket/warehouse/` both grant the bare `warehouse` prefix to the Hadoop probe.
+This permission can enumerate sibling key names that
 share that string prefix. Object reads and writes remain restricted to the configured
 warehouse location, and the root object receives read access.
 
@@ -403,17 +424,31 @@ longer than one hour for this mode. For jobs with engine-managed credentials, di
 `data-token.enabled` and configure credential refresh on the engines. See the
 [AWS AssumeRole duration rules](https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRole.html).
 
-The service refreshes before `expiry - (one hour + one minute)` for data-token catalogs,
-and returns the actual credential expiry from `/token`. Credentials with insufficient
-remaining lifetime produce an actionable error naming both duration settings. Tests use
-a controlled clock to verify refresh boundaries and rejection of short-lived cached credentials.
-Catalog cache entries are scoped to the caller, and ongoing requests retain their original lease.
+For dynamic catalogs with data tokens, a cache entry expires at the earlier of the
+configured cache deadline and `credential expiry - 61 minutes`. The first request at
+or after that deadline reloads the catalog. Idle entries are retired without requesting
+new credentials. Credentials must have more than 61 minutes remaining both before and
+after the backend opens. If the second check fails, the service closes the backend and
+returns HTTP 503 without retrying the lookup. The `/token` response carries the actual
+credential expiry. Existing requests keep their original lease.
 
 ### Client storage configuration
 
-Engines resolve data file credentials themselves. For object storage, forward the
-needed keys to clients with `client.` prefixed entries as shown below, or configure them
-on the engine side next to the catalog `uri`.
+| Storage mode | Client configuration |
+| --- | --- |
+| Local filesystem | Use a path accessible to the REST server and all engine workers. No storage keys are needed. |
+| Static object storage | Configure keys on the engine or explicitly forward them from a trusted static catalog. |
+| Dynamic STS | Enable `data-token.enabled` and configure the credential provider on the registered catalog. Keep long-lived storage keys out of `client.*`. |
+
+The service copies `client.*` entries into `/v1/config` after removing the prefix.
+With the dynamic provider, service-level entries are defaults for **every** registered
+catalog unless overridden per key. When the provider resolves an S3 or OSS STS session,
+it removes client access keys, secret keys and session tokens from both service defaults
+and catalog overrides. Non-secret settings such as endpoints are still forwarded.
+Other catalogs inherit the defaults even when `data-token.enabled` is true, so avoid
+putting long-lived storage keys in service-level `client.*` settings.
+
+The following example is for a trusted static catalog whose clients may receive the same keys.
 
 ```properties
 gravitino.paimon-rest.client.s3.endpoint = s3.eu-west-1.amazonaws.com
@@ -566,11 +601,19 @@ have targeted regression tests.
 ## Notes
 
 - Paimon drop semantics apply: dropping a table deletes its data (drop equals purge).
-- The table uuid exposed over REST is persisted as the `rest.uuid` table option. Tables
-  created outside REST receive a random uuid persisted in `.rest-uuid` at their table
-  location on first load, which requires write access to that location. The identity stays
-  stable across restarts and renames, but changes when the table's data is deleted and
-  recreated. Writers holding an old identity cannot commit to a recreated table.
+- REST-created tables store their main branch UUID in the `rest.uuid` table option.
+  Other tables store it in `.rest-uuid` at the table root. Each non-main branch stores
+  its own `.rest-uuid` in the branch directory. Creating these files on first load requires
+  write access. Identities survive restarts and renames. Dropping and recreating a branch
+  gives it a new identity, so pending commits from the old branch fail. After upgrading
+  from a version that shared the table UUID across branches, reload non-main branches
+  before writing. A commit also requires its referenced schema to exist on the target branch.
+  Within one REST service process, table creation, registration, deletion and renaming
+  wait for in-progress snapshot publication on the affected table, including branch commits.
+  Creating, dropping, renaming or fast-forwarding a branch uses the same lock. In auxiliary
+  dynamic mode, commits and branch rollbacks take the registered table's read lock
+  to coordinate with DDL through the same Gravitino server. These process-local locks cannot serialize
+  out-of-band DDL or changes made by another server. Coordinate such changes with writers.
 - Concurrent commits rely on atomic snapshot-file creation on the storage. On object
   storage without atomic rename support, enable an external lock via the backend catalog
   configuration. The REST service acquires that lock around both identity validation and

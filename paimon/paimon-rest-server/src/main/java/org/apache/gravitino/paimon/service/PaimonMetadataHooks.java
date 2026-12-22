@@ -20,9 +20,12 @@ package org.apache.gravitino.paimon.service;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
@@ -40,12 +43,16 @@ import org.apache.gravitino.lock.TreeLockUtils;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.ColumnEntity;
 import org.apache.gravitino.meta.TableEntity;
+import org.apache.gravitino.paimon.service.PaimonCatalogWrapperManager.CatalogLease;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.paimon.rest.exceptions.AlreadyExistsException;
 import org.apache.paimon.rest.exceptions.NoSuchResourceException;
 import org.apache.paimon.schema.Schema;
 import org.apache.paimon.schema.SchemaChange;
+import org.apache.paimon.schema.SchemaManager;
+import org.apache.paimon.schema.TableSchema;
+import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.types.DataField;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -66,6 +73,12 @@ public class PaimonMetadataHooks {
   public PaimonMetadataHooks(boolean enabled, String metalake) {
     this.enabled = enabled;
     this.metalake = metalake;
+  }
+
+  // Branch and tag operations and snapshot publication do not import metadata. A table
+  // read lock keeps the catalog and base table stable while Paimon coordinates the write.
+  <T> T withTableLock(CatalogLease lease, NameIdentifier identifier, Supplier<T> mutation) {
+    return enabled ? withRegistration(lease, identifier, LockType.READ, mutation) : mutation.get();
   }
 
   /** The metadata effects of an already authorized native mutation. */
@@ -89,11 +102,13 @@ public class PaimonMetadataHooks {
    *
    * @param <T> native result type
    * @return native operation result
+   * @param lease leased backend for this mutation
    * @param change the operation's metadata effect
    * @param identifier full Gravitino identifier including metalake
    * @param mutation native Paimon operation
    */
-  public <T> T mutate(Change change, NameIdentifier identifier, Supplier<T> mutation) {
+  public <T> T mutate(
+      CatalogLease lease, Change change, NameIdentifier identifier, Supplier<T> mutation) {
     if (!enabled) {
       return mutation.get();
     }
@@ -115,7 +130,8 @@ public class PaimonMetadataHooks {
     }
     // Importing a cold schema needs its parent catalog's WRITE lock. Acquire that ancestor
     // first, rather than holding a descendant lock and attempting an unsupported lock upgrade.
-    return TreeLockUtils.doWithTreeLock(
+    return withRegistration(
+        lease,
         NameIdentifier.of(metalake, identifier.namespace().level(1)),
         LockType.WRITE,
         () -> {
@@ -172,11 +188,13 @@ public class PaimonMetadataHooks {
   /**
    * Preserves a table's identity and ownership during a native rename.
    *
+   * @param lease leased backend for this mutation
    * @param source old Gravitino identifier
    * @param destination new Gravitino identifier
    * @param mutation native rename
    */
-  public void rename(NameIdentifier source, NameIdentifier destination, Runnable mutation) {
+  public void rename(
+      CatalogLease lease, NameIdentifier source, NameIdentifier destination, Runnable mutation) {
     if (!enabled) {
       mutation.run();
       return;
@@ -184,7 +202,8 @@ public class PaimonMetadataHooks {
     NameIdentifierUtil.toMetadataObject(source, Entity.EntityType.TABLE);
     NameIdentifierUtil.toMetadataObject(destination, Entity.EntityType.TABLE);
     TableEntity.NAME.validate(destination.name(), Entity.EntityType.TABLE);
-    TreeLockUtils.doWithTreeLock(
+    withRegistration(
+        lease,
         NameIdentifier.of(metalake, source.namespace().level(1)),
         LockType.WRITE,
         () -> {
@@ -259,31 +278,45 @@ public class PaimonMetadataHooks {
   /**
    * Refreshes a native schema change while retaining column identities from its field IDs.
    *
+   * @param lease leased backend for this mutation
    * @param identifier registered table identifier
-   * @param fields loads the native top-level fields before or after the change
+   * @param table loads the native main table before or after the change
+   * @param mainForwardSource source branch when advancing main, otherwise null
    * @param mutation applies the native schema change
    */
   public void alterTable(
-      NameIdentifier identifier, Supplier<List<DataField>> fields, Runnable mutation) {
+      CatalogLease lease,
+      NameIdentifier identifier,
+      Supplier<FileStoreTable> table,
+      @Nullable String mainForwardSource,
+      Runnable mutation) {
     if (!enabled) {
       mutation.run();
       return;
     }
     NameIdentifierUtil.toMetadataObject(identifier, Entity.EntityType.TABLE);
-    TreeLockUtils.doWithTreeLock(
+    withRegistration(
+        lease,
         NameIdentifier.of(metalake, identifier.namespace().level(1)),
         LockType.WRITE,
         () -> {
           // Register the old columns before changing the native schema, including cold tables.
           importSourceTable(identifier);
-          List<DataField> before = fields.get();
+          FileStoreTable original = table.get();
+          TableSchema before = original.schema();
+          Set<Integer> inherited =
+              mainForwardSource == null
+                  ? before.idToFieldMap().keySet()
+                  : sharedFieldIds(original.schemaManager(), mainForwardSource);
           mutation.run();
           Map<Integer, String> after = new HashMap<>();
-          for (DataField field : fields.get()) {
-            after.put(field.id(), field.name());
+          for (DataField field : table.get().schema().fields()) {
+            if (inherited.contains(field.id())) {
+              after.put(field.id(), field.name());
+            }
           }
           Map<String, String> names = new HashMap<>();
-          for (DataField field : before) {
+          for (DataField field : before.fields()) {
             String name = after.get(field.id());
             if (!field.name().equals(name)) {
               names.put(field.name(), name);
@@ -351,6 +384,36 @@ public class PaimonMetadataHooks {
         }
       }
     }
+  }
+
+  private static Set<Integer> sharedFieldIds(SchemaManager main, String branch) {
+    // Paimon copies schema history on branch creation. After the fork, both sides can allocate
+    // the same schema version and field ID independently. Compare the stored versions before
+    // fast-forward replaces main's history, and only carry identities from a common schema.
+    SchemaManager source = main.copyWithBranch(branch);
+    List<Long> versions = new ArrayList<>(main.listAllIds());
+    versions.sort(Comparator.reverseOrder());
+    for (long version : versions) {
+      if (source.schemaExists(version)) {
+        TableSchema target = main.schema(version);
+        TableSchema candidate = source.schema(version);
+        if (target.highestFieldId() == candidate.highestFieldId() && target.equals(candidate)) {
+          return target.idToFieldMap().keySet();
+        }
+      }
+    }
+    return Set.of();
+  }
+
+  private static <T> T withRegistration(
+      CatalogLease lease, NameIdentifier identifier, LockType lock, Supplier<T> mutation) {
+    return TreeLockUtils.doWithTreeLock(
+        identifier,
+        lock,
+        () -> {
+          lease.requireCurrentRegistration();
+          return mutation.get();
+        });
   }
 
   private static void validateMutableProperty(String key) {

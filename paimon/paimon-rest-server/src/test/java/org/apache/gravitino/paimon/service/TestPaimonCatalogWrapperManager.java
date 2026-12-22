@@ -30,12 +30,23 @@ import static org.mockito.Mockito.when;
 
 import java.nio.file.Path;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.ws.rs.core.Response;
 import org.apache.gravitino.UserPrincipal;
+import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.paimon.common.PaimonCatalogWrapper;
 import org.apache.gravitino.paimon.service.PaimonCatalogWrapperManager.CatalogLease;
 import org.apache.gravitino.paimon.service.provider.PaimonConfigProvider;
@@ -50,12 +61,200 @@ import org.apache.paimon.rest.exceptions.ServiceUnavailableException;
 import org.apache.paimon.rest.responses.GetTableTokenResponse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedConstruction;
 import org.mockito.Mockito;
 
 /** Tests static catalog routing and credential forwarding without schema access. */
 public class TestPaimonCatalogWrapperManager {
   @TempDir Path warehouse;
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testInvalidationDuringFirstLoadDiscardsStaleBackend(boolean staleFailure) throws Exception {
+    PaimonConfigProvider provider = mock(PaimonConfigProvider.class);
+    when(provider.getMetalakeName()).thenReturn(Optional.of("ml"));
+    CountDownLatch captured = new CountDownLatch(1);
+    CountDownLatch resume = new CountDownLatch(1);
+    String next = warehouse.resolve("new").toUri().toString();
+    AtomicInteger loads = new AtomicInteger();
+    when(provider.getCatalogConfig("sales"))
+        .thenAnswer(
+            call -> {
+              if (loads.incrementAndGet() == 1) {
+                CatalogConfig old = config(Map.of());
+                captured.countDown();
+                assertTrue(resume.await(10, TimeUnit.SECONDS));
+                if (staleFailure) {
+                  throw new ServiceUnavailableException("Old warehouse unavailable");
+                }
+                return Optional.of(old);
+              }
+              return Optional.of(config(Map.of("warehouse", next)));
+            });
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try (PaimonCatalogWrapperManager manager = new PaimonCatalogWrapperManager(provider)) {
+      Callable<String> lookup =
+          () -> {
+            try (CatalogLease lease = manager.acquire("sales")) {
+              return lease.wrapper().catalogOptions().get("warehouse");
+            }
+          };
+      Future<String> first = executor.submit(lookup);
+      assertTrue(captured.await(10, TimeUnit.SECONDS));
+      CountDownLatch waiting = new CountDownLatch(1);
+      Future<String> waiter =
+          executor.submit(
+              () -> {
+                waiting.countDown();
+                return lookup.call();
+              });
+      try {
+        assertTrue(waiting.await(10, TimeUnit.SECONDS));
+        assertThrows(TimeoutException.class, () -> waiter.get(250, TimeUnit.MILLISECONDS));
+        manager.invalidate("sales");
+        // The second request can use the new registration while the old lookup is still blocked.
+        assertEquals(next, waiter.get(5, TimeUnit.SECONDS));
+      } finally {
+        resume.countDown();
+      }
+      assertEquals(next, first.get(10, TimeUnit.SECONDS));
+      assertEquals(next, lookup.call());
+      assertEquals(2, loads.get());
+    } finally {
+      resume.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void testInvalidationDuringRefreshDoesNotResurrectDroppedCatalog() throws Exception {
+    PaimonConfigProvider provider = mock(PaimonConfigProvider.class);
+    when(provider.getMetalakeName()).thenReturn(Optional.of("ml"));
+    Clock clock = mock(Clock.class);
+    AtomicLong now = new AtomicLong(1000);
+    when(clock.millis()).thenAnswer(call -> now.get());
+    try (PaimonCatalogWrapperManager manager =
+        new PaimonCatalogWrapperManager(provider, clock, 30000)) {
+      when(provider.getCatalogConfig("sales"))
+          .thenReturn(Optional.of(config(Map.of())))
+          .thenAnswer(
+              call -> {
+                manager.invalidate("sales");
+                return Optional.of(config(Map.of()));
+              })
+          .thenReturn(Optional.empty());
+      try (CatalogLease original = manager.acquire("sales")) {
+        now.addAndGet(30001);
+        assertThrows(NoSuchResourceException.class, () -> manager.acquire("sales"));
+        assertEquals("sales", original.wrapper().name());
+      }
+      assertThrows(NoSuchResourceException.class, () -> manager.acquire("sales"));
+    }
+  }
+
+  @Test
+  void testConcurrentMissesShareOneLoadAndDoNotBlockOtherKeys() throws Exception {
+    PaimonConfigProvider provider = mock(PaimonConfigProvider.class);
+    when(provider.getMetalakeName()).thenReturn(Optional.of("ml"));
+    int count = 8;
+    ExecutorService executor = Executors.newFixedThreadPool(count + 1);
+    CountDownLatch starting = new CountDownLatch(count);
+    CountDownLatch loading = new CountDownLatch(1);
+    CountDownLatch resume = new CountDownLatch(1);
+    when(provider.getCatalogConfig("sales"))
+        .thenAnswer(
+            call -> {
+              loading.countDown();
+              assertTrue(resume.await(10, TimeUnit.SECONDS));
+              return Optional.of(config(Map.of()));
+            });
+    when(provider.getCatalogConfig("other")).thenReturn(Optional.of(config(Map.of())));
+    try (PaimonCatalogWrapperManager manager = new PaimonCatalogWrapperManager(provider)) {
+      List<Future<PaimonCatalogWrapper>> calls = new ArrayList<>();
+      for (int i = 0; i < count; i++) {
+        calls.add(
+            executor.submit(
+                () -> {
+                  starting.countDown();
+                  try (CatalogLease lease = manager.acquire("sales")) {
+                    return lease.wrapper();
+                  }
+                }));
+      }
+      assertTrue(starting.await(10, TimeUnit.SECONDS));
+      assertTrue(loading.await(10, TimeUnit.SECONDS));
+      Future<String> other =
+          executor.submit(
+              () -> {
+                try (CatalogLease lease = manager.acquire("other")) {
+                  return lease.wrapper().name();
+                }
+              });
+      assertEquals("other", other.get(5, TimeUnit.SECONDS));
+      resume.countDown();
+      PaimonCatalogWrapper first = calls.get(0).get(10, TimeUnit.SECONDS);
+      for (Future<PaimonCatalogWrapper> call : calls) {
+        assertSame(first, call.get(10, TimeUnit.SECONDS));
+      }
+      verify(provider).getCatalogConfig("sales");
+    } finally {
+      resume.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void testSlowBackendInitializationDoesNotExhaustTtl() throws Exception {
+    PaimonConfigProvider provider = mock(PaimonConfigProvider.class);
+    when(provider.getMetalakeName()).thenReturn(Optional.of("ml"));
+    when(provider.getCatalogConfig("sales"))
+        .thenReturn(Optional.of(config(Map.of())))
+        .thenThrow(new AssertionError("A freshly opened catalog was refreshed"));
+    Clock clock = mock(Clock.class);
+    AtomicLong now = new AtomicLong(1000);
+    when(clock.millis()).thenAnswer(call -> now.get());
+    try (MockedConstruction<PaimonCatalogWrapper> wrappers =
+            Mockito.mockConstruction(
+                PaimonCatalogWrapper.class, (wrapper, context) -> now.addAndGet(60000));
+        PaimonCatalogWrapperManager manager =
+            new PaimonCatalogWrapperManager(provider, clock, 30000);
+        CatalogLease lease = manager.acquire("sales")) {
+      assertSame(wrappers.constructed().get(0), lease.wrapper());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testBackendOpeningReachesCredentialSafetyWindow(boolean dataTokens) throws Exception {
+    PaimonConfigProvider provider = mock(PaimonConfigProvider.class);
+    when(provider.getMetalakeName()).thenReturn(Optional.of("ml"));
+    Clock clock = mock(Clock.class);
+    AtomicLong now = new AtomicLong(1000);
+    when(clock.millis()).thenAnswer(call -> now.get());
+    long safetyWindow =
+        TimeUnit.MINUTES.toMillis(1) + (dataTokens ? RESTApi.TOKEN_EXPIRATION_SAFE_TIME_MILLIS : 0);
+    CatalogConfig session =
+        new CatalogConfig(
+            config(Map.of("data-token.enabled", Boolean.toString(dataTokens))).properties(),
+            now.get() + safetyWindow + 100);
+    when(provider.getCatalogConfig("sales"))
+        .thenReturn(Optional.of(session))
+        .thenThrow(new AssertionError("Opening the backend must not trigger another lookup"));
+    try (MockedConstruction<PaimonCatalogWrapper> wrappers =
+            Mockito.mockConstruction(
+                PaimonCatalogWrapper.class, (wrapper, context) -> now.addAndGet(100));
+        PaimonCatalogWrapperManager manager =
+            new PaimonCatalogWrapperManager(provider, clock, 30000)) {
+      ServiceUnavailableException error =
+          assertThrows(ServiceUnavailableException.class, () -> manager.acquire("sales"));
+      assertTrue(error.getMessage().contains("insufficient remaining lifetime"));
+      verify(provider).getCatalogConfig("sales");
+      assertEquals(1, wrappers.constructed().size());
+      verify(wrappers.constructed().get(0)).close();
+    }
+  }
 
   @Test
   void testIdleDynamicBackendsAreClosedWithoutAnotherRequest() throws Exception {
@@ -107,6 +306,27 @@ public class TestPaimonCatalogWrapperManager {
       manager.close();
       assertThrows(IllegalStateException.class, () -> manager.acquire("sales"));
       assertEquals(2, wrappers.constructed().size());
+    }
+  }
+
+  @Test
+  void testDisablingCatalogRetiresCachedBackendBeforeTtl() throws Exception {
+    PaimonConfigProvider provider = mock(PaimonConfigProvider.class);
+    when(provider.getMetalakeName()).thenReturn(Optional.of("ml"));
+    when(provider.getCatalogConfig("sales")).thenReturn(Optional.of(config(Map.of())));
+    try (PaimonCatalogWrapperManager manager = new PaimonCatalogWrapperManager(provider);
+        CatalogLease reader = manager.acquire("sales")) {
+      Mockito.doThrow(new CatalogNotInUseException("disabled"))
+          .when(provider)
+          .checkCatalogInUse("sales");
+      CatalogNotInUseException failure =
+          assertThrows(CatalogNotInUseException.class, () -> manager.acquire("sales"));
+      assertEquals(409, new PaimonExceptionMapper().toResponse(failure).getStatus());
+      verify(provider).getCatalogConfig("sales");
+      Mockito.doNothing().when(provider).checkCatalogInUse("sales");
+      try (CatalogLease reopened = manager.acquire("sales")) {
+        assertTrue(reader.wrapper() != reopened.wrapper());
+      }
     }
   }
 

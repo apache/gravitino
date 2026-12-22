@@ -19,7 +19,10 @@
 package org.apache.gravitino.paimon.service;
 
 import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
+import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Provider;
 import org.apache.gravitino.NameIdentifier;
@@ -30,6 +33,7 @@ import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.rest.exceptions.ForbiddenException;
 import org.apache.paimon.schema.Schema;
 import org.apache.paimon.schema.SchemaChange;
+import org.apache.paimon.utils.BranchManager;
 import org.glassfish.jersey.server.CloseableService;
 
 /** Resolves a Paimon catalog and holds it until Jersey finishes the request. */
@@ -197,45 +201,55 @@ public class PaimonCatalogRequest {
     return authorization.schema(
         catalog, database, AuthorizationExpressionConstants.FILTER_SCHEMA_AUTHORIZATION_EXPRESSION);
   }
+
   /**
    * Applies a schema mutation and its Gravitino metadata hooks.
    *
    * @param <T> native result type
-   * @return native operation result
    * @param change metadata effect
    * @param catalog registered catalog name
    * @param database schema name
    * @param mutation native mutation
+   * @return native operation result
    */
   public <T> T mutateSchema(
-      PaimonMetadataHooks.Change change, String catalog, String database, Supplier<T> mutation) {
-    return metadataHooks.mutate(change, NameIdentifier.of(metalake, catalog, database), mutation);
+      PaimonMetadataHooks.Change change,
+      String catalog,
+      String database,
+      Function<PaimonCatalogWrapper, T> mutation) {
+    CatalogLease lease = acquire(catalog);
+    return metadataHooks.mutate(
+        lease,
+        change,
+        NameIdentifier.of(metalake, catalog, database),
+        () -> mutation.apply(lease.wrapper()));
   }
 
   /**
    * Applies a table mutation and its Gravitino metadata hooks.
    *
-   * @param <T> native result type
-   * @return native operation result
    * @param change metadata effect
    * @param catalog registered catalog name
    * @param identifier native table identifier
    * @param mutation native mutation
    */
-  public <T> T mutateTable(
+  public void mutateTable(
       PaimonMetadataHooks.Change change,
       String catalog,
       Identifier identifier,
-      Supplier<T> mutation) {
-    if (identifier.getBranchName() != null
-        && !"main".equalsIgnoreCase(identifier.getBranchName())) {
-      return mutation.get();
+      Consumer<PaimonCatalogWrapper> mutation) {
+    CatalogLease lease = acquire(catalog);
+    NameIdentifier base = baseTable(catalog, identifier);
+    Supplier<Void> write =
+        () -> {
+          mutation.accept(lease.wrapper());
+          return null;
+        };
+    if (isBranch(identifier)) {
+      metadataHooks.withTableLock(lease, base, write);
+    } else {
+      metadataHooks.mutate(lease, change, base, write);
     }
-    return metadataHooks.mutate(
-        change,
-        NameIdentifier.of(
-            metalake, catalog, identifier.getDatabaseName(), identifier.getTableName()),
-        mutation);
   }
 
   /**
@@ -243,20 +257,31 @@ public class PaimonCatalogRequest {
    *
    * @param catalog registered catalog name
    * @param identifier native identifier
-   * @param wrapper leased native catalog
    * @param schema requested schema
    */
-  public void createTable(
-      String catalog, Identifier identifier, PaimonCatalogWrapper wrapper, Schema schema) {
+  public void createTable(String catalog, Identifier identifier, Schema schema) {
     metadataHooks.validateCreateTable(schema);
     mutateTable(
         PaimonMetadataHooks.Change.CREATE_TABLE,
         catalog,
         identifier,
-        () -> {
-          wrapper.createTable(identifier, schema);
-          return null;
-        });
+        wrapper -> wrapper.createTable(identifier, schema));
+  }
+
+  /**
+   * Applies a snapshot, branch or tag write that leaves the registered schema unchanged.
+   *
+   * @param <T> native result type
+   * @param catalog registered catalog name
+   * @param identifier native table identifier, including an optional branch
+   * @param mutation native write
+   * @return native operation result
+   */
+  public <T> T writeVersion(
+      String catalog, Identifier identifier, Function<PaimonCatalogWrapper, T> mutation) {
+    CatalogLease lease = acquire(catalog);
+    return metadataHooks.withTableLock(
+        lease, baseTable(catalog, identifier), () -> mutation.apply(lease.wrapper()));
   }
 
   /**
@@ -264,25 +289,28 @@ public class PaimonCatalogRequest {
    *
    * @param catalog registered catalog name
    * @param identifier native table identifier
-   * @param wrapper leased native catalog
    * @param changes native schema changes
    */
-  public void alterTable(
-      String catalog,
-      Identifier identifier,
-      PaimonCatalogWrapper wrapper,
-      List<SchemaChange> changes) {
+  public void alterTable(String catalog, Identifier identifier, List<SchemaChange> changes) {
     metadataHooks.validateTableChanges(changes);
-    if (identifier.getBranchName() != null
-        && !"main".equalsIgnoreCase(identifier.getBranchName())) {
-      wrapper.alterTable(identifier, changes);
-      return;
-    }
-    metadataHooks.alterTable(
-        NameIdentifier.of(
-            metalake, catalog, identifier.getDatabaseName(), identifier.getTableName()),
-        () -> wrapper.getFileTable(identifier).schema().fields(),
-        () -> wrapper.alterTable(identifier, changes));
+    updateSchema(catalog, identifier, null, wrapper -> wrapper.alterTable(identifier, changes));
+  }
+
+  /**
+   * Advances the target branch and reconciles the resulting main schema by field ID.
+   *
+   * @param catalog registered catalog name
+   * @param identifier target table
+   * @param branch source branch
+   */
+  public void fastForwardBranch(String catalog, Identifier identifier, String branch) {
+    // Gravitino tracks the main schema even when the REST path names a branch.
+    Identifier main = Identifier.create(identifier.getDatabaseName(), identifier.getTableName());
+    updateSchema(
+        catalog,
+        main,
+        isBranch(identifier) ? null : branch,
+        wrapper -> wrapper.fastForwardBranch(identifier, branch));
   }
 
   /**
@@ -291,14 +319,47 @@ public class PaimonCatalogRequest {
    * @param catalog registered catalog name
    * @param source old native identifier
    * @param destination new native identifier
-   * @param mutation native rename
    */
-  public void renameTable(
-      String catalog, Identifier source, Identifier destination, Runnable mutation) {
+  public void renameTable(String catalog, Identifier source, Identifier destination) {
+    CatalogLease lease = acquire(catalog);
     metadataHooks.rename(
-        NameIdentifier.of(metalake, catalog, source.getDatabaseName(), source.getTableName()),
-        NameIdentifier.of(
-            metalake, catalog, destination.getDatabaseName(), destination.getTableName()),
-        mutation);
+        lease,
+        baseTable(catalog, source),
+        baseTable(catalog, destination),
+        () -> lease.wrapper().renameTable(source, destination));
+  }
+
+  private NameIdentifier baseTable(String catalog, Identifier identifier) {
+    return NameIdentifier.of(
+        metalake, catalog, identifier.getDatabaseName(), identifier.getTableName());
+  }
+
+  private static boolean isBranch(Identifier identifier) {
+    return !BranchManager.isMainBranch(identifier.getBranchNameOrDefault());
+  }
+
+  private void updateSchema(
+      String catalog,
+      Identifier identifier,
+      @Nullable String mainForwardSource,
+      Consumer<PaimonCatalogWrapper> mutation) {
+    CatalogLease lease = acquire(catalog);
+    NameIdentifier base = baseTable(catalog, identifier);
+    if (isBranch(identifier)) {
+      metadataHooks.withTableLock(
+          lease,
+          base,
+          () -> {
+            mutation.accept(lease.wrapper());
+            return null;
+          });
+      return;
+    }
+    metadataHooks.alterTable(
+        lease,
+        base,
+        () -> lease.wrapper().getFileTable(identifier),
+        mainForwardSource,
+        () -> mutation.accept(lease.wrapper()));
   }
 }

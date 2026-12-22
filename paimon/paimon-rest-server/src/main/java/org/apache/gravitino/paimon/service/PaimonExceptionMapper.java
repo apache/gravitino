@@ -23,6 +23,7 @@ import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
 import javax.ws.rs.ext.ExceptionMapper;
 import javax.ws.rs.ext.Provider;
+import org.apache.gravitino.exceptions.NotInUseException;
 import org.apache.gravitino.paimon.common.PaimonCatalogException;
 import org.apache.paimon.rest.RESTApi;
 import org.apache.paimon.rest.exceptions.AlreadyExistsException;
@@ -72,6 +73,8 @@ public class PaimonExceptionMapper implements ExceptionMapper<Exception> {
     } else if (exception instanceof AlreadyExistsException) {
       AlreadyExistsException e = (AlreadyExistsException) exception;
       return new ErrorResponse(e.resourceType(), e.resourceName(), e.getMessage(), 409);
+    } else if (exception instanceof NotInUseException) {
+      return error(exception, 409);
     } else if (exception instanceof NotAuthorizedException) {
       return error(exception, 401);
     } else if (exception instanceof ForbiddenException) {

@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.locks.ReadWriteLock;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
@@ -85,6 +86,9 @@ public class PaimonCatalogWrapper implements Closeable {
 
   private static final Striped<java.util.concurrent.locks.Lock> LOCAL_TABLE_LOCKS =
       Striped.lazyWeakLock(1024);
+
+  // Coordinate all wrappers and branches in this process without re-entering catalog DDL locks.
+  private static final Striped<ReadWriteLock> TABLE_LIFECYCLE = Striped.lazyWeakReadWriteLock(1024);
 
   private static final String PATH_OPTION = "path";
   private static final String TABLE_UUID_FILE = ".rest-uuid";
@@ -302,7 +306,7 @@ public class PaimonCatalogWrapper implements Closeable {
             schema.primaryKeys(),
             options,
             schema.comment());
-    try {
+    try (TableMutation ignored = new TableMutation(identifier)) {
       catalog.createTable(identifier, withUuid, false);
     } catch (Catalog.DatabaseNotExistException e) {
       throw databaseNotExist(identifier.getDatabaseName());
@@ -316,28 +320,31 @@ public class PaimonCatalogWrapper implements Closeable {
   }
 
   /**
-   * Loads a table and its persistent identity. The uuid is read from the table options or persisted
-   * at the table location for tables created outside the REST server.
+   * Loads a table and its persistent identity. Each non-main branch stores an independent identity
+   * in its own directory so that recreating the branch invalidates outstanding writers.
    *
    * @param identifier the table identifier
    * @return the table and its identity
    */
   public LoadedTable getTable(Identifier identifier) {
-    FileStoreTable table = getFileTable(identifier);
+    java.util.concurrent.locks.Lock lifecycle =
+        TABLE_LIFECYCLE.get(baseTable(identifier)).readLock();
+    lifecycle.lock();
     try {
-      String uuid = loadTableUuid(table);
+      FileStoreTable table = getFileTable(identifier);
+      String uuid = loadTableUuid(identifier, table);
       if (uuid != null) {
         return new LoadedTable(table, uuid);
       }
-      // All branches share the identity file at the table root.
-      return withTableLock(
-          Identifier.create(identifier.getDatabaseName(), identifier.getTableName()),
+      Identifier lockKey = isMain(identifier) ? baseTable(identifier) : identifier;
+      return withSnapshotLock(
+          lockKey,
           table,
           () -> {
             FileStoreTable current = getFileTable(identifier);
-            String existing = loadTableUuid(current);
+            String existing = loadTableUuid(identifier, current);
             if (existing == null) {
-              Path uuidPath = new Path(current.location(), TABLE_UUID_FILE);
+              Path uuidPath = identityPath(identifier, current);
               current.fileIO().tryToWriteAtomic(uuidPath, UUID.randomUUID().toString());
               existing = current.fileIO().readFileUtf8(uuidPath);
             }
@@ -349,6 +356,8 @@ public class PaimonCatalogWrapper implements Closeable {
       throw PaimonCatalogException.failure(
           "Failed to initialize identity of table %s: %s",
           identifier.getFullName(), e.getMessage());
+    } finally {
+      lifecycle.unlock();
     }
   }
 
@@ -393,7 +402,7 @@ public class PaimonCatalogWrapper implements Closeable {
    * @param identifier the table identifier
    */
   public void dropTable(Identifier identifier) {
-    try {
+    try (TableMutation ignored = new TableMutation(identifier)) {
       catalog.dropTable(identifier, false);
     } catch (Catalog.TableNotExistException e) {
       throw tableNotExist(identifier);
@@ -407,7 +416,7 @@ public class PaimonCatalogWrapper implements Closeable {
    * @param destination the destination identifier
    */
   public void renameTable(Identifier source, Identifier destination) {
-    try {
+    try (TableMutation ignored = new TableMutation(source, destination)) {
       catalog.renameTable(source, destination, false);
     } catch (Catalog.TableNotExistException e) {
       throw tableNotExist(source);
@@ -446,13 +455,14 @@ public class PaimonCatalogWrapper implements Closeable {
             // Reload inside the lock: a table may have been dropped and recreated by another
             // catalog since the request arrived. Never commit using cached metadata or identity.
             FileStoreTable current = getFileTable(identifier);
-            if (tableId == null || !tableId.equals(loadTableUuid(current))) {
+            if (tableId == null || !tableId.equals(loadTableUuid(identifier, current))) {
               throw tableNotExist(identifier);
             }
             SnapshotManager manager = current.snapshotManager();
             Snapshot latest = manager.latestSnapshot();
             long nextId = latest == null ? Snapshot.FIRST_SNAPSHOT_ID : latest.id() + 1;
             if (snapshot.id() != nextId
+                || !current.schemaManager().schemaExists(snapshot.schemaId())
                 || (baseSnapshotUuid != null
                     && (latest == null || !baseSnapshotUuid.equals(latest.uuid())))) {
               return false;
@@ -586,8 +596,8 @@ public class PaimonCatalogWrapper implements Closeable {
    * @param fromTag the tag to create the branch from, may be null for the latest snapshot
    */
   public void createBranch(Identifier identifier, String branch, @Nullable String fromTag) {
-    BranchManager branchManager = branchManager(identifier);
-    try {
+    try (TableMutation ignored = new TableMutation(identifier)) {
+      BranchManager branchManager = branchManager(identifier);
       if (fromTag == null) {
         branchManager.createBranch(branch);
       } else {
@@ -607,7 +617,7 @@ public class PaimonCatalogWrapper implements Closeable {
    * @param branch the branch name
    */
   public void dropBranch(Identifier identifier, String branch) {
-    try {
+    try (TableMutation ignored = new TableMutation(identifier)) {
       branchManager(identifier).dropBranch(branch);
     } catch (PaimonCatalogException e) {
       throw e;
@@ -624,7 +634,7 @@ public class PaimonCatalogWrapper implements Closeable {
    * @param toBranch the new branch name
    */
   public void renameBranch(Identifier identifier, String branch, String toBranch) {
-    try {
+    try (TableMutation ignored = new TableMutation(identifier)) {
       branchManager(identifier).renameBranch(branch, toBranch);
     } catch (PaimonCatalogException e) {
       throw e;
@@ -640,7 +650,7 @@ public class PaimonCatalogWrapper implements Closeable {
    * @param branch the branch name
    */
   public void fastForwardBranch(Identifier identifier, String branch) {
-    try {
+    try (TableMutation ignored = new TableMutation(identifier)) {
       branchManager(identifier).fastForward(branch);
     } catch (PaimonCatalogException e) {
       throw e;
@@ -816,7 +826,7 @@ public class PaimonCatalogWrapper implements Closeable {
     } catch (Catalog.DatabaseNotExistException e) {
       throw databaseNotExist(identifier.getDatabaseName());
     }
-    try {
+    try (TableMutation ignored = new TableMutation(identifier)) {
       catalog.registerTable(identifier, path);
     } catch (Catalog.TableAlreadyExistException e) {
       throw PaimonCatalogException.alreadyExists(
@@ -900,11 +910,22 @@ public class PaimonCatalogWrapper implements Closeable {
         identifier.getFullName());
   }
 
+  private static boolean isMain(Identifier identifier) {
+    return BranchManager.isMainBranch(identifier.getBranchNameOrDefault());
+  }
+
+  private static Path identityPath(Identifier identifier, FileStoreTable table) {
+    return new Path(
+        BranchManager.branchPath(table.location(), identifier.getBranchNameOrDefault()),
+        TABLE_UUID_FILE);
+  }
+
   @Nullable
-  private String loadTableUuid(FileStoreTable table) throws IOException {
-    String uuid = table.options().get(TABLE_UUID_OPTION);
+  private String loadTableUuid(Identifier identifier, FileStoreTable table) throws IOException {
+    // Branch schemas inherit the main table's options, including rest.uuid.
+    String uuid = isMain(identifier) ? table.options().get(TABLE_UUID_OPTION) : null;
     if (uuid == null) {
-      Path uuidPath = new Path(table.location(), TABLE_UUID_FILE);
+      Path uuidPath = identityPath(identifier, table);
       if (table.fileIO().exists(uuidPath)) {
         uuid = table.fileIO().readFileUtf8(uuidPath);
       }
@@ -914,6 +935,22 @@ public class PaimonCatalogWrapper implements Closeable {
 
   private <T> T withTableLock(Identifier identifier, FileStoreTable table, Callable<T> action)
       throws Exception {
+    java.util.concurrent.locks.Lock lifecycle =
+        TABLE_LIFECYCLE.get(baseTable(identifier)).readLock();
+    lifecycle.lock();
+    try {
+      return withSnapshotLock(identifier, table, action);
+    } finally {
+      lifecycle.unlock();
+    }
+  }
+
+  private static Identifier baseTable(Identifier identifier) {
+    return Identifier.create(identifier.getDatabaseName(), identifier.getTableName());
+  }
+
+  private static <T> T withSnapshotLock(
+      Identifier identifier, FileStoreTable table, Callable<T> action) throws Exception {
     CatalogEnvironment environment = table.catalogEnvironment();
     CatalogLockFactory factory = environment.lockFactory();
     if (factory == null) {
@@ -931,6 +968,29 @@ public class PaimonCatalogWrapper implements Closeable {
     try (Lock lock =
         Lock.fromCatalog(factory.createLock(environment.lockContext()), lockIdentifier)) {
       return lock.runWithLock(action);
+    }
+  }
+
+  private static final class TableMutation implements AutoCloseable {
+    private final List<java.util.concurrent.locks.Lock> locks = new ArrayList<>();
+
+    private TableMutation(Identifier... identifiers) {
+      List<Identifier> keys = new ArrayList<>();
+      for (Identifier identifier : identifiers) {
+        keys.add(baseTable(identifier));
+      }
+      // bulkGet orders stripes consistently even for renames in opposite directions.
+      for (ReadWriteLock stripe : TABLE_LIFECYCLE.bulkGet(keys)) {
+        locks.add(stripe.writeLock());
+      }
+      locks.forEach(java.util.concurrent.locks.Lock::lock);
+    }
+
+    @Override
+    public void close() {
+      for (int i = locks.size() - 1; i >= 0; i--) {
+        locks.get(i).unlock();
+      }
     }
   }
 

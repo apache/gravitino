@@ -238,6 +238,18 @@ public class TestPaimonAuthenticationFilter {
     verify(chain).doFilter(request, response);
   }
 
+  /** Verifies that token collisions are rejected without exposing the secret in the error. */
+  @Test
+  public void testSharedAndPrincipalTokensMustBeDistinct() {
+    IllegalArgumentException error =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> new PaimonAuthenticationFilter(" same-token ", Map.of("admin", "same-token")));
+    Assertions.assertFalse(error.getMessage().contains("same-token"));
+    Assertions.assertDoesNotThrow(
+        () -> new PaimonAuthenticationFilter("shared-token", Map.of("admin", "admin-token")));
+  }
+
   @Test
   public void testDuplicatePrincipalTokenIsRejected() {
     Assertions.assertThrows(

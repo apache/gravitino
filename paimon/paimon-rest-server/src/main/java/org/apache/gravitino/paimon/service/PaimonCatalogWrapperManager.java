@@ -22,15 +22,22 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.time.Clock;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import javax.annotation.Nullable;
+import javax.ws.rs.ClientErrorException;
+import javax.ws.rs.core.Response;
+import org.apache.gravitino.GravitinoEnv;
+import org.apache.gravitino.exceptions.NoSuchCatalogException;
+import org.apache.gravitino.exceptions.NotInUseException;
+import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.paimon.PaimonConfig;
 import org.apache.gravitino.paimon.common.PaimonCatalogOptions;
 import org.apache.gravitino.paimon.common.PaimonCatalogWrapper;
@@ -62,7 +69,9 @@ public class PaimonCatalogWrapperManager implements Closeable {
   @Nullable private final ScheduledExecutorService cleaner;
   private final ReentrantReadWriteLock lifecycle = new ReentrantReadWriteLock();
   private boolean closed;
-  private final ConcurrentMap<CatalogKey, ManagedCatalog> catalogs = new ConcurrentHashMap<>();
+  // The future identifies one generation, including the interval before the backend is ready.
+  private final ConcurrentMap<CatalogKey, CompletableFuture<ManagedCatalog>> catalogs =
+      new ConcurrentHashMap<>();
 
   /**
    * Creates the manager with the provider selected by the service configuration.
@@ -133,38 +142,57 @@ public class PaimonCatalogWrapperManager implements Closeable {
               configProvider.getMetalakeName().isPresent()
                   ? PrincipalUtils.getCurrentUserName()
                   : "");
-      ManagedCatalog current = catalogs.get(key);
-      if (current != null && clock.millis() < current.refreshAtMillis && current.tryRetain()) {
-        return new CatalogLease(current);
-      }
-
-      // Load outside ConcurrentHashMap.compute so remote REST / STS calls do not hold bucket locks.
-      ManagedCatalog loaded = loadCatalog(catalogName);
-      AtomicReference<ManagedCatalog> acquired = new AtomicReference<>();
-      AtomicReference<ManagedCatalog> retired = new AtomicReference<>();
-      catalogs.compute(
-          key,
-          (ignored, existing) -> {
-            if (existing != null
-                && clock.millis() < existing.refreshAtMillis
-                && existing.tryRetain()) {
-              acquired.set(existing);
-              return existing;
+      while (true) {
+        boolean loadedHere = false;
+        CompletableFuture<ManagedCatalog> entry = catalogs.get(key);
+        if (entry == null) {
+          CompletableFuture<ManagedCatalog> loading = new CompletableFuture<>();
+          entry = catalogs.putIfAbsent(key, loading);
+          if (entry == null) {
+            entry = loading;
+            // Publish the placeholder before calling Gravitino or STS. No map lock is held
+            // during IO, and invalidation can detach an in-flight load immediately.
+            try {
+              ManagedCatalog loaded = loadCatalog(catalogName);
+              if (!loading.complete(loaded)) {
+                loaded.retire();
+                continue;
+              }
+              loadedHere = true;
+            } catch (RuntimeException | Error failure) {
+              if (!catalogs.remove(key, loading) && failure instanceof RuntimeException) {
+                // The failed lookup belonged to a catalog that was invalidated during IO.
+                continue;
+              }
+              loading.completeExceptionally(failure);
+              throw failure;
             }
-            if (existing != null) {
-              retired.set(existing);
-            }
-            loaded.tryRetain();
-            acquired.set(loaded);
-            return loaded;
-          });
-      if (acquired.get() != loaded) {
-        loaded.retire();
+          }
+        }
+        ManagedCatalog current = awaitCatalog(entry);
+        if (current == null) {
+          continue;
+        }
+        // The loading request checked availability before resolving credentials. Cache hits
+        // and waiters must not rely on a previous request's check for the duration of the TTL.
+        if (!loadedHere) {
+          try {
+            configProvider.checkCatalogInUse(catalogName);
+          } catch (NoSuchResourceException | NotInUseException e) {
+            retire(key, entry);
+            throw e;
+          }
+        }
+        if (clock.millis() >= current.refreshAtMillis) {
+          retire(key, entry);
+        } else if (current.tryRetain()) {
+          CompletableFuture<ManagedCatalog> retained = entry;
+          if (catalogs.get(key) == retained) {
+            return new CatalogLease(current, () -> retire(key, retained));
+          }
+          current.release();
+        }
       }
-      if (retired.get() != null) {
-        retired.get().retire();
-      }
-      return new CatalogLease(acquired.get());
     } finally {
       lifecycle.readLock().unlock();
     }
@@ -178,16 +206,12 @@ public class PaimonCatalogWrapperManager implements Closeable {
   public void invalidate(String catalogName) {
     lifecycle.readLock().lock();
     try {
-      catalogs.keySet().stream()
-          .filter(key -> key.name.equals(catalogName))
-          .forEach(
-              key ->
-                  catalogs.computeIfPresent(
-                      key,
-                      (ignored, current) -> {
-                        current.retire();
-                        return null;
-                      }));
+      catalogs.forEach(
+          (key, entry) -> {
+            if (key.name.equals(catalogName)) {
+              retire(key, entry);
+            }
+          });
     } finally {
       lifecycle.readLock().unlock();
     }
@@ -209,8 +233,7 @@ public class PaimonCatalogWrapperManager implements Closeable {
       if (cleaner != null) {
         cleaner.shutdownNow();
       }
-      catalogs.values().forEach(ManagedCatalog::retire);
-      catalogs.clear();
+      catalogs.forEach(this::retire);
     } finally {
       lifecycle.writeLock().unlock();
     }
@@ -224,21 +247,44 @@ public class PaimonCatalogWrapperManager implements Closeable {
       if (closed) {
         return;
       }
-      catalogs
-          .keySet()
-          .forEach(
-              key ->
-                  catalogs.computeIfPresent(
-                      key,
-                      (ignored, current) -> {
-                        if (clock.millis() >= current.refreshAtMillis) {
-                          current.retire();
-                          return null;
-                        }
-                        return current;
-                      }));
+      long now = clock.millis();
+      catalogs.forEach(
+          (key, entry) -> {
+            if (!entry.isDone() || entry.isCompletedExceptionally()) {
+              return;
+            }
+            ManagedCatalog current = entry.join();
+            if (current != null && now >= current.refreshAtMillis) {
+              retire(key, entry);
+            }
+          });
     } finally {
       lifecycle.readLock().unlock();
+    }
+  }
+
+  private void retire(CatalogKey key, CompletableFuture<ManagedCatalog> entry) {
+    // A null result wakes waiters immediately so they can retry the current registration.
+    // A loader that loses this race closes its own backend when it finishes.
+    if (catalogs.remove(key, entry) && !entry.complete(null)) {
+      entry.thenAccept(ManagedCatalog::retire);
+    }
+  }
+
+  @Nullable
+  private static ManagedCatalog awaitCatalog(CompletableFuture<ManagedCatalog> entry) {
+    try {
+      return entry.join();
+    } catch (CompletionException failure) {
+      // Waiters must observe the same REST exception (including 404/403) as the loader.
+      Throwable cause = failure.getCause();
+      if (cause instanceof RuntimeException) {
+        throw (RuntimeException) cause;
+      }
+      if (cause instanceof Error) {
+        throw (Error) cause;
+      }
+      throw failure;
     }
   }
 
@@ -263,25 +309,43 @@ public class PaimonCatalogWrapperManager implements Closeable {
     long safetyWindow =
         TimeUnit.MINUTES.toMillis(1) + (dataTokens ? RESTApi.TOKEN_EXPIRATION_SAFE_TIME_MILLIS : 0);
     if (expiry != 0 && expiry - now <= safetyWindow) {
-      throw new ServiceUnavailableException(
-          "Paimon catalog credentials have insufficient remaining lifetime. Configure "
-              + "s3-token-expire-in-secs / oss-token-expire-in-secs well above 3600 seconds "
-              + "and allow headroom for the Gravitino credential cache.");
+      throw insufficientCredentialLifetime();
     }
-    long refreshAt =
-        configProvider.getMetalakeName().isPresent() ? now + cacheTtlMillis : Long.MAX_VALUE;
+    boolean dynamic = configProvider.getMetalakeName().isPresent();
+    PaimonCatalogWrapper wrapper = new PaimonCatalogWrapper(name, options);
+    // A slow open may consume the remaining credential lifetime. Reject this load before
+    // publishing an immediately expired entry that would force acquire() to retry.
+    long openedAt = clock.millis();
+    if (expiry != 0 && expiry - openedAt <= safetyWindow) {
+      try {
+        wrapper.close();
+      } catch (Exception e) {
+        LOG.warn("Failed to close Paimon catalog {} with expired credentials", name, e);
+      }
+      throw insufficientCredentialLifetime();
+    }
+    long refreshAt = dynamic ? openedAt + cacheTtlMillis : Long.MAX_VALUE;
     if (expiry != 0) {
       refreshAt = Math.min(refreshAt, expiry - safetyWindow);
     }
-    return new ManagedCatalog(new PaimonCatalogWrapper(name, options), expiry, refreshAt);
+    return new ManagedCatalog(wrapper, expiry, refreshAt, config.registration());
+  }
+
+  private static ServiceUnavailableException insufficientCredentialLifetime() {
+    return new ServiceUnavailableException(
+        "Paimon catalog credentials have insufficient remaining lifetime. Configure "
+            + "s3-token-expire-in-secs / oss-token-expire-in-secs well above 3600 seconds "
+            + "and allow headroom for the Gravitino credential cache.");
   }
 
   /** Keeps the resolved backend available during a request. */
   public static final class CatalogLease implements Closeable {
     private final ManagedCatalog catalog;
+    private final Runnable retireEntry;
     private final AtomicBoolean closed = new AtomicBoolean();
 
-    private CatalogLease(ManagedCatalog catalog) {
+    private CatalogLease(ManagedCatalog catalog, Runnable retireEntry) {
+      this.retireEntry = retireEntry;
       this.catalog = catalog;
     }
 
@@ -297,6 +361,35 @@ public class PaimonCatalogWrapperManager implements Closeable {
      */
     public long expiresAtMillis() {
       return catalog.expiresAtMillis;
+    }
+
+    // Called under the Gravitino tree lock, before native writes or metadata imports. Cache
+    // removal notifications are asynchronous, so a live lease alone cannot establish freshness.
+    void requireCurrentRegistration() {
+      CatalogEntity expected = Objects.requireNonNull(catalog.registration);
+      try {
+        boolean current =
+            GravitinoEnv.getInstance()
+                .catalogManager()
+                .doWithCatalog(
+                    expected.nameIdentifier(),
+                    actual -> {
+                      actual.checkMetalakeAndCatalogInUse();
+                      return expected.equals(actual.entity());
+                    });
+        if (!current) {
+          retireEntry.run();
+          throw new ClientErrorException(
+              "Catalog changed during the request. Reload the catalog before writing.",
+              Response.Status.CONFLICT);
+        }
+      } catch (NotInUseException e) {
+        retireEntry.run();
+        throw e;
+      } catch (NoSuchCatalogException e) {
+        retireEntry.run();
+        throw new NoSuchResourceException("catalog", expected.name(), "Catalog does not exist.");
+      }
     }
 
     /** Releases the request's reference to the backend. */
@@ -336,12 +429,17 @@ public class PaimonCatalogWrapperManager implements Closeable {
     private final PaimonCatalogWrapper wrapper;
     private final long expiresAtMillis;
     private final long refreshAtMillis;
+    @Nullable private final CatalogEntity registration;
     private int references;
     private boolean backendClosed;
     private boolean retired;
 
     private ManagedCatalog(
-        PaimonCatalogWrapper wrapper, long expiresAtMillis, long refreshAtMillis) {
+        PaimonCatalogWrapper wrapper,
+        long expiresAtMillis,
+        long refreshAtMillis,
+        @Nullable CatalogEntity registration) {
+      this.registration = registration;
       this.wrapper = wrapper;
       this.expiresAtMillis = expiresAtMillis;
       this.refreshAtMillis = refreshAtMillis;

@@ -56,9 +56,12 @@ catalog name as the engine's `warehouse`.
 Auxiliary mode uses in-process catalog leases and Gravitino metadata authorization.
 Standalone mode connects through an authenticated `GravitinoClient`, configured with
 `gravitino-uri` and Simple or OAuth client credentials. Dynamic entries have a fixed
-cache lifetime. S3/OSS credentials use their actual expiry and refresh before Paimon's
-one-hour safety window. Built-in S3/OSS providers issue read/write tokens for the configured
-warehouse prefix in both deployment modes. The source repository's
+cache lifetime. For data tokens the next request reloads the backend at cache expiry
+or when the session has 61 minutes remaining, whichever comes first. Built-in S3/OSS
+providers issue read/write tokens for the configured warehouse prefix in both deployment
+modes. The service omits client access keys, secrets and session tokens from `/v1/config`
+for these STS catalogs. Other catalogs inherit service-level `client.*` defaults, so keep
+long-lived keys out of them. The source repository's
 [service guide](../../docs/paimon-rest-service.md#registered-gravitino-catalogs)
 contains deployment, permission and credential lifetime settings.
 
@@ -91,9 +94,10 @@ The S3 fixture checks each request against the corresponding issued session poli
 actions, resources, `StringLike`/`StringEquals` conditions and explicit denies. Missing-object
 probes require both object-read and bucket-list permission for the probed key. Negative tests
 remove each grant, change the allowed list prefix, or add an explicit deny. Bucket-root
-warehouses are tested with and without a trailing slash, including descendant listings.
+warehouses and nonempty S3 prefixes are tested with and without a trailing slash.
 DDL tests cover invalid schema and column names, stale schema and table registrations,
-schema copying and identity-property protection. The base service tests reject UUID changes
+schema copying, column tags after fast-forward and identity-property protection through
+both APIs. The base service tests reject UUID changes
 before applying an alteration batch, keep existing writers usable, and cover tag snapshots,
 empty-table responses and snapshot file statistics.
 Cloud requests use local HTTP fixtures.

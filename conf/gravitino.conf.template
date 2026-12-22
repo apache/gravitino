@@ -156,6 +156,8 @@ gravitino.lance-rest.httpPort = 9101
 # Forward the same catalog-wide static storage keys for every table. The synthetic 2h
 # expiry controls client refresh only. Use long-lived keys, without S3/OSS session tokens.
 # Credential keys use the s3./fs.s3a./fs.oss./... prefixes.
+# Dynamic S3/OSS STS catalogs omit client access keys, secrets and session tokens from
+# /v1/config. Keep keys out of client.* defaults because other catalogs inherit them.
 # gravitino.paimon-rest.data-token.enabled = true
 
 # Serve catalogs already registered in a Gravitino metalake.

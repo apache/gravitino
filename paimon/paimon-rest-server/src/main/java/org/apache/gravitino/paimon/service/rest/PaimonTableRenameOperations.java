@@ -99,12 +99,7 @@ public class PaimonTableRenameOperations {
           request.getDestination().getDatabaseName(),
           AuthorizationExpressionConstants.CREATE_TABLE_AUTHORIZATION_EXPRESSION);
     }
-    PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
-    catalogs.renameTable(
-        catalogName(rawPrefix),
-        request.getSource(),
-        request.getDestination(),
-        () -> wrapper.renameTable(request.getSource(), request.getDestination()));
+    catalogs.renameTable(catalogName(rawPrefix), request.getSource(), request.getDestination());
     return Response.ok().build();
   }
 
