@@ -41,15 +41,40 @@ runs:
         # Only the warm-up workflow should save Gradle caches on forks, even on a cold miss.
         cache: ${{ (!github.event.repository.fork || inputs.cache != 'gradle') && inputs.cache || '' }}
 
+    # Match setup-java v4's default Gradle key and absolute paths without its post-job save.
+    # See actions/setup-java/src/cache.ts (supportedPackageManager and computeCacheKey).
+    - name: Compute the exact setup-java Gradle cache key
+      id: legacy-key
+      if: github.event.repository.fork && inputs.cache == 'gradle' && steps.warm.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        FILE_HASH: ${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'buildSrc/**/Versions.kt', 'buildSrc/**/Dependencies.kt', 'gradle/*.versions.toml', '**/versions.properties') }}
+      run: |
+        if [[ -n "$FILE_HASH" ]]; then
+          echo "key=setup-java-${RUNNER_OS}-$(node -p 'process.arch')-gradle-${FILE_HASH}" >> "$GITHUB_OUTPUT"
+          echo "gradle-home=$HOME/.gradle" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Restore the exact setup-java Gradle cache
+      id: legacy
+      if: steps.legacy-key.outputs.key != ''
+      continue-on-error: true
+      uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        key: ${{ steps.legacy-key.outputs.key }}
+        path: |
+          ${{ steps.legacy-key.outputs.gradle-home }}/caches
+          ${{ steps.legacy-key.outputs.gradle-home }}/wrapper
+
     - name: Restore verified Gradle dependencies
       id: verified
       continue-on-error: true
-      if: steps.warm.outputs.matched-key != ''
+      if: steps.warm.outputs.matched-key != '' && steps.legacy.outputs.cache-hit != 'true'
       uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         key: ${{ steps.warm.outputs.matched-key }}
         path: ${{ steps.warm.outputs.paths }}
 
     - name: Restore a default-branch setup-java cache
-      if: github.event.repository.fork && inputs.cache == 'gradle' && steps.verified.outputs.cache-hit != 'true'
+      if: github.event.repository.fork && inputs.cache == 'gradle' && steps.legacy.outputs.cache-hit != 'true' && steps.verified.outputs.cache-hit != 'true'
       uses: ./.github/actions/restore-default-gradle-cache
