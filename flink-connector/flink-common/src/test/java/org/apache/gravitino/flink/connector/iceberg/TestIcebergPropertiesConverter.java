@@ -177,6 +177,45 @@ public class TestIcebergPropertiesConverter {
   }
 
   @Test
+  void testRestAuthPropertiesRejectsPasswordGrant() {
+    Map<String, String> clientConfig =
+        ImmutableMap.of(
+            GravitinoCatalogStoreFactoryOptions.AUTH_TYPE,
+            GravitinoCatalogStoreFactoryOptions.OAUTH2,
+            GravitinoCatalogStoreFactoryOptions.OAUTH2_SERVER_URI,
+            "http://oauth-server",
+            GravitinoCatalogStoreFactoryOptions.OAUTH2_TOKEN_PATH,
+            "/token",
+            GravitinoCatalogStoreFactoryOptions.OAUTH2_CREDENTIAL,
+            "client:secret",
+            GravitinoCatalogStoreFactoryOptions.OAUTH2_GRANT_TYPE,
+            "password");
+
+    IllegalArgumentException exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class, () -> CONVERTER.toRestAuthProperties(clientConfig));
+    Assertions.assertTrue(exception.getMessage().contains("gravitino.client.oauth2.grantType"));
+    Assertions.assertTrue(exception.getMessage().contains("client_credentials"));
+  }
+
+  @Test
+  void testRestAuthPropertiesAcceptsClientCredentialsGrant() {
+    Map<String, String> authProperties =
+        CONVERTER.toRestAuthProperties(
+            ImmutableMap.of(
+                GravitinoCatalogStoreFactoryOptions.AUTH_TYPE,
+                GravitinoCatalogStoreFactoryOptions.OAUTH2,
+                GravitinoCatalogStoreFactoryOptions.OAUTH2_SERVER_URI,
+                "http://oauth-server",
+                GravitinoCatalogStoreFactoryOptions.OAUTH2_CREDENTIAL,
+                "client:secret",
+                GravitinoCatalogStoreFactoryOptions.OAUTH2_GRANT_TYPE,
+                "client_credentials"));
+
+    Assertions.assertEquals("client:secret", authProperties.get(OAuth2Properties.CREDENTIAL));
+  }
+
+  @Test
   void testRestAuthPropertiesBasic() {
     Map<String, String> authProperties =
         CONVERTER.toRestAuthProperties(

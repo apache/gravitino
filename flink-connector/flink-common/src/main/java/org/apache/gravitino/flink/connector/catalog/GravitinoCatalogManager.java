@@ -20,6 +20,7 @@ package org.apache.gravitino.flink.connector.catalog;
 
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import java.security.PrivilegedAction;
@@ -33,6 +34,7 @@ import org.apache.gravitino.client.DefaultOAuth2TokenProvider;
 import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.client.GravitinoMetalake;
 import org.apache.gravitino.client.KerberosTokenProvider;
+import org.apache.gravitino.client.OAuth2GrantType;
 import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions;
 import org.apache.hadoop.security.UserGroupInformation;
 import org.slf4j.Logger;
@@ -43,6 +45,16 @@ public class GravitinoCatalogManager {
 
   private static final Logger LOG = LoggerFactory.getLogger(GravitinoCatalogManager.class);
   private static GravitinoCatalogManager gravitinoCatalogManager;
+
+  // Values of these keys are secrets: a client secret, or the resource owner's password for the
+  // password grant. They must never reach an exception message or a log line.
+  private static final Set<String> SECRET_CONFIG_KEYS =
+      ImmutableSet.of(
+          GravitinoCatalogStoreFactoryOptions.BASIC_PASSWORD,
+          GravitinoCatalogStoreFactoryOptions.OAUTH2_CREDENTIAL,
+          GravitinoCatalogStoreFactoryOptions.OAUTH2_PASSWORD);
+
+  private static final String REDACTED = "*****";
 
   private volatile boolean isClosed = false;
   private final GravitinoMetalake metalake;
@@ -125,7 +137,10 @@ public class GravitinoCatalogManager {
               "Creating GravitinoCatalogManager with different configuration is not supported. "
                   + "Current singleton %s. "
                   + "Creating with gravitinoUri=%s, metalakeName=%s, gravitinoClientConfig=%s",
-              gravitinoCatalogManager, gravitinoUri, metalakeName, gravitinoClientConfig));
+              gravitinoCatalogManager,
+              gravitinoUri,
+              metalakeName,
+              redactSecrets(gravitinoClientConfig)));
     }
     return gravitinoCatalogManager;
   }
@@ -244,8 +259,21 @@ public class GravitinoCatalogManager {
         + metalakeName
         + '\''
         + ", gravitinoClientConfig="
-        + gravitinoClientConfig
+        + redactSecrets(gravitinoClientConfig)
         + '}';
+  }
+
+  // Keeps the keys so mismatched configurations can still be told apart, but never the secrets.
+  private static Map<String, String> redactSecrets(Map<String, String> config) {
+    if (config == null) {
+      return null;
+    }
+    return config.entrySet().stream()
+        .collect(
+            Collectors.toMap(
+                Map.Entry::getKey,
+                entry ->
+                    SECRET_CONFIG_KEYS.contains(entry.getKey()) ? REDACTED : entry.getValue()));
   }
 
   /**
@@ -300,6 +328,12 @@ public class GravitinoCatalogManager {
     String credential = config.get(GravitinoCatalogStoreFactoryOptions.OAUTH2_CREDENTIAL);
     String path = config.get(GravitinoCatalogStoreFactoryOptions.OAUTH2_TOKEN_PATH);
     String scope = config.get(GravitinoCatalogStoreFactoryOptions.OAUTH2_SCOPE);
+    String grantType =
+        config.getOrDefault(
+            GravitinoCatalogStoreFactoryOptions.OAUTH2_GRANT_TYPE,
+            OAuth2GrantType.CLIENT_CREDENTIALS.value());
+    String username = config.get(GravitinoCatalogStoreFactoryOptions.OAUTH2_USERNAME);
+    String password = config.get(GravitinoCatalogStoreFactoryOptions.OAUTH2_PASSWORD);
 
     // Remove OAuth-specific config entries from a copy of the client config map. These keys are
     // only used to construct the OAuth2 token provider and are not valid GravitinoAdminClient
@@ -312,6 +346,9 @@ public class GravitinoCatalogManager {
             GravitinoCatalogStoreFactoryOptions.AUTH_TYPE,
             GravitinoCatalogStoreFactoryOptions.OAUTH2_SERVER_URI,
             GravitinoCatalogStoreFactoryOptions.OAUTH2_CREDENTIAL,
+            GravitinoCatalogStoreFactoryOptions.OAUTH2_GRANT_TYPE,
+            GravitinoCatalogStoreFactoryOptions.OAUTH2_USERNAME,
+            GravitinoCatalogStoreFactoryOptions.OAUTH2_PASSWORD,
             GravitinoCatalogStoreFactoryOptions.OAUTH2_TOKEN_PATH,
             GravitinoCatalogStoreFactoryOptions.OAUTH2_SCOPE);
     for (String key : oauthConfigKeys) {
@@ -322,6 +359,9 @@ public class GravitinoCatalogManager {
         DefaultOAuth2TokenProvider.builder()
             .withUri(serverUri)
             .withCredential(credential)
+            .withGrantType(OAuth2GrantType.fromValue(grantType))
+            .withUsername(username)
+            .withPassword(password)
             .withPath(path)
             .withScope(scope)
             .build();

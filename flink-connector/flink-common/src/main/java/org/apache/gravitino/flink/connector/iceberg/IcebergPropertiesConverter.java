@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.flink.connector.iceberg;
 
+import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import java.util.HashMap;
@@ -26,6 +27,7 @@ import java.util.Map;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergPropertiesUtils;
+import org.apache.gravitino.client.OAuth2GrantType;
 import org.apache.gravitino.flink.connector.CatalogPropertiesConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
 import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions;
@@ -86,11 +88,27 @@ public class IcebergPropertiesConverter
    *
    * @param gravitinoClientConfig the Gravitino client config carrying the authentication entries
    * @return Iceberg REST auth properties, empty when no supported auth is configured
+   * @throws IllegalArgumentException if the Gravitino client uses the {@code password} grant, which
+   *     Iceberg REST cannot carry over
    */
   public Map<String, String> toRestAuthProperties(Map<String, String> gravitinoClientConfig) {
     Map<String, String> authProperties = Maps.newHashMap();
     String authType = gravitinoClientConfig.get(GravitinoCatalogStoreFactoryOptions.AUTH_TYPE);
     if (GravitinoCatalogStoreFactoryOptions.OAUTH2.equalsIgnoreCase(authType)) {
+      // Only the client credential is carried over, so Iceberg REST would run as the OAuth2
+      // client while Gravitino runs as the configured user. Fail fast instead of downgrading.
+      String grantType =
+          gravitinoClientConfig.get(GravitinoCatalogStoreFactoryOptions.OAUTH2_GRANT_TYPE);
+      Preconditions.checkArgument(
+          grantType == null || !OAuth2GrantType.PASSWORD.value().equalsIgnoreCase(grantType.trim()),
+          "%s=%s requests tokens for a specific user, but the Iceberg REST client only supports"
+              + " %s. Configure the Iceberg REST catalog authentication explicitly, or switch %s"
+              + " back to %s",
+          GravitinoCatalogStoreFactoryOptions.OAUTH2_GRANT_TYPE,
+          OAuth2GrantType.PASSWORD.value(),
+          OAuth2GrantType.CLIENT_CREDENTIALS.value(),
+          GravitinoCatalogStoreFactoryOptions.OAUTH2_GRANT_TYPE,
+          OAuth2GrantType.CLIENT_CREDENTIALS.value());
       authProperties.put(AuthProperties.AUTH_TYPE, AuthProperties.AUTH_TYPE_OAUTH2);
       // Iceberg expects a single token endpoint URI, while Gravitino splits it into server uri and
       // token path, so they are joined here with a single separating slash.

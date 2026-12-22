@@ -33,6 +33,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.dto.responses.OAuth2TokenResponse;
@@ -43,12 +44,18 @@ import org.apache.gravitino.json.JsonUtils;
 class OAuth2ClientUtil {
 
   public static final String SCOPE = "scope";
+
+  // Existing credentials are split into at most two parts, so a client secret may contain ':'. Do
+  // not change this limit: doing so would silently change the meaning of existing
+  // client_id:client_secret credentials whose secret contains ':'.
   private static final Splitter CREDENTIAL_SPLITTER = Splitter.on(":").limit(2).trimResults();
+
   private static final String GRANT_TYPE = "grant_type";
-  private static final String CLIENT_CREDENTIALS = "client_credentials";
 
   private static final String CLIENT_ID = "client_id";
   private static final String CLIENT_SECRET = "client_secret";
+  private static final String USERNAME = "username";
+  private static final String PASSWORD = "password";
 
   // error type constants
   public static final String INVALID_REQUEST_ERROR = "invalid_request";
@@ -63,14 +70,14 @@ class OAuth2ClientUtil {
   public static OAuth2TokenResponse fetchToken(
       RESTClient client,
       Map<String, String> headers,
-      String credential,
+      OAuth2Credential credential,
       String scope,
       String path,
       OAuth2ClientAuthenticationMethod authenticationMethod) {
     List<String> scopes = scope != null ? ImmutableList.of(scope) : ImmutableList.of();
 
     Pair<Map<String, String>, Map<String, String>> request =
-        clientCredentialsRequest(credential, scopes, authenticationMethod);
+        tokenRequest(credential, scopes, authenticationMethod);
 
     OAuth2TokenResponse response =
         client.postForm(
@@ -84,6 +91,72 @@ class OAuth2ClientUtil {
     return response;
   }
 
+  /**
+   * Parses the {@code oauth2.credential} property and the grant specific options into a credential.
+   *
+   * <p>The credential itself is parsed exactly as before the {@code password} grant was supported:
+   * one part means {@code client_secret}, two parts mean {@code client_id:client_secret} and the
+   * remainder after the first ':' is the whole client secret. The grant is never inferred from the
+   * number of parts or from a reserved prefix, so existing credentials keep their meaning whatever
+   * they contain.
+   *
+   * @param credential the value of the {@code oauth2.credential} property
+   * @param grantType the configured grant type
+   * @param username the resource owner username, only used by the password grant
+   * @param password the resource owner password, only used by the password grant; it is passed
+   *     verbatim, so leading and trailing whitespace is significant
+   * @return the parsed credential
+   */
+  static OAuth2Credential parseCredential(
+      String credential,
+      OAuth2GrantType grantType,
+      @Nullable String username,
+      @Nullable String password) {
+    Preconditions.checkArgument(credential != null, "Invalid credential: null");
+    Preconditions.checkNotNull(grantType, "OAuth2 grant type cannot be null");
+
+    List<String> parts = CREDENTIAL_SPLITTER.splitToList(credential);
+    String clientId;
+    String clientSecret;
+    switch (parts.size()) {
+      case 2:
+        // client ID and client secret
+        clientId = parts.get(0);
+        clientSecret = parts.get(1);
+        break;
+      case 1:
+        // client secret
+        clientId = null;
+        clientSecret = parts.get(0);
+        break;
+      default:
+        // this should never happen because the credential splitter is limited to 2
+        throw new IllegalArgumentException(
+            "Invalid credential: expected client_secret or client_id:client_secret");
+    }
+
+    if (grantType == OAuth2GrantType.CLIENT_CREDENTIALS) {
+      Preconditions.checkArgument(
+          StringUtils.isBlank(username) && StringUtils.isEmpty(password),
+          "username and password are only supported with the password grant");
+      return new OAuth2Credential(clientId, clientSecret, null, null, grantType);
+    }
+
+    Preconditions.checkArgument(
+        StringUtils.isNotBlank(username), "username is required for the password grant");
+    Preconditions.checkArgument(
+        password != null && !password.isEmpty(), "password is required for the password grant");
+    Preconditions.checkArgument(
+        !clientSecret.isEmpty(), "client secret is required for the password grant");
+
+    return new OAuth2Credential(
+        StringUtils.isBlank(clientId) ? null : clientId,
+        clientSecret,
+        username,
+        password,
+        grantType);
+  }
+
   private static Map<String, String> mergeHeaders(
       Map<String, String> original, Map<String, String> additional) {
     Map<String, String> headers = new HashMap<>(original);
@@ -91,34 +164,17 @@ class OAuth2ClientUtil {
     return headers;
   }
 
-  private static Pair<String, String> parseCredential(String credential) {
-    Preconditions.checkArgument(credential != null, "Invalid credential: null");
-    List<String> parts = CREDENTIAL_SPLITTER.splitToList(credential);
-    switch (parts.size()) {
-      case 2:
-        // client ID and client secret
-        return Pair.of(parts.get(0), parts.get(1));
-      case 1:
-        // client secret
-        return Pair.of(null, parts.get(0));
-      default:
-        // this should never happen because the credential splitter is limited to 2
-        throw new IllegalArgumentException("Invalid credential: " + credential);
-    }
-  }
-
-  private static Pair<Map<String, String>, Map<String, String>> clientCredentialsRequest(
-      String credential,
+  private static Pair<Map<String, String>, Map<String, String>> tokenRequest(
+      OAuth2Credential credential,
       List<String> scopes,
       OAuth2ClientAuthenticationMethod authenticationMethod) {
     Preconditions.checkNotNull(authenticationMethod, "authenticationMethod cannot be null");
-    Pair<String, String> credentialPair = parseCredential(credential);
 
     switch (authenticationMethod) {
       case CLIENT_SECRET_BASIC:
-        return buildClientSecretBasicRequest(credentialPair, scopes);
+        return buildClientSecretBasicRequest(credential, scopes);
       case CLIENT_SECRET_POST:
-        return buildClientCredentialRequest(credentialPair, scopes);
+        return buildClientCredentialRequest(credential, scopes);
       default:
         throw new IllegalArgumentException(
             "Unsupported OAuth2 client authentication method: " + authenticationMethod);
@@ -126,17 +182,17 @@ class OAuth2ClientUtil {
   }
 
   private static Pair<Map<String, String>, Map<String, String>> buildClientSecretBasicRequest(
-      Pair<String, String> credentialPair, List<String> scopes) {
+      OAuth2Credential credential, List<String> scopes) {
     Preconditions.checkArgument(
-        StringUtils.isNotBlank(credentialPair.getLeft()),
+        StringUtils.isNotBlank(credential.clientId()),
         "Client ID is required for client_secret_basic authentication");
 
     String encodedClientId;
     String encodedClientSecret;
     try {
-      encodedClientId = URLEncoder.encode(credentialPair.getLeft(), StandardCharsets.UTF_8.name());
+      encodedClientId = URLEncoder.encode(credential.clientId(), StandardCharsets.UTF_8.name());
       encodedClientSecret =
-          URLEncoder.encode(credentialPair.getRight(), StandardCharsets.UTF_8.name());
+          URLEncoder.encode(credential.clientSecret(), StandardCharsets.UTF_8.name());
     } catch (UnsupportedEncodingException e) {
       throw new IllegalStateException("UTF-8 encoding is unavailable", e);
     }
@@ -149,23 +205,29 @@ class OAuth2ClientUtil {
     Map<String, String> requestHeaders = new HashMap<>();
     requestHeaders.put("Authorization", "Basic " + encoded);
 
-    Map<String, String> formData =
-        ImmutableMap.<String, String>builder()
-            .put(GRANT_TYPE, CLIENT_CREDENTIALS)
-            .put(SCOPE, toScope(scopes))
-            .build();
+    ImmutableMap.Builder<String, String> formData = ImmutableMap.builder();
+    formData.put(GRANT_TYPE, credential.grantType().value());
+    if (credential.isPasswordGrant()) {
+      formData.put(USERNAME, credential.username());
+      formData.put(PASSWORD, credential.password());
+    }
+    formData.put(SCOPE, toScope(scopes));
 
-    return Pair.of(formData, requestHeaders);
+    return Pair.of(formData.build(), requestHeaders);
   }
 
   private static Pair<Map<String, String>, Map<String, String>> buildClientCredentialRequest(
-      Pair<String, String> credentialPair, List<String> scopes) {
+      OAuth2Credential credential, List<String> scopes) {
     ImmutableMap.Builder<String, String> formData = ImmutableMap.builder();
-    formData.put(GRANT_TYPE, CLIENT_CREDENTIALS);
-    if (credentialPair.getLeft() != null) {
-      formData.put(CLIENT_ID, credentialPair.getLeft());
+    formData.put(GRANT_TYPE, credential.grantType().value());
+    if (credential.clientId() != null) {
+      formData.put(CLIENT_ID, credential.clientId());
     }
-    formData.put(CLIENT_SECRET, credentialPair.getRight());
+    formData.put(CLIENT_SECRET, credential.clientSecret());
+    if (credential.isPasswordGrant()) {
+      formData.put(USERNAME, credential.username());
+      formData.put(PASSWORD, credential.password());
+    }
     formData.put(SCOPE, toScope(scopes));
 
     return Pair.of(formData.build(), ImmutableMap.of());

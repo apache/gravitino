@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.Set;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.auth.AuthProperties;
+import org.apache.gravitino.client.OAuth2GrantType;
 import org.apache.gravitino.spark.connector.GravitinoSparkConfig;
 import org.apache.gravitino.spark.connector.plugin.GravitinoDriverPlugin;
 import org.apache.spark.SparkConf;
@@ -106,6 +107,11 @@ class IcebergRestOAuthConfig {
     if (!reuseOAuth2 && !hasExplicitLegacyOAuth2) {
       return result;
     }
+    if (reuseOAuth2) {
+      // Only the Gravitino client credential is carried over. An explicit credential already
+      // decides how Iceberg REST authenticates, so it is left alone.
+      checkPasswordGrantIsCarriedOver(sparkConf, !result.containsKey(CREDENTIAL));
+    }
 
     result.putIfAbsent(AUTH_TYPE, AUTH_TYPE_OAUTH2);
     if (reuseOAuth2) {
@@ -154,6 +160,31 @@ class IcebergRestOAuthConfig {
       SparkConf sparkConf, Map<String, String> config) {
     config.put(TOKEN, GravitinoDriverPlugin.resolveToken(sparkConf));
     return config;
+  }
+
+  // The reuse path can only send the client credential, so Iceberg REST would run as the OAuth2
+  // client while Gravitino runs as the configured user. Fail fast rather than silently downgrading
+  // the data path to the client identity.
+  private static void checkPasswordGrantIsCarriedOver(
+      SparkConf sparkConf, boolean reusesGravitinoCredential) {
+    if (!reusesGravitinoCredential) {
+      return;
+    }
+    String grantType =
+        sparkConf.get(
+            GravitinoSparkConfig.GRAVITINO_OAUTH2_GRANT_TYPE,
+            OAuth2GrantType.CLIENT_CREDENTIALS.value());
+    Preconditions.checkArgument(
+        OAuth2GrantType.fromValue(grantType) != OAuth2GrantType.PASSWORD,
+        "%s=%s requests tokens for a specific user, but the reused Iceberg REST OAuth2"
+            + " configuration can only authenticate as the OAuth2 client. Set %s=false and"
+            + " configure spark.sql.gravitino.iceberg.rest.* explicitly, or switch %s back to"
+            + " %s",
+        GravitinoSparkConfig.GRAVITINO_OAUTH2_GRANT_TYPE,
+        OAuth2GrantType.PASSWORD.value(),
+        GravitinoSparkConfig.GRAVITINO_ICEBERG_REUSE_OAUTH2,
+        GravitinoSparkConfig.GRAVITINO_OAUTH2_GRANT_TYPE,
+        OAuth2GrantType.CLIENT_CREDENTIALS.value());
   }
 
   private static void putIfConfigured(Map<String, String> config, String key, String value) {
