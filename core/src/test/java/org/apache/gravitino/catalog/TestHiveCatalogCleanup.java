@@ -24,14 +24,17 @@ import static org.mockito.ArgumentMatchers.eq;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.Namespace;
 import org.apache.gravitino.catalog.CatalogManager.CatalogWrapper;
 import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.apache.gravitino.exceptions.AuthorizationPluginException;
+import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.utils.ThrowableFunction;
 import org.junit.jupiter.api.Assertions;
@@ -50,9 +53,9 @@ class TestHiveCatalogCleanup {
   @ValueSource(
       strings = {"shared", "missing", "unrelated", "unconfigured", "unavailable", "rejected"})
   void testWarehousePreflight(String scenario) throws Exception {
-    CatalogWrapper target = wrapper("target", plugin);
+    CatalogWrapper target = wrapper("ml", "target", plugin);
     AuthorizationPlugin other = Mockito.mock(AuthorizationPlugin.class);
-    CatalogWrapper peer = wrapper("peer", other);
+    CatalogWrapper peer = wrapper("ml", "peer", other);
     CatalogEntity entity = peer.catalog().entity();
     Mockito.when(plugin.sharedCatalogLocationServices(any()))
         .thenReturn(scenario.equals("unrelated") ? Set.of() : Set.of("service"));
@@ -61,6 +64,9 @@ class TestHiveCatalogCleanup {
     }
     Mockito.when(manager.createWarehouseReader(entity)).thenReturn(peer);
     List<CatalogEntity> snapshot = List.of(target.catalog().entity(), entity);
+    BaseMetalake metalake = metalake("ml");
+    Mockito.when(store.list(Namespace.empty(), BaseMetalake.class, EntityType.METALAKE))
+        .thenReturn(List.of(metalake));
     Mockito.when(store.list(id.namespace(), CatalogEntity.class, EntityType.CATALOG))
         .thenReturn(snapshot);
     Mockito.when(store.deleteCatalogWithCleanup(eq(id), eq(snapshot), any()))
@@ -94,6 +100,7 @@ class TestHiveCatalogCleanup {
     Assertions.assertTrue(HiveCatalogCleanup.drop(manager, store, id, target, plugin));
     if (scenario.equals("shared")) {
       Mockito.verify(plugin).onCatalogRemoval(any(), eq(Map.of("service", Set.of("/warehouse"))));
+      Mockito.verify(peer).close();
     } else {
       Mockito.verify(manager, Mockito.never()).createWarehouseReader(any());
       Mockito.verify(plugin).onCatalogRemoval(any(), eq(Map.of()));
@@ -101,26 +108,81 @@ class TestHiveCatalogCleanup {
   }
 
   @Test
-  void testWarehouseCacheExpiresOnFailedForceDrop() throws Exception {
-    CatalogWrapper wrapper = wrapper("target", plugin);
-    Assertions.assertThrows(
-        IllegalStateException.class,
-        () ->
-            CatalogManager.withWarehouseCache(
-                () -> {
-                  Assertions.assertEquals("/warehouse", HiveCatalogCleanup.warehouse(wrapper));
-                  Assertions.assertEquals("/warehouse", HiveCatalogCleanup.warehouse(wrapper));
-                  throw new IllegalStateException();
-                }));
-    HiveCatalogCleanup.warehouse(wrapper);
-    Mockito.verify(wrapper, Mockito.times(2)).doWithSchemaOps(any());
+  void testCrossMetalakePeerRetainsSharedWarehousePolicy() throws Exception {
+    CatalogWrapper target = wrapper("ml", "target", plugin);
+    AuthorizationPlugin otherPlugin = Mockito.mock(AuthorizationPlugin.class);
+    CatalogWrapper otherMetalakePeer = wrapper("other_ml", "survivor", otherPlugin);
+    CatalogEntity targetEntity = target.catalog().entity();
+    CatalogEntity peerEntity = otherMetalakePeer.catalog().entity();
+    Mockito.when(plugin.sharedCatalogLocationServices(any())).thenReturn(Set.of("service"));
+    Mockito.when(manager.createWarehouseReader(peerEntity)).thenReturn(otherMetalakePeer);
+    BaseMetalake ml1 = metalake("ml");
+    BaseMetalake ml2 = metalake("other_ml");
+    Mockito.when(store.list(Namespace.empty(), BaseMetalake.class, EntityType.METALAKE))
+        .thenReturn(List.of(ml1, ml2));
+    Mockito.when(store.list(Namespace.of("ml"), CatalogEntity.class, EntityType.CATALOG))
+        .thenReturn(List.of(targetEntity));
+    Mockito.when(store.list(Namespace.of("other_ml"), CatalogEntity.class, EntityType.CATALOG))
+        .thenReturn(List.of(peerEntity));
+    List<CatalogEntity> expectedSnapshot = List.of(targetEntity, peerEntity);
+    Mockito.when(store.deleteCatalogWithCleanup(eq(id), eq(expectedSnapshot), any()))
+        .thenAnswer(
+            call -> {
+              call.getArgument(2, Runnable.class).run();
+              return true;
+            });
+    Mockito.when(plugin.onCatalogRemoval(any(), any())).thenReturn(true);
+
+    Assertions.assertTrue(HiveCatalogCleanup.drop(manager, store, id, target, plugin));
+    Mockito.verify(plugin).onCatalogRemoval(any(), eq(Map.of("service", Set.of("/warehouse"))));
+    Mockito.verify(otherMetalakePeer).close();
   }
 
-  private CatalogWrapper wrapper(String name, AuthorizationPlugin authorization) throws Exception {
+  @Test
+  void testPeerWarehouseChangeBetweenPreflightAndCleanupRetainsPolicy() throws Exception {
+    CatalogWrapper target = wrapper("ml", "target", plugin);
+    AuthorizationPlugin otherPlugin = Mockito.mock(AuthorizationPlugin.class);
+    CatalogWrapper peer = wrapper("ml", "peer", otherPlugin);
+    AtomicReference<String> peerWarehouse = new AtomicReference<>("/other");
+    Mockito.doAnswer(call -> peerWarehouse.get()).when(peer).doWithSchemaOps(any());
+    CatalogEntity peerEntity = peer.catalog().entity();
+    Mockito.when(plugin.sharedCatalogLocationServices(any())).thenReturn(Set.of("service"));
+    Mockito.when(manager.createWarehouseReader(peerEntity)).thenReturn(peer);
+    BaseMetalake ml = metalake("ml");
+    Mockito.when(store.list(Namespace.empty(), BaseMetalake.class, EntityType.METALAKE))
+        .thenReturn(List.of(ml));
+    List<CatalogEntity> snapshot = List.of(target.catalog().entity(), peerEntity);
+    Mockito.when(store.list(Namespace.of("ml"), CatalogEntity.class, EntityType.CATALOG))
+        .thenReturn(snapshot);
+    Mockito.when(store.deleteCatalogWithCleanup(eq(id), eq(snapshot), any()))
+        .thenAnswer(
+            call -> {
+              // Simulate an out-of-band HMS default schema location change after preflight without
+              // modifying the peer's CatalogEntity row.
+              peerWarehouse.set("/warehouse");
+              call.getArgument(2, Runnable.class).run();
+              return true;
+            });
+    Mockito.when(plugin.onCatalogRemoval(any(), any())).thenReturn(true);
+
+    Assertions.assertTrue(HiveCatalogCleanup.drop(manager, store, id, target, plugin));
+    Mockito.verify(plugin).onCatalogRemoval(any(), eq(Map.of("service", Set.of("/warehouse"))));
+    Mockito.verify(peer, Mockito.times(2)).doWithSchemaOps(any());
+    Mockito.verify(peer).close();
+  }
+
+  private BaseMetalake metalake(String name) {
+    BaseMetalake metalake = Mockito.mock(BaseMetalake.class);
+    Mockito.when(metalake.name()).thenReturn(name);
+    return metalake;
+  }
+
+  private CatalogWrapper wrapper(String metalake, String name, AuthorizationPlugin authorization)
+      throws Exception {
     CatalogWrapper wrapper = Mockito.mock(CatalogWrapper.class);
     BaseCatalog catalog = Mockito.mock(BaseCatalog.class);
     CatalogEntity entity = Mockito.mock(CatalogEntity.class);
-    Mockito.when(entity.nameIdentifier()).thenReturn(NameIdentifier.of("ml", name));
+    Mockito.when(entity.nameIdentifier()).thenReturn(NameIdentifier.of(metalake, name));
     Mockito.when(entity.getProvider()).thenReturn("hive");
     Mockito.when(entity.getProperties())
         .thenReturn(Map.of(Catalog.AUTHORIZATION_PROVIDER, "ranger"));

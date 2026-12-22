@@ -2055,6 +2055,10 @@ public class TestCatalogManager {
     Mockito.when(plugin.sharedCatalogLocationServices(any())).thenReturn(Set.of());
     Mockito.when(plugin.onCatalogRemoval(any(), eq(Map.of()))).thenReturn(true);
     EntityStore store = Mockito.mock(EntityStore.class);
+    BaseMetalake metalakeEntity = Mockito.mock(BaseMetalake.class);
+    Mockito.when(metalakeEntity.name()).thenReturn(metalake);
+    Mockito.when(store.list(Namespace.empty(), BaseMetalake.class, EntityType.METALAKE))
+        .thenReturn(List.of(metalakeEntity));
     Mockito.when(store.list(id.namespace(), CatalogEntity.class, EntityType.CATALOG))
         .thenReturn(List.of(target, peer));
     Mockito.when(store.deleteCatalogWithCleanup(eq(id), any(), any()))
@@ -2100,7 +2104,8 @@ public class TestCatalogManager {
           .get(peer.nameIdentifier(), EntityType.CATALOG, CatalogEntity.class);
       Mockito.verify(plugin)
           .sharedCatalogLocationServices(eq(Map.of(Catalog.AUTHORIZATION_PROVIDER, "ranger")));
-      Mockito.verify(ops).loadSchema(NameIdentifier.of(metalake, id.name(), "default"));
+      Mockito.verify(ops, Mockito.times(2))
+          .loadSchema(NameIdentifier.of(metalake, id.name(), "default"));
     }
   }
 

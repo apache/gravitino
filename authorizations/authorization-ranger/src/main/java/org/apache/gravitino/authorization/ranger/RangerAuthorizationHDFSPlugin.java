@@ -750,6 +750,9 @@ public class RangerAuthorizationHDFSPlugin extends RangerAuthorizationPlugin {
   @Override
   public Boolean onCatalogRemoval(
       MetadataObjectChange.RemoveMetadataObject removal, Map<String, Set<String>> peerLocations) {
+    Preconditions.checkArgument(
+        removal.getLocations() != null && !removal.getLocations().isEmpty(),
+        "Missing catalog warehouse location");
     String warehouse = warehousePath(removal.getLocations().get(0));
     if (peerLocations.getOrDefault(locationService, Set.of()).stream()
         .map(RangerAuthorizationHDFSPlugin::warehousePath)
@@ -758,13 +761,36 @@ public class RangerAuthorizationHDFSPlugin extends RangerAuthorizationPlugin {
     }
     // Older grants can use either spelling of a directory.
     List<String> roots = warehouse.equals("/") ? List.of("/") : List.of(warehouse, warehouse + "/");
-    List<String> paths = new ArrayList<>();
+    Set<String> targetPaths = new HashSet<>();
     for (String root : roots) {
-      paths.add(root);
-      paths.add(new SchemaPathExtractor().getPath(Entity.EntityType.CATALOG, root));
-      paths.add(new TableOrFilesetPathExtractor().getPath(Entity.EntityType.CATALOG, root));
+      targetPaths.add(root);
+      targetPaths.add(new SchemaPathExtractor().getPath(Entity.EntityType.CATALOG, root));
+      targetPaths.add(new TableOrFilesetPathExtractor().getPath(Entity.EntityType.CATALOG, root));
     }
-    return onMetadataUpdated(MetadataObjectChange.remove(removal.metadataObject(), paths));
+    PathBasedMetadataObject searchObject =
+        new PathBasedMetadataObject(
+            removal.metadataObject().parent(),
+            removal.metadataObject().name(),
+            warehouse,
+            PathBasedMetadataObject.CATALOG_PATH);
+    searchObject.validateAuthorizationMetadataObject();
+    String pathResource = policyResourceDefinesRule().get(0);
+    for (RangerPolicy policy : wildcardSearchPolicies(searchObject)) {
+      if (policy.getResources() == null || policy.getResources().size() != 1) {
+        continue;
+      }
+      RangerPolicy.RangerPolicyResource resource = policy.getResources().get(pathResource);
+      if (resource == null
+          || resource.getValues() == null
+          || resource.getValues().size() != 1
+          || !targetPaths.contains(resource.getValues().get(0))) {
+        continue;
+      }
+      if (RangerHelper.hasGravitinoManagedPolicyItem(policy)) {
+        rangerHelper.removeAllGravitinoManagedPolicyItem(policy);
+      }
+    }
+    return Boolean.TRUE;
   }
 
   private static String warehousePath(String location) {

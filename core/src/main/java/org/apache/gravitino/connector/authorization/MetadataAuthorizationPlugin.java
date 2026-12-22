@@ -48,7 +48,7 @@ interface MetadataAuthorizationPlugin {
    * Removes a Hive catalog after all required warehouse locations have been resolved.
    *
    * @param removal catalog removal with the warehouse location
-   * @param peerLocations other warehouses by policy service in the same metalake
+   * @param peerLocations other warehouses by policy service across all metalakes
    * @return true on success, including when a shared resource must be retained
    */
   default Boolean onCatalogRemoval(

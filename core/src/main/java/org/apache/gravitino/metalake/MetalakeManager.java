@@ -471,13 +471,10 @@ public class MetalakeManager implements MetalakeDispatcher, Closeable {
         enableMetalakeIfDisabled(metalakeIdent, weEnabled);
         List<CatalogEntity> catalogs =
             store.list(Namespace.of(metalakeIdent.name()), CatalogEntity.class, EntityType.CATALOG);
-        CatalogManager.withWarehouseCache(
-            () -> {
-              for (CatalogEntity catalog : catalogs) {
-                catalogDispatcher.dropCatalog(
-                    NameIdentifier.of(metalakeIdent.name(), catalog.name()), true /* force */);
-              }
-            });
+        for (CatalogEntity catalog : catalogs) {
+          catalogDispatcher.dropCatalog(
+              NameIdentifier.of(metalakeIdent.name(), catalog.name()), true /* force */);
+        }
         // Report whether we enabled the metalake so the caller can re-disable it if the metalake
         // delete that follows fails.
         return weEnabled.get();

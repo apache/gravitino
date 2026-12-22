@@ -110,12 +110,19 @@ class TestRangerAuthorizationHDFSPlugin {
                 List.of("hdfs://nn/warehouse/"));
     Assertions.assertTrue(plugin.onCatalogRemoval(drop, Map.of()));
     Assertions.assertTrue(plugin.onCatalogRemoval(drop, Map.of()));
+    Mockito.verify(client, Mockito.times(2)).findPolicies(Mockito.any());
     Mockito.verify(client).deletePolicy(1L);
     Mockito.verify(client).deletePolicy(2L);
     Mockito.verify(client).deletePolicy(3L);
     Mockito.verify(client, Mockito.never()).deletePolicy(4L);
     Mockito.verify(client, Mockito.never()).deletePolicy(5L);
     Mockito.verify(client, Mockito.never()).updatePolicy(Mockito.anyLong(), Mockito.any());
+    MetadataObjectChange.RemoveMetadataObject emptyDrop =
+        (MetadataObjectChange.RemoveMetadataObject)
+            MetadataObjectChange.remove(
+                MetadataObjects.of(null, "catalog", MetadataObject.Type.CATALOG), List.of());
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> plugin.onCatalogRemoval(emptyDrop, Map.of()));
   }
 
   @Test

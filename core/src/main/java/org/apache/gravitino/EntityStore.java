@@ -332,7 +332,7 @@ public interface EntityStore extends Closeable {
    * from cleanup must abort deletion. External changes may need to be retried.
    *
    * @param ident catalog to delete
-   * @param snapshot all catalogs observed in the metalake before cleanup
+   * @param snapshot all catalogs observed across metalakes before cleanup
    * @param cleanup idempotent operation based on the snapshot
    * @return true when the catalog was deleted
    * @throws IOException on a storage failure

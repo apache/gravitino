@@ -22,6 +22,8 @@ import static org.apache.gravitino.metrics.source.MetricsSource.GRAVITINO_RELATI
 
 import com.google.common.base.Preconditions;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -484,27 +486,38 @@ public class CatalogMetaService {
   }
 
   /**
-   * Locks the parent before its children to serialize shared policy cleanup with creates and drops.
+   * Locks all live metalakes in deterministic ID order before their catalog rows to serialize
+   * shared policy cleanup with concurrent creates, alters, and drops across metalakes.
    *
    * @param ident catalog to delete
-   * @param snapshot membership and configuration used for the cleanup decision
+   * @param snapshot membership and configuration observed across all metalakes before cleanup
    */
   public void lockCatalogSnapshot(NameIdentifier ident, List<CatalogEntity> snapshot) {
-    String name = ident.namespace().level(0);
-    Long id = MetalakeMetaService.getInstance().getMetalakeIdByName(name);
-    MetalakePO parent =
+    List<MetalakePO> metalakes =
         SessionUtils.getWithoutCommit(
-            MetalakeMetaMapper.class, mapper -> mapper.selectMetalakeMetaByIdForUpdate(id));
-    if (parent == null || !name.equals(parent.getMetalakeName())) {
-      throw new OptimisticLockException("Metalake %s changed before cleanup", name);
+            MetalakeMetaMapper.class, MetalakeMetaMapper::listMetalakePOs);
+    metalakes.sort(Comparator.comparing(MetalakePO::getMetalakeId));
+    List<CatalogEntity> current = new ArrayList<>();
+    for (MetalakePO metalake : metalakes) {
+      MetalakePO lockedParent =
+          SessionUtils.getWithoutCommit(
+              MetalakeMetaMapper.class,
+              mapper -> mapper.selectMetalakeMetaByIdForUpdate(metalake.getMetalakeId()));
+      if (lockedParent == null) {
+        throw new OptimisticLockException(
+            "Metalake %s changed before cleanup. Retry the drop", metalake.getMetalakeName());
+      }
+      List<CatalogPO> rows =
+          SessionUtils.getWithoutCommit(
+              CatalogMetaMapper.class,
+              mapper -> mapper.listCatalogPOsByMetalakeIdForUpdate(lockedParent.getMetalakeId()));
+      current.addAll(
+          POConverters.fromCatalogPOs(rows, Namespace.of(lockedParent.getMetalakeName())));
     }
-    List<CatalogPO> rows =
-        SessionUtils.getWithoutCommit(
-            CatalogMetaMapper.class, mapper -> mapper.listCatalogPOsByMetalakeIdForUpdate(id));
-    List<CatalogEntity> current = POConverters.fromCatalogPOs(rows, ident.namespace());
     if (current.stream().noneMatch(c -> c.nameIdentifier().equals(ident))
         || !new HashSet<>(current).equals(new HashSet<>(snapshot))) {
-      throw new OptimisticLockException("Catalogs changed in metalake %s. Retry the drop", name);
+      throw new OptimisticLockException(
+          "Catalogs changed before cleanup for %s. Retry the drop", ident);
     }
   }
 

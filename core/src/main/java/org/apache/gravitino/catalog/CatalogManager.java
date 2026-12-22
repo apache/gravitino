@@ -1569,17 +1569,8 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
         });
   }
 
-  /**
-   * Runs a forced metalake drop with one warehouse read per unchanged Hive catalog.
-   *
-   * @param drops synchronous catalog drops in one metalake
-   */
-  public static void withWarehouseCache(Runnable drops) {
-    HiveCatalogCleanup.withWarehouseCache(drops);
-  }
-
   // A peer may use additional, unavailable Ranger services. Read only Hive, never publish this
-  // wrapper to the cache, and keep the original entity for snapshot and warehouse cache checks.
+  // wrapper to the cache, and keep the original entity for snapshot checks.
   CatalogWrapper createWarehouseReader(CatalogEntity peer) {
     Map<String, String> conf =
         new HashMap<>(secretManager.toPlaintextOrMasked(peer.getProperties()));

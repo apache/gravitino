@@ -80,27 +80,47 @@ public class TestMetalakeManagerRelational extends TestJDBCBackend {
   @TestTemplate
   void testConcurrentWarehouseDropsRevalidateBeforeCleanup() throws Exception {
     createAndInsertMakeLake(METALAKE);
+    String otherMetalake = METALAKE + "_other";
+    createAndInsertMakeLake(otherMetalake);
     Namespace ns = Namespace.of(METALAKE);
+    Namespace otherNs = Namespace.of(otherMetalake);
     CatalogEntity first =
         createCatalog(RandomIdGenerator.INSTANCE.nextId(), ns, "first", AUDIT_INFO);
     CatalogEntity last = createCatalog(RandomIdGenerator.INSTANCE.nextId(), ns, "last", AUDIT_INFO);
+    CatalogEntity crossMetalake =
+        createCatalog(RandomIdGenerator.INSTANCE.nextId(), otherNs, "peer", AUDIT_INFO);
     backend.insert(first, false);
     backend.insert(last, false);
     List<CatalogEntity> both = store.list(ns, CatalogEntity.class, EntityType.CATALOG);
     Runnable cleanup = Mockito.mock(Runnable.class);
-    assertTrue(store.deleteCatalogWithCleanup(first.nameIdentifier(), both, () -> {}));
+    // A catalog inserted in another metalake must invalidate the cross-metalake snapshot.
+    backend.insert(crossMetalake, false);
     assertThrows(
         OptimisticLockException.class,
-        () -> store.deleteCatalogWithCleanup(last.nameIdentifier(), both, cleanup));
+        () -> store.deleteCatalogWithCleanup(first.nameIdentifier(), both, cleanup));
     Mockito.verifyNoInteractions(cleanup);
-    List<CatalogEntity> remaining = store.list(ns, CatalogEntity.class, EntityType.CATALOG);
-    assertEquals(1, remaining.size());
+
+    List<CatalogEntity> allThree =
+        List.of(
+            backend.get(first.nameIdentifier(), EntityType.CATALOG),
+            backend.get(last.nameIdentifier(), EntityType.CATALOG),
+            backend.get(crossMetalake.nameIdentifier(), EntityType.CATALOG));
+    assertTrue(store.deleteCatalogWithCleanup(first.nameIdentifier(), allThree, () -> {}));
+    assertThrows(
+        OptimisticLockException.class,
+        () -> store.deleteCatalogWithCleanup(last.nameIdentifier(), allThree, cleanup));
+    Mockito.verifyNoInteractions(cleanup);
+    List<CatalogEntity> remaining =
+        List.of(
+            backend.get(last.nameIdentifier(), EntityType.CATALOG),
+            backend.get(crossMetalake.nameIdentifier(), EntityType.CATALOG));
     Mockito.doThrow(new IllegalStateException()).doNothing().when(cleanup).run();
     assertThrows(
         IllegalStateException.class,
         () -> store.deleteCatalogWithCleanup(last.nameIdentifier(), remaining, cleanup));
     assertTrue(store.deleteCatalogWithCleanup(last.nameIdentifier(), remaining, cleanup));
     assertTrue(store.list(ns, CatalogEntity.class, EntityType.CATALOG).isEmpty());
+    assertTrue(backend.exists(crossMetalake.nameIdentifier(), EntityType.CATALOG));
   }
 
   @TestTemplate

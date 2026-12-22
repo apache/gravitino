@@ -19,6 +19,7 @@
 package org.apache.gravitino.catalog;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -30,32 +31,29 @@ import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.Namespace;
 import org.apache.gravitino.authorization.MetadataObjectChange;
 import org.apache.gravitino.catalog.CatalogManager.CatalogWrapper;
 import org.apache.gravitino.catalog.hive.HiveConstants;
 import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.apache.gravitino.exceptions.AuthorizationPluginException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
+import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.secret.SecretPropertyUtils;
 
 /** Resolves Hive locations before locking catalog rows and invoking the authorization chain. */
 final class HiveCatalogCleanup {
-  private static final ThreadLocal<Map<CatalogEntity, String>> WAREHOUSES = new ThreadLocal<>();
 
   private HiveCatalogCleanup() {}
 
-  static void withWarehouseCache(Runnable drops) {
-    Map<CatalogEntity, String> previous = WAREHOUSES.get();
-    WAREHOUSES.set(new HashMap<>());
-    try {
-      drops.run();
-    } finally {
-      if (previous == null) {
-        WAREHOUSES.remove();
-      } else {
-        WAREHOUSES.set(previous);
-      }
+  private static final class PeerReader {
+    private final Set<String> commonServices;
+    private final CatalogWrapper reader;
+
+    private PeerReader(Set<String> commonServices, CatalogWrapper reader) {
+      this.commonServices = commonServices;
+      this.reader = reader;
     }
   }
 
@@ -66,53 +64,85 @@ final class HiveCatalogCleanup {
       CatalogWrapper target,
       AuthorizationPlugin plugin)
       throws IOException {
-    List<CatalogEntity> snapshot =
-        store.list(ident.namespace(), CatalogEntity.class, EntityType.CATALOG);
+    List<CatalogEntity> snapshot = listAllCatalogs(store);
     if (!snapshot.contains(target.catalog().entity())) {
       throw new OptimisticLockException("Catalog %s changed before cleanup. Retry the drop", ident);
     }
-    String location = warehouse(target);
-    Map<String, Set<String>> peers = new HashMap<>();
-    for (CatalogEntity peer : snapshot) {
-      if (peer.nameIdentifier().equals(ident)
-          || !"hive".equals(peer.getProvider())
-          || peer.getProperties() == null
-          || !peer.getProperties().containsKey(Catalog.AUTHORIZATION_PROVIDER)) {
-        continue;
+    // Preflight target warehouse so unreachable HMS fails fast before acquiring database locks.
+    warehouse(target);
+    List<PeerReader> peerReaders = new ArrayList<>();
+    try {
+      for (CatalogEntity peer : snapshot) {
+        if (peer.nameIdentifier().equals(ident)
+            || !"hive".equals(peer.getProvider())
+            || peer.getProperties() == null
+            || !peer.getProperties().containsKey(Catalog.AUTHORIZATION_PROVIDER)) {
+          continue;
+        }
+        PeerReader peerReader = openMatchingPeer(manager, target, plugin, peer);
+        if (peerReader != null) {
+          peerReaders.add(peerReader);
+          // Preflight peer warehouse before locking database rows.
+          warehouse(peerReader.reader);
+        }
       }
-      collectPeer(manager, target, plugin, peer, peers);
-    }
-    MetadataObjectChange.RemoveMetadataObject removal =
-        (MetadataObjectChange.RemoveMetadataObject)
-            MetadataObjectChange.remove(
-                MetadataObjects.of(null, ident.name(), MetadataObject.Type.CATALOG),
-                List.of(location));
-    return store.deleteCatalogWithCleanup(
-        ident,
-        snapshot,
-        () -> {
-          try {
-            Boolean success =
-                target.doWithCatalog(catalog -> plugin.onCatalogRemoval(removal, peers));
-            if (!Boolean.TRUE.equals(success)) {
-              throw new AuthorizationPluginException(
-                  "Failed to remove privileges for catalog %s", ident);
+      return store.deleteCatalogWithCleanup(
+          ident,
+          snapshot,
+          () -> {
+            // Re-read target and matching peer warehouses fresh after locking the catalog snapshot
+            // so out-of-band HMS default schema location changes between preflight and cleanup
+            // cannot revoke grants for a surviving peer.
+            String currentLocation = warehouse(target);
+            Map<String, Set<String>> currentPeers = new HashMap<>();
+            for (PeerReader peerReader : peerReaders) {
+              String currentPath = warehouse(peerReader.reader);
+              for (String service : peerReader.commonServices) {
+                currentPeers.computeIfAbsent(service, ignored -> new HashSet<>()).add(currentPath);
+              }
             }
-          } catch (AuthorizationPluginException e) {
-            throw e;
-          } catch (Exception e) {
-            throw new AuthorizationPluginException(
-                e, "Failed to remove privileges for catalog %s", ident);
-          }
-        });
+            MetadataObjectChange.RemoveMetadataObject removal =
+                (MetadataObjectChange.RemoveMetadataObject)
+                    MetadataObjectChange.remove(
+                        MetadataObjects.of(null, ident.name(), MetadataObject.Type.CATALOG),
+                        List.of(currentLocation));
+            try {
+              Boolean success =
+                  target.doWithCatalog(catalog -> plugin.onCatalogRemoval(removal, currentPeers));
+              if (!Boolean.TRUE.equals(success)) {
+                throw new AuthorizationPluginException(
+                    "Failed to remove privileges for catalog %s", ident);
+              }
+            } catch (AuthorizationPluginException e) {
+              throw e;
+            } catch (Exception e) {
+              throw new AuthorizationPluginException(
+                  e, "Failed to remove privileges for catalog %s", ident);
+            }
+          });
+    } finally {
+      for (PeerReader peerReader : peerReaders) {
+        peerReader.reader.close();
+      }
+    }
   }
 
-  private static void collectPeer(
+  private static List<CatalogEntity> listAllCatalogs(EntityStore store) throws IOException {
+    List<BaseMetalake> metalakes =
+        store.list(Namespace.empty(), BaseMetalake.class, EntityType.METALAKE);
+    List<CatalogEntity> allCatalogs = new ArrayList<>();
+    for (BaseMetalake metalake : metalakes) {
+      allCatalogs.addAll(
+          store.list(Namespace.of(metalake.name()), CatalogEntity.class, EntityType.CATALOG));
+    }
+    return allCatalogs;
+  }
+
+  private static PeerReader openMatchingPeer(
       CatalogManager manager,
       CatalogWrapper target,
       AuthorizationPlugin plugin,
-      CatalogEntity peer,
-      Map<String, Set<String>> peers) {
+      CatalogEntity peer) {
     try {
       Map<String, String> identity = new HashMap<>();
       // Only pass routing properties to the target plugin. Never expose peer credentials.
@@ -136,21 +166,11 @@ final class HiveCatalogCleanup {
       Set<String> common =
           target.doWithCatalog(catalog -> plugin.sharedCatalogLocationServices(identity));
       if (common.isEmpty()) {
-        return;
+        return null;
       }
-      Map<CatalogEntity, String> cache = WAREHOUSES.get();
-      String path = cache == null ? null : cache.get(peer);
-      if (path == null) {
-        CatalogWrapper reader = manager.createWarehouseReader(peer);
-        try {
-          path = warehouse(reader);
-        } finally {
-          reader.close();
-        }
-      }
-      for (String service : common) {
-        peers.computeIfAbsent(service, ignored -> new HashSet<>()).add(path);
-      }
+      return new PeerReader(common, manager.createWarehouseReader(peer));
+    } catch (AuthorizationPluginException e) {
+      throw e;
     } catch (Exception e) {
       throw new AuthorizationPluginException(
           e, "Cannot determine warehouse ownership for catalog %s", peer.nameIdentifier());
@@ -159,10 +179,6 @@ final class HiveCatalogCleanup {
 
   static String warehouse(CatalogWrapper wrapper) {
     CatalogEntity entity = wrapper.catalog().entity();
-    Map<CatalogEntity, String> cache = WAREHOUSES.get();
-    if (cache != null && cache.containsKey(entity)) {
-      return cache.get(entity);
-    }
     NameIdentifier id = entity.nameIdentifier();
     try {
       // Reading through the schema dispatcher would import a missing default schema on a peer.
@@ -172,9 +188,6 @@ final class HiveCatalogCleanup {
               ops -> ops.loadSchema(schema).properties().get(HiveConstants.LOCATION));
       if (path == null || path.isBlank()) {
         throw new IllegalStateException("Missing Hive default schema location");
-      }
-      if (cache != null) {
-        cache.put(entity, path);
       }
       return path;
     } catch (Exception e) {
