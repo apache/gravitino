@@ -69,6 +69,7 @@ import org.apache.iceberg.exceptions.NoSuchTableException;
 import org.apache.iceberg.exceptions.NoSuchViewException;
 import org.apache.iceberg.exceptions.NotFoundException;
 import org.apache.iceberg.exceptions.RuntimeIOException;
+import org.apache.iceberg.hive.HiveCatalog;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.io.ResolvingFileIO;
 import org.apache.iceberg.jdbc.JdbcCatalog;
@@ -246,7 +247,7 @@ public class IcebergCatalogWrapper implements AutoCloseable {
       }
       for (TableIdentifier table : listTable(namespace).identifiers()) {
         // Hive can list non-Iceberg tables when list-all-tables is enabled.
-        if (tableExists(table)) {
+        if (!(getCatalog() instanceof HiveCatalog) || tableExists(table)) {
           dropTable(table);
         }
       }

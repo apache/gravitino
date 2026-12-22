@@ -1003,6 +1003,30 @@ public class TestIcebergCatalogWrapper {
   }
 
   @Test
+  void testJdbcCascadeDropsRegistrationWithMissingMetadata(@TempDir Path warehouseDir)
+      throws Exception {
+    Namespace namespace = Namespace.of("db");
+    TableIdentifier id = TableIdentifier.of(namespace, "missing_metadata");
+    try (IcebergCatalogWrapper wrapper =
+        new IcebergCatalogWrapper(new IcebergConfig(sqliteConfig(warehouseDir)))) {
+      wrapper.createNamespace(CreateNamespaceRequest.builder().withNamespace(namespace).build());
+      JdbcCatalog catalog = (JdbcCatalog) wrapper.getCatalog();
+      Table table =
+          catalog.createTable(
+              id, new Schema(Types.NestedField.required(1, "id", Types.IntegerType.get())));
+      String metadata = ((HasTableOperations) table).operations().current().metadataFileLocation();
+      Files.delete(Paths.get(URI.create(metadata)));
+      Assertions.assertTrue(catalog.listTables(namespace).contains(id));
+
+      wrapper.dropNamespace(namespace, true);
+
+      Assertions.assertFalse(catalog.namespaceExists(namespace));
+      wrapper.createNamespace(CreateNamespaceRequest.builder().withNamespace(namespace).build());
+      Assertions.assertTrue(catalog.listTables(namespace).isEmpty());
+    }
+  }
+
+  @Test
   void testCascadeOnTableOnlyCatalog(@TempDir Path warehouseDir) throws Exception {
     Map<String, String> config = sqliteConfig(warehouseDir);
     config.put(IcebergConstants.ICEBERG_JDBC_SCHEMA_VERSION, "V0");
