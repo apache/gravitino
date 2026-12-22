@@ -52,4 +52,14 @@ public class TestPaimonConfig {
     Assertions.assertEquals("jdbc", config.getAllConfig().get("catalog-backend"));
     Assertions.assertEquals("/tmp/warehouse", config.getAllConfig().get("warehouse"));
   }
+
+  @Test
+  public void testPrincipalTokensRejectBlankAndReservedSharedName() {
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> new PaimonConfig(ImmutableMap.of("token.   ", "secret")).getPrincipalTokens());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> new PaimonConfig(ImmutableMap.of("token.shared", "secret")).getPrincipalTokens());
+  }
 }

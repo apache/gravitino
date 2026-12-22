@@ -21,6 +21,7 @@ package org.apache.gravitino.paimon.service.rest;
 import com.codahale.metrics.annotation.ResponseMetered;
 import com.codahale.metrics.annotation.Timed;
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +39,7 @@ import javax.ws.rs.Produces;
 import javax.ws.rs.QueryParam;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
+import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.metrics.MetricNames;
 import org.apache.gravitino.paimon.common.PaimonCatalogWrapper;
 import org.apache.gravitino.paimon.service.PaimonCatalogRequest;
@@ -113,6 +115,12 @@ public class PaimonDatabaseOperations {
       @Encoded @PathParam("prefix") @DefaultValue("") String rawPrefix, String body) {
     PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     CreateDatabaseRequest request = PaimonRESTUtils.fromJson(body, CreateDatabaseRequest.class);
+    if (request.getName() == null || request.getName().trim().isEmpty()) {
+      throw new BadRequestException("Database name must not be null or blank.");
+    }
+    if (request.getOptions() != null) {
+      validateDatabaseProperties(request.getOptions().keySet());
+    }
     wrapper.createDatabase(request.getName(), request.getOptions());
     return Response.ok().build();
   }
@@ -134,10 +142,11 @@ public class PaimonDatabaseOperations {
     database = RESTUtil.decodeString(database);
     PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     Database metadata = wrapper.getDatabase(database);
+    Map<String, String> options = new HashMap<>(metadata.options());
+    options.remove(StringIdentifier.ID_KEY);
     String id = UUID.nameUUIDFromBytes(database.getBytes(StandardCharsets.UTF_8)).toString();
     return PaimonRESTUtils.ok(
-        new GetDatabaseResponse(
-            id, metadata.name(), null, metadata.options(), null, 0L, null, 0L, null));
+        new GetDatabaseResponse(id, metadata.name(), null, options, null, 0L, null, 0L, null));
   }
 
   /**
@@ -159,6 +168,12 @@ public class PaimonDatabaseOperations {
     database = RESTUtil.decodeString(database);
     PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     AlterDatabaseRequest request = PaimonRESTUtils.fromJson(body, AlterDatabaseRequest.class);
+    if (request.getRemovals() != null) {
+      validateDatabaseProperties(request.getRemovals());
+    }
+    if (request.getUpdates() != null) {
+      validateDatabaseProperties(request.getUpdates().keySet());
+    }
     PaimonCatalogWrapper.AlterDatabaseResult result =
         wrapper.alterDatabase(database, request.getRemovals(), request.getUpdates());
     return PaimonRESTUtils.ok(
@@ -184,8 +199,12 @@ public class PaimonDatabaseOperations {
     database = RESTUtil.decodeString(database);
     RegisterTableRequest request = PaimonRESTUtils.fromJson(body, RegisterTableRequest.class);
     Identifier identifier = request.getIdentifier();
-    if (identifier == null || request.getPath() == null) {
-      throw new BadRequestException("Table identifier and path must not be null.");
+    if (identifier == null
+        || identifier.getObjectName() == null
+        || identifier.getObjectName().isEmpty()
+        || request.getPath() == null
+        || request.getPath().trim().isEmpty()) {
+      throw new BadRequestException("Table identifier and path must not be null or blank.");
     }
     if (identifier.getDatabaseName() == null) {
       identifier = Identifier.create(database, identifier.getObjectName());
@@ -225,7 +244,7 @@ public class PaimonDatabaseOperations {
    * @return the unsupported resource handler
    */
   @Path(
-      "{database}/{resource:views|view-details|functions|function-details|table-details|policies|permissions}")
+      "{database}/{resource:views|view-details|semantic-views|functions|function-details|table-details|policies|permissions}")
   public PaimonUnsupportedResource unsupportedResources() {
     return new PaimonUnsupportedResource();
   }
@@ -251,6 +270,13 @@ public class PaimonDatabaseOperations {
       parameters.put(DATABASE_NAME_PATTERN, pattern);
     }
     return parameters;
+  }
+
+  private static void validateDatabaseProperties(Collection<String> keys) {
+    if (keys.contains(StringIdentifier.ID_KEY)) {
+      throw new BadRequestException(
+          "Database identity property is reserved: %s", StringIdentifier.ID_KEY);
+    }
   }
 
   /** Resource type names and validation helpers reused by the table operations. */

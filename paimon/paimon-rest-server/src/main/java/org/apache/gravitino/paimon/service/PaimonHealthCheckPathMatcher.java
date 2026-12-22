@@ -18,23 +18,24 @@
  */
 package org.apache.gravitino.paimon.service;
 
+import java.util.Set;
 import org.apache.gravitino.server.web.HealthCheckPathMatcher;
 
 /**
  * A {@link HealthCheckPathMatcher} for the Paimon REST server that additionally recognises {@code
- * /paimon/health} and {@code /paimon/health/*} as health check endpoints, so that audit and
- * authentication filters treat them as probe traffic.
+ * /paimon/health}, {@code /paimon/health/live}, and {@code /paimon/health/ready} as health check
+ * endpoints, so that audit and authentication filters treat them as probe traffic.
  */
 public class PaimonHealthCheckPathMatcher extends HealthCheckPathMatcher {
+
+  private static final Set<String> HEALTH_PATHS =
+      Set.of("/paimon/health", "/paimon/health/live", "/paimon/health/ready");
 
   @Override
   public boolean isHealthCheckPath(String path) {
     if (super.isHealthCheckPath(path)) {
       return true;
     }
-    if (path == null) {
-      return false;
-    }
-    return path.equals("/paimon/health") || path.startsWith("/paimon/health/");
+    return path != null && HEALTH_PATHS.contains(path);
   }
 }

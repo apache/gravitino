@@ -34,12 +34,52 @@ import org.apache.gravitino.paimon.service.PaimonCatalogWrapperManager;
 public class StaticPaimonConfigProvider implements PaimonConfigProvider {
 
   private static final String CATALOG_CONFIG_PREFIX = "catalog.";
+  private static final Set<String> SERVICE_ONLY_KEYS =
+      Set.of(
+          "token",
+          "extension-packages",
+          "catalog-config-provider",
+          "catalog-cache-ttl-ms",
+          "host",
+          "httpPort",
+          "httpsPort",
+          "minThreads",
+          "maxThreads",
+          "stopTimeout",
+          "idleTimeout",
+          "requestHeaderSize",
+          "responseHeaderSize",
+          "includeErrorStackTrace",
+          "threadPoolWorkQueueSize",
+          "enableHttps",
+          "keyStorePath",
+          "keyStorePassword",
+          "managerPassword",
+          "keyStoreType",
+          "tlsProtocol",
+          "enableCipherAlgorithms",
+          "enableClientAuth",
+          "trustStorePath",
+          "trustStorePassword",
+          "trustStoreType",
+          "customFilters",
+          "enableCorsFilter",
+          "allowedOrigins",
+          "allowedTimingOrigins",
+          "allowedMethods",
+          "allowedHeaders",
+          "preflightMaxAgeInSecs",
+          "allowCredentials",
+          "exposedHeaders",
+          "chainPreflight",
+          "trustedProxies",
+          "requestHeaderAllowlist");
 
   private final Map<String, Map<String, String>> catalogConfigs = Maps.newHashMap();
 
   @Override
   public void initialize(Map<String, String> properties) {
-    Map<String, String> defaultConfig = Maps.newHashMap(properties);
+    Map<String, String> defaultConfig = Maps.newHashMap();
     Map<String, Map<String, String>> grouped = Maps.newHashMap();
     for (Map.Entry<String, String> entry : properties.entrySet()) {
       String key = entry.getKey();
@@ -51,13 +91,21 @@ public class StaticPaimonConfigProvider implements PaimonConfigProvider {
           grouped
               .computeIfAbsent(catalogName, name -> Maps.newHashMap())
               .put(remaining.substring(dot + 1), entry.getValue());
-          // Per-catalog keys are not part of the default catalog's own configuration.
-          defaultConfig.remove(key);
+          continue;
         }
+      }
+      if (!isServiceOnlyKey(key)) {
+        defaultConfig.put(key, entry.getValue());
       }
     }
     catalogConfigs.put(PaimonCatalogWrapperManager.DEFAULT_CATALOG_NAME, defaultConfig);
     catalogConfigs.putAll(grouped);
+  }
+
+  private static boolean isServiceOnlyKey(String key) {
+    return SERVICE_ONLY_KEYS.contains(key)
+        || key.startsWith("token.")
+        || key.startsWith("gravitino-");
   }
 
   @Override

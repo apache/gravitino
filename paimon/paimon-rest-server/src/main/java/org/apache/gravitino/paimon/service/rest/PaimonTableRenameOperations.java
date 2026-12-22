@@ -46,9 +46,11 @@ import org.apache.gravitino.paimon.service.PaimonRESTUtils;
 import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.rest.RESTApi;
 import org.apache.paimon.rest.RESTUtil;
+import org.apache.paimon.rest.exceptions.BadRequestException;
 import org.apache.paimon.rest.exceptions.NotImplementedException;
 import org.apache.paimon.rest.requests.RenameTableRequest;
 import org.apache.paimon.rest.responses.ListTablesGloballyResponse;
+import org.apache.paimon.utils.BranchManager;
 
 /** Catalog-wide table endpoints of the Paimon REST protocol: global table listing and rename. */
 @Path("/v1/{prefix:([^/]*/)?}tables")
@@ -83,8 +85,27 @@ public class PaimonTableRenameOperations {
       @Encoded @PathParam("prefix") @DefaultValue("") String rawPrefix, String body) {
     PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     RenameTableRequest request = PaimonRESTUtils.fromJson(body, RenameTableRequest.class);
-    wrapper.renameTable(request.getSource(), request.getDestination());
+    Identifier source = request.getSource();
+    Identifier destination = request.getDestination();
+    if (!hasDatabaseAndTableName(source) || !hasDatabaseAndTableName(destination)) {
+      throw new BadRequestException(
+          "Source and destination table identifiers must specify database and table names.");
+    }
+    if (!BranchManager.isMainBranch(source.getBranchNameOrDefault())
+        || !BranchManager.isMainBranch(destination.getBranchNameOrDefault())) {
+      throw new BadRequestException(
+          "Renaming branch-qualified table identifiers is not supported.");
+    }
+    wrapper.renameTable(source, destination);
     return Response.ok().build();
+  }
+
+  private static boolean hasDatabaseAndTableName(Identifier identifier) {
+    return identifier != null
+        && identifier.getDatabaseName() != null
+        && !identifier.getDatabaseName().trim().isEmpty()
+        && identifier.getObjectName() != null
+        && !identifier.getObjectName().trim().isEmpty();
   }
 
   /**

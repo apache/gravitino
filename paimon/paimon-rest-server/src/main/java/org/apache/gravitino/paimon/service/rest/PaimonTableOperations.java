@@ -78,6 +78,7 @@ import org.apache.paimon.table.FileStoreTable;
 import org.apache.paimon.table.Instant;
 import org.apache.paimon.table.TableSnapshot;
 import org.apache.paimon.tag.Tag;
+import org.apache.paimon.utils.TimeUtils;
 
 /** Table, commit and snapshot endpoints of the Paimon REST protocol. */
 @Path("/v1/{prefix:([^/]*/)?}databases/{database}/tables")
@@ -158,8 +159,11 @@ public class PaimonTableOperations {
     database = RESTUtil.decodeString(database);
     CreateTableRequest request = PaimonRESTUtils.fromJson(body, CreateTableRequest.class);
     Identifier identifier = request.getIdentifier();
-    if (identifier == null || request.getSchema() == null) {
-      throw new BadRequestException("Table identifier and schema must not be null.");
+    if (identifier == null
+        || identifier.getObjectName() == null
+        || identifier.getObjectName().isEmpty()
+        || request.getSchema() == null) {
+      throw new BadRequestException("Table identifier and schema must not be null or blank.");
     }
     if (identifier.getDatabaseName() == null) {
       identifier = Identifier.create(database, identifier.getObjectName());
@@ -198,6 +202,7 @@ public class PaimonTableOperations {
     Map<String, String> options = new HashMap<>(nativeTable.options());
     options.remove("path");
     options.remove(PaimonCatalogWrapper.TABLE_UUID_OPTION);
+    loaded.applyWriterOptions(options);
     // Paimon copies the response owner into the table properties that Flink requires to be
     // non-null.
     String owner = options.getOrDefault(AuditRESTResponse.FIELD_OWNER, "");
@@ -246,6 +251,9 @@ public class PaimonTableOperations {
     table = RESTUtil.decodeString(table);
     PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     AlterTableRequest request = PaimonRESTUtils.fromJson(body, AlterTableRequest.class);
+    if (request.getChanges() == null) {
+      throw new BadRequestException("Table schema changes must not be null.");
+    }
     wrapper.alterTable(identifier(database, table), request.getChanges());
     return Response.ok().build();
   }
@@ -296,6 +304,9 @@ public class PaimonTableOperations {
     table = RESTUtil.decodeString(table);
     PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     CommitTableRequest request = PaimonRESTUtils.fromJson(body, CommitTableRequest.class);
+    if (request.getSnapshot() == null) {
+      throw new BadRequestException("Commit snapshot must not be null.");
+    }
     boolean success =
         wrapper.commitTable(
             identifier(database, table),
@@ -448,6 +459,9 @@ public class PaimonTableOperations {
     table = RESTUtil.decodeString(table);
     PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     CreateBranchRequest request = PaimonRESTUtils.fromJson(body, CreateBranchRequest.class);
+    if (request.branch() == null || request.branch().trim().isEmpty()) {
+      throw new BadRequestException("Branch name must not be blank.");
+    }
     wrapper.createBranch(identifier(database, table), request.branch(), request.fromTag());
     return Response.ok().build();
   }
@@ -505,7 +519,7 @@ public class PaimonTableOperations {
     // Paimon 1.x clients use toBranch. Paimon 2.1 no longer ships the request DTO.
     JsonNode request = PaimonRESTUtils.fromJson(body, JsonNode.class);
     String toBranch = request.path("toBranch").textValue();
-    if (toBranch == null || toBranch.isEmpty()) {
+    if (toBranch == null || toBranch.trim().isEmpty()) {
       throw new BadRequestException("Missing branch rename destination.");
     }
     wrapper.renameBranch(identifier(database, table), branch, toBranch);
@@ -608,7 +622,9 @@ public class PaimonTableOperations {
             ? null
             : metadata.getTagCreateTime().atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
     String retention =
-        metadata.getTagTimeRetained() == null ? null : metadata.getTagTimeRetained().toString();
+        metadata.getTagTimeRetained() == null
+            ? null
+            : TimeUtils.formatWithHighestUnit(metadata.getTagTimeRetained());
     return PaimonRESTUtils.ok(
         new GetTagResponse(tag, metadata.trimToSnapshot(), createdAt, retention));
   }
@@ -635,6 +651,9 @@ public class PaimonTableOperations {
     table = RESTUtil.decodeString(table);
     PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     CreateTagRequest request = PaimonRESTUtils.fromJson(body, CreateTagRequest.class);
+    if (request.tagName() == null || request.tagName().trim().isEmpty()) {
+      throw new BadRequestException("Tag name must not be blank.");
+    }
     wrapper.createTag(
         identifier(database, table),
         request.tagName(),
@@ -695,20 +714,26 @@ public class PaimonTableOperations {
     table = RESTUtil.decodeString(table);
     PaimonCatalogWrapper wrapper = catalogs.getCatalogWrapper(catalogName(rawPrefix));
     RollbackTableRequest request = PaimonRESTUtils.fromJson(body, RollbackTableRequest.class);
-    Identifier identifier = identifier(database, table);
     Instant instant = request.getInstant();
+    if (instant instanceof Instant.TagInstant) {
+      String tagName = ((Instant.TagInstant) instant).getTagName();
+      if (tagName == null || tagName.trim().isEmpty()) {
+        throw new BadRequestException("Rollback tag name must not be blank.");
+      }
+    } else if (!(instant instanceof Instant.SnapshotInstant)) {
+      throw new BadRequestException(
+          "Unsupported rollback instant type: "
+              + (instant == null ? "null" : instant.getClass().getSimpleName()));
+    }
+    Identifier identifier = identifier(database, table);
     if (instant instanceof Instant.SnapshotInstant) {
       wrapper.rollbackTable(
           identifier,
           ((Instant.SnapshotInstant) instant).getSnapshotId(),
           request.getFromSnapshot());
-    } else if (instant instanceof Instant.TagInstant) {
+    } else {
       wrapper.rollbackTableToTag(
           identifier, ((Instant.TagInstant) instant).getTagName(), request.getFromSnapshot());
-    } else {
-      throw new BadRequestException(
-          "Unsupported rollback instant type: "
-              + (instant == null ? "null" : instant.getClass().getSimpleName()));
     }
     return Response.ok().build();
   }
@@ -834,7 +859,7 @@ public class PaimonTableOperations {
    *
    * @return the unsupported resource handler
    */
-  @Path("{table}/{resource:consumers|auth|policies|permissions|replace|schemas}")
+  @Path("{table}/{resource:consumers|auth|policies|permissions|replace|schemas|labels}")
   public PaimonUnsupportedResource unsupportedResources() {
     return new PaimonUnsupportedResource();
   }
