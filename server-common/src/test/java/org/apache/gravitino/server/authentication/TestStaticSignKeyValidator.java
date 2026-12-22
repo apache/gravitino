@@ -38,6 +38,7 @@ import java.util.Base64;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.exceptions.TokenExpiredException;
@@ -126,6 +127,28 @@ public class TestStaticSignKeyValidator {
               .compact();
       assertThrows(
           UnauthorizedException.class, () -> validator.validateToken(token, serviceAudience));
+    }
+  }
+
+  @Test
+  void testSubjectAttributeRetainsJsonType() {
+    Map<String, String> properties = createBaseConfig();
+    properties.put("gravitino.authenticator.oauth.authority", "trusted");
+    properties.put("gravitino.authenticator.oauth.userAttributes", "sub");
+    validator.initialize(createConfig(properties));
+    for (Object subject : new Object[] {"123", 123}) {
+      String token =
+          Jwts.builder()
+              .setIssuer("trusted")
+              .setAudience(serviceAudience)
+              .setExpiration(Date.from(Instant.now().plusSeconds(600)))
+              .claim("sub", subject)
+              .signWith(hmacKey)
+              .compact();
+      UserPrincipal principal = (UserPrincipal) validator.validateToken(token, serviceAudience);
+      assertEquals(
+          subject instanceof String ? Optional.of("123") : Optional.empty(),
+          principal.userAttribute("sub"));
     }
   }
 

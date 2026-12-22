@@ -200,6 +200,7 @@ public class GravitinoEnv {
 
   private PolicyDispatcher policyDispatcher;
   private PolicyDispatcher internalPolicyDispatcher;
+  private PolicyAttributeAllowlists policyAttributeAllowlists = PolicyAttributeAllowlists.EMPTY;
 
   private DomainDispatcher domainDispatcher;
   private DomainDispatcher internalDomainDispatcher;
@@ -730,6 +731,11 @@ public class GravitinoEnv {
     return internalPolicyDispatcher;
   }
 
+  /** Returns the attribute allowlists shared by policy writes and read restriction binding. */
+  public PolicyAttributeAllowlists policyAttributeAllowlists() {
+    return policyAttributeAllowlists;
+  }
+
   /**
    * Get the DomainDispatcher associated with the Gravitino environment.
    *
@@ -982,8 +988,9 @@ public class GravitinoEnv {
     initInternalAuthorizationComponents();
 
     this.internalTagDispatcher = new TagManager(idGenerator, entityStore);
+    this.policyAttributeAllowlists = new PolicyAttributeAllowlists(config);
     this.internalPolicyDispatcher =
-        new PolicyManager(idGenerator, entityStore, new PolicyAttributeAllowlists(config));
+        new PolicyManager(idGenerator, entityStore, policyAttributeAllowlists);
     this.glossaryManager =
         new GlossaryManager(
             idGenerator, config.get(Configs.ENABLE_AUTHORIZATION), TermPublicationPolicy.load());

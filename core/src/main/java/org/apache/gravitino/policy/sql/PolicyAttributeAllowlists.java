@@ -60,6 +60,16 @@ public final class PolicyAttributeAllowlists {
     return !user.isEmpty() || !request.isEmpty();
   }
 
+  /** Returns whether a policy can read the named user attribute. */
+  public boolean allowsUserAttribute(String key) {
+    return user.contains(key);
+  }
+
+  /** Returns whether a policy can read the named request attribute. */
+  public boolean allowsRequestAttribute(String key) {
+    return request.contains(key);
+  }
+
   /** Checks every attribute reference in a type-checked policy, including unselected CASE arms. */
   public void validate(SqlExpression expression) {
     if (expression instanceof FunctionCall) {
@@ -67,9 +77,11 @@ public final class PolicyAttributeAllowlists {
       if (call.function() == SqlFunction.USER_ATTRIBUTE
           || call.function() == SqlFunction.REQUEST_ATTRIBUTE) {
         String key = ((Literal) call.arguments().get(0)).value();
-        Set<String> allowed = call.function() == SqlFunction.USER_ATTRIBUTE ? user : request;
-        Preconditions.checkArgument(
-            allowed.contains(key), "Unconfigured attribute key for %s", call.function());
+        boolean allowed =
+            call.function() == SqlFunction.USER_ATTRIBUTE
+                ? allowsUserAttribute(key)
+                : allowsRequestAttribute(key);
+        Preconditions.checkArgument(allowed, "Unconfigured attribute key for %s", call.function());
       }
     }
     expression.children().forEach(this::validate);

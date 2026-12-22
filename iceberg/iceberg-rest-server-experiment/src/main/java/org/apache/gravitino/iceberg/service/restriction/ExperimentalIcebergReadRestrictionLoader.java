@@ -44,6 +44,7 @@ import org.apache.gravitino.policy.ColumnMaskContent;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyDispatcher;
 import org.apache.gravitino.policy.RowFilterContent;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.apache.gravitino.policy.sql.RestrictedSqlExpressionParserFacade;
 import org.apache.gravitino.policy.sql.SqlDefinition;
 import org.apache.gravitino.utils.HierarchicalSchemaUtil;
@@ -127,7 +128,11 @@ public final class ExperimentalIcebergReadRestrictionLoader
     columns.forEach((fieldId, column) -> maskPolicies.put(fieldId, policies.get(column)));
 
     IdentityBindingContext bindingContext =
-        new IdentityBindingContext(context.userName(), metalake, accessControlDispatcher);
+        new IdentityBindingContext(
+            context.userName(),
+            metalake,
+            accessControlDispatcher,
+            environment.policyAttributeAllowlists());
     ReadRestrictions restrictions =
         resolveForLoad(rowPolicies, maskPolicies, schema, bindingContext);
     if (restrictions.isEmpty()) {
@@ -260,12 +265,17 @@ public final class ExperimentalIcebergReadRestrictionLoader
     private final String userName;
     private final String metalake;
     private final AccessControlDispatcher accessControlDispatcher;
+    private final PolicyAttributeAllowlists allowlists;
     private final Optional<UserPrincipal> subject;
     private final Optional<Set<String>> groups;
     private final Map<String, Optional<Boolean>> memberships = new HashMap<>();
 
     IdentityBindingContext(
-        String userName, String metalake, AccessControlDispatcher accessControlDispatcher) {
+        String userName,
+        String metalake,
+        AccessControlDispatcher accessControlDispatcher,
+        PolicyAttributeAllowlists allowlists) {
+      this.allowlists = allowlists;
       this.userName = userName;
       this.metalake = metalake;
       this.accessControlDispatcher = accessControlDispatcher;
@@ -289,12 +299,16 @@ public final class ExperimentalIcebergReadRestrictionLoader
 
     @Override
     public Optional<String> userAttribute(String key) {
-      return subject.flatMap(principal -> principal.userAttribute(key));
+      return allowlists.allowsUserAttribute(key)
+          ? subject.flatMap(principal -> principal.userAttribute(key))
+          : Optional.empty();
     }
 
     @Override
     public Optional<String> requestAttribute(String key) {
-      return subject.flatMap(principal -> principal.requestAttribute(key));
+      return allowlists.allowsRequestAttribute(key)
+          ? subject.flatMap(principal -> principal.requestAttribute(key))
+          : Optional.empty();
     }
 
     private Optional<Boolean> resolveGroupMembership(String group) {

@@ -34,6 +34,7 @@ import java.net.URL;
 import java.security.Principal;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Config;
@@ -159,6 +160,10 @@ public class JwksTokenValidator implements OAuthTokenValidator {
 
       // Validate token signature and claims
       JWTClaimsSet validatedClaims = jwtProcessor.process(signedJWT, null);
+      // Nimbus counts an explicit JSON null as a present required claim.
+      if (attributeAllowlists.enabled() && validatedClaims.getExpirationTime() == null) {
+        throw new UnauthorizedException("Missing token expiration");
+      }
 
       String principal = extractPrincipal(validatedClaims);
       if (principal == null) {
@@ -173,7 +178,15 @@ public class JwksTokenValidator implements OAuthTokenValidator {
         List<UserGroup> mappedGroups = groupMapper.map(groups);
         userPrincipal = new UserPrincipal(userPrincipal.getName(), mappedGroups);
       }
-      return attributeAllowlists.attach(userPrincipal, validatedClaims.getClaims());
+      if (!attributeAllowlists.enabled()) {
+        return userPrincipal;
+      }
+      // JWTClaimsSet coerces numeric subjects to strings. Use the verified payload's JSON types.
+      Map<String, Object> claims = signedJWT.getPayload().toJSONObject();
+      if (claims == null) {
+        throw new UnauthorizedException("Invalid token payload");
+      }
+      return attributeAllowlists.attach(userPrincipal, claims);
 
     } catch (ExpiredJWTException e) {
       throw new TokenExpiredException(e, "Authentication token is expired");

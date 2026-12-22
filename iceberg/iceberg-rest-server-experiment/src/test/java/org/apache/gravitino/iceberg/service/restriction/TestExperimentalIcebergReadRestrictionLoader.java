@@ -38,9 +38,12 @@ import static org.mockito.Mockito.when;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.apache.commons.lang3.reflect.FieldUtils;
+import org.apache.gravitino.Config;
+import org.apache.gravitino.Configs;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.UserPrincipal;
@@ -56,6 +59,7 @@ import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyContent;
 import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.policy.PolicyDispatcher;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.apache.gravitino.utils.NamespaceUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.iceberg.Labels;
@@ -74,6 +78,7 @@ import org.mockito.ArgumentCaptor;
 /** Tests effective policy resolution into one load-table read restriction. */
 public class TestExperimentalIcebergReadRestrictionLoader {
 
+  private static final PolicyAttributeAllowlists ALLOWLISTS = attributeAllowlists();
   private static final String METALAKE = "metalake";
   private static final Schema SCHEMA =
       new Schema(
@@ -530,6 +535,49 @@ public class TestExperimentalIcebergReadRestrictionLoader {
   }
 
   @Test
+  void testCustomPrincipalCannotSupplyRemovedAttributes() throws Exception {
+    UserPrincipal principal =
+        new UserPrincipal("alice")
+            .withAttributes(Map.of("department", "HR"), Map.of("azp", "portal"));
+    PrincipalUtils.doAs(
+        principal,
+        () -> {
+          IcebergReadRestrictionConverter.BindingContext context =
+              new ExperimentalIcebergReadRestrictionLoader.IdentityBindingContext(
+                  "alice", METALAKE, mock(AccessControlDispatcher.class), ALLOWLISTS);
+          assertThrows(
+              IllegalStateException.class,
+              () ->
+                  ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
+                      new PolicyEntity[] {
+                        rowPolicy(
+                            1,
+                            "removed_user",
+                            "() RETURNS BOOLEAN -> user_attribute('department') = 'HR'")
+                      },
+                      Collections.emptyMap(),
+                      SCHEMA,
+                      context));
+          assertThrows(
+              IllegalStateException.class,
+              () ->
+                  ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
+                      new PolicyEntity[0],
+                      Map.of(
+                          2,
+                          new PolicyEntity[] {
+                            maskPolicy(
+                                2,
+                                "removed_request",
+                                "(value STRING) RETURNS STRING -> CASE WHEN request_attribute('azp') = 'portal' THEN value ELSE NULL END")
+                          }),
+                      SCHEMA,
+                      context));
+          return null;
+        });
+  }
+
+  @Test
   void testAttributeSnapshotBelongsOnlyToTheEffectiveSubject() throws Exception {
     UserPrincipal alice =
         new UserPrincipal("alice")
@@ -543,7 +591,7 @@ public class TestExperimentalIcebergReadRestrictionLoader {
             alice,
             () ->
                 new ExperimentalIcebergReadRestrictionLoader.IdentityBindingContext(
-                    "alice", METALAKE, dispatcher));
+                    "alice", METALAKE, dispatcher, ALLOWLISTS));
     PrincipalUtils.doAs(
         otherSession,
         () -> {
@@ -551,7 +599,7 @@ public class TestExperimentalIcebergReadRestrictionLoader {
           assertEquals(Optional.of("portal"), snapshot.requestAttribute("client_id"));
           IcebergReadRestrictionConverter.BindingContext bob =
               new ExperimentalIcebergReadRestrictionLoader.IdentityBindingContext(
-                  "bob", METALAKE, dispatcher);
+                  "bob", METALAKE, dispatcher, ALLOWLISTS);
           assertTrue(bob.userAttribute("country").isEmpty());
           assertTrue(bob.requestAttribute("client_id").isEmpty());
           return null;
@@ -568,7 +616,7 @@ public class TestExperimentalIcebergReadRestrictionLoader {
         () -> {
           IcebergReadRestrictionConverter.BindingContext bindingContext =
               new ExperimentalIcebergReadRestrictionLoader.IdentityBindingContext(
-                  "alice", METALAKE, dispatcher);
+                  "alice", METALAKE, dispatcher, ALLOWLISTS);
           ReadRestrictions unrestricted =
               ExperimentalIcebergReadRestrictionLoader.resolveForLoad(
                   new PolicyEntity[] {
@@ -608,14 +656,14 @@ public class TestExperimentalIcebergReadRestrictionLoader {
             new UserPrincipal("alice"),
             () ->
                 new ExperimentalIcebergReadRestrictionLoader.IdentityBindingContext(
-                        "alice", METALAKE, dispatcher)
+                        "alice", METALAKE, dispatcher, ALLOWLISTS)
                     .groupMembership("auditors"));
     Optional<Boolean> inconsistent =
         PrincipalUtils.doAs(
             new UserPrincipal("bob"),
             () ->
                 new ExperimentalIcebergReadRestrictionLoader.IdentityBindingContext(
-                        "alice", METALAKE, dispatcher)
+                        "alice", METALAKE, dispatcher, ALLOWLISTS)
                     .groupMembership("auditors"));
 
     assertEquals(Optional.of(false), nonMember);
@@ -747,6 +795,13 @@ public class TestExperimentalIcebergReadRestrictionLoader {
     assertTrue(restrictions.isEmpty());
   }
 
+  private static PolicyAttributeAllowlists attributeAllowlists() {
+    Config config = new Config(false) {};
+    config.set(Configs.OAUTH_USER_ATTRIBUTES, List.of("country"));
+    config.set(Configs.OAUTH_REQUEST_ATTRIBUTES, List.of("client_id"));
+    return new PolicyAttributeAllowlists(config);
+  }
+
   private static PolicyEntity rowPolicy(long id, String name, String expression) {
     return policy(id, name, Policy.BuiltInType.ROW_FILTER, PolicyContents.rowFilter(expression));
   }
@@ -784,12 +839,14 @@ public class TestExperimentalIcebergReadRestrictionLoader {
       LoadTableResponse response)
       throws Exception {
     GravitinoEnv environment = GravitinoEnv.getInstance();
+    PolicyAttributeAllowlists originalAllowlists = environment.policyAttributeAllowlists();
     PolicyDispatcher originalDispatcher = environment.internalPolicyDispatcher();
     AccessControlDispatcher originalAccessControl = environment.internalAccessControlDispatcher();
     Class<?> contextHolder =
         Class.forName(IcebergRESTServerContext.class.getName() + "$InstanceHolder");
     Object originalContext = FieldUtils.readStaticField(contextHolder, "INSTANCE", true);
     try {
+      FieldUtils.writeField(environment, "policyAttributeAllowlists", ALLOWLISTS, true);
       FieldUtils.writeField(environment, "internalPolicyDispatcher", dispatcher, true);
       FieldUtils.writeField(
           environment, "internalAccessControlDispatcher", accessControlDispatcher, true);
@@ -801,6 +858,7 @@ public class TestExperimentalIcebergReadRestrictionLoader {
       when(request.userName()).thenReturn("alice");
       return new ExperimentalIcebergReadRestrictionLoader().load(request, table, response);
     } finally {
+      FieldUtils.writeField(environment, "policyAttributeAllowlists", originalAllowlists, true);
       FieldUtils.writeField(environment, "internalPolicyDispatcher", originalDispatcher, true);
       FieldUtils.writeField(
           environment, "internalAccessControlDispatcher", originalAccessControl, true);
