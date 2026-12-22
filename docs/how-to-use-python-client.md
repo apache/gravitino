@@ -157,8 +157,21 @@ Use any IDE to develop Gravitino Python Client. Directly open the client-python 
 ### Develop with uv
 
 The Python client also provides an optional [uv](https://docs.astral.sh/uv/) development
-workflow. The existing Gradle build, CI, and release commands continue to use their existing
+workflow. The standard Gradle build, test, CI, and release commands use the existing
 environment setup.
+
+To opt in through Gradle, install uv on `PATH` and run these commands from the repository root:
+
+```shell
+./gradlew :clients:client-python:uvBuild
+./gradlew :clients:client-python:uvTest
+```
+
+`uvBuild` runs Pylint and generates the Python client version file. `uvTest` includes
+`uvBuild` and runs the unit suite. Gradle installs locked dependencies in
+`clients/client-python/build/uv-dev-venv` and writes the HTML coverage report under
+`clients/client-python/build/reports/uv-coverage`. Use `-PpythonVersion` to select
+a supported Python version.
 
 Install uv, then run the following commands from `clients/client-python`:
 
@@ -196,12 +209,6 @@ cache, and exits nonzero on failure. The uv commands above do not run integratio
 use the existing Gradle commands below with their server or storage prerequisites.
 
 ### Build and Test
-
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and make it available
-on `PATH` before running the client build, lint, or unit-test tasks. Gradle uses
-`uv.lock` to install the development dependencies in `clients/client-python/build/uv-venv`.
-The integration tests still use their Miniforge environment. Running the combined
-`test` task requires both environments.
 
 1. Clone the Gravitino project.
 
