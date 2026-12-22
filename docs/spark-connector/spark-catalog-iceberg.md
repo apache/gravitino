@@ -169,9 +169,10 @@ of the Gravitino Spark plugin, not per `SparkSession` — and is not re-checked 
   native Hive/JDBC backend instead.
 - A catalog whose warehouse uses a scheme with a native Iceberg FileIO (`s3://`, `gs://`, `abfs://`, etc.)
   must have [credential vending](../security/credential-vending.md) configured (`credential-providers`)
-  before it can be routed: routing replaces any static storage credentials for that FileIO with vended
-  ones, and without credential vending the catalog would lose storage access. Catalog initialization
-  fails with an actionable error if this is not configured. Set `rest-routing-enabled=false` for that
+  for the warehouse storage before it can be routed. For example, an S3 warehouse can use
+  `s3-token` or `s3-secret-key`. The `jdbc-user-password` provider authenticates to the metadata
+  database only. Catalog initialization fails if the configured built-in providers cannot supply
+  credentials for the warehouse. Set `rest-routing-enabled=false` for that
   catalog to keep using the legacy Hive/JDBC backend instead.
 
 To force a specific endpoint instead of relying on auto-discovery, set:
