@@ -30,14 +30,21 @@ import org.apache.gravitino.function.FunctionDefinition;
 import org.apache.gravitino.function.FunctionParam;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.spark.connector.SparkTypeConverter;
+import org.apache.spark.internal.config.ConfigEntry;
 import org.apache.spark.sql.catalyst.util.CharVarcharUtils;
 import org.apache.spark.sql.connector.catalog.functions.BoundFunction;
 import org.apache.spark.sql.connector.catalog.functions.UnboundFunction;
+import org.apache.spark.sql.internal.SQLConf;
+import org.apache.spark.sql.internal.SQLConf$;
 import org.apache.spark.sql.types.DataType;
 import org.apache.spark.sql.types.StructType;
 
 /** Binds a registered Spark Java overload once the analyzer has the SQL argument types. */
 final class SparkFunctionOverloads implements UnboundFunction {
+  // Spark 3.5 accepts arbitrary session keys but does not register this Spark 4 option.
+  private static final ConfigEntry<?> PRESERVE_CHAR_VARCHAR =
+      SQLConf$.MODULE$.getConfigEntry("spark.sql.preserveCharVarcharTypeInfo");
+
   private final String name;
   private final ListMultimap<Integer, String> byArity = ArrayListMultimap.create();
   private final ListMultimap<List<DataType>, String> signatures = ArrayListMultimap.create();
@@ -89,9 +96,14 @@ final class SparkFunctionOverloads implements UnboundFunction {
     List<String> candidates = byArity.get(inputType.size());
     // With one candidate of this arity, its binder retains control of Spark input coercion.
     if (candidates.size() > 1) {
+      SQLConf conf = SQLConf.get();
+      boolean preserve =
+          PRESERVE_CHAR_VARCHAR != null
+              && !conf.charVarcharAsString()
+              && Boolean.TRUE.equals(conf.getConf(PRESERVE_CHAR_VARCHAR));
       candidates =
           signatures.entries().stream()
-              .filter(entry -> matches(entry.getKey(), inputType))
+              .filter(entry -> matches(entry.getKey(), inputType, preserve))
               .map(Map.Entry::getValue)
               .collect(Collectors.toList());
     }
@@ -125,13 +137,16 @@ final class SparkFunctionOverloads implements UnboundFunction {
         && parameter.defaultValue() != Column.DEFAULT_VALUE_NOT_SET;
   }
 
-  private static boolean matches(List<DataType> signature, StructType inputType) {
+  private static boolean matches(List<DataType> signature, StructType inputType, boolean preserve) {
     if (signature.size() != inputType.size()) {
       return false;
     }
     for (int i = 0; i < signature.size(); i++) {
-      // Use the active session at bind time. Spark 4 can preserve CHAR/VARCHAR in expressions.
-      DataType expected = CharVarcharUtils.replaceCharVarcharWithStringForCast(signature.get(i));
+      // Comparing a candidate is not a SQL cast and must not emit Spark's cast warning.
+      DataType expected =
+          preserve
+              ? signature.get(i)
+              : CharVarcharUtils.replaceCharVarcharWithString(signature.get(i));
       if (!expected.sameType(inputType.fields()[i].dataType())) {
         return false;
       }

@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -52,6 +53,7 @@ import org.apache.spark.SparkConf;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.catalyst.analysis.NoSuchFunctionException;
+import org.apache.spark.sql.catalyst.util.CharVarcharUtils;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.Table;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
@@ -67,6 +69,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 public class TestBaseCatalogFunctions {
 
@@ -257,6 +260,24 @@ public class TestBaseCatalogFunctions {
         assertThrows(UnsupportedOperationException.class, () -> ambiguous.bind(input))
             .getMessage()
             .contains("Ambiguous"));
+  }
+
+  @Test
+  void testIntegerOverloadDoesNotInvokeCharacterCast() {
+    UnboundFunction function =
+        new SparkFunctionOverloads(
+            "f",
+            Map.of(
+                definition(IncrementFunction.class, Types.IntegerType.get()),
+                    IncrementFunction.class.getName(),
+                definition(CharacterFunction.class, Types.VarCharType.of(20)),
+                    CharacterFunction.class.getName()));
+    StructType input = new StructType().add("i", DataTypes.IntegerType);
+    try (var utils = mockStatic(CharVarcharUtils.class, Mockito.CALLS_REAL_METHODS)) {
+      assertArrayEquals(new DataType[] {DataTypes.IntegerType}, function.bind(input).inputTypes());
+      utils.verify(
+          () -> CharVarcharUtils.replaceCharVarcharWithStringForCast(Mockito.any()), never());
+    }
   }
 
   @Test
