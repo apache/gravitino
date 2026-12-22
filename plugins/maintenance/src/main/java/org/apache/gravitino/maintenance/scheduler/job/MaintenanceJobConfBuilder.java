@@ -175,6 +175,37 @@ public final class MaintenanceJobConfBuilder {
   }
 
   /**
+   * Require Spark catalog {@code type}/{@code uri}/{@code warehouse} for the catalog named in
+   * {@code tasks[0].params}.
+   */
+  private static void requireIcebergCatalogSettings(Map<String, String> jobConf) {
+    Map<String, String> sparkConf =
+        IcebergSparkConfigUtils.parseFlatJsonMap(jobConf.get("spark_conf"), "spark_conf");
+    String tasksJson = jobConf.get(MaintenanceJobTemplates.TASKS_KEY);
+    Preconditions.checkArgument(
+        tasksJson != null && !tasksJson.isBlank(),
+        "jobConf.%s is required",
+        MaintenanceJobTemplates.TASKS_KEY);
+    try {
+      JsonNode root = JsonUtils.anyFieldMapper().readTree(tasksJson);
+      Preconditions.checkArgument(
+          root != null && root.isArray() && root.size() > 0,
+          "jobConf.%s must be a non-empty JSON array",
+          MaintenanceJobTemplates.TASKS_KEY);
+      JsonNode params = root.get(0).get(MaintenanceJobTemplates.PARAMS_KEY);
+      JsonNode catalogNode =
+          params == null || !params.isObject() ? null : params.get("catalog_name");
+      Preconditions.checkArgument(
+          catalogNode != null && catalogNode.isTextual() && !catalogNode.asText().isBlank(),
+          "tasks[0].params.catalog_name is required");
+      requireIcebergCatalogSettings(sparkConf, catalogNode.asText());
+    } catch (IOException e) {
+      throw new IllegalArgumentException(
+          "Failed to read catalog_name from " + MaintenanceJobTemplates.TASKS_KEY, e);
+    }
+  }
+
+  /**
    * Fail closed when Spark cannot open the Iceberg catalog. Catalog metadata does not supply {@code
    * type}, REST {@code uri}, or client {@code warehouse}.
    */
@@ -224,39 +255,8 @@ public final class MaintenanceJobConfBuilder {
         resolved.put(key, MaintenanceAuthConfigs.resolveConfigReference(gravitinoConfig, value));
       }
     }
-    requireResolvedIcebergCatalogSettings(resolved);
+    requireIcebergCatalogSettings(resolved);
     return resolved;
-  }
-
-  /**
-   * After conf-key resolution, require Spark catalog {@code type}/{@code uri}/{@code warehouse} for
-   * the catalog named in {@code tasks[0].params}.
-   */
-  private static void requireResolvedIcebergCatalogSettings(Map<String, String> resolved) {
-    Map<String, String> sparkConf =
-        IcebergSparkConfigUtils.parseFlatJsonMap(resolved.get("spark_conf"), "spark_conf");
-    String tasksJson = resolved.get(MaintenanceJobTemplates.TASKS_KEY);
-    Preconditions.checkArgument(
-        tasksJson != null && !tasksJson.isBlank(),
-        "jobConf.%s is required",
-        MaintenanceJobTemplates.TASKS_KEY);
-    try {
-      JsonNode root = JsonUtils.anyFieldMapper().readTree(tasksJson);
-      Preconditions.checkArgument(
-          root != null && root.isArray() && root.size() > 0,
-          "jobConf.%s must be a non-empty JSON array",
-          MaintenanceJobTemplates.TASKS_KEY);
-      JsonNode params = root.get(0).get(MaintenanceJobTemplates.PARAMS_KEY);
-      JsonNode catalogNode =
-          params == null || !params.isObject() ? null : params.get("catalog_name");
-      Preconditions.checkArgument(
-          catalogNode != null && catalogNode.isTextual() && !catalogNode.asText().isBlank(),
-          "tasks[0].params.catalog_name is required");
-      requireIcebergCatalogSettings(sparkConf, catalogNode.asText());
-    } catch (IOException e) {
-      throw new IllegalArgumentException(
-          "Failed to read catalog_name from " + MaintenanceJobTemplates.TASKS_KEY, e);
-    }
   }
 
   /**
