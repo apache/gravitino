@@ -309,6 +309,25 @@ public class Configs {
           .booleanConf()
           .createWithDefault(true);
 
+  /** OAuth claims allowed in user_attribute calls. */
+  public static final ConfigEntry<List<String>> OAUTH_USER_ATTRIBUTES =
+      new ConfigBuilder("gravitino.authenticator.oauth.userAttributes")
+          .doc(
+              "Comma-separated OAuth claim names allowed in user_attribute, for example country,department.")
+          .version(ConfigConstants.VERSION_2_1_0)
+          .stringConf()
+          .toSequence()
+          .createWithDefault(Collections.emptyList());
+
+  /** OAuth claims allowed in request_attribute calls. */
+  public static final ConfigEntry<List<String>> OAUTH_REQUEST_ATTRIBUTES =
+      new ConfigBuilder("gravitino.authenticator.oauth.requestAttributes")
+          .doc("Comma-separated OAuth claim names allowed in request_attribute (client_id or azp).")
+          .version(ConfigConstants.VERSION_2_1_0)
+          .stringConf()
+          .toSequence()
+          .createWithDefault(Collections.emptyList());
+
   public static final ConfigEntry<String> AUTHENTICATOR =
       new ConfigBuilder("gravitino.authenticator")
           .doc(

@@ -646,6 +646,23 @@ public class TestCatalogRegister {
   }
 
   @Test
+  void testPersistedRegistrationDistinguishesNativeReuse(@TempDir Path directory) throws Exception {
+    CatalogRegister register = catalogRegister(mock(Connection.class), directory);
+    Path file = directory.resolve("test.memory.properties");
+    String name = "\"Test.Memory\"";
+    assertFalse(register.isPersistedGravitinoCatalog(name));
+    Files.writeString(
+        file,
+        "connector.name=gravitino\n" + GravitinoConfig.GRAVITINO_DYNAMIC_CONNECTOR + "=true\n");
+    assertTrue(register.isPersistedGravitinoCatalog(name));
+    Files.writeString(file, "connector.name=memory\n");
+    assertFalse(register.isPersistedGravitinoCatalog(name));
+    CatalogRegister unavailable =
+        catalogRegister(mock(Connection.class), directory.resolve("missing"));
+    assertThrows(IOException.class, () -> unavailable.isPersistedGravitinoCatalog(name));
+  }
+
+  @Test
   void testUnregisterDoesNotDependOnCatalogVisibility() throws Exception {
     Connection connection = mock(Connection.class);
     Statement statement = mock(Statement.class);

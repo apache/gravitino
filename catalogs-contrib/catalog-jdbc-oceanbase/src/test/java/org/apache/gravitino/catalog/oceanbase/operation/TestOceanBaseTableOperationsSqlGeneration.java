@@ -68,6 +68,40 @@ public class TestOceanBaseTableOperationsSqlGeneration {
     }
   }
 
+  @Test
+  void testInvalidTypeInLaterChangeDoesNotExecuteEarlierStatements() {
+    for (TableChange invalid :
+        List.of(
+            TableChange.addColumn(new String[] {"flag"}, Types.BooleanType.get()),
+            TableChange.updateColumnType(new String[] {"col1"}, Types.VarCharType.of(0)))) {
+      ConnectionCountingDataSource connections = new ConnectionCountingDataSource();
+      TestableOceanBaseTableOperations ops =
+          operationsWithTable(column("old comment"), connections);
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              ops.alterTable(
+                  "database", "test_table", TableChange.updateComment("changed"), invalid));
+      Assertions.assertTrue(
+          connections.executedSql().isEmpty(), connections.executedSql().toString());
+    }
+  }
+
+  @Test
+  void testBinaryColumnDeclarations() {
+    TestableOceanBaseTableOperations ops = operationsWithTable();
+    JdbcColumn column =
+        JdbcColumn.builder().withName("payload").withType(Types.BinaryType.get()).build();
+    String create = ops.createTableSql("test_table", new JdbcColumn[] {column});
+    String alter =
+        ops.generateAlterTableSql(
+            "database",
+            "test_table",
+            TableChange.addColumn(new String[] {"payload"}, Types.BinaryType.get()));
+    Assertions.assertTrue(create.contains("`payload` longblob"), create);
+    Assertions.assertTrue(alter.contains("`payload` longblob"), alter);
+  }
+
   @ParameterizedTest
   @MethodSource("comments")
   void testCreateEscapesTableAndColumnComments(String comment, String escaped) {
@@ -276,13 +310,18 @@ public class TestOceanBaseTableOperationsSqlGeneration {
   }
 
   private static TestableOceanBaseTableOperations operationsWithTable(JdbcColumn column) {
+    return operationsWithTable(column, new ConnectionCountingDataSource());
+  }
+
+  private static TestableOceanBaseTableOperations operationsWithTable(
+      JdbcColumn column, ConnectionCountingDataSource connections) {
     JdbcTable table =
         JdbcTable.builder()
             .withName("test_table")
             .withComment("old comment")
             .withColumns(new JdbcColumn[] {column})
             .build();
-    return new TestableOceanBaseTableOperations() {
+    return new TestableOceanBaseTableOperations(connections) {
       /** Returns the table fixture without accessing a database. */
       @Override
       public JdbcTable load(String databaseName, String tableName) {

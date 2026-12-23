@@ -28,7 +28,9 @@ import io.airlift.log.Logger;
 import io.trino.jdbc.TrinoDriver;
 import io.trino.spi.TrinoException;
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -38,6 +40,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
@@ -57,6 +60,8 @@ public class CatalogRegister {
 
   private static final int EXECUTE_QUERY_MAX_RETRIES = 6;
   private static final int EXECUTE_QUERY_BACKOFF_TIME_SECOND = 5;
+  private static final String REGISTRATION_ID_PROPERTY =
+      "__gravitino.dynamic.connector.registration-id";
 
   private static final String SSL_VERIFICATION_FULL = "FULL";
   private static final String SSL_VERIFICATION_CA = "CA";
@@ -356,12 +361,16 @@ public class CatalogRegister {
       throws Exception {
     GravitinoCatalog catalogToRegister =
         IcebergConnectorAdapter.embedDiscoveredIcebergRestUri(gravitinoCatalog, config);
+    // Trino caches connectors by the catalog properties' version, even after DROP CATALOG.
+    // Each registration needs a distinct version so a rapid re-enable builds a fresh connector.
     return String.format(
-        "CREATE CATALOG %s USING gravitino WITH ( \"%s\" = 'true', \"%s\" = '%s', %s)",
+        "CREATE CATALOG %s USING gravitino WITH ( \"%s\" = 'true', \"%s\" = '%s', \"%s\" = '%s', %s)",
         name,
         GRAVITINO_DYNAMIC_CONNECTOR,
         GRAVITINO_DYNAMIC_CONNECTOR_CATALOG_CONFIG,
         GravitinoCatalog.toJson(catalogToRegister),
+        REGISTRATION_ID_PROPERTY,
+        UUID.randomUUID(),
         config.toCatalogConfig());
   }
 
@@ -465,6 +474,23 @@ public class CatalogRegister {
       LOG.error("%s%n%s", message, describe(e));
       throw new TrinoException(GravitinoErrorCode.GRAVITINO_RUNTIME_ERROR, message, e);
     }
+  }
+
+  // SHOW CATALOGS is filtered by the caller's access. A failed startup registration can
+  // still occupy the name in Trino's file store even though it has no connector context.
+  boolean isPersistedGravitinoCatalog(String name) throws IOException {
+    Path file = Path.of(catalogStoreDirectory, trinoCatalogName(name) + ".properties");
+    Properties properties = new Properties();
+    try (var input = Files.newInputStream(file)) {
+      properties.load(input);
+    } catch (NoSuchFileException missing) {
+      if (!Files.isDirectory(file.getParent())) {
+        throw missing;
+      }
+      return false;
+    }
+    return "gravitino".equals(properties.getProperty("connector.name"))
+        && Boolean.parseBoolean(properties.getProperty(GRAVITINO_DYNAMIC_CONNECTOR));
   }
 
   private boolean checkCatalogExist(String name) {

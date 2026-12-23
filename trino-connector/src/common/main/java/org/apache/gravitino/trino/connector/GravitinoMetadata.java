@@ -426,12 +426,8 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
       ConnectorSession session,
       ConnectorTableHandle tableHandle,
       Map<String, Optional<Object>> properties) {
-    Map<String, Object> resultMap =
-        properties.entrySet().stream()
-            .filter(e -> e.getValue().isPresent())
-            .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().get()));
-    Map<String, String> allProps = metadataAdapter.toGravitinoTableProperties(resultMap);
-    catalogConnectorMetadata.setTableProperties(getTableName(tableHandle), allProps);
+    catalogConnectorMetadata.setTableProperties(
+        getTableName(tableHandle), metadataAdapter.toGravitinoTablePropertyUpdates(properties));
   }
 
   @Override

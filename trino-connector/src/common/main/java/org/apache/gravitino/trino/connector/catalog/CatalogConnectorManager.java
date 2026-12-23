@@ -25,6 +25,7 @@ import io.airlift.log.Logger;
 import io.trino.spi.TrinoException;
 import io.trino.spi.connector.ConnectorContext;
 import io.trino.spi.security.ConnectorIdentity;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -337,8 +338,11 @@ public class CatalogConnectorManager {
         .removeIf(
             state -> !usedMetalakes.contains(state.getMetalake()) && !hasLiveConnector(state));
     catalogIdentifiers
-        .values()
-        .removeIf(id -> !usedMetalakes.contains(id.namespace().level(0)) && !hasLiveConnector(id));
+        .entrySet()
+        .removeIf(
+            entry ->
+                !usedMetalakes.contains(entry.getValue().namespace().level(0))
+                    && canReleaseCatalogName(entry));
     metalakeErrors.keySet().removeIf(metalakeName -> !usedMetalakes.contains(metalakeName));
     metalakes.keySet().removeIf(metalakeName -> !usedMetalakes.contains(metalakeName));
   }
@@ -554,12 +558,12 @@ public class CatalogConnectorManager {
     // Failed initializations have ownership but no live connector to unload. Only a successful
     // listing can confirm deletion. Keep ownership when unregistering a live connector failed.
     catalogIdentifiers
-        .values()
+        .entrySet()
         .removeIf(
-            id ->
-                id.namespace().level(0).equals(metalakeName)
-                    && !allCatalogs.containsKey(id.name())
-                    && !hasLiveConnector(id));
+            entry ->
+                entry.getValue().namespace().level(0).equals(metalakeName)
+                    && !allCatalogs.containsKey(entry.getValue().name())
+                    && canReleaseCatalogName(entry));
 
     // Load new catalogs belows to the metalake.
     for (String catalogName : catalogNames) {
@@ -595,12 +599,24 @@ public class CatalogConnectorManager {
         GravitinoCatalog gravitinoCatalog =
             new GravitinoCatalog(metalakeName, catalog, visibleProps(catalog));
         provider = gravitinoCatalog.getProvider();
+        if ("false"
+            .equalsIgnoreCase(gravitinoCatalog.getProperties().get(Catalog.PROPERTY_IN_USE))) {
+          String reason = "The catalog is not in use";
+          if (!alreadyRegistered || unloadIneligible(gravitinoCatalog, trinoCatalogName, reason)) {
+            recordCatalogState(
+                CatalogRegistrationState.skipped(
+                    metalakeName, catalogName, trinoCatalogName, reason),
+                null);
+          }
+          continue;
+        }
         // Checked before the already-registered path: a catalog can be dropped and recreated
         // under the same name with a type or provider this connector cannot serve, and treating
         // it as a refresh would leave Trino serving a catalog that no longer qualifies.
         String unsupportedReason = unsupportedReason(catalog, gravitinoCatalog);
         if (unsupportedReason != null) {
-          if (alreadyRegistered && !unloadUnsupported(gravitinoCatalog, trinoCatalogName)) {
+          if (alreadyRegistered
+              && !unloadIneligible(gravitinoCatalog, trinoCatalogName, unsupportedReason)) {
             // Still live in Trino, so reporting it as merely unsupported would hide that it is
             // also still being served.
             continue;
@@ -688,7 +704,8 @@ public class CatalogConnectorManager {
    *
    * @return true if it is gone from Trino, false if it is still there and was reported as failed
    */
-  private boolean unloadUnsupported(GravitinoCatalog catalog, String trinoCatalogName) {
+  private boolean unloadIneligible(
+      GravitinoCatalog catalog, String trinoCatalogName, String reason) {
     try {
       unloadCatalog(catalog);
       return true;
@@ -699,8 +716,7 @@ public class CatalogConnectorManager {
               catalog.getName(),
               trinoCatalogName,
               catalog.getProvider(),
-              "The catalog is no longer supported but could not be unregistered from Trino: "
-                  + toErrorMessage(e)),
+              reason + " but could not be unregistered from Trino: " + toErrorMessage(e)),
           e);
       return false;
     }
@@ -964,10 +980,21 @@ public class CatalogConnectorManager {
         .toList();
   }
 
-  private boolean hasLiveConnector(NameIdentifier id) {
+  private boolean canReleaseCatalogName(Map.Entry<String, NameIdentifier> entry) {
+    NameIdentifier id = entry.getValue();
     String metalake = id.namespace().level(0);
-    CatalogConnectorContext live = catalogConnectors.get(getTrinoCatalogName(metalake, id.name()));
-    return live != null && live.getCatalog().getMetalake().equals(metalake);
+    String name = getTrinoCatalogName(metalake, id.name());
+    CatalogConnectorContext live = catalogConnectors.get(name);
+    if (live != null) {
+      return !live.getCatalog().getMetalake().equals(metalake);
+    }
+    try {
+      return !catalogRegister.isPersistedGravitinoCatalog(entry.getKey());
+    } catch (IOException | IllegalArgumentException e) {
+      // Keep filtering until a later refresh can confirm the registration is gone.
+      LOG.warn("Cannot verify Trino registration for %s; retaining catalog ownership", name);
+      return false;
+    }
   }
 
   private static String stateKey(String metalake, String trinoCatalogName) {
