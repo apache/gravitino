@@ -721,6 +721,8 @@ class TestAuthorizationUtils {
     AuthorizationPlugin plugin = Mockito.mock(AuthorizationPlugin.class);
     CatalogTestUtils.mockDoWithCatalog(catalogManager, catalog);
     Mockito.when(catalog.name()).thenReturn("canonical_catalog");
+    Mockito.when(plugin.onMetadataUpdated(Mockito.any(MetadataObjectChange[].class)))
+        .thenReturn(true);
     Mockito.when(catalog.getAuthorizationPlugin()).thenReturn(plugin);
 
     GravitinoEnv env = Mockito.mock(GravitinoEnv.class);
