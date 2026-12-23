@@ -24,6 +24,8 @@ import static org.apache.gravitino.server.authorization.expression.Authorization
 
 import com.codahale.metrics.annotation.ResponseMetered;
 import com.codahale.metrics.annotation.Timed;
+import java.util.Map;
+import java.util.function.BiConsumer;
 import javax.inject.Inject;
 import javax.servlet.http.HttpServletRequest;
 import javax.ws.rs.DELETE;
@@ -37,10 +39,13 @@ import javax.ws.rs.Produces;
 import javax.ws.rs.QueryParam;
 import javax.ws.rs.core.Context;
 import javax.ws.rs.core.Response;
+import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
+import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.authorization.TableLocationAuthorizationContext;
 import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.dto.requests.TableCreateRequest;
 import org.apache.gravitino.dto.requests.TableUpdateRequest;
@@ -53,6 +58,7 @@ import org.apache.gravitino.metrics.MetricNames;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
+import org.apache.gravitino.server.authorization.TableLocationScopeAuthorizer;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationMetadata;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationRequest;
@@ -68,6 +74,7 @@ import org.slf4j.LoggerFactory;
 public class TableOperations {
 
   private static final Logger LOG = LoggerFactory.getLogger(TableOperations.class);
+  private static final String LANCE_TABLE_FORMAT = "lance";
 
   private final TableDispatcher dispatcher;
 
@@ -148,17 +155,22 @@ public class TableOperations {
             request.validate();
             NameIdentifier ident =
                 NameIdentifierUtil.ofTable(metalake, catalog, schema, request.getName());
+            BiConsumer<String, String> locationAuthorizer =
+                lanceTableLocationAuthorizer(metalake, catalog, schema, request.getProperties());
 
             Table table =
-                dispatcher.createTable(
-                    ident,
-                    fromDTOs(request.getColumns()),
-                    request.getComment(),
-                    request.getProperties(),
-                    fromDTOs(request.getPartitioning()),
-                    fromDTO(request.getDistribution()),
-                    fromDTOs(request.getSortOrders()),
-                    fromDTOs(request.getIndexes()));
+                TableLocationAuthorizationContext.runWithAuthorizer(
+                    locationAuthorizer,
+                    () ->
+                        dispatcher.createTable(
+                            ident,
+                            fromDTOs(request.getColumns()),
+                            request.getComment(),
+                            request.getProperties(),
+                            fromDTOs(request.getPartitioning()),
+                            fromDTO(request.getDistribution()),
+                            fromDTOs(request.getSortOrders()),
+                            fromDTOs(request.getIndexes())));
             Response response = Utils.ok(new TableResponse(DTOConverters.toDTO(table)));
             LOG.info("Table created: {}.{}.{}.{}", metalake, catalog, schema, request.getName());
             return response;
@@ -167,6 +179,22 @@ public class TableOperations {
     } catch (Exception e) {
       return ExceptionHandlers.handleTableException(OperationType.CREATE, tableName, schema, e);
     }
+  }
+
+  private static BiConsumer<String, String> lanceTableLocationAuthorizer(
+      String metalake, String catalogName, String schemaName, Map<String, String> properties) {
+    if (properties == null
+        || !LANCE_TABLE_FORMAT.equalsIgnoreCase(properties.get(Table.PROPERTY_TABLE_FORMAT))) {
+      return null;
+    }
+    GravitinoEnv env = GravitinoEnv.getInstance();
+    if (env == null || env.config() == null || !env.config().get(Configs.ENABLE_AUTHORIZATION)) {
+      return null;
+    }
+    // GenericCatalogOperations invokes the callback with the configuration used for provisioning.
+    TableLocationScopeAuthorizer authorizer = new TableLocationScopeAuthorizer(metalake);
+    return (catalogLocation, tableLocation) ->
+        authorizer.authorize(catalogName, schemaName, catalogLocation, tableLocation);
   }
 
   @GET
