@@ -95,6 +95,7 @@ public class TestGravitinoIcebergCatalogRestRouting {
     "s3, aws-irsa, true",
     "s3, aws-secret-key, false",
     "s3, gcs-token, false",
+    "s3, GcS-ToKeN, false",
     "s3, ' , ', false",
     "gs, gcs-token, true",
     "gs, s3-token, false",

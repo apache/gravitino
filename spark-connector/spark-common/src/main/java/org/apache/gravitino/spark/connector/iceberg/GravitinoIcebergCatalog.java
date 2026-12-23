@@ -406,7 +406,7 @@ public class GravitinoIcebergCatalog extends BaseCatalog
   }
 
   private static boolean supportsFileIo(String provider, String fileIo) {
-    switch (provider) {
+    switch (provider.toLowerCase(Locale.ROOT)) {
       case S3TokenCredential.S3_TOKEN_CREDENTIAL_TYPE:
       case S3SecretKeyCredential.S3_SECRET_KEY_CREDENTIAL_TYPE:
       case AwsIrsaCredential.AWS_IRSA_CREDENTIAL_TYPE:
