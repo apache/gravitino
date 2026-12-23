@@ -213,6 +213,14 @@ public class TestStatisticOperations extends BaseOperationsTest {
     Assertions.assertEquals(ErrorConstants.NOT_FOUND_CODE, errorResp.getCode());
     Assertions.assertEquals(
         NoSuchMetadataObjectException.class.getSimpleName(), errorResp.getType());
+    Assertions.assertTrue(
+        errorResp
+            .getMessage()
+            .startsWith(
+                String.format(
+                    "Failed to operate statistic(s) operation [LIST] on parent [%s], ",
+                    tableObject.fullName())),
+        errorResp.getMessage());
 
     // Test throw RuntimeException
     when(tableDispatcher.tableExists(any())).thenReturn(true);
