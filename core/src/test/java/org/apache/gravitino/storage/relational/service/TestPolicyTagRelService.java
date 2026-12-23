@@ -25,6 +25,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -239,9 +240,32 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
       }
       reader.get(30, TimeUnit.SECONDS);
       Assertions.assertEquals(1, winners);
-      Assertions.assertEquals(RISK_SELECTOR, getRelation(endpoints).getSelector());
+      Assertions.assertEquals(Collections.singletonList(RISK_SELECTOR), activeSelectors(endpoints));
     } finally {
       executor.shutdownNow();
+    }
+  }
+
+  /**
+   * Reads the stored selectors with SQL the concurrent reader never runs. H2 can keep reusing the
+   * old result of a query that ran while another transaction was committing a change to its rows.
+   */
+  private List<String> activeSelectors(RelationEndpoints endpoints) throws SQLException {
+    String sql =
+        "SELECT selector FROM policy_tag_relation_meta"
+            + " WHERE policy_id = ? AND tag_id = ? AND deleted_at = 0";
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        PreparedStatement statement = session.getConnection().prepareStatement(sql)) {
+      statement.setLong(1, endpoints.policy.id());
+      statement.setLong(2, endpoints.tag.id());
+      try (ResultSet rows = statement.executeQuery()) {
+        List<String> selectors = new ArrayList<>();
+        while (rows.next()) {
+          selectors.add(rows.getString(1));
+        }
+        return selectors;
+      }
     }
   }
 
