@@ -88,9 +88,9 @@ public class TestExecutablePolicyContentSerde {
     rewriteOptions.put("min-input-files", "5");
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
-            PolicyContents.icebergDataCompactionByTarget(
+            PolicyContents.icebergDataCompaction(
                 536870912L,
-                null,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                 1L,
                 1L,
                 100L,

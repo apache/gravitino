@@ -47,21 +47,14 @@ class TestGravitinoPolicyCompactionStrategy {
   @Test
   void testPolicyGeneratesExpectedStrategyAndJobContext() {
     PolicyContent content =
-        PolicyContents.icebergDataCompactionByTarget(
+        PolicyContents.icebergDataCompaction(
             1048576L,
-            null,
+            IcebergDataCompactionContent.DEFAULT_TOLERANCE,
             1L,
             2L,
             10L,
             20L,
-            null,
-            null,
-            Map.of("target-file-size-bytes", "1048576", "min-input-files", "4"),
-            null,
-            null,
-            null,
-            null,
-            null);
+            Map.of("target-file-size-bytes", "1048576", "min-input-files", "4"));
     Policy policy = Mockito.mock(Policy.class);
     Mockito.when(policy.name()).thenReturn("iceberg-compaction-policy");
     Mockito.when(policy.content()).thenReturn(content);
@@ -110,21 +103,16 @@ class TestGravitinoPolicyCompactionStrategy {
   @Test
   void testPolicyPropagatesSortStrategyToJobContext() {
     PolicyContent content =
-        PolicyContents.icebergDataCompactionByTarget(
+        PolicyContents.icebergDataCompaction(
             1048576L,
-            null,
+            IcebergDataCompactionContent.DEFAULT_TOLERANCE,
             1L,
             2L,
             10L,
             20L,
             "sort",
             "id DESC NULLS LAST",
-            Map.of("target-file-size-bytes", "1048576"),
-            null,
-            null,
-            null,
-            null,
-            null);
+            Map.of("target-file-size-bytes", "1048576"));
     Policy policy = Mockito.mock(Policy.class);
     Mockito.when(policy.name()).thenReturn("iceberg-compaction-sort-policy");
     Mockito.when(policy.content()).thenReturn(content);

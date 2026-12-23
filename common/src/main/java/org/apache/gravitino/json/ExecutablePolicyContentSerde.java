@@ -192,7 +192,7 @@ public final class ExecutablePolicyContentSerde {
           "Cannot parse iceberg compaction content from invalid JSON: %s",
           node);
       return (IcebergDataCompactionContent)
-          PolicyContents.icebergDataCompactionFromFields(
+          PolicyContents.icebergDataCompaction(
               longOrNull(node, "targetFileSizeBytes"),
               doubleOrNull(node, "tolerance"),
               longOrNull(node, "minDeleteFileNumber"),

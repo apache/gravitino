@@ -76,20 +76,10 @@ public class TestPolicyContents {
   void testIcebergCompactionContentDerivesMinDataFileMseFromTargetAndTolerance() {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
-            PolicyContents.icebergDataCompactionByTarget(
+            PolicyContents.icebergDataCompaction(
                 268435456L,
                 0.2D,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
+                IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                 null);
 
     Assertions.assertEquals(268435456L, content.targetFileSizeBytes());
@@ -107,21 +97,11 @@ public class TestPolicyContents {
   void testIcebergCompactionContentRejectsMismatchedRewriteTarget() {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
-            PolicyContents.icebergDataCompactionByTarget(
+            PolicyContents.icebergDataCompaction(
                 134217728L,
                 0.15D,
-                null,
-                null,
-                null,
-                null,
-                null,
-                null,
-                mapOf("target-file-size-bytes", "1048576"),
-                null,
-                null,
-                null,
-                null,
-                null);
+                IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
+                mapOf("target-file-size-bytes", "1048576"));
 
     IllegalArgumentException exception =
         Assertions.assertThrows(IllegalArgumentException.class, content::validate);
@@ -132,7 +112,11 @@ public class TestPolicyContents {
   void testIcebergCompactionContentFillsDeleteFileThresholdWhenOmitted() {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
-            PolicyContents.icebergDataCompaction(1L, mapOf("min-input-files", "1"));
+            PolicyContents.icebergDataCompaction(
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                1L,
+                mapOf("min-input-files", "1"));
 
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
@@ -147,7 +131,10 @@ public class TestPolicyContents {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
             PolicyContents.icebergDataCompaction(
-                1L, mapOf(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION, "5"));
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                1L,
+                mapOf(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION, "5"));
 
     Assertions.assertEquals(
         "5",
@@ -158,21 +145,11 @@ public class TestPolicyContents {
   void testIcebergCompactionContentGeneratesOptimizerFields() {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
-            PolicyContents.icebergDataCompactionByTarget(
+            PolicyContents.icebergDataCompaction(
                 1048576L,
-                null,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                 1L,
-                null,
-                null,
-                null,
-                null,
-                null,
-                mapOf("target-file-size-bytes", "1048576", "min-input-files", "1"),
-                null,
-                null,
-                null,
-                null,
-                null);
+                mapOf("target-file-size-bytes", "1048576", "min-input-files", "1"));
 
     Assertions.assertEquals("iceberg-data-compaction", content.properties().get("strategy.type"));
     Assertions.assertEquals(
@@ -211,21 +188,14 @@ public class TestPolicyContents {
   void testIcebergCompactionContentSupportsCustomWeights() {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
-            PolicyContents.icebergDataCompactionByTarget(
+            PolicyContents.icebergDataCompaction(
                 1048576L,
-                null,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                 1L,
                 3L,
                 200L,
                 88L,
-                null,
-                null,
-                mapOf("target-file-size-bytes", "1048576", "min-input-files", "1"),
-                null,
-                null,
-                null,
-                null,
-                null);
+                mapOf("target-file-size-bytes", "1048576", "min-input-files", "1"));
 
     Assertions.assertEquals(3L, content.rules().get("dataFileMseWeight"));
     Assertions.assertEquals(200L, content.rules().get("deleteFileNumberWeight"));
@@ -238,7 +208,15 @@ public class TestPolicyContents {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
             PolicyContents.icebergDataCompaction(
-                1L, 1L, 100L, 50L, "sort", "zorder(c1,c2)", mapOf("min-input-files", "5"));
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                1L,
+                1L,
+                100L,
+                50L,
+                "sort",
+                "zorder(c1,c2)",
+                mapOf("min-input-files", "5"));
 
     Assertions.assertEquals("sort", content.rewriteStrategy());
     Assertions.assertEquals("zorder(c1,c2)", content.sortOrder());
@@ -253,7 +231,16 @@ public class TestPolicyContents {
   void testIcebergCompactionContentRejectsSortWithoutSortOrder() {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
-            PolicyContents.icebergDataCompaction(1L, 1L, 100L, 50L, "sort", "", Map.of());
+            PolicyContents.icebergDataCompaction(
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                1L,
+                1L,
+                100L,
+                50L,
+                "sort",
+                "",
+                Map.of());
 
     IllegalArgumentException exception =
         Assertions.assertThrows(IllegalArgumentException.class, content::validate);
@@ -265,7 +252,15 @@ public class TestPolicyContents {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
             PolicyContents.icebergDataCompaction(
-                1L, 1L, 100L, 50L, "binpack", "zorder(c1)", Map.of());
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                1L,
+                1L,
+                100L,
+                50L,
+                "binpack",
+                "zorder(c1)",
+                Map.of());
 
     IllegalArgumentException exception =
         Assertions.assertThrows(IllegalArgumentException.class, content::validate);
@@ -276,7 +271,16 @@ public class TestPolicyContents {
   void testIcebergCompactionContentRejectsUnsupportedStrategy() {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
-            PolicyContents.icebergDataCompaction(1L, 1L, 100L, 50L, "unknown", "", Map.of());
+            PolicyContents.icebergDataCompaction(
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                1L,
+                1L,
+                100L,
+                50L,
+                "unknown",
+                "",
+                Map.of());
 
     IllegalArgumentException exception =
         Assertions.assertThrows(IllegalArgumentException.class, content::validate);
@@ -288,7 +292,10 @@ public class TestPolicyContents {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
             PolicyContents.icebergDataCompaction(
-                1L, mapOf("job.options.target-file-size-bytes", "1048576"));
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                1L,
+                mapOf("job.options.target-file-size-bytes", "1048576"));
 
     IllegalArgumentException exception =
         Assertions.assertThrows(IllegalArgumentException.class, content::validate);
@@ -299,7 +306,14 @@ public class TestPolicyContents {
   void testIcebergCompactionContentRejectsInvalidMaxPartitionNum() {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
-            PolicyContents.icebergDataCompaction(1L, 2L, 10L, 0L, Map.of());
+            PolicyContents.icebergDataCompaction(
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                1L,
+                2L,
+                10L,
+                0L,
+                Map.of());
 
     IllegalArgumentException exception =
         Assertions.assertThrows(IllegalArgumentException.class, content::validate);
@@ -312,21 +326,36 @@ public class TestPolicyContents {
         Assertions.assertThrows(
             IllegalArgumentException.class,
             () ->
-                PolicyContents.icebergDataCompaction(1L, mapOf("no-such-option", "x")).validate());
+                PolicyContents.icebergDataCompaction(
+                        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                        IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                        1L,
+                        mapOf("no-such-option", "x"))
+                    .validate());
     Assertions.assertTrue(unknown.getMessage().contains("no-such-option"));
 
     IllegalArgumentException negative =
         Assertions.assertThrows(
             IllegalArgumentException.class,
             () ->
-                PolicyContents.icebergDataCompaction(1L, mapOf("target-file-size-bytes", "-1"))
+                PolicyContents.icebergDataCompaction(
+                        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                        IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                        1L,
+                        mapOf("target-file-size-bytes", "-1"))
                     .validate());
     Assertions.assertTrue(negative.getMessage().contains("target-file-size-bytes"));
 
     IllegalArgumentException notBool =
         Assertions.assertThrows(
             IllegalArgumentException.class,
-            () -> PolicyContents.icebergDataCompaction(1L, mapOf("rewrite-all", "yes")).validate());
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                        IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                        1L,
+                        mapOf("rewrite-all", "yes"))
+                    .validate());
     Assertions.assertTrue(notBool.getMessage().contains("rewrite-all"));
   }
 
@@ -337,6 +366,8 @@ public class TestPolicyContents {
             IllegalArgumentException.class,
             () ->
                 PolicyContents.icebergDataCompaction(
+                    IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                    IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                     IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                     IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                     IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,

@@ -503,7 +503,7 @@ public interface PolicyContentDTO extends PolicyContent {
      */
     public PolicyContent toDomainContent() {
       PolicyExecutionSpec spec = executionSpec();
-      return PolicyContents.icebergDataCompactionFromFields(
+      return PolicyContents.icebergDataCompaction(
           targetFileSizeBytes,
           tolerance,
           minDeleteFileNumber(),
