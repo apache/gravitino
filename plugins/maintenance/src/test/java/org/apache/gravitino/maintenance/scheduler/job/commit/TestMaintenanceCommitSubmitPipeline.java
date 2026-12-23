@@ -58,6 +58,11 @@ class TestMaintenanceCommitSubmitPipeline {
   private static final long DEFAULT_MIN_INTERVAL_MS = 30_000L;
   private static final String UPDATER =
       "{\"gravitino_uri\":\"http://localhost:8090\",\"metalake\":\"ml\"}";
+  private static final String SPARK_CONF =
+      "{\"spark.sql.catalog.iceberg\":\"org.apache.iceberg.spark.SparkCatalog\","
+          + "\"spark.sql.catalog.iceberg.type\":\"rest\","
+          + "\"spark.sql.catalog.iceberg.uri\":\"http://localhost:9001/iceberg\","
+          + "\"spark.sql.catalog.iceberg.warehouse\":\"iceberg\"}";
 
   @Test
   void testEarlyExitsSkipSubmit() {
@@ -97,7 +102,7 @@ class TestMaintenanceCommitSubmitPipeline {
                     new LinkedHashMap<>(params),
                     30_000L)),
             UPDATER,
-            null);
+            SPARK_CONF);
 
     pipeline(Set.of(), actions, mgr).submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec);
 
@@ -241,6 +246,6 @@ class TestMaintenanceCommitSubmitPipeline {
             new Task(
                 TABLE_ID, POLICY_ID, "system_iceberg_compaction", null, parameters, minIntervalMs)),
         UPDATER,
-        null);
+        SPARK_CONF);
   }
 }
