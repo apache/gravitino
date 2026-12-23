@@ -499,8 +499,11 @@ public abstract class BaseCatalog<T extends BaseCatalog>
     if (catalogCredentialManager == null) {
       synchronized (this) {
         if (catalogCredentialManager == null) {
-          resolveSecretsForUse();
-          Map<String, String> props = propertiesWithCredentialProviders();
+          Map<String, String> resolved = resolveSecretsForUse();
+          Map<String, String> props =
+              resolved == null
+                  ? propertiesWithCredentialProviders()
+                  : propertiesWithCredentialProviders(resolved);
           // Existing catalogs and Fileset connection probes also reach this path.
           rejectGcsImpersonation(props);
           this.catalogCredentialManager = new CatalogCredentialManager(name(), props);
@@ -511,17 +514,21 @@ public abstract class BaseCatalog<T extends BaseCatalog>
     return catalogCredentialManager;
   }
 
-  private void resolveSecretsForUse() {
+  @Nullable
+  private Map<String, String> resolveSecretsForUse() {
     if (secretManager == null) {
-      return;
+      return null;
     }
     try {
-      conf = secretManager.toPlaintextProperties(entity.getProperties());
+      Map<String, String> resolved = secretManager.toPlaintextProperties(entity.getProperties());
+      conf = resolved;
+      return resolved;
     } catch (IllegalArgumentException e) {
       if (!isInvokedBy("dropCatalog")) {
         throw e;
       }
       unresolvedSecret = e;
+      return null;
     }
   }
 
@@ -682,6 +689,19 @@ public abstract class BaseCatalog<T extends BaseCatalog>
     if (secretManager != null) {
       props = Maps.newHashMap(secretManager.toPlaintextOrMasked(props));
     }
+    return propertiesWithCredentialProviders(props);
+  }
+
+  /**
+   * Like {@link #propertiesWithCredentialProviders()}, but builds on already resolved properties
+   * and does not read any secret.
+   *
+   * @param resolvedProperties the catalog properties with secret URNs already resolved
+   * @return A new map of the properties with credential providers set.
+   */
+  public Map<String, String> propertiesWithCredentialProviders(
+      Map<String, String> resolvedProperties) {
+    Map<String, String> props = Maps.newHashMap(resolvedProperties);
     if (StringUtils.isNotBlank(props.get(CredentialConstants.CREDENTIAL_PROVIDERS))) {
       // Explicit credential-providers wins: do not auto-append detected static providers (e.g.
       // s3-secret-key beside s3-token), which breaks path-based credential selection. Catalogs that

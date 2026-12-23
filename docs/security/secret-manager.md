@@ -172,6 +172,12 @@ A successful probe returns `{ "code": 0 }`. An expected connection failure is al
 
 With authorization enabled, the pre-create probe requires `CREATE_CATALOG` or metalake ownership. A probe of the stored configuration requires the same access as loading the catalog. A probe with proposed changes requires ownership, the same as alter. See [Access Control](access-control.md).
 
+## Unresolved Secrets
+
+If a catalog secret can no longer be read, operations that need the catalog connector or its credentials fail with an error that names the property. Listing, disabling, enabling, and dropping the catalog still work.
+
+With authorization enabled, a table request can return a generic `403 Forbidden` instead. Gravitino needs the connector to resolve the table name before it can check table privileges, and it denies access when that fails. This affects callers whose access depends on a table-level check, including role grants on a metalake, catalog, or schema. Metalake and catalog owners still receive the error that names the property. For other callers, look in the server log for the `Cannot normalize metadata object` warning.
+
 ## Plaintext Retrieval
 
 `GET /api/metalakes/{metalake}/objects/{metadataObjectType}/{metadataObjectFullName}/secrets` returns a map of property key to plaintext.

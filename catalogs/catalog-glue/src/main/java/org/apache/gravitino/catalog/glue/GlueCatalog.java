@@ -120,8 +120,9 @@ public class GlueCatalog extends BaseCatalog<GlueCatalog> {
   }
 
   @Override
-  public Map<String, String> propertiesWithCredentialProviders() {
-    Map<String, String> props = super.propertiesWithCredentialProviders();
+  public Map<String, String> propertiesWithCredentialProviders(
+      Map<String, String> resolvedProperties) {
+    Map<String, String> props = super.propertiesWithCredentialProviders(resolvedProperties);
     // super() skips addCatalogSpecificCredentialProviders() when credential-providers is already
     // set, so the aws-* → s3-* key mapping never runs. Remap keys and ensure aws-secret-key so Glue
     // API credentials stay available via getCredentials. Do not force-append s3-secret-key when the

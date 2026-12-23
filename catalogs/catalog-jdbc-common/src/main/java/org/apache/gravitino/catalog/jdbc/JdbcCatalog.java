@@ -242,8 +242,9 @@ public abstract class JdbcCatalog extends BaseCatalog<JdbcCatalog> {
    * @return catalog properties with credential providers
    */
   @Override
-  public Map<String, String> propertiesWithCredentialProviders() {
-    Map<String, String> props = super.propertiesWithCredentialProviders();
+  public Map<String, String> propertiesWithCredentialProviders(
+      Map<String, String> resolvedProperties) {
+    Map<String, String> props = super.propertiesWithCredentialProviders(resolvedProperties);
     String jdbcUser = props.get(JdbcConfig.USERNAME.getKey());
     String jdbcPassword = props.get(JdbcConfig.PASSWORD.getKey());
     if (StringUtils.isNotBlank(jdbcUser) && jdbcPassword != null) {

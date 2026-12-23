@@ -121,10 +121,10 @@ public class DynamicIcebergConfigProvider implements IcebergConfigProvider {
     if (catalog instanceof BaseCatalog) {
       BaseCatalog<?> baseCatalog = (BaseCatalog<?>) catalog;
       SecretManager secretManager = GravitinoEnv.getInstance().secretManager();
-      secretManager.toPlaintextProperties(baseCatalog.entity().getProperties());
       Map<String, String> props =
           new HashMap<>(
-              secretManager.toPlaintextProperties(baseCatalog.propertiesWithCredentialProviders()));
+              baseCatalog.propertiesWithCredentialProviders(
+                  secretManager.toPlaintextProperties(baseCatalog.entity().getProperties())));
       props.put(IcebergConstants.CATALOG_UUID, baseCatalog.entity().id().toString());
       return props;
     }
