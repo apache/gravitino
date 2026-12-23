@@ -509,7 +509,8 @@ public class CatalogMetaService {
               || !current
                   .getMetalakeId()
                   .equals(parents.selectMetalakeIdMetaByName(catalog.namespace().level(0)))
-              || !catalog.equals(POConverters.fromCatalogPO(current, catalog.namespace()))) {
+              || !catalog.equals(
+                  POConverters.fromCatalogPO(current, catalog.namespace()).withCurrentProvider())) {
             throw new OptimisticLockException(
                 "Catalog %s changed before warehouse update. Reload the catalog and retry",
                 catalog.nameIdentifier());

@@ -171,6 +171,31 @@ public class TestMetalakeManagerRelational extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testLegacyFilesetPublisherUsesTheLoadedProvider() throws Exception {
+    createAndInsertMakeLake(METALAKE);
+    CatalogEntity legacy =
+        CatalogEntity.builder()
+            .withName("legacy")
+            .withNamespace(Namespace.of(METALAKE))
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withType(Catalog.Type.FILESET)
+            .withProvider("hadoop")
+            .withComment("")
+            .withProperties(Map.of(Catalog.AUTHORIZATION_PROVIDER, "ranger"))
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    backend.insert(legacy, false);
+    CatalogEntity stored = backend.get(legacy.nameIdentifier(), EntityType.CATALOG);
+    CatalogEntity loaded = stored.withCurrentProvider();
+    assertEquals("fileset", loaded.getProvider());
+    assertEquals("hadoop", stored.getProvider());
+    assertEquals("published", store.withWarehouseChange(loaded, () -> "published"));
+    CatalogEntity stale = loaded.toBuilder().withProperties(Map.of()).build();
+    assertThrows(
+        OptimisticLockException.class, () -> store.withWarehouseChange(stale, () -> "stale"));
+  }
+
+  @TestTemplate
   void testDelayedCallbackCannotPublishForRecreatedCatalog() throws Exception {
     createAndInsertMakeLake(METALAKE);
     CatalogEntity original = hiveCatalog(METALAKE, "target");

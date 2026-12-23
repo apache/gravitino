@@ -19,7 +19,6 @@
 package org.apache.gravitino.catalog;
 
 import static org.apache.gravitino.Catalog.PROPERTY_IN_USE;
-import static org.apache.gravitino.Catalog.Type.FILESET;
 import static org.apache.gravitino.StringIdentifier.DUMMY_ID;
 import static org.apache.gravitino.catalog.PropertiesMetadataHelpers.validatePropertyForAlter;
 import static org.apache.gravitino.catalog.PropertiesMetadataHelpers.validatePropertyForCreate;
@@ -721,7 +720,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
           // The old fileset catalog's provider is "hadoop", whereas the new fileset catalog's
           // provider is "fileset", still using "hadoop" will lead to catalog loading issue. So
           // after reading the catalog entity, we convert it to the new fileset catalog entity.
-          .map(this::convertFilesetCatalogEntity)
+          .map(CatalogEntity::withCurrentProvider)
           .map(
               e ->
                   includeProperties
@@ -1164,7 +1163,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
                         effectiveProperties,
                         effectiveChanges)
                     .build();
-            effectiveEntity = convertFilesetCatalogEntity(effectiveEntity);
+            effectiveEntity = effectiveEntity.withCurrentProvider();
 
             CatalogWrapper temporaryWrapper = createCatalogWrapper(effectiveEntity, null);
             try {
@@ -1347,7 +1346,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
             // The old fileset catalog's provider is "hadoop", whereas the new fileset catalog's
             // provider is "fileset", still using "hadoop" will lead to catalog loading issue. So
             // after reading the catalog entity, we convert it to the new fileset catalog entity.
-            CatalogEntity convertedCatalog = convertFilesetCatalogEntity(updatedCatalog);
+            CatalogEntity convertedCatalog = updatedCatalog.withCurrentProvider();
             // Use put() instead of get() to force the updated wrapper into the cache, preventing
             // a background thread from overwriting it with stale data between invalidate and put.
             try (CatalogLease lease =
@@ -1576,11 +1575,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
     properties.remove(PROPERTY_METALAKE_IN_USE);
     properties.remove(PROPERTY_IN_USE);
     properties.remove(Catalog.AUTHORIZATION_PROVIDER);
-    CatalogEntity reader =
-        copyCatalogIdentity(peer.namespace(), peer)
-            .withAuditInfo((AuditInfo) peer.auditInfo())
-            .withProperties(properties)
-            .build();
+    CatalogEntity reader = peer.toBuilder().withProperties(properties).build();
     return createCatalogWrapper(reader, null, false);
   }
 
@@ -1847,18 +1842,8 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
     }
   }
 
-  private CatalogEntity.Builder copyCatalogIdentity(Namespace namespace, CatalogEntity catalog) {
-    return CatalogEntity.builder()
-        .withId(catalog.id())
-        .withName(catalog.name())
-        .withNamespace(namespace)
-        .withType(catalog.getType())
-        .withProvider(catalog.getProvider())
-        .withComment(catalog.getComment());
-  }
-
   private CatalogEntity.Builder newCatalogBuilder(Namespace namespace, CatalogEntity catalog) {
-    CatalogEntity.Builder builder = copyCatalogIdentity(namespace, catalog);
+    CatalogEntity.Builder builder = catalog.toBuilder().withNamespace(namespace);
     AuditInfo newInfo =
         AuditInfo.builder()
             .withCreator(catalog.auditInfo().creator())
@@ -1922,7 +1907,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       // The old fileset catalog's provider is "hadoop", whereas the new fileset catalog's
       // provider is "fileset", still using "hadoop" will lead to catalog loading issue. So
       // after reading the catalog entity, we convert it to the new fileset catalog entity.
-      CatalogEntity convertedEntity = convertFilesetCatalogEntity(entity);
+      CatalogEntity convertedEntity = entity.withCurrentProvider();
       return createCatalogWrapper(convertedEntity, null);
 
     } catch (NoSuchEntityException ne) {
@@ -2463,36 +2448,6 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
     }
 
     return builder.withProperties(newProps);
-  }
-
-  private CatalogEntity convertFilesetCatalogEntity(CatalogEntity entity) {
-    if (entity.getType() != FILESET) {
-      return entity;
-    }
-
-    if ("hadoop".equalsIgnoreCase(entity.getProvider())) {
-      // If the provider is "hadoop", we need to convert it to a fileset catalog entity.
-      // This is a special case to maintain compatibility.
-      return CatalogEntity.builder()
-          .withId(entity.id())
-          .withName(entity.name())
-          .withNamespace(entity.namespace())
-          .withType(FILESET)
-          .withProvider("fileset")
-          .withComment(entity.getComment())
-          .withProperties(entity.getProperties())
-          .withAuditInfo(
-              AuditInfo.builder()
-                  .withCreator(entity.auditInfo().creator())
-                  .withCreateTime(entity.auditInfo().createTime())
-                  .withLastModifier(entity.auditInfo().lastModifier())
-                  .withLastModifiedTime(entity.auditInfo().lastModifiedTime())
-                  .build())
-          .build();
-    }
-
-    // If the provider is not "hadoop", we assume it is already a fileset catalog entity.
-    return entity;
   }
 
   /**
