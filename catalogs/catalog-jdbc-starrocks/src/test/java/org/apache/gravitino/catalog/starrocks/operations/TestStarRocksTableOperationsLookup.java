@@ -26,15 +26,123 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
+import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
+import org.apache.gravitino.catalog.starrocks.converter.StarRocksColumnDefaultValueConverter;
+import org.apache.gravitino.catalog.starrocks.converter.StarRocksTypeConverter;
 import org.apache.gravitino.exceptions.NoSuchTableException;
+import org.apache.gravitino.rel.Column;
+import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.rel.expressions.UnparsedExpression;
+import org.apache.gravitino.rel.expressions.distributions.Distributions;
+import org.apache.gravitino.rel.expressions.transforms.Transforms;
+import org.apache.gravitino.rel.types.Types;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 /** StarRocks table and view metadata lookup regression tests. */
 public class TestStarRocksTableOperationsLookup {
+  @ParameterizedTest
+  @CsvSource(
+      value = {"decimal(39,4) trailing|0", "decimal(39,4)|0 + 1", "json|0"},
+      delimiter = '|')
+  void testReorderRejectsUnrecognizedTypesAndNonNumericDefaults(String type, String value) {
+    JdbcColumn amount =
+        JdbcColumn.builder()
+            .withName("amount")
+            .withType(Types.ExternalType.of(type))
+            .withDefaultValue(UnparsedExpression.of(value))
+            .build();
+    JdbcTable table =
+        JdbcTable.builder().withName("orders").withColumns(new JdbcColumn[] {amount}).build();
+    StarRocksTableOperations operations = Mockito.spy(new StarRocksTableOperations());
+    operations.initialize(
+        null,
+        null,
+        new StarRocksTypeConverter(),
+        new StarRocksColumnDefaultValueConverter(),
+        Map.of());
+    Mockito.doReturn(table).when(operations).load("shop", "orders");
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            operations.generateAlterTableSql(
+                "shop",
+                "orders",
+                TableChange.updateColumnPosition(
+                    new String[] {"amount"}, TableChange.ColumnPosition.first())));
+  }
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(
+      strings = {"0", "-123.4500", "0001.2300", "12345678901234567890123456789012345.6789"})
+  void testLoadAndReorderWideDecimal(String value) throws SQLException {
+    DataSource source = Mockito.mock(DataSource.class);
+    Connection connection = Mockito.mock(Connection.class);
+    DatabaseMetaData metadata = Mockito.mock(DatabaseMetaData.class);
+    ResultSet tables = Mockito.mock(ResultSet.class);
+    ResultSet columns = Mockito.mock(ResultSet.class);
+    Mockito.when(source.getConnection()).thenReturn(connection);
+    Mockito.when(connection.getMetaData()).thenReturn(metadata);
+    Mockito.when(connection.getCatalog()).thenReturn("shop");
+    Mockito.when(metadata.getTables("shop", null, "orders", null)).thenReturn(tables);
+    Mockito.when(tables.next()).thenReturn(true, false);
+    Mockito.when(tables.getString("TABLE_NAME")).thenReturn("orders");
+    Mockito.when(tables.getString("TABLE_TYPE")).thenReturn("TABLE");
+    Mockito.when(metadata.getColumns("shop", null, "orders", null)).thenReturn(columns);
+    Mockito.when(columns.next()).thenReturn(true, true, false);
+    Mockito.when(columns.getString("TABLE_NAME")).thenReturn("orders");
+    Mockito.when(columns.getString("COLUMN_NAME")).thenReturn("id", "amount");
+    Mockito.when(columns.getString("TYPE_NAME")).thenReturn("INT", "DECIMAL");
+    Mockito.when(columns.getInt("COLUMN_SIZE")).thenReturn(10, 39);
+    Mockito.when(columns.getInt("DECIMAL_DIGITS")).thenReturn(0, 4);
+    Mockito.when(columns.getString("COLUMN_DEF")).thenReturn(null, value);
+
+    StarRocksTableOperations operations = Mockito.spy(new StarRocksTableOperations());
+    operations.initialize(
+        source,
+        null,
+        new StarRocksTypeConverter(),
+        new StarRocksColumnDefaultValueConverter(),
+        Map.of());
+    Mockito.doReturn(List.of()).when(operations).getIndexes(connection, "shop", "orders");
+    Mockito.doReturn(Transforms.EMPTY_TRANSFORM)
+        .when(operations)
+        .getTablePartitioning(connection, "shop", "orders");
+    Mockito.doReturn(Distributions.NONE)
+        .when(operations)
+        .getDistributionInfo(connection, "shop", "orders");
+    Mockito.doReturn(Map.of()).when(operations).getTableProperties(connection, "orders");
+    Mockito.doNothing()
+        .when(operations)
+        .correctJdbcTableFields(
+            Mockito.eq(connection), Mockito.eq("shop"), Mockito.eq("orders"), Mockito.any());
+
+    JdbcTable table = operations.load("shop", "orders");
+    Assertions.assertEquals(2, table.columns().length);
+    Column amount = table.columns()[1];
+    Assertions.assertEquals(Types.ExternalType.of("decimal(39,4)"), amount.dataType());
+    Assertions.assertEquals(
+        value == null ? Column.DEFAULT_VALUE_NOT_SET : UnparsedExpression.of(value),
+        amount.defaultValue());
+
+    Mockito.doReturn(table).when(operations).load("shop", "orders");
+    Assertions.assertEquals(
+        "ALTER TABLE `orders`\nMODIFY COLUMN `amount` decimal(39,4) NOT NULL"
+            + (value == null ? "" : " DEFAULT '" + value + "'")
+            + " FIRST;",
+        operations.generateAlterTableSql(
+            "shop",
+            "orders",
+            TableChange.updateColumnPosition(
+                new String[] {"amount"}, TableChange.ColumnPosition.first())));
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"TABLE", "BASE TABLE"})
   void testPhysicalTableIsNotFiltered(String tableType) throws SQLException {

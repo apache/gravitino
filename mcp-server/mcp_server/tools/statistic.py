@@ -20,9 +20,11 @@ from typing import Annotated
 from fastmcp import Context, FastMCP
 from pydantic import AliasChoices, Field
 
+from mcp_server.tools.annotations import READ_ONLY
+
 
 def load_statistic_tools(mcp: FastMCP):
-    @mcp.tool(tags={"statistic"})
+    @mcp.tool(tags={"statistic"}, annotations=READ_ONLY)
     async def list_statistics_for_metadata(
         ctx: Context,
         metadata_type: str,
@@ -82,7 +84,7 @@ def load_statistic_tools(mcp: FastMCP):
         )
 
     # pylint: disable=R0917
-    @mcp.tool(tags={"statistic"})
+    @mcp.tool(tags={"statistic"}, annotations=READ_ONLY)
     async def list_statistics_for_partition(
         ctx: Context,
         metadata_type: str,

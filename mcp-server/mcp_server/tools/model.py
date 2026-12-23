@@ -17,9 +17,11 @@
 
 from fastmcp import Context, FastMCP
 
+from mcp_server.tools.annotations import ADDITIVE, DESTRUCTIVE, READ_ONLY
+
 
 def load_model_tools(mcp: FastMCP):
-    @mcp.tool(tags={"model"})
+    @mcp.tool(tags={"model"}, annotations=READ_ONLY)
     async def list_of_models(
         ctx: Context,
         catalog_name: str,
@@ -66,7 +68,7 @@ def load_model_tools(mcp: FastMCP):
             catalog_name, schema_name
         )
 
-    @mcp.tool(tags={"model"})
+    @mcp.tool(tags={"model"}, annotations=READ_ONLY)
     async def load_model(
         ctx: Context,
         catalog_name: str,
@@ -103,7 +105,7 @@ def load_model_tools(mcp: FastMCP):
             catalog_name, schema_name, model_name
         )
 
-    @mcp.tool(tags={"model"})
+    @mcp.tool(tags={"model"}, annotations=READ_ONLY)
     async def list_model_versions(
         ctx: Context,
         catalog_name: str,
@@ -147,7 +149,7 @@ def load_model_tools(mcp: FastMCP):
             catalog_name, schema_name, model_name
         )
 
-    @mcp.tool(tags={"model"})
+    @mcp.tool(tags={"model"}, annotations=READ_ONLY)
     async def load_model_version(
         ctx: Context,
         catalog_name: str,
@@ -189,7 +191,7 @@ def load_model_tools(mcp: FastMCP):
             catalog_name, schema_name, model_name, version
         )
 
-    @mcp.tool(tags={"model"})
+    @mcp.tool(tags={"model"}, annotations=READ_ONLY)
     async def load_model_version_by_alias(
         ctx: Context,
         catalog_name: str,
@@ -231,7 +233,7 @@ def load_model_tools(mcp: FastMCP):
             catalog_name, schema_name, model_name, alias
         )
 
-    @mcp.tool(tags={"model"})
+    @mcp.tool(tags={"model"}, annotations=ADDITIVE)
     # pylint: disable=too-many-positional-arguments
     async def register_model(
         ctx: Context,
@@ -263,7 +265,7 @@ def load_model_tools(mcp: FastMCP):
             catalog_name, schema_name, name, comment, properties
         )
 
-    @mcp.tool(tags={"model"})
+    @mcp.tool(tags={"model"}, annotations=DESTRUCTIVE)
     async def delete_model(
         ctx: Context, catalog_name: str, schema_name: str, model_name: str
     ) -> str:
@@ -285,7 +287,7 @@ def load_model_tools(mcp: FastMCP):
         )
 
     # pylint: disable=too-many-positional-arguments
-    @mcp.tool(tags={"model"})
+    @mcp.tool(tags={"model"}, annotations=ADDITIVE)
     async def link_model_version(
         ctx: Context,
         catalog_name: str,
@@ -323,7 +325,7 @@ def load_model_tools(mcp: FastMCP):
             properties,
         )
 
-    @mcp.tool(tags={"model"})
+    @mcp.tool(tags={"model"}, annotations=DESTRUCTIVE)
     async def delete_model_version(
         ctx: Context,
         catalog_name: str,
@@ -349,7 +351,7 @@ def load_model_tools(mcp: FastMCP):
             catalog_name, schema_name, model_name, version
         )
 
-    @mcp.tool(tags={"model"})
+    @mcp.tool(tags={"model"}, annotations=DESTRUCTIVE)
     async def delete_model_version_by_alias(
         ctx: Context,
         catalog_name: str,
@@ -375,7 +377,7 @@ def load_model_tools(mcp: FastMCP):
             catalog_name, schema_name, model_name, alias
         )
 
-    @mcp.tool(tags={"model"})
+    @mcp.tool(tags={"model"}, annotations=DESTRUCTIVE)
     async def alter_model(
         ctx: Context,
         catalog_name: str,
@@ -408,7 +410,7 @@ def load_model_tools(mcp: FastMCP):
         )
 
     # pylint: disable=too-many-positional-arguments
-    @mcp.tool(tags={"model"})
+    @mcp.tool(tags={"model"}, annotations=DESTRUCTIVE)
     async def alter_model_version(
         ctx: Context,
         catalog_name: str,
@@ -445,7 +447,7 @@ def load_model_tools(mcp: FastMCP):
         )
 
     # pylint: disable=too-many-positional-arguments
-    @mcp.tool(tags={"model"})
+    @mcp.tool(tags={"model"}, annotations=DESTRUCTIVE)
     async def alter_model_version_by_alias(
         ctx: Context,
         catalog_name: str,

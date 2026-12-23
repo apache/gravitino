@@ -25,6 +25,7 @@ import java.security.Principal;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Config;
@@ -54,9 +55,9 @@ public class ReadRestrictionGroupAuthenticator implements Authenticator {
     String authData = new String(tokenData, StandardCharsets.UTF_8);
     try {
       String credential = authData.substring(AuthConstants.AUTHORIZATION_BASIC_HEADER.length());
-      String userName =
-          new String(Base64.getDecoder().decode(credential), StandardCharsets.UTF_8)
-              .split(":", -1)[0];
+      String[] parts =
+          new String(Base64.getDecoder().decode(credential), StandardCharsets.UTF_8).split(":", 2);
+      String userName = parts[0];
       if (userName.isEmpty()) {
         return ANONYMOUS_PRINCIPAL;
       }
@@ -66,7 +67,21 @@ public class ReadRestrictionGroupAuthenticator implements Authenticator {
           "normal".equals(userName)
               ? Collections.singletonList(new UserGroup(Optional.empty(), AUDITORS_GROUP))
               : Collections.emptyList();
-      return new UserPrincipal(userName, groups, authData);
+      UserPrincipal principal = new UserPrincipal(userName, groups, authData);
+      if (!"normal".equals(userName) || parts.length != 2) {
+        return principal;
+      }
+      // Test credentials select fixed sessions for the same subject.
+      switch (parts[1]) {
+        case "mock":
+          return principal.withAttributes(Map.of("country", "CA"), Map.of("client_id", "portal"));
+        case "editor":
+          return principal.withAttributes(Map.of("country", "US"), Map.of("client_id", "editor"));
+        case "missing":
+          return principal.withAttributes(Map.of("country", "CA"), Map.of());
+        default:
+          return principal;
+      }
     } catch (IllegalArgumentException e) {
       return ANONYMOUS_PRINCIPAL;
     }

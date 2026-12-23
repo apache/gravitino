@@ -104,9 +104,7 @@ public class SparkTableChangeConverter {
           addColumn.defaultValue() == null
               ? Column.DEFAULT_VALUE_NOT_SET
               : convertDefaultValue(
-                  addColumn.defaultValue().getSql(),
-                  addColumn.fieldNames(),
-                  () -> new Column[] {Column.of(addColumn.fieldNames()[0], dataType)});
+                  addColumn.defaultValue().getSql(), addColumn.fieldNames(), () -> dataType);
       return org.apache.gravitino.rel.TableChange.addColumn(
           addColumn.fieldNames(),
           dataType,
@@ -161,15 +159,30 @@ public class SparkTableChangeConverter {
       String newDefaultValue = updateColumnDefaultValue.newDefaultValue();
       return org.apache.gravitino.rel.TableChange.updateColumnDefaultValue(
           updateColumnDefaultValue.fieldNames(),
-          convertDefaultValue(newDefaultValue, updateColumnDefaultValue.fieldNames(), columns));
+          convertDefaultValue(
+              newDefaultValue,
+              updateColumnDefaultValue.fieldNames(),
+              () -> columnType(columns.get(), updateColumnDefaultValue.fieldNames())));
     } else {
       throw new UnsupportedOperationException(
           String.format("Unsupported table change %s", change.getClass().getName()));
     }
   }
 
-  private Expression convertDefaultValue(
-      String sql, String[] fieldNames, Supplier<Column[]> columns) {
+  /**
+   * Converts the literal default of a column being created.
+   *
+   * @param sql default expression from the Spark schema
+   * @param name column name
+   * @param type target column type
+   * @return the Gravitino default value
+   */
+  public static Expression convertColumnDefault(String sql, String name, Type type) {
+    return convertDefaultValue(sql, new String[] {name}, () -> type);
+  }
+
+  private static Expression convertDefaultValue(
+      String sql, String[] fieldNames, Supplier<Type> targetType) {
     // Spark uses an empty SQL string for DROP DEFAULT; a string literal containing no characters
     // is represented by two quote characters instead.
     if (sql.isEmpty()) {
@@ -197,7 +210,7 @@ public class SparkTableChangeConverter {
     if (timestampLiteral
         || parsed.dataType() instanceof DateType
         || parsed.dataType() instanceof StringType) {
-      Type target = columnType(columns.get(), fieldNames);
+      Type target = targetType.get();
       Preconditions.checkArgument(
           !timestampLiteral || target instanceof Types.TimestampType,
           "Timestamp defaults require a timestamp target column: %s",

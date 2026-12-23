@@ -89,6 +89,9 @@ class TestMaintenanceJobSpecFactory {
     Assertions.assertTrue(tasksJson.contains("\"policy_id\":202"));
     Assertions.assertFalse(tasksJson.contains("\"action_id\""));
     Assertions.assertTrue(tasksJson.contains("system_iceberg_compaction"));
+    Assertions.assertTrue(tasksJson.contains("\"options\""));
+    Assertions.assertTrue(
+        tasksJson.contains(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION));
     Assertions.assertTrue(perTable.containsKey("updater_options"));
     Assertions.assertFalse(perTable.containsKey("catalog_name"));
     Assertions.assertFalse(perTable.containsKey("spark_executor_memory"));
@@ -161,6 +164,13 @@ class TestMaintenanceJobSpecFactory {
     Assertions.assertFalse(json.contains("\"version\""));
     Assertions.assertTrue(json.contains("\"tasks\""));
     Assertions.assertTrue(json.contains("\"parameters\""));
+    Assertions.assertFalse(json.contains("\"rewriteOptions\""));
+    Assertions.assertTrue(json.contains("\"options\""));
+    String restoredOptions = restored.getTasks().get(0).getParameters().get("options");
+    Assertions.assertNotNull(restoredOptions);
+    Assertions.assertFalse(restoredOptions.isBlank());
+    Assertions.assertTrue(
+        restoredOptions.contains(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION));
     Assertions.assertTrue(json.contains("updater_options"));
     Assertions.assertTrue(json.contains("spark_conf"));
   }
@@ -242,7 +252,15 @@ class TestMaintenanceJobSpecFactory {
                 null,
                 true,
                 null,
-                Map.of("spark_executor_memory", "4g"),
+                Map.of(
+                    "spark_executor_memory",
+                    "4g",
+                    "catalog_type",
+                    "rest",
+                    "catalog_uri",
+                    "http://localhost:9001/iceberg",
+                    "warehouse_location",
+                    "iceberg"),
                 Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())

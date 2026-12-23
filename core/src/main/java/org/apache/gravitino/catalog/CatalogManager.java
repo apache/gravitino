@@ -81,12 +81,14 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.StringIdentifier;
+import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.CatalogDropAware;
 import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
 import org.apache.gravitino.connector.SupportsSchemas;
+import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.apache.gravitino.connector.authorization.BaseAuthorization;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.credential.CredentialConstants;
@@ -1473,6 +1475,10 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
               checkCatalogSchemasBeforeDrop(ident, schemaEntities, catalogWrapper);
             }
 
+            // A refused drop must not revoke access. Keep the validated wrapper leased until the
+            // delete finishes and run the plugin before any managed storage is removed.
+            removeCatalogPrivileges(ident, catalogWrapper);
+
             // Child write-through secrets: capture properties (URNs) from the entity, then
             // deleteSecrets after a successful drop — same capture-before-delete pattern as
             // FilesetCatalogOperations.dropSchema. Fileset secrets are cleaned inside that
@@ -1549,6 +1555,21 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
             // later calls on a disabled catalog.
             catalogCache.invalidate(ident);
           }
+        });
+  }
+
+  private void removeCatalogPrivileges(NameIdentifier ident, CatalogWrapper wrapper)
+      throws Exception {
+    AuthorizationPlugin plugin = wrapper.doWithCatalog(BaseCatalog::getAuthorizationPlugin);
+    if (plugin == null) {
+      return;
+    }
+    List<String> locations =
+        AuthorizationUtils.getMetadataObjectLocation(ident, EntityType.CATALOG);
+    wrapper.doWithCatalog(
+        catalog -> {
+          AuthorizationUtils.removeCatalogPrivileges(plugin, catalog.name(), locations);
+          return null;
         });
   }
 
@@ -2211,12 +2232,26 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       String catalogConfPath = buildConfPath(conf, provider);
       ArrayList<String> libAndResourcesPaths = Lists.newArrayList(catalogPkgPath, catalogConfPath);
       BaseAuthorization.buildAuthorizationPkgPath(conf).ifPresent(libAndResourcesPaths::add);
-      return IsolatedClassLoader.buildClassLoader(libAndResourcesPaths);
+      return buildCatalogClassLoader(provider, libAndResourcesPaths);
     } else {
       // This will use the current class loader, it is mainly used for test.
       return new IsolatedClassLoader(
           Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
     }
+  }
+
+  @VisibleForTesting
+  static IsolatedClassLoader buildCatalogClassLoader(String provider, List<String> paths) {
+    if ("fileset".equalsIgnoreCase(provider)) {
+      // Isolate Hadoop's registry to avoid reusing S3A statistics across class loaders.
+      ClassLoader parent = IsolatedClassLoader.getBaseClassLoader();
+      if (parent.getResource("org/apache/hadoop/fs/GlobalStorageStatistics.class") != null
+          && parent.getResource("org/apache/hadoop/fs/s3a/S3AStorageStatistics.class") == null) {
+        return IsolatedClassLoader.buildClassLoaderWithBarriers(
+            paths, Collections.singletonList("org.apache.hadoop.fs.GlobalStorageStatistics"));
+      }
+    }
+    return IsolatedClassLoader.buildClassLoader(paths);
   }
 
   private BaseCatalog<?> createCatalogInstance(IsolatedClassLoader classLoader, String provider) {

@@ -268,7 +268,7 @@ Gravitino uses Gradle properties for Scala:
 * `-Pscala-2.12` for Scala 2.12
 * `-Pscala-2.13` for Scala 2.13 (default)
 
-Gravitino supports JDK 17.
+Gradle runs on JDK 17 or JDK 21. Most modules are compiled and tested with JDK 17, which Gradle downloads automatically if it is not installed.
 
 ## 🎨 Formatting Code with Spotless
 

@@ -56,6 +56,16 @@ abstract class SharedTestEnvironmentLock : BuildService<BuildServiceParameters.N
 abstract class TestTaskSlots : BuildService<BuildServiceParameters.None>
 
 plugins {
+  // Add a JDK here only together with a CI job that runs the build on it (see build-jvm in
+  // .github/workflows/build.yml). The JDKs that compile and test the code are set separately, by the
+  // Java toolchains below.
+  if (JavaVersion.current() !in listOf(JavaVersion.VERSION_17, JavaVersion.VERSION_21)) {
+    throw GradleException(
+      "Gravitino must be built with Gradle running on JDK 17 or 21, " +
+        "but Gradle is running on Java version ${JavaVersion.current()}."
+    )
+  }
+
   `maven-publish`
   id("java")
   id("idea")
@@ -64,16 +74,7 @@ plugins {
   alias(libs.plugins.node) apply false
   alias(libs.plugins.shadow) apply false
 
-  // Spotless version < 6.19.0 (https://github.com/diffplug/spotless/issues/1819) has an issue running against JDK21.
-  if (JavaVersion.current() == JavaVersion.VERSION_17) {
-    alias(libs.plugins.spotless)
-  } else {
-    throw GradleException(
-      "The Gravitino Gradle toolchain currently does not support " +
-        "Java version ${JavaVersion.current()}. Please use JDK version 17."
-    )
-  }
-
+  alias(libs.plugins.spotless)
   alias(libs.plugins.publish)
   // Apply one top level rat plugin to perform any required license enforcement analysis
   alias(libs.plugins.rat)
