@@ -63,6 +63,7 @@ public final class OntologyMappingDefinition {
   public int hashCode() {
     return fields.hashCode();
   }
+
   /** {@inheritDoc} */
   @Override
   public String toString() {

@@ -75,6 +75,7 @@ import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchSemanticModelException;
 import org.apache.gravitino.exceptions.NoSuchSemanticModelRevisionException;
+import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.NotInUseException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
@@ -599,6 +600,20 @@ public class TestSemanticModelCatalog extends TestBase {
             null,
             SemanticModelDefinitionDTO.fromDefinition(definition),
             Collections.emptyMap());
+    ErrorResponse missingTerm =
+        ErrorResponse.notFound(
+            NoSuchTermException.class.getSimpleName(), "Term Sales does not exist");
+    buildMockResource(
+        Method.POST, withSlash(semanticModelPath()), createRequest, missingTerm, SC_NOT_FOUND);
+    NoSuchTermException termError =
+        assertThrows(
+            NoSuchTermException.class,
+            () ->
+                catalog
+                    .asSemanticModelCatalog()
+                    .createSemanticModel(ident, null, definition, Collections.emptyMap()));
+    assertTrue(termError.getMessage().contains("Sales"));
+
     ErrorResponse exists =
         ErrorResponse.alreadyExists(
             SemanticModelAlreadyExistsException.class.getSimpleName(),
@@ -898,6 +913,7 @@ public class TestSemanticModelCatalog extends TestBase {
     Metric revenue =
         Metric.builder()
             .withName("revenue")
+            .withGlossaryTerms(new String[] {"Sales"})
             .withExpression(expression(Dialects.ANSI_SQL, "SUM(orders.order_amount)"))
             .withDescription("Certified revenue")
             .withDatatype(DataType.DECIMAL)

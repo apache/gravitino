@@ -35,8 +35,10 @@ public class OwnerDetails extends Command {
 
   /** The name of the metalake. */
   protected final String metalake;
+
   /** The name of the entity. */
   protected final String entity;
+
   /** The type of the entity. */
   protected final MetadataObject.Type entityType;
 

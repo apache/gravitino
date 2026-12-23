@@ -133,7 +133,8 @@ public class SemanticModelNormalizeDispatcher implements SemanticModelDispatcher
       SemanticModelDefinition definition,
       Map<String, String> properties,
       SemanticModelSourceUpdate sourceUpdate)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     return dispatcher.createSemanticModel(
         normalizeForCreate(ident), comment, definition, properties, sourceUpdate);
@@ -166,7 +167,8 @@ public class SemanticModelNormalizeDispatcher implements SemanticModelDispatcher
       @Nullable Integer expectedRevision,
       SemanticModelSourceUpdate sourceUpdate,
       SemanticModelChange... changes)
-      throws NoSuchSemanticModelException, SemanticModelAlreadyExistsException,
+      throws NoSuchSemanticModelException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     Preconditions.checkArgument(
         changes != null && changes.length > 0, "At least one change is required");

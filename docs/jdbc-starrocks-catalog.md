@@ -59,28 +59,10 @@ Gravitino doesn't package the JDBC driver for StarRocks due to licensing issues.
 
 ### Driver Version Compatibility
 
-The StarRocks catalog includes driver version compatibility checks for datetime precision calculation:
-
-- **MySQL Connector/J versions >= 8.0.16**: Full support for datetime precision calculation
-- **MySQL Connector/J versions < 8.0.16**: Limited support - datetime precision calculation returns `null` with a warning log
-
-This limitation affects the following datetime types:
-- `DATETIME(p)` - datetime precision
-
-When using an unsupported driver version, the system will:
-1. Continue to work normally with default precision (0)
-2. Log a warning message indicating the driver version limitation
-3. Return `null` for precision calculations to avoid incorrect results
-
-**Example warning log:**
-```
-WARN: MySQL driver version mysql-connector-java-8.0.11 is below 8.0.16, 
-columnSize may not be accurate for precision calculation. 
-Returning null for DATETIME type precision. Driver version: mysql-connector-java-8.0.11
-```
-
-**Recommended driver versions:**
-- `mysql-connector-java-8.0.16` or higher
+Use MySQL Connector/J 8.0.16 or later. StarRocks 3.3 accepts `DATETIME` without a precision
+parameter. Gravitino maps `Timestamp` and `Timestamp(0)` to `DATETIME` and loads both as
+`Timestamp`. The catalog rejects nonzero timestamp precision and timestamps with a time zone
+to avoid silently dropping these attributes.
 
 ### Catalog Operations
 

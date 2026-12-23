@@ -211,7 +211,8 @@ public class SemanticModelEventDispatcher implements SemanticModelDispatcher {
       SemanticModelDefinition definition,
       Map<String, String> properties,
       SemanticModelSourceUpdate sourceUpdate)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     String user = PrincipalUtils.getCurrentUserName();
     SemanticModelInfo createRequest =
@@ -289,7 +290,8 @@ public class SemanticModelEventDispatcher implements SemanticModelDispatcher {
       @Nullable Integer expectedRevision,
       SemanticModelSourceUpdate sourceUpdate,
       SemanticModelChange... changes)
-      throws NoSuchSemanticModelException, SemanticModelAlreadyExistsException,
+      throws NoSuchSemanticModelException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     String user = PrincipalUtils.getCurrentUserName();
     eventBus.dispatchEvent(new AlterSemanticModelPreEvent(user, ident, changes));

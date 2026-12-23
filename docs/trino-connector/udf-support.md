@@ -30,7 +30,12 @@ The `sql` field of a `SQL`/`TRINO` implementation is the function body. The conn
 
 The form is decided by the first token of the body, ignoring leading SQL comments. Since `return`, `begin` and `function` are also valid identifiers, a parameter with one of these names shadows the keyword: the body is then always treated as an expression, e.g. `return + 1` for a parameter named `return`. A body that is itself a complete `FUNCTION ...` specification is not supported and the function is skipped with a warning.
 
-Function, parameter and row field names are quoted in the generated specification. Trino resolves routine and parameter names case-insensitively regardless of quoting, so the body can reference parameters as plain identifiers.
+Function, parameter and row field names are quoted in the generated specification. Trino resolves routine and parameter names case-insensitively regardless of quoting, so the body can reference parameters as plain identifiers. If two stored function names in the same schema differ only in case, calling that name fails as ambiguous.
+
+Trino checks the declared determinism against the SQL body when it analyzes a routine for invocation.
+For example, register `RETURN x` with `deterministic=true` and `RETURN random()` with
+`deterministic=false`. A function with a mismatched declaration can appear in `SHOW FUNCTIONS`
+and still fail when called.
 
 ## Prerequisites
 

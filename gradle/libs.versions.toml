@@ -86,12 +86,12 @@ commons-beanutils = "1.11.0"
 commons-configuration1 = "1.6"
 commons-dbcp2 = "2.11.0"
 caffeine = "2.9.3"
-iceberg = '1.11.0'
+iceberg = '1.12.0'
 datastrato-iceberg = "experimental-1.13.1"
 experimental-iceberg-git-commit = "e6118db078e09d960600c3c302e0f220457cb388"
-iceberg4spark35 = "1.11.0"
-iceberg4spark40 = "1.11.0"
-iceberg4spark41 = "1.11.0"
+iceberg4spark35 = "1.12.0"
+iceberg4spark40 = "1.12.0"
+iceberg4spark41 = "1.12.0"
 paimon = '1.2.0'
 # spark34 is pinned by modules other than the Spark connector for their own tests, so it stays
 # after the connector dropped 3.4; it says nothing about connector support.
@@ -156,8 +156,8 @@ flinkHive21 = "3.0.0-1.20"
 # ships an up-to-date bundled copy.
 openlineageSqlJava = "1.52.0"
 iceberg4flink119 = "1.10.2"
-iceberg4flink120 = "1.11.0"
-iceberg4flink21 = "1.11.0"
+iceberg4flink120 = "1.12.0"
+iceberg4flink21 = "1.12.0"
 iceberg4flink22 = "1.12.0"
 paimon4flink119 = "1.2.0"
 paimon4flink120 = "1.2.0"
@@ -172,7 +172,9 @@ ranger = "2.8.0"
 zookeeper = "3.8.8"
 javax-jaxb-api = "2.3.1"
 javax-ws-rs-api = "2.1.1"
-spotless-plugin = '6.11.0'
+# Spotless 8.1 drops ktlint 0.x (see the ktlint pin in build.gradle.kts), and 8.10 makes the
+# google-java-format used by removeUnusedImports() depend on the JDK that runs Gradle.
+spotless-plugin = '8.0.0'
 gradle-extensions-plugin = '1.74'
 publish-plugin = '1.2.0'
 rat-plugin = '0.8.0'
@@ -180,8 +182,10 @@ shadow-plugin = "8.1.1"
 kerby = "2.1.2"
 # Transitive of kerb-admin; raised above the 3.8.8.Final that kerb-admin brings in.
 xnio = "3.8.17.Final"
-# Netty is a transitive dependency of the AWS SDK (Glue catalog); the BOM keeps all modules on one patch.
-netty = "4.1.140.Final"
+# Netty is a transitive dependency of the AWS SDK (Glue catalog), Hadoop/Hive (Hive metastore libs) and
+# lance-core (Arrow); the BOM and constraints keep all modules on one patch. The verifyNettyVersions task
+# fails the build when a module that ships Netty resolves another version.
+netty = "4.1.142.Final"
 node-plugin = "7.0.1"
 commons-cli = "1.2"
 commons-cli-new = "1.9.0"
@@ -199,9 +203,10 @@ datanucleus-api-jdo = "4.2.4"
 datanucleus-rdbms = "4.1.19"
 datanucleus-jdo = "3.2.0-m3"
 hudi = "0.15.0"
-google-auth = "1.28.0"
+# Match the Google auth and HTTP clients supplied by Iceberg 1.12.0 in its GCP bundle.
+google-auth = "1.52.0"
 aliyun-credentials = "0.3.12"
-# Iceberg 1.11.0 expects OSS.deleteObject(String, String) to return VoidResult.
+# Iceberg 1.12.0 expects OSS.deleteObject(String, String) to return VoidResult.
 # SDK 3.10.2 returns void and fails to link on delete.
 aliyun-sdk-oss = "3.13.0"
 tencentcloud-sdk-sts = "3.1.1239"
@@ -231,6 +236,7 @@ aws-sts = { group = "software.amazon.awssdk", name = "sts", version.ref = "awssd
 aws-kms = { group = "software.amazon.awssdk", name = "kms", version.ref = "awssdk" }
 aws-s3-transfer-manager = { group = "software.amazon.awssdk", name = "s3-transfer-manager", version.ref = "awssdk" }
 aws-apache-client = { group = "software.amazon.awssdk", name = "apache-client", version.ref = "awssdk" }
+aws-apache5-client = { group = "software.amazon.awssdk", name = "apache5-client", version.ref = "awssdk" }
 aws-netty-nio-client = { group = "software.amazon.awssdk", name = "netty-nio-client", version.ref = "awssdk" }
 aws-s3-encryption-client = { group = "software.amazon.encryption.s3", name = "amazon-s3-encryption-client-java", version.ref = "amazon-s3-encryption-client" }
 aws-v1-core = { group = "com.amazonaws", name = "aws-java-sdk-core", version.ref = "awssdk-v1" }
@@ -252,6 +258,8 @@ guava = { group = "com.google.guava", name = "guava", version.ref = "guava" }
 gson = { group = "com.google.code.gson", name = "gson", version.ref = "gson" }
 kerby-core = { group = "org.apache.kerby", name = "kerb-core", version.ref = "kerby"}
 netty-bom = { group = "io.netty", name = "netty-bom", version.ref = "netty" }
+netty-buffer = { group = "io.netty", name = "netty-buffer", version.ref = "netty" }
+netty-common = { group = "io.netty", name = "netty-common", version.ref = "netty" }
 xnio-api = { group = "org.jboss.xnio", name = "xnio-api", version.ref = "xnio" }
 kerby-simplekdc = { group = "org.apache.kerby", name = "kerb-simplekdc", version.ref = "kerby"}
 lombok = { group = "org.projectlombok", name = "lombok", version.ref = "lombok" }
@@ -427,7 +435,7 @@ jettison = { group = "org.codehaus.jettison", name = "jettison", version.ref = "
 org-json = { group = "org.json", name = "json", version.ref = "org-json" }
 
 google-auth-http = { group = "com.google.auth", name = "google-auth-library-oauth2-http", version.ref = "google-auth" }
-google-auth-credentials = { group = "com.google.auth", name = "google-auth-library-credentials", version.ref = "google-auth" }
+google-auth-cab = { group = "com.google.auth", name = "google-auth-library-cab-token-generator", version.ref = "google-auth" }
 
 aliyun-credentials-sdk = { group='com.aliyun', name='credentials-java', version.ref='aliyun-credentials' }
 aliyun-sdk-oss = { module = "com.aliyun.oss:aliyun-sdk-oss", version.ref = "aliyun-sdk-oss" }

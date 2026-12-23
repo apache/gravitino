@@ -28,7 +28,7 @@ import lombok.Getter;
 import org.apache.gravitino.dto.kb.ArticleObjectDTO;
 import org.apache.gravitino.kb.AssetBindingPage;
 
-/** A page of readable assets bound to an Article. */
+/** A page of Article asset bindings. */
 @Getter
 public class ArticleAssetBindingsResponse extends BaseResponse {
   private final List<ArticleObjectDTO> objects;

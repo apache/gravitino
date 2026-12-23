@@ -180,11 +180,14 @@ paths:
       tags:
         - glossary
       summary: Alter a glossary term
-      description: Applies all edits in order in one transaction. A matching no-op
+      description: Applies all edits in order in one transaction. An accepted no-op
         preserves the revision. The response identifies the exact returned business revision.
         To continue a pending rename, address a published term by its live name and a term
         awaiting first publication by its current candidate name.
-        A stale expectedRevision returns 409. Clearing a
+        A draft token continues the draft and a live token starts a separate proposal.
+        A stale expectedRevision or a direct edit to a submitted candidate returns 409,
+        including a no-op. A reviewer can return a current submission to draft for editing.
+        Clearing a
         definition or source reference requires an explicit null. With authorization enabled,
         editing requires effective VIEW_DEFINITION and either MANAGE_DEFINITIONS or
         current ownership with CREATE_DEFINITION. Move a term by removing its old domain and adding its new domain in one update.
@@ -453,7 +456,7 @@ paths:
             example: IMPLEMENTED_BY
         - in: query
           name: types
-          description: Filter by metadata object types. SEMANTIC_MODEL matches both direct model and metric bindings. Use kind to distinguish them.
+          description: Filter by metadata object types. COLUMN includes table columns and view outputs. SEMANTIC_MODEL matches both direct model and metric bindings. Use kind to distinguish them.
           schema:
             type: array
             items:
@@ -493,6 +496,8 @@ paths:
         required: true
         description: >-
           Accepts CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL and SEMANTIC_MODEL, ignoring case.
+          For COLUMN, GET prefers a registered table and POST targets table columns only.
+          Use the view column endpoint to add or remove terms on view outputs.
           Use children=true to include metric terms and the named metric endpoint to change them.
         schema:
           type: string
@@ -515,7 +520,7 @@ paths:
             default: false
         - in: query
           name: children
-          description: Include matching columns or metrics and return details. Supported on tables and semantic models.
+          description: Include matching columns or metrics and return details. Supported on tables, views and semantic models.
           schema:
             type: boolean
             default: false
@@ -550,6 +555,94 @@ paths:
       operationId: associateObjectTerms
       tags: [glossary]
       summary: Update the glossary terms of a metadata object
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TermsAssociateRequest"
+      responses:
+        "200":
+          description: Successful glossary binding operation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TermNamesResponse"
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "#/components/schemas/TermNamesResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "406":
+          $ref: ./openapi.yaml#/components/responses/NotAcceptableErrorResponse
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        5XX:
+          $ref: "#/components/responses/BindingServerError"
+  "/metalakes/{metalake}/objects/view/{fullName}/column-terms":
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/metalake
+      - in: path
+        name: fullName
+        required: true
+        description: Fully qualified metadata object name.
+        schema:
+          type: string
+      - in: query
+        name: viewColumn
+        required: true
+        description: Exact registered view output name, including literal dots.
+        schema:
+          type: string
+          maxLength: 300
+    get:
+      operationId: listViewColumnTerms
+      tags: [glossary]
+      summary: List visible glossary terms of a registered view output
+      parameters:
+        - in: query
+          name: details
+          description: Return term definitions in place of names.
+          schema:
+            type: boolean
+            default: false
+        - in: query
+          name: status
+          description: Restrict term visibility to this status.
+          schema:
+            $ref: "#/components/schemas/TermStatusInput"
+      responses:
+        "200":
+          description: Successful glossary binding operation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChildTermsReadResponse"
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "#/components/schemas/ChildTermsReadResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "406":
+          $ref: ./openapi.yaml#/components/responses/NotAcceptableErrorResponse
+        "409":
+          $ref: "#/components/responses/Conflict"
+        5XX:
+          $ref: "#/components/responses/BindingServerError"
+    post:
+      operationId: associateViewColumnTerms
+      tags: [glossary]
+      summary: Update the glossary terms of a registered view output
       requestBody:
         required: true
         content:
@@ -617,10 +710,10 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/MetricTermsReadResponse"
+                $ref: "#/components/schemas/ChildTermsReadResponse"
             application/vnd.gravitino.v1+json:
               schema:
-                $ref: "#/components/schemas/MetricTermsReadResponse"
+                $ref: "#/components/schemas/ChildTermsReadResponse"
         "400":
           $ref: "#/components/responses/InvalidRequest"
         "403":
@@ -637,6 +730,10 @@ paths:
       operationId: associateMetricTerms
       tags: [glossary]
       summary: Update the glossary terms of a semantic-model metric
+      description: >-
+        Changes live bindings immediately without editing saved model revisions. Publishing
+        a revision with an explicit glossaryTerms array replaces these bindings. Omitting
+        the array preserves bindings on a retained metric.
       requestBody:
         required: true
         content:
@@ -673,7 +770,7 @@ components:
       oneOf:
         - $ref: "#/components/schemas/TermNamesResponse"
         - $ref: "#/components/schemas/ObjectTermsResponse"
-    MetricTermsReadResponse:
+    ChildTermsReadResponse:
       oneOf:
         - $ref: "#/components/schemas/TermNamesResponse"
         - $ref: "#/components/schemas/TermListResponse"
@@ -728,7 +825,7 @@ components:
           properties:
             fullName:
               type: string
-              description: Fully qualified name of the object or containing semantic model.
+              description: Fully qualified name of the object or containing semantic model or view.
             type:
               type: string
       oneOf:
@@ -744,8 +841,31 @@ components:
                   type: string
                   enum: [catalog, schema, table, view, column, fileset, topic, model, semantic_model]
           not:
+            anyOf:
+              - required: [metric]
+              - required: [viewColumn]
+        - type: object
+          required: [viewColumn]
+          properties:
+            kind:
+              type: string
+              enum: [implemented_by]
+            object:
+              type: object
+              properties:
+                type:
+                  type: string
+                  enum: [view]
+            viewColumn:
+              type: string
+              maxLength: 300
+              pattern: '\S'
+              description: Exact output name in the containing view.
+          not:
             required: [metric]
         - type: object
+          not:
+            required: [viewColumn]
           required: [metric]
           properties:
             kind:
