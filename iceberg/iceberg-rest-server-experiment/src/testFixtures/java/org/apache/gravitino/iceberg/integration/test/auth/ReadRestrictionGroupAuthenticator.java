@@ -68,8 +68,14 @@ public class ReadRestrictionGroupAuthenticator implements Authenticator {
               ? Collections.singletonList(new UserGroup(Optional.empty(), AUDITORS_GROUP))
               : Collections.emptyList();
       UserPrincipal principal = new UserPrincipal(userName, groups, authData);
-      if (!"normal".equals(userName) || parts.length != 2) {
+      if (parts.length != 2) {
         return principal;
+      }
+      if (!"normal".equals(userName)) {
+        // Other users read through the same reader as the normal user's default session.
+        return "mock".equals(parts[1])
+            ? principal.withAttributes(Map.of(), Map.of("client_id", "portal"))
+            : principal;
       }
       // Test credentials select fixed sessions for the same subject.
       switch (parts[1]) {
@@ -77,6 +83,8 @@ public class ReadRestrictionGroupAuthenticator implements Authenticator {
           return principal.withAttributes(Map.of("country", "CA"), Map.of("client_id", "portal"));
         case "editor":
           return principal.withAttributes(Map.of("country", "US"), Map.of("client_id", "editor"));
+        case "untrusted":
+          return principal.withAttributes(Map.of("country", "CA"), Map.of("client_id", "notebook"));
         case "missing":
           return principal.withAttributes(Map.of("country", "CA"), Map.of());
         default:

@@ -68,6 +68,9 @@ public class IcebergReadRestrictionIT extends IcebergAuthorizationIT {
   private static final String EXPERIMENTAL_SERVER_DIRECTORY = "iceberg-rest-server-experiment";
   private static final String SCHEMA_NAME = "schema";
 
+  private static final String CAPABILITIES_HEADER = "X-Gravitino-Client-Capabilities";
+  private static final String CAPABILITY = "read-restrictions.v1";
+
   private final HttpClient httpClient = HttpClient.newHttpClient();
 
   @BeforeAll
@@ -84,9 +87,12 @@ public class IcebergReadRestrictionIT extends IcebergAuthorizationIT {
             Paths.get(experimentalServerHome, "build", "dependencies").toString()));
     customConfigs.put("gravitino.authenticator.oauth.userAttributes", "country");
     customConfigs.put("gravitino.authenticator.oauth.requestAttributes", "client_id");
+    customConfigs.put(
+        "gravitino.iceberg-rest.read-restrictions.trusted-client-ids", "portal,editor");
     super.startIntegrationTest();
     // Limit retries when table loads are expected to fail.
     sql("SET `spark.sql.catalog.%s.rest.client.max-retries`=1", SPARK_CATALOG_NAME);
+    declareReadRestrictions(SPARK_CATALOG_NAME);
     metalakeClientWithAllPrivilege.addGroup(ReadRestrictionGroupAuthenticator.AUDITORS_GROUP);
     catalogClientWithAllPrivilege.asSchemas().createSchema(SCHEMA_NAME, null, new HashMap<>());
   }
@@ -333,9 +339,77 @@ public class IcebergReadRestrictionIT extends IcebergAuthorizationIT {
     sql("SET spark.sql.catalog.editor.rest.auth.type=basic");
     sql("SET spark.sql.catalog.editor.rest.auth.basic.username=%s", NORMAL_USER);
     sql("SET spark.sql.catalog.editor.rest.auth.basic.password=editor");
+    declareReadRestrictions("editor");
     rows = sql("SELECT country, account FROM editor.%s.%s", SCHEMA_NAME, tableName);
     Assertions.assertEquals(1, rows.size());
     Assertions.assertArrayEquals(new Object[] {"US", "XXXXXXXX"}, rows.get(0));
+  }
+
+  @Test
+  void testRestrictedTableRequiresCapableAndTrustedReader() throws Exception {
+    String tableName = "trusted_reader";
+    createTable(SCHEMA_NAME, tableName);
+    grantTablePrivileges(tableName, Privileges.SelectTable.allow(), Privileges.ModifyTable.allow());
+    Assertions.assertEquals(200, send(tableName, "", "untrusted", null).statusCode());
+    Assertions.assertEquals(200, emptyCommit(tableName, "untrusted", null).statusCode());
+
+    String filter =
+        createPolicyTag(
+            Policy.BuiltInType.ROW_FILTER, "(col_1 INTEGER) RETURNS BOOLEAN -> col_1 = 1");
+    loadTable(tableName).supportsTags().associateTags(new String[] {filter}, null);
+
+    for (String path : new String[] {"", "/credentials"}) {
+      HttpResponse<String> incapable = send(tableName, path, "mock", null);
+      Assertions.assertEquals(406, incapable.statusCode(), incapable.body());
+      HttpResponse<String> untrusted = send(tableName, path, "untrusted", CAPABILITY);
+      Assertions.assertEquals(403, untrusted.statusCode(), untrusted.body());
+      Assertions.assertFalse(untrusted.body().contains("metadata"), untrusted.body());
+    }
+    Assertions.assertEquals(406, emptyCommit(tableName, "mock", null).statusCode());
+    HttpResponse<String> commit = emptyCommit(tableName, "untrusted", CAPABILITY);
+    Assertions.assertEquals(403, commit.statusCode(), commit.body());
+    Assertions.assertFalse(commit.body().contains("metadata"), commit.body());
+    Assertions.assertEquals(200, emptyCommit(tableName, "mock", CAPABILITY).statusCode());
+    HttpResponse<String> trusted = send(tableName, "", "mock", CAPABILITY);
+    Assertions.assertEquals(200, trusted.statusCode(), trusted.body());
+    String etag = trusted.headers().firstValue("ETag").orElseThrow();
+    HttpResponse<String> cached =
+        httpClient.send(
+            tableRequest(SCHEMA_NAME, tableName, NORMAL_USER, "untrusted")
+                .header(CAPABILITIES_HEADER, CAPABILITY)
+                .header("If-None-Match", etag)
+                .build(),
+            HttpResponse.BodyHandlers.ofString());
+    Assertions.assertEquals(403, cached.statusCode(), cached.body());
+  }
+
+  private HttpResponse<String> send(
+      String tableName, String path, String password, @Nullable String capabilities)
+      throws Exception {
+    HttpRequest.Builder request = tableRequest(SCHEMA_NAME, tableName, NORMAL_USER, password);
+    if (capabilities != null) {
+      request.header(CAPABILITIES_HEADER, capabilities);
+    }
+    if (!path.isEmpty()) {
+      request.uri(URI.create(request.build().uri() + path));
+    }
+    return httpClient.send(request.build(), HttpResponse.BodyHandlers.ofString());
+  }
+
+  private HttpResponse<String> emptyCommit(
+      String tableName, String password, @Nullable String capabilities) throws Exception {
+    HttpRequest.Builder request =
+        tableRequest(SCHEMA_NAME, tableName, NORMAL_USER, password)
+            .header("Content-Type", "application/json")
+            .POST(HttpRequest.BodyPublishers.ofString("{\"requirements\":[],\"updates\":[]}"));
+    if (capabilities != null) {
+      request.header(CAPABILITIES_HEADER, capabilities);
+    }
+    return httpClient.send(request.build(), HttpResponse.BodyHandlers.ofString());
+  }
+
+  private void declareReadRestrictions(String catalog) {
+    sql("SET `spark.sql.catalog.%s.header.%s`=%s", catalog, CAPABILITIES_HEADER, CAPABILITY);
   }
 
   @Test
@@ -941,7 +1015,9 @@ public class IcebergReadRestrictionIT extends IcebergAuthorizationIT {
       throws Exception {
     HttpResponse<String> response =
         httpClient.send(
-            tableRequest(schemaName, tableName, userName, "mock").build(),
+            tableRequest(schemaName, tableName, userName, "mock")
+                .header(CAPABILITIES_HEADER, CAPABILITY)
+                .build(),
             HttpResponse.BodyHandlers.ofString());
     Assertions.assertEquals(200, response.statusCode(), response.body());
     return new ObjectMapper().readTree(response.body());
@@ -949,7 +1025,9 @@ public class IcebergReadRestrictionIT extends IcebergAuthorizationIT {
 
   private CompletableFuture<HttpResponse<String>> loadSession(
       String tableName, String password, @Nullable String etag) {
-    HttpRequest.Builder request = tableRequest(SCHEMA_NAME, tableName, NORMAL_USER, password);
+    HttpRequest.Builder request =
+        tableRequest(SCHEMA_NAME, tableName, NORMAL_USER, password)
+            .header(CAPABILITIES_HEADER, CAPABILITY);
     if (etag != null) {
       request.header("If-None-Match", etag);
     }

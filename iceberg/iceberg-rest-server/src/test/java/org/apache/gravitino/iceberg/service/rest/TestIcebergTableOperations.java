@@ -23,12 +23,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import java.net.URI;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.servlet.http.HttpServletRequest;
 import javax.ws.rs.client.Entity;
@@ -38,6 +40,7 @@ import javax.ws.rs.core.EntityTag;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
 import javax.ws.rs.core.Response.Status;
+import javax.ws.rs.core.UriInfo;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.credential.Credential;
@@ -103,6 +106,8 @@ import org.apache.iceberg.UpdateRequirement;
 import org.apache.iceberg.UpdateRequirements;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.ForbiddenException;
+import org.apache.iceberg.exceptions.NoSuchTableException;
 import org.apache.iceberg.metrics.CommitReport;
 import org.apache.iceberg.metrics.ImmutableCommitMetricsResult;
 import org.apache.iceberg.metrics.ImmutableCommitReport;
@@ -1535,6 +1540,76 @@ public class TestIcebergTableOperations extends IcebergNamespaceTestBase {
     Mockito.verify(dispatcher, Mockito.never())
         .getTableMetadataLocation(Mockito.any(), Mockito.any());
     Mockito.verify(dispatcher, Mockito.times(5)).loadTable(Mockito.any(), Mockito.any());
+  }
+
+  @Test
+  void testDataEndpointsRejectReadersThatLoadTableRejects() throws Exception {
+    IcebergTableOperationDispatcher dispatcher =
+        Mockito.mock(IcebergTableOperationDispatcher.class);
+    IcebergReadRestrictionLoader loader = Mockito.mock(IcebergReadRestrictionLoader.class);
+    Mockito.when(loader.enabled()).thenReturn(true);
+    Mockito.when(loader.load(Mockito.any(), Mockito.any(), Mockito.any()))
+        .thenThrow(new ForbiddenException("Reader is not trusted"));
+
+    IcebergTableOperations operations =
+        new IcebergTableOperations(
+            Mockito.mock(IcebergMetricsManager.class),
+            dispatcher,
+            Mockito.mock(IcebergIdempotencyManager.class),
+            loader);
+    HttpServletRequest request = Mockito.mock(HttpServletRequest.class);
+    Mockito.when(request.getRemoteAddr()).thenReturn("127.0.0.1");
+    Mockito.when(request.getHeaderNames()).thenReturn(Collections.emptyEnumeration());
+    FieldUtils.writeField(operations, "httpRequest", request, true);
+
+    for (Response response :
+        new Response[] {
+          operations.getTableCredentials("", "schema", "table"),
+          operations.planTableScan(
+              "", "schema", "table", PlanTableScanRequest.builder().build(), null),
+          operations.fetchScanTasks("", "schema", "table", new FetchScanTasksRequest("task")),
+          operations.fetchPlanningResult("", "schema", "table", "plan")
+        }) {
+      Assertions.assertEquals(Status.FORBIDDEN.getStatusCode(), response.getStatus());
+    }
+    // Only the table load needed to resolve restrictions reaches the catalog.
+    Mockito.verify(dispatcher, Mockito.times(4)).loadTable(Mockito.any(), Mockito.any());
+    Mockito.verifyNoMoreInteractions(dispatcher);
+  }
+
+  @Test
+  void testCommitChecksReadRestrictionsBeforeWriting() throws Exception {
+    IcebergTableOperationDispatcher dispatcher =
+        Mockito.mock(IcebergTableOperationDispatcher.class);
+    IcebergReadRestrictionLoader loader = Mockito.mock(IcebergReadRestrictionLoader.class);
+    Mockito.when(loader.enabled()).thenReturn(true);
+    Mockito.when(loader.load(Mockito.any(), Mockito.any(), Mockito.any()))
+        .thenThrow(new ForbiddenException("Reader is not trusted"));
+    IcebergIdempotencyManager idempotencyManager = Mockito.mock(IcebergIdempotencyManager.class);
+    Mockito.when(idempotencyManager.replayOrExecute(Mockito.any(), Mockito.any(), Mockito.any()))
+        .thenAnswer(invocation -> invocation.<Supplier<Response>>getArgument(2).get());
+
+    IcebergTableOperations operations =
+        new IcebergTableOperations(
+            Mockito.mock(IcebergMetricsManager.class), dispatcher, idempotencyManager, loader);
+    HttpServletRequest request = Mockito.mock(HttpServletRequest.class);
+    Mockito.when(request.getRemoteAddr()).thenReturn("127.0.0.1");
+    Mockito.when(request.getHeaderNames()).thenReturn(Collections.emptyEnumeration());
+    FieldUtils.writeField(operations, "httpRequest", request, true);
+    UpdateTableRequest commit = new UpdateTableRequest(List.of(), List.of());
+    UriInfo uriInfo = Mockito.mock(UriInfo.class);
+    Mockito.when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost/v1/t"));
+
+    Response rejected = operations.updateTable("", "schema", "table", commit, null, uriInfo);
+    Assertions.assertEquals(Status.FORBIDDEN.getStatusCode(), rejected.getStatus());
+    Mockito.verify(dispatcher, Mockito.never())
+        .updateTable(Mockito.any(), Mockito.any(), Mockito.any());
+
+    // A staged create commits a table that does not exist yet, so there is nothing to restrict.
+    Mockito.when(dispatcher.loadTable(Mockito.any(), Mockito.any()))
+        .thenThrow(new NoSuchTableException("no table"));
+    operations.updateTable("", "schema", "table", commit, null, uriInfo);
+    Mockito.verify(dispatcher).updateTable(Mockito.any(), Mockito.any(), Mockito.any());
   }
 
   @ParameterizedTest

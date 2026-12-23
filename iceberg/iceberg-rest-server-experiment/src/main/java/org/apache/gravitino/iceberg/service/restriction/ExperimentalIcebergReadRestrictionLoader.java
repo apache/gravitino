@@ -20,6 +20,7 @@ package org.apache.gravitino.iceberg.service.restriction;
 
 import java.security.Principal;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -28,6 +29,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+import org.apache.gravitino.Config;
+import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
@@ -53,6 +58,7 @@ import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.ForbiddenException;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
 import org.apache.iceberg.rest.restrictions.ReadRestrictions;
 import org.apache.iceberg.rest.restrictions.ReadRestrictionsParser;
@@ -65,6 +71,10 @@ public final class ExperimentalIcebergReadRestrictionLoader
     implements IcebergReadRestrictionLoader {
   private static final Logger LOG =
       LoggerFactory.getLogger(ExperimentalIcebergReadRestrictionLoader.class);
+
+  private static final String CLIENT_CAPABILITIES_HEADER = "X-Gravitino-Client-Capabilities";
+  private static final String READ_RESTRICTIONS_CAPABILITY = "read-restrictions.v1";
+  private static final Pattern CAPABILITY_TOKEN = Pattern.compile("[a-z0-9][a-z0-9.-]*");
 
   /** Creates the service-loaded read-restriction loader. */
   public ExperimentalIcebergReadRestrictionLoader() {}
@@ -139,10 +149,12 @@ public final class ExperimentalIcebergReadRestrictionLoader
       return Result.of(response, Optional.empty());
     }
 
+    String clientId = checkReader(context, bindingContext, environment.config());
+
     LoadTableResponse.Builder builder =
         copyResponseBuilder(response, response.tableMetadata()).withReadRestrictions(restrictions);
     String signature = ReadRestrictionsParser.toJson(restrictions);
-    return Result.of(builder.build(), Optional.of(signature));
+    return Result.of(builder.build(), Optional.of(clientId + '\n' + signature));
   }
 
   @Override
@@ -152,6 +164,44 @@ public final class ExperimentalIcebergReadRestrictionLoader
       return filtered;
     }
     return copyResponseBuilder(original, filtered.tableMetadata()).build();
+  }
+
+  /**
+   * Rejects readers that may not receive restricted data: the reader must declare the capability
+   * and the verified OAuth client of the current subject must be trusted by the operator.
+   *
+   * @return the trusted client ID
+   */
+  private static String checkReader(
+      IcebergRequestContext context, IdentityBindingContext identity, Config config) {
+    if (!declaresReadRestrictions(context.httpHeaders())) {
+      throw new UnsupportedOperationException(
+          "The requested table has read restrictions; the client must declare "
+              + READ_RESTRICTIONS_CAPABILITY
+              + " in "
+              + CLIENT_CAPABILITIES_HEADER);
+    }
+    List<String> trusted = config.get(Configs.ICEBERG_REST_TRUSTED_CLIENT_IDS);
+    return Stream.of("client_id", "azp")
+        .map(identity::requestAttribute)
+        .flatMap(Optional::stream)
+        .filter(trusted::contains)
+        .findFirst()
+        .orElseThrow(
+            () ->
+                new ForbiddenException(
+                    "The reader is not trusted to enforce the read restrictions of this table"));
+  }
+
+  private static boolean declaresReadRestrictions(Map<String, String> headers) {
+    return headers.entrySet().stream()
+        .filter(header -> CLIENT_CAPABILITIES_HEADER.equalsIgnoreCase(header.getKey()))
+        .map(header -> Arrays.stream(header.getValue().split(",", -1)).map(String::strip).toList())
+        .anyMatch(
+            tokens ->
+                // A malformed header declares nothing.
+                tokens.stream().allMatch(token -> CAPABILITY_TOKEN.matcher(token).matches())
+                    && tokens.contains(READ_RESTRICTIONS_CAPABILITY));
   }
 
   static ReadRestrictions resolve(
