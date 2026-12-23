@@ -267,6 +267,33 @@ public class CatalogWrapperForREST extends IcebergCatalogWrapper {
   }
 
   /**
+   * Whether the backend can load a table to distinguish it from a virtual metadata table.
+   *
+   * @return true if the backend supports table loads
+   */
+  public boolean supportsTableLoad() {
+    return true;
+  }
+
+  /**
+   * Whether a table existence check can establish that a table is missing.
+   *
+   * @return true if the backend supports checking table existence
+   */
+  public boolean supportsTableExistenceCheck() {
+    return true;
+  }
+
+  /**
+   * Whether a view existence check can establish that a view is missing.
+   *
+   * @return true if the backend supports checking view existence
+   */
+  public boolean supportsViewExistenceCheck() {
+    return supportsViewOperations();
+  }
+
+  /**
    * Whether this catalog wrapper supports server-side scan planning.
    *
    * <p>Gravitino plans scans locally on top of loaded table metadata, which works for every backend

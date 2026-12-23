@@ -293,12 +293,16 @@ public class IcebergTableOperations {
   @ResponseMetered(name = "drop-table", absolute = true)
   @AuthorizationExpression(
       expression = DROP_TABLE_AUTHORIZATION_EXPRESSION,
+      allowCheckExistence = AuthorizationExpressionConstants.CREATE_TABLE_AUTHORIZATION_EXPRESSION,
       accessMetadataType = MetadataObject.Type.TABLE)
   public Response dropTable(
       @AuthorizationMetadata(type = Entity.EntityType.CATALOG) @PathParam("prefix") String prefix,
       @AuthorizationMetadata(type = EntityType.SCHEMA) @Encoded() @PathParam("namespace")
           String namespace,
-      @AuthorizationMetadata(type = Entity.EntityType.TABLE) @Encoded() @PathParam("table")
+      @IcebergAuthorizationMetadata(type = RequestType.DROP_TABLE)
+          @AuthorizationMetadata(type = Entity.EntityType.TABLE)
+          @Encoded()
+          @PathParam("table")
           String table,
       @DefaultValue("false") @QueryParam("purgeRequested") boolean purgeRequested,
       @HeaderParam(IcebergIdempotencyManager.IDEMPOTENCY_KEY) String idempotencyKey,
