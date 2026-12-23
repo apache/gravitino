@@ -179,7 +179,7 @@ class TestPolicyClientAPI(unittest.TestCase):
             def alter_tag(self, tag_name, *changes):
                 return None
 
-            def delete_tag(self, tag_name):
+            def delete_tag(self, tag_name, force=False):
                 return False
 
         operations = BareTagOperations()
