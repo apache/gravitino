@@ -875,6 +875,16 @@ public abstract class JdbcTableOperations implements TableOperation {
         .withAuditInfo(AuditInfo.EMPTY);
   }
 
+  /**
+   * Distinguishes computed columns from expression defaults when JDBC reports IS_GENERATEDCOLUMN.
+   *
+   * @param columnDef the JDBC COLUMN_DEF value
+   * @return whether the source computes the column
+   */
+  protected boolean isGeneratedColumn(@Nullable String columnDef) {
+    return true;
+  }
+
   protected JdbcColumn.Builder getBasicJdbcColumnInfo(ResultSet column) throws SQLException {
     String typeName = column.getString("TYPE_NAME");
     int columnSize = column.getInt("COLUMN_SIZE");
@@ -889,12 +899,13 @@ public abstract class JdbcTableOperations implements TableOperation {
     boolean nullable = column.getBoolean("NULLABLE");
 
     // Drivers can return the generation expression in COLUMN_DEF. It is never a write default.
-    boolean generated = "YES".equalsIgnoreCase(column.getString("IS_GENERATEDCOLUMN"));
+    String columnDef = column.getString("COLUMN_DEF");
+    boolean expression = "YES".equalsIgnoreCase(column.getString("IS_GENERATEDCOLUMN"));
+    boolean generated = expression && isGeneratedColumn(columnDef);
     Expression defaultValue =
         generated
             ? Column.DEFAULT_VALUE_NOT_SET
-            : columnDefaultValueConverter.toGravitino(
-                typeBean, column.getString("COLUMN_DEF"), false, nullable);
+            : columnDefaultValueConverter.toGravitino(typeBean, columnDef, expression, nullable);
 
     return JdbcColumn.builder()
         .withGenerated(generated)

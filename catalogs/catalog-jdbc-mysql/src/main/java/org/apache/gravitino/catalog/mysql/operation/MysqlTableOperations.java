@@ -39,6 +39,7 @@ import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.lang3.ArrayUtils;
@@ -198,6 +199,12 @@ public class MysqlTableOperations extends JdbcTableOperations {
   }
 
   @Override
+  protected boolean isGeneratedColumn(@Nullable String columnDef) {
+    // Connector/J also marks DEFAULT_GENERATED expressions. Only those have a COLUMN_DEF.
+    return columnDef == null;
+  }
+
+  @Override
   protected void correctJdbcTableFields(
       Connection connection, String databaseName, String tableName, JdbcTable.Builder tableBuilder)
       throws SQLException {
@@ -293,6 +300,7 @@ public class MysqlTableOperations extends JdbcTableOperations {
         .withType(type)
         .withComment(column.comment())
         .withNullable(column.nullable())
+        .withGenerated(column.generated())
         .withAutoIncrement(column.autoIncrement())
         .withDefaultValue(column.defaultValue())
         .build();
