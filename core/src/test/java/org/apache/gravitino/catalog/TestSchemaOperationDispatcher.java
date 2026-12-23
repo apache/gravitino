@@ -612,11 +612,11 @@ public class TestSchemaOperationDispatcher extends TestOperationDispatcher {
     FieldUtils.writeField(entity, "provider", "hive", true);
     try {
       dispatcher.createSchema(ident, "comment", Map.of("k1", "before", "k2", "v2"));
-      verify(entityStore).withWarehouseChange(eq(entity), any());
+      verify(entityStore).withWarehouseSchemaChange(eq(entity), any());
       clearInvocations(entityStore);
       doThrow(new OptimisticLockException("Cleanup in progress"))
           .when(entityStore)
-          .withWarehouseChange(eq(entity), any());
+          .withWarehouseSchemaChange(eq(entity), any());
       Assertions.assertThrows(
           OptimisticLockException.class,
           () -> dispatcher.alterSchema(ident, SchemaChange.setProperty("k1", "after")));
@@ -632,7 +632,7 @@ public class TestSchemaOperationDispatcher extends TestOperationDispatcher {
               .get("k1"));
       clearInvocations(entityStore);
       Assertions.assertTrue(dispatcher.dropSchema(ident, false));
-      verify(entityStore).withWarehouseChange(eq(entity), any());
+      verify(entityStore).withWarehouseSchemaChange(eq(entity), any());
     } finally {
       FieldUtils.writeField(entity, "provider", original, true);
       reset(entityStore);

@@ -605,7 +605,12 @@ public class RelationalEntityStore
 
   @Override
   public <T> T withWarehouseChange(CatalogEntity catalog, Supplier<T> change) {
-    return CatalogMetaService.getInstance().withWarehouseChange(catalog, change);
+    return CatalogMetaService.getInstance().withWarehouseChange(catalog, change, false);
+  }
+
+  @Override
+  public <T> T withWarehouseSchemaChange(CatalogEntity catalog, Supplier<T> mutation) {
+    return CatalogMetaService.getInstance().withWarehouseChange(catalog, mutation, true);
   }
 
   @Override

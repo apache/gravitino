@@ -48,6 +48,8 @@ import org.apache.gravitino.exceptions.NonEmptyEntityException;
 import org.apache.gravitino.exceptions.NonEmptyMetalakeException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.lock.LockManager;
+import org.apache.gravitino.lock.LockType;
+import org.apache.gravitino.lock.TreeLockUtils;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.storage.RandomIdGenerator;
@@ -130,11 +132,12 @@ public class TestMetalakeManagerRelational extends TestJDBCBackend {
     CatalogEntity target = hiveCatalog(METALAKE, "target");
     CatalogEntity peer = hiveCatalog(METALAKE, "peer");
     AtomicBoolean published = new AtomicBoolean();
-    CountDownLatch started = new CountDownLatch(2);
-    ExecutorService executor = Executors.newFixedThreadPool(2);
+    CountDownLatch started = new CountDownLatch(3);
+    ExecutorService executor = Executors.newFixedThreadPool(3);
     try {
       Future<CatalogEntity> creation;
       Future<?> callback;
+      Future<?> schemaChange;
       SessionUtils.beginTransaction();
       try {
         // Hold the actual cleanup locks across the interval from the locked HMS read to
@@ -154,17 +157,75 @@ public class TestMetalakeManagerRelational extends TestJDBCBackend {
                   started.countDown();
                   store.withWarehouseChange(peer, () -> published.getAndSet(true));
                 });
+        schemaChange =
+            executor.submit(
+                () -> {
+                  started.countDown();
+                  return store.withWarehouseSchemaChange(peer, () -> "moved");
+                });
         assertTrue(started.await(10, TimeUnit.SECONDS));
         assertThrows(TimeoutException.class, () -> creation.get(250, TimeUnit.MILLISECONDS));
         assertThrows(TimeoutException.class, () -> callback.get(250, TimeUnit.MILLISECONDS));
+        assertThrows(TimeoutException.class, () -> schemaChange.get(250, TimeUnit.MILLISECONDS));
         assertFalse(published.get());
       } finally {
         SessionUtils.rollbackTransaction();
       }
       assertTrue(
           backend.exists(creation.get(15, TimeUnit.SECONDS).nameIdentifier(), EntityType.CATALOG));
+      assertEquals("moved", schemaChange.get(15, TimeUnit.SECONDS));
       callback.get(15, TimeUnit.SECONDS);
       assertTrue(published.get());
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @TestTemplate
+  void testCallbackCanResolvePathsWhileCatalogWriterFinishes() throws Exception {
+    createAndInsertMakeLake(METALAKE);
+    CatalogEntity peer = hiveCatalog(METALAKE, "peer");
+    CountDownLatch entered = new CountDownLatch(1);
+    CountDownLatch writing = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<String> callback =
+          executor.submit(
+              () ->
+                  store.withWarehouseChange(
+                      peer,
+                      () -> {
+                        entered.countDown();
+                        try {
+                          assertTrue(writing.await(10, TimeUnit.SECONDS));
+                        } catch (InterruptedException e) {
+                          Thread.currentThread().interrupt();
+                          throw new AssertionError(e);
+                        }
+                        return TreeLockUtils.doWithTreeLock(
+                            peer.nameIdentifier(), LockType.READ, () -> "resolved");
+                      }));
+      assertTrue(entered.await(10, TimeUnit.SECONDS));
+      Future<?> writer =
+          executor.submit(
+              () ->
+                  TreeLockUtils.doWithTreeLock(
+                      peer.nameIdentifier(),
+                      LockType.WRITE,
+                      () -> {
+                        writing.countDown();
+                        assertEquals(
+                            "altered", store.withWarehouseSchemaChange(peer, () -> "altered"));
+                        backend.update(
+                            peer.nameIdentifier(),
+                            EntityType.CATALOG,
+                            e -> peer.toBuilder().withComment("updated").build());
+                        return null;
+                      }));
+      writer.get(10, TimeUnit.SECONDS);
+      assertEquals("resolved", callback.get(10, TimeUnit.SECONDS));
+      CatalogEntity updated = backend.get(peer.nameIdentifier(), EntityType.CATALOG);
+      assertEquals("updated", updated.getComment());
     } finally {
       executor.shutdownNow();
     }

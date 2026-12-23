@@ -491,20 +491,33 @@ public class CatalogMetaService {
    * metadata transaction can already have committed when this callback runs.
    *
    * @param catalog catalog whose plugin resolved the change
+   * @param schemaMutation whether the caller holds the local schema or catalog write lock
    * @param change synchronous schema mutation or authorization callback, including location lookup
    * @param <T> result type
    * @return the callback result
    * @throws OptimisticLockException if the catalog changed before the callback could run
    */
-  public <T> T withWarehouseChange(CatalogEntity catalog, Supplier<T> change) {
+  public <T> T withWarehouseChange(
+      CatalogEntity catalog, Supplier<T> change, boolean schemaMutation) {
     return SessionUtils.doWithCommitAndFetchResult(
         MetalakeMetaMapper.class,
         parents -> {
-          parents.selectFirstMetalakeMetaForShare();
+          // Cleanup locks both parents and catalogs. A grant can enter the catalog tree to
+          // resolve paths, so it must not hold a catalog row needed by a local tree writer.
+          // Schema mutations already hold that tree lock and take only the catalog row.
+          // This also avoids waiting on the grant's exclusive parent lock on H2.
+          if (!schemaMutation && parents.selectFirstMetalakeMetaForShare() == null) {
+            throw new OptimisticLockException(
+                "No active metalake for %s. Reload the catalog and retry",
+                catalog.nameIdentifier());
+          }
           CatalogPO current =
               SessionUtils.getWithoutCommitFresh(
                   CatalogMetaMapper.class,
-                  mapper -> mapper.selectCatalogMetaByIdForShare(catalog.id()));
+                  mapper ->
+                      schemaMutation
+                          ? mapper.selectCatalogMetaByIdForShare(catalog.id())
+                          : mapper.selectCatalogMetaById(catalog.id()));
           if (current == null
               || !current
                   .getMetalakeId()

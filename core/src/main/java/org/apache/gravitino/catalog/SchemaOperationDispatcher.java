@@ -516,7 +516,7 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
     // Hive writes the entire database on alter, including its location. Even a catalog
     // without pushdown can address the same HMS as a Ranger-enabled peer.
     if ("default".equalsIgnoreCase(ident.name()) && "hive".equals(wrapper.catalog().provider())) {
-      return store.withWarehouseChange(wrapper.catalog().entity(), mutation);
+      return store.withWarehouseSchemaChange(wrapper.catalog().entity(), mutation);
     }
     return mutation.get();
   }

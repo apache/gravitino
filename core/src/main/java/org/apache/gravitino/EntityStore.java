@@ -330,18 +330,33 @@ public interface EntityStore extends Closeable {
   boolean delete(NameIdentifier ident, EntityType entityType, boolean cascade) throws IOException;
 
   /**
-   * Runs warehouse changes under a barrier shared with catalog cleanup. Stores that do not support
-   * shared cleanup retain their existing callback behavior. Stores implementing
+   * Runs warehouse policy changes under a barrier shared with catalog cleanup. Stores that do not
+   * support shared cleanup retain their existing callback behavior. Stores implementing
    * deleteCatalogWithCleanup must exclude publication for the duration of that cleanup.
    *
    * @param catalog catalog whose warehouse may be used
-   * @param change synchronous schema mutation or authorization callback, including location lookup
+   * @param change synchronous authorization callback, including location lookup
    * @param <T> result type
    * @return the callback result
    * @throws OptimisticLockException if the catalog changed before the callback could run
    */
   default <T> T withWarehouseChange(CatalogEntity catalog, Supplier<T> change) {
     return change.get();
+  }
+
+  /**
+   * Serializes a Hive default schema mutation with shared catalog cleanup. Callers already hold the
+   * local schema or catalog tree lock. Stores supporting cleanup must exclude it until the mutation
+   * returns.
+   *
+   * @param catalog catalog whose default schema is changing
+   * @param mutation synchronous connector operation
+   * @param <T> result type
+   * @return the connector result
+   * @throws OptimisticLockException if the catalog changed before the mutation could run
+   */
+  default <T> T withWarehouseSchemaChange(CatalogEntity catalog, Supplier<T> mutation) {
+    return mutation.get();
   }
 
   /**

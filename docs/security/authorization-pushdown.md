@@ -43,8 +43,9 @@ by catalog grants. Other services in a chain still receive the drop. If a requir
 cannot be read, restore access to Hive and retry.
 
 Cleanup locks live metalakes and catalogs, checks for newly committed metalakes, and keeps
-the locks through the Ranger update and local deletion. Metalake creation, Hive default schema writes, and
-Ranger HDFS callbacks lock the first live metalake in shared mode (exclusive on H2). A slow Ranger
+the locks through the Ranger update and local deletion. Metalake creation and Ranger HDFS warehouse
+policy callbacks lock the first live metalake. Hive default schema changes lock the catalog
+row. These locks are shared on MySQL and PostgreSQL and exclusive on H2. A slow Ranger
 response can delay those operations and catalog changes across metalakes. A callback that
 finds its catalog deleted or changed fails before writing to Ranger.
 
