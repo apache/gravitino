@@ -38,8 +38,10 @@ public class GravitinoCommandLine extends TestableCommandLine {
 
   /** Name of the command line tool. */
   public static final String CMD = "gcli";
+
   /** Default URL for the Gravitino server. */
   public static final String DEFAULT_URL = "http://localhost:8090";
+
   // This joiner is used to join multiple outputs to be displayed, e.g. roles or groups
 
   /**

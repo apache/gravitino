@@ -315,7 +315,10 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     boolean committed = false;
     try {
       E updatedEntity = updateEntity(ident, entityType, updater);
-      EntityChangeLogWriter.append(ident, entityType, OperateType.ALTER);
+      // PolicyMetaService appends its own ALTER only when the policy actually changes.
+      if (entityType != Entity.EntityType.POLICY) {
+        EntityChangeLogWriter.append(ident, entityType, OperateType.ALTER);
+      }
       if (transactionOwner) {
         SessionUtils.commitTransaction();
       }
@@ -664,7 +667,7 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
             .collect(legacyTimeline, GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
       case AUDIT:
         return 0;
-        // TODO: Implement hard delete logic for these entity types.
+      // TODO: Implement hard delete logic for these entity types.
 
       default:
         throw new IllegalArgumentException(

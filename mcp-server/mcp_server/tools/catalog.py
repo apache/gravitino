@@ -17,9 +17,11 @@
 
 from fastmcp import Context, FastMCP
 
+from mcp_server.tools.annotations import ADDITIVE, DESTRUCTIVE, READ_ONLY
+
 
 def load_catalog_tools(mcp: FastMCP):
-    @mcp.tool(tags={"catalog"})
+    @mcp.tool(tags={"catalog"}, annotations=READ_ONLY)
     async def get_list_of_catalogs(ctx: Context) -> str:
         """
         Retrieve a list of all catalogs in the system.
@@ -109,7 +111,7 @@ def load_catalog_tools(mcp: FastMCP):
         client = ctx.request_context.lifespan_context.rest_client()
         return await client.as_catalog_operation().get_list_of_catalogs()
 
-    @mcp.tool(tags={"catalog"})
+    @mcp.tool(tags={"catalog"}, annotations=ADDITIVE)
     # pylint: disable=too-many-positional-arguments
     async def create_catalog(
         ctx: Context,
@@ -144,7 +146,7 @@ def load_catalog_tools(mcp: FastMCP):
             name, catalog_type, provider, comment, properties
         )
 
-    @mcp.tool(tags={"catalog"})
+    @mcp.tool(tags={"catalog"}, annotations=DESTRUCTIVE)
     async def alter_catalog(
         ctx: Context, catalog_name: str, updates: list
     ) -> str:
@@ -170,7 +172,7 @@ def load_catalog_tools(mcp: FastMCP):
             catalog_name, updates
         )
 
-    @mcp.tool(tags={"catalog"})
+    @mcp.tool(tags={"catalog"}, annotations=DESTRUCTIVE)
     async def drop_catalog(
         ctx: Context, catalog_name: str, force: bool = False
     ) -> str:
@@ -195,7 +197,7 @@ def load_catalog_tools(mcp: FastMCP):
             catalog_name, force
         )
 
-    @mcp.tool(tags={"catalog"})
+    @mcp.tool(tags={"catalog"}, annotations=DESTRUCTIVE)
     async def set_catalog_in_use(
         ctx: Context, catalog_name: str, in_use: bool
     ) -> str:

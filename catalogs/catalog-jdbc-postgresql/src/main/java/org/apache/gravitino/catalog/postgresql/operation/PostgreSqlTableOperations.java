@@ -415,10 +415,10 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
         lazyLoadTable = getOrCreateTable(schemaName, tableName, lazyLoadTable);
         alterSql.add(updateCommentDefinition((TableChange.UpdateComment) change, lazyLoadTable));
       } else if (change instanceof TableChange.SetProperty) {
-        throw new IllegalArgumentException("Set property is not supported yet");
+        throw new UnsupportedOperationException("Set property is not supported yet");
       } else if (change instanceof TableChange.RemoveProperty) {
         // PostgreSQL does not support deleting table attributes, it can be replaced by Set Property
-        throw new IllegalArgumentException("Remove property is not supported yet");
+        throw new UnsupportedOperationException("Remove property is not supported yet");
       } else if (change instanceof TableChange.AddColumn) {
         TableChange.AddColumn addColumn = (TableChange.AddColumn) change;
         lazyLoadTable = getOrCreateTable(schemaName, tableName, lazyLoadTable);
@@ -901,7 +901,7 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
         connection.getCatalog(),
         metadataPattern(metadata, connection.getSchema()),
         null,
-        JdbcConnectorUtils.getTableTypes());
+        new String[] {"TABLE", "PARTITIONED TABLE"});
   }
 
   @Override

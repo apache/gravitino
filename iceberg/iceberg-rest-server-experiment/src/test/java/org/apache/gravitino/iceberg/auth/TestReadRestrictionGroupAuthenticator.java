@@ -50,6 +50,27 @@ class TestReadRestrictionGroupAuthenticator {
     Assertions.assertEquals(authorization, principal.getAccessToken().orElseThrow());
   }
 
+  @Test
+  void testSameUserSessionsHaveIndependentAttributes() {
+    UserPrincipal portal =
+        (UserPrincipal)
+            authenticator.authenticateToken(basic("normal:mock").getBytes(StandardCharsets.UTF_8));
+    UserPrincipal editor =
+        (UserPrincipal)
+            authenticator.authenticateToken(
+                basic("normal:editor").getBytes(StandardCharsets.UTF_8));
+    UserPrincipal missing =
+        (UserPrincipal)
+            authenticator.authenticateToken(
+                basic("normal:missing").getBytes(StandardCharsets.UTF_8));
+    Assertions.assertEquals(portal, editor);
+    Assertions.assertEquals("CA", portal.userAttribute("country").orElseThrow());
+    Assertions.assertEquals("US", editor.userAttribute("country").orElseThrow());
+    Assertions.assertEquals("portal", portal.requestAttribute("client_id").orElseThrow());
+    Assertions.assertEquals("editor", editor.requestAttribute("client_id").orElseThrow());
+    Assertions.assertTrue(missing.requestAttribute("client_id").isEmpty());
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"super:mock", "other:mock", "other", "other:password:with:colons"})
   void testOtherUsersHaveNoGroups(String credential) {

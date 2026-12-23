@@ -84,6 +84,7 @@ import org.junit.jupiter.api.io.TempDir;
  */
 public class DomainIT extends BaseIT {
   private String metalakeName;
+
   /** The test metalake, owned by the explicitly authenticated service admin. */
   protected GravitinoMetalake metalake;
 
@@ -219,6 +220,55 @@ public class DomainIT extends BaseIT {
     assertTrue(metalake.deleteDomain(name));
     assertFalse(metalake.deleteDomain(name));
     assertTrue(metalake.deleteDomain(changed.name()));
+  }
+
+  @Test
+  void testGeneralDomainRules() {
+    // Every metalake has a published General domain without a backing tag.
+    Domain general = metalake.getDomain(Domain.GENERAL);
+    assertEquals(Domain.Status.PUBLISHED, general.status());
+    assertTrue(general.parent().isEmpty());
+    assertTrue(general.backingTag().isEmpty());
+    assertTrue(Arrays.asList(metalake.listDomains()).contains(Domain.GENERAL));
+
+    // It cannot be unpublished; publishing it again changes nothing.
+    assertEquals(Domain.Status.PUBLISHED, general.publish().status());
+    assertThrows(IllegalArgumentException.class, general::unpublish);
+    assertEquals(Domain.Status.PUBLISHED, metalake.getDomain(Domain.GENERAL).status());
+
+    // It cannot be renamed or deleted.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> metalake.alterDomain(Domain.GENERAL, DomainChange.rename("Renamed_General")));
+    assertThrows(IllegalArgumentException.class, () -> metalake.deleteDomain(Domain.GENERAL));
+
+    // It stays top-level and has no sub-domains.
+    Domain finance = create("Finance_General_Rules");
+    assertThrows(IllegalArgumentException.class, () -> general.attachToParent(finance.name()));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> general.createSubdomain("Desk_Under_General", null, null, "desk tag", true));
+    assertThrows(NoSuchDomainException.class, () -> metalake.getDomain("Desk_Under_General"));
+    assertThrows(IllegalArgumentException.class, () -> finance.attachToParent(Domain.GENERAL));
+    assertTrue(metalake.getDomain(finance.name()).parent().isEmpty());
+    finance.publish();
+    assertThrows(IllegalArgumentException.class, () -> finance.attachToParent(Domain.GENERAL));
+    assertEquals(0, general.listSubdomains().length);
+    assertEquals(0, general.listSubdomainsInfo().length);
+
+    // Its comment and properties can be changed, and a backing tag can be set and removed.
+    Domain altered =
+        metalake.alterDomain(
+            Domain.GENERAL,
+            DomainChange.updateComment("Shared definitions"),
+            DomainChange.setProperty("team", "governance"));
+    assertEquals("Shared definitions", altered.comment());
+    assertEquals(Map.of("team", "governance"), altered.properties());
+    assertEquals(Domain.Status.PUBLISHED, altered.status());
+    metalake.createTag("general backing", null, Collections.emptyMap());
+    assertEquals(
+        "general backing", general.updateBackingTag("general backing").backingTag().orElseThrow());
+    assertTrue(general.updateBackingTag(null).backingTag().isEmpty());
   }
 
   @Test

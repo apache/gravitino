@@ -77,7 +77,7 @@ public final class MaintenanceJobSpecFactory {
    * @return spec ready for {@code task_data}
    */
   public MaintenanceJobSpec forCron(List<TableCandidate> tables) {
-    return build(tables, /*withMinIntervalMs=*/ false);
+    return build(tables, /* withMinIntervalMs= */ false);
   }
 
   /**
@@ -89,7 +89,7 @@ public final class MaintenanceJobSpecFactory {
    * @return spec with one task per (table, policy)
    */
   public MaintenanceJobSpec forCommit(List<TableCandidate> tables) {
-    return build(tables, /*withMinIntervalMs=*/ true);
+    return build(tables, /* withMinIntervalMs= */ true);
   }
 
   private MaintenanceJobSpec build(List<TableCandidate> tables, boolean withMinIntervalMs) {
@@ -113,7 +113,7 @@ public final class MaintenanceJobSpecFactory {
             MaintenanceJobTemplates.isIcebergMaintenance(policy.policyType()),
             "unsupported policy type %s",
             policy.policyType());
-        MaintenanceJobConfBuilder.ScheduleConf built = jobConfBuilder.build(policy, catalogName);
+        MaintenanceJobConfBuilder.PolicyConf built = jobConfBuilder.build(policy, catalogName);
         if (firstPolicy) {
           updaterOptions = built.updaterOptions();
           if (built.sparkConf() != null && !built.sparkConf().isBlank()) {

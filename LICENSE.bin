@@ -413,6 +413,7 @@
    Zstandard native library (bundled in ZSTD JNI, see licenses/zstd-native.txt)
    Snappy native library (bundled in Snappy Java, see licenses/snappy.txt)
    Google auth HTTP, see licenses/google-auth.txt
+   Google auth CAB token generator, see licenses/google-auth.txt
    Google auth Credentials, see licenses/google-auth.txt
    dnsjava, see licenses/dnsjava.txt
    PostgreSQL JDBC Driver, see licenses/postgresql.txt

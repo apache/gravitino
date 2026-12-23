@@ -25,6 +25,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import java.io.IOException;
@@ -161,6 +162,7 @@ public class TestTagOperations extends BaseOperationsTest {
           operations.deleteTag(metalake, name),
           operations.listMetadataObjectsForTag(metalake, name, null),
           operations.listPoliciesForTag(metalake, name, false),
+          operations.addPolicyForTag(metalake, name, "policy", null),
           operations.addPolicyForTag(metalake, name, "policy", new PolicyTagAddRequest()),
           operations.addPolicyForTag(
               metalake,
@@ -312,13 +314,30 @@ public class TestTagOperations extends BaseOperationsTest {
     Mockito.verify(tagManager)
         .addPolicyForTag(metalake, tagName, policyName, AllValuesSelector.get());
 
-    Response removeResponse =
+    MediaType responseType = MediaType.valueOf("application/vnd.gravitino.v1+json");
+    try (Response removeResponse =
         target(tagPath(metalake) + "/" + tagName + "/policies/" + policyName)
+            .request(responseType)
+            .delete()) {
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), removeResponse.getStatus());
+      Assertions.assertEquals(responseType, removeResponse.getMediaType());
+      JsonNode code = removeResponse.readEntity(JsonNode.class).path("code");
+      Assertions.assertTrue(code.isInt());
+      Assertions.assertEquals(0, code.intValue());
+    }
+    Mockito.verify(tagManager).removePolicyFromTag(metalake, tagName, policyName);
+  }
+
+  @Test
+  void testAddPolicyForTagWithNullRequest() {
+    try (Response response =
+        target(tagPath(metalake) + "/tag1/policies/policy1")
             .request(MediaType.APPLICATION_JSON_TYPE)
             .accept("application/vnd.gravitino.v1+json")
-            .delete();
-    Assertions.assertEquals(Response.Status.NO_CONTENT.getStatusCode(), removeResponse.getStatus());
-    Mockito.verify(tagManager).removePolicyFromTag(metalake, tagName, policyName);
+            .post(Entity.entity(new byte[0], MediaType.APPLICATION_JSON_TYPE))) {
+      assertNullRequestBodyRejected(response);
+    }
+    Mockito.verifyNoInteractions(tagManager);
   }
 
   @Test

@@ -25,7 +25,7 @@ plugins {
 }
 
 val scalaVersion: String = project.properties["scalaVersion"] as? String ?: extra["defaultScalaVersion"].toString()
-val sparkVersion: String = libs.versions.spark34.get()
+val sparkVersion: String = libs.versions.spark35.get()
 val sparkMajorVersion: String = sparkVersion.substringBeforeLast(".")
 val icebergVersion: String = libs.versions.iceberg.get()
 val scalaCollectionCompatVersion: String = libs.versions.scala.collection.compat.get()
@@ -45,6 +45,14 @@ listOf(
 ).forEach {
   configurations.named(it) { extendsFrom(jacksonBom) }
 }
+
+// Spark 3.5 uses ANTLR 4.9.3, while the CEL compiler in Google CAB requires 4.13.2.
+// Run tests with the GCP bundle, which relocates CEL and its ANTLR runtime together.
+configurations.testRuntimeClasspath {
+  exclude(group = "org.apache.gravitino", module = "gcp")
+  exclude(group = "com.google.auth", module = "google-auth-library-cab-token-generator")
+}
+
 dependencies {
   jacksonBom(platform(libs.jackson.bom))
   implementation(project(":api"))
@@ -80,6 +88,7 @@ dependencies {
   implementation(libs.commons.dbcp2)
   implementation(libs.commons.lang3)
   implementation(libs.concurrent.trees)
+  implementation(libs.google.auth.cab)
   implementation(libs.guava)
   implementation(libs.jackson.annotations)
   implementation(libs.jackson.databind)
@@ -148,6 +157,7 @@ dependencies {
   testImplementation(libs.hadoop3.client.api)
   testImplementation(libs.hadoop3.client.runtime)
 
+  testRuntimeOnly(project(":bundles:gcp-bundle", configuration = "shadow"))
   testRuntimeOnly(libs.junit.jupiter.engine)
 }
 
