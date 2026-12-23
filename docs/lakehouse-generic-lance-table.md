@@ -177,14 +177,32 @@ Required and optional properties for tables in a Generic Lakehouse Catalog:
 |-----------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------|--------------|
 | `format`              | Table format: `lance`, only `lance` is fully supported.                                                                                                                                                                                                                                                                                  | (none)   | Yes          |
 | `location`            | Storage path for table metadata and data, Lance supports: S3, GCS, OSS, AZ, File, Memory and file-object-store.                                                                                                                                                                                                                          | (none)   | Conditional* |
-| `external`            | Whether the data directory is an external location. If it's `true`, dropping a table will only remove metadata in Gravitino and will not delete the data directory, and purge is rejected unless the catalog enables `lance.allow-external-table-purge`. For a non-external table, dropping will drop both.                                                                                 | false    | No           |
+| `external`            | Whether the data directory is an external location. If it's `true`, dropping a table will only remove metadata in Gravitino and will not delete the data directory, and purge is rejected unless the catalog enables `lance.allow-external-table-purge`. For a non-external table, dropping will drop both.                              | false    | No           |
 | `lance.creation-mode` | Create mode: for create table, it can be `CREATE`, `EXIST_OK` or `OVERWRITE`. and it should be `CREATE` or `OVERWRITE` for registering tables                                                                                                                                                                                            | `CREATE` | No           |
 | `lance.register`      | Whether it is a register table operation. If `true`, register an existing, readable Lance dataset without creating data. A missing dataset or plain directory is rejected. Registered tables are external. If `false`, create a dataset.                                                                                                 | false    | No           |
 | `lance.storage.xxxx`  | Any additional storage-specific properties required by Lance format (e.g., S3 credentials, HDFS configs). Replace `xxxx` with actual property names. For example, we can use `lance.storage.aws_access_key_id` to set S3 aws_access_key_id when using a S3 location, for detail, refer to https://lance.org/guide/object_store/ | (none)   | No           |
 
 - `CREATE`: Create a new table, fail if the table already exists.
 - `EXIST_OK`: Create a new table if it does not exist, otherwise do nothing.
-- `OVERWRITE`: For creation (`lance.register=false`), purge the existing table and its dataset before creating a replacement. An existing external table requires the catalog to enable `lance.allow-external-table-purge`; otherwise the original metadata and data are retained. For registration (`lance.register=true`), validate the replacement dataset first and replace only external-table metadata, retaining the old dataset. Registration overwrite of a managed table is rejected; explicitly dropping or purging a managed table deletes its data.
+- `OVERWRITE` keeps the table ID, creator, owner, and table-level privileges. With authorization
+  enabled, replacing an existing table requires permission to modify it. When creating a
+  replacement dataset, specify a fresh location even if the old table is a declaration.
+  A metadata-only declaration cannot convert an external table to a managed table.
+  The writer uses create-only
+  mode, so a location that already contains a dataset cannot be overwritten in place. Create
+  overwrite retains the original dataset and does not require `lance.allow-external-table-purge=true`,
+  and preserves matching column IDs.
+  A registration overwrite validates the dataset and replaces only external-table metadata.
+  It can reuse the same dataset. Lance REST registers without columns, which are hydrated on the
+  next load. The generic API retains any explicitly supplied columns.
+  Registering over a managed table is rejected.
+
+Gravitino switches metadata only after preparing the replacement. If the table changed in the
+meantime, reload it before retrying. After a timeout or a commit error, check the current location
+first. If it already points to the requested dataset, verify the result before retrying. Otherwise
+use a new, unused location for the retry. Overwrite retains the old dataset and can leave an
+unpublished replacement on storage. Remove retained data manually only after verifying that no
+table or active writer still uses it.
 
 Registration validation checks dataset existence and readability, not an operator-defined storage scope or authorization to purge external data.
 
@@ -200,7 +218,7 @@ For create requests dispatched to the Lance table delegator, an existing non-Lan
 a normal name conflict for `CREATE` (`409`). `EXIST_OK`, create `OVERWRITE`, and register
 `OVERWRITE` are rejected with `IllegalArgumentException` by the direct Gravitino API, which is
 returned as HTTP `400` by the Lance REST service. In particular, overwrite validation happens
-before metadata removal or a Lance dataset delete. Generic Catalog `ListTables` behavior is
+before storage I/O or metadata replacement. Generic Catalog `ListTables` behavior is
 unchanged; it continues to list all formats. Format-specific listing is a separate follow-up
 concern.
 
