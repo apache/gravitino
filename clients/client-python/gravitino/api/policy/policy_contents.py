@@ -128,6 +128,8 @@ class PolicyContents:
         min_interval_ms: int | None = None,
         job_options: dict[str, str] | None = None,
         updater_options: dict[str, str] | None = None,
+        target_file_size_bytes: int | None = None,
+        tolerance: float | None = None,
     ) -> IcebergDataCompactionContent:
         """Creates the content of an Iceberg data-compaction policy; unset
         arguments take the content class's documented defaults."""
@@ -147,6 +149,8 @@ class PolicyContents:
                 job_options,
                 updater_options,
             ),
+            target_file_size_bytes,
+            tolerance,
         )
 
     @staticmethod

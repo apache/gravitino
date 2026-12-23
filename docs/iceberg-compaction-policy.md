@@ -25,7 +25,9 @@ The typed content for `system_iceberg_compaction` supports the following fields:
 
 | Field                    | Required | Default           | Description                                                                                            |
 | ------------------------ | -------- | ----------------- | ------------------------------------------------------------------------------------------------------ |
-| `minDataFileMse`         | No       | `405323966463344` | Minimum threshold for metric `custom-data-file-mse`. Must be `>= 0`.                                   |
+| `targetFileSizeBytes`    | No       | `134217728`       | Compaction target file size in bytes. Must be `> 0`. New policies persist this value.                   |
+| `tolerance`              | No       | `0.15`            | Allowed size deviation as a fraction of `targetFileSizeBytes`. Must be between `0` and `1`.            |
+| `minDataFileMse`         | No       | derived           | Derived as `(targetFileSizeBytes * tolerance)^2`. Accepted for compatibility with older stored policies. |
 | `minDeleteFileNumber`    | No       | `1`               | Minimum threshold for metric `custom-delete-file-number`. Must be `>= 0`.                              |
 | `dataFileMseWeight`      | No       | `1`               | Score weight of `custom-data-file-mse`. Must be `>= 0`.                                                |
 | `deleteFileNumberWeight` | No       | `100`             | Score weight of `custom-delete-file-number`. Must be `>= 0`.                                           |
@@ -37,6 +39,11 @@ The typed content for `system_iceberg_compaction` supports the following fields:
 When `rewriteOptions` omits `delete-file-threshold` (including an empty map), Gravitino fills
 `delete-file-threshold = 1` so delete-based triggers rewrite data files that have matching delete
 files. Explicit values are kept as provided.
+
+New policies also fill `rewriteOptions.target-file-size-bytes` from `targetFileSizeBytes`. If both
+are set, they must be equal. `builtin-iceberg-rewrite-data-files` and
+`builtin-iceberg-update-stats` both receive this map as job `options`. Update-stats reads
+`target-file-size-bytes` from that bag when computing `custom-data-file-mse`.
 
 `rewriteStrategy` and `sortOrder` are **not** part of `rewriteOptions`. Iceberg treats them as procedure
 parameters separate from the `options` map.
@@ -73,17 +80,20 @@ Derived rules:
 
 `custom-data-file-mse` is expected to be in `byte^2`.
 
-Use the target file size and a tolerance ratio to set `minDataFileMse`:
+Set `targetFileSizeBytes` and `tolerance`. Gravitino derives the trigger threshold:
 
-`minDataFileMse = (target-file-size-bytes * ratio)^2`
+`minDataFileMse = (long) ((targetFileSizeBytes * tolerance)^2)`
 
-Recommended `ratio` range: `0.1` to `0.2`.
+Recommended `tolerance` range: `0.1` to `0.2`.
 
 Default values use:
 
-- `target-file-size-bytes = 134217728` (128 MiB)
-- `ratio = 0.15`
-- `minDataFileMse = 405323966463344`
+- `targetFileSizeBytes = 134217728` (128 MiB)
+- `tolerance = 0.15`
+- derived `minDataFileMse = 405323966463344`
+
+Policies persisted before these fields existed may still contain only `minDataFileMse`. Those
+rows keep the stored threshold.
 
 ### Trigger Behavior
 
@@ -109,16 +119,17 @@ Score is computed as:
 
 ### Recommended Defaults for Production Start
 
-- `minDataFileMse = 405323966463344` (computed from 128 MiB and ratio `0.15`)
+- `targetFileSizeBytes = 134217728`
+- `tolerance = 0.15`
+- derived `minDataFileMse = 405323966463344`
 - `minDeleteFileNumber = 1`
 - `dataFileMseWeight = 1`
 - `deleteFileNumberWeight = 100`
 - `maxPartitionNum = 50`
 
 Recommended additional `rewriteOptions` for production start (beyond the built-in
-`delete-file-threshold = 1` default):
+`delete-file-threshold = 1` and `target-file-size-bytes = 134217728` defaults):
 
-- `target-file-size-bytes = 134217728`
 - `min-input-files = 5`
 
 ### Rewrite Strategy and Sort Order

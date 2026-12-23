@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.policy;
 
+import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableSet;
 import java.util.List;
 import java.util.Map;
@@ -51,15 +52,160 @@ public class PolicyContents {
    * @return iceberg compaction policy content with defaults
    */
   public static PolicyContent icebergDataCompaction() {
-    return icebergDataCompaction(
-        IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
-        IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
-        IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
-        IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
-        IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM,
-        IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
-        IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
-        IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS);
+    return icebergDataCompactionByTarget(
+        null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+  }
+
+  /**
+   * Creates iceberg compaction content from persisted or REST fields.
+   *
+   * <p>If {@code targetFileSizeBytes} or {@code tolerance} is present, {@code minDataFileMse} is
+   * derived from those values. If only {@code minDataFileMse} is present, the stored threshold is
+   * kept so policies created before target and tolerance remain readable.
+   *
+   * @param minDataFileMse legacy MSE threshold, or {@code null} when unset
+   * @param targetFileSizeBytes compaction target file size, or {@code null} when unset
+   * @param tolerance MSE tolerance ratio, or {@code null} when unset
+   * @param minDeleteFileNumber minimum delete file count, or {@code null} for the default
+   * @param dataFileMseWeight MSE score weight, or {@code null} for the default
+   * @param deleteFileNumberWeight delete-file score weight, or {@code null} for the default
+   * @param maxPartitionNum maximum partitions selected, or {@code null} for the default
+   * @param rewriteStrategy Iceberg rewrite strategy, or {@code null} for the default
+   * @param sortOrder Iceberg sort order, or {@code null} for the default
+   * @param rewriteOptions rewrite options, or {@code null} for defaults
+   * @param timeTrigger optional cron expression
+   * @param commitTrigger optional commit-trigger flag
+   * @param minIntervalMs optional cooldown ms
+   * @param jobOptions optional job options
+   * @param updaterOptions optional updater options
+   * @return iceberg compaction policy content
+   */
+  public static PolicyContent icebergDataCompactionFromFields(
+      @Nullable Long minDataFileMse,
+      @Nullable Long targetFileSizeBytes,
+      @Nullable Double tolerance,
+      @Nullable Long minDeleteFileNumber,
+      @Nullable Long dataFileMseWeight,
+      @Nullable Long deleteFileNumberWeight,
+      @Nullable Long maxPartitionNum,
+      @Nullable String rewriteStrategy,
+      @Nullable String sortOrder,
+      @Nullable Map<String, String> rewriteOptions,
+      @Nullable String timeTrigger,
+      @Nullable Boolean commitTrigger,
+      @Nullable Long minIntervalMs,
+      @Nullable Map<String, String> jobOptions,
+      @Nullable Map<String, String> updaterOptions) {
+    PolicyExecutionSpec executionSpec =
+        PolicyExecutionSpec.of(
+            timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
+    if (targetFileSizeBytes != null || tolerance != null) {
+      if (minDataFileMse != null) {
+        long target =
+            targetFileSizeBytes == null
+                ? IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES
+                : targetFileSizeBytes;
+        double resolvedTolerance =
+            tolerance == null ? IcebergDataCompactionContent.DEFAULT_TOLERANCE : tolerance;
+        long derived =
+            IcebergDataCompactionContent.computeMinDataFileMse(target, resolvedTolerance);
+        Preconditions.checkArgument(
+            minDataFileMse == derived,
+            "minDataFileMse must equal the value derived from targetFileSizeBytes and tolerance"
+                + " (%s)",
+            derived);
+      }
+      return icebergDataCompactionByTarget(
+          targetFileSizeBytes,
+          tolerance,
+          minDeleteFileNumber,
+          dataFileMseWeight,
+          deleteFileNumberWeight,
+          maxPartitionNum,
+          rewriteStrategy,
+          sortOrder,
+          rewriteOptions,
+          timeTrigger,
+          commitTrigger,
+          minIntervalMs,
+          jobOptions,
+          updaterOptions);
+    }
+    if (minDataFileMse != null) {
+      return new IcebergDataCompactionContent(
+          minDataFileMse,
+          minDeleteFileNumber,
+          dataFileMseWeight,
+          deleteFileNumberWeight,
+          maxPartitionNum,
+          rewriteStrategy,
+          sortOrder,
+          rewriteOptions,
+          executionSpec);
+    }
+    return icebergDataCompactionByTarget(
+        null,
+        null,
+        minDeleteFileNumber,
+        dataFileMseWeight,
+        deleteFileNumberWeight,
+        maxPartitionNum,
+        rewriteStrategy,
+        sortOrder,
+        rewriteOptions,
+        timeTrigger,
+        commitTrigger,
+        minIntervalMs,
+        jobOptions,
+        updaterOptions);
+  }
+
+  /**
+   * Creates iceberg compaction content from target file size and tolerance.
+   *
+   * @param targetFileSizeBytes compaction target file size, or {@code null} for the default
+   * @param tolerance MSE tolerance ratio, or {@code null} for the default
+   * @param minDeleteFileNumber minimum delete file count, or {@code null} for the default
+   * @param dataFileMseWeight MSE score weight, or {@code null} for the default
+   * @param deleteFileNumberWeight delete-file score weight, or {@code null} for the default
+   * @param maxPartitionNum maximum partitions selected, or {@code null} for the default
+   * @param rewriteStrategy Iceberg rewrite strategy, or {@code null} for the default
+   * @param sortOrder Iceberg sort order, or {@code null} for the default
+   * @param rewriteOptions rewrite options, or {@code null} for defaults
+   * @param timeTrigger optional cron expression
+   * @param commitTrigger optional commit-trigger flag
+   * @param minIntervalMs optional cooldown ms
+   * @param jobOptions optional job options
+   * @param updaterOptions optional updater options
+   * @return iceberg compaction policy content
+   */
+  public static PolicyContent icebergDataCompactionByTarget(
+      @Nullable Long targetFileSizeBytes,
+      @Nullable Double tolerance,
+      @Nullable Long minDeleteFileNumber,
+      @Nullable Long dataFileMseWeight,
+      @Nullable Long deleteFileNumberWeight,
+      @Nullable Long maxPartitionNum,
+      @Nullable String rewriteStrategy,
+      @Nullable String sortOrder,
+      @Nullable Map<String, String> rewriteOptions,
+      @Nullable String timeTrigger,
+      @Nullable Boolean commitTrigger,
+      @Nullable Long minIntervalMs,
+      @Nullable Map<String, String> jobOptions,
+      @Nullable Map<String, String> updaterOptions) {
+    return new IcebergDataCompactionContent(
+        targetFileSizeBytes,
+        tolerance,
+        minDeleteFileNumber,
+        dataFileMseWeight,
+        deleteFileNumberWeight,
+        maxPartitionNum,
+        rewriteStrategy,
+        sortOrder,
+        rewriteOptions,
+        PolicyExecutionSpec.of(
+            timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
   }
 
   /**

@@ -164,6 +164,10 @@ public class TestPolicyDTO {
         (PolicyContentDTO.IcebergCompactionContentDTO) policyDTO.content();
 
     Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+        contentDTO.targetFileSizeBytes());
+    Assertions.assertEquals(IcebergDataCompactionContent.DEFAULT_TOLERANCE, contentDTO.tolerance());
+    Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE, contentDTO.minDataFileMse());
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
@@ -176,7 +180,11 @@ public class TestPolicyDTO {
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM, contentDTO.maxPartitionNum());
     Assertions.assertEquals(
-        IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS, contentDTO.rewriteOptions());
+        IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
+        contentDTO.rewriteOptions().get(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION));
+    Assertions.assertEquals(
+        Long.toString(IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES),
+        contentDTO.rewriteOptions().get(IcebergDataCompactionContent.TARGET_FILE_SIZE_OPTION));
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY, contentDTO.rewriteStrategy());
     Assertions.assertEquals(

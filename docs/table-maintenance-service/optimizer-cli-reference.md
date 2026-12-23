@@ -25,7 +25,7 @@ directory. Use `--conf-path` only when you need a custom config file.
 | `monitor-metrics`         | `--identifiers`, `--action-time`   | `--range-seconds`, `--partition-path`                             | Evaluate rules with before/after metrics                |
 | `list-table-metrics`      | `--identifiers`                    | `--partition-path`                                                | Query stored table or partition metrics                 |
 | `list-job-metrics`        | `--identifiers`                    | None                                                              | Query stored job metrics                                |
-| `submit-update-stats-job` | `--identifiers`                    | `--dry-run`, `--update-mode`, `--updater-options`, `--spark-conf` | Submit built-in Iceberg update stats/metrics Spark jobs |
+| `submit-update-stats-job` | `--identifiers`                    | `--dry-run`, `--update-mode`, `--updater-options`, `--spark-conf`, `--options` | Submit built-in Iceberg update stats/metrics Spark jobs |
 
 ## Option Field Meanings
 
@@ -44,6 +44,7 @@ directory. Use `--conf-path` only when you need a custom config file.
 | `--update-mode`        | Controls what built-in update job updates: `stats`, `metrics`, or `all` (default).                   | `submit-update-stats-job`                         |
 | `--updater-options`    | Flat JSON for updater logic; see [submit-update-stats-job](#submit-built-in-update-stats-jobs).      | `submit-update-stats-job`                         |
 | `--spark-conf`         | Flat JSON map of Spark and Iceberg catalog configs used by the job.                                  | `submit-update-stats-job`                         |
+| `--options`            | Same Iceberg rewrite `options` JSON as `builtin-iceberg-rewrite-data-files`. When omitted, submit uses the table compaction policy `rewriteOptions`. | `submit-update-stats-job` |
 
 Global option:
 
@@ -199,7 +200,7 @@ Notes:
   `--spark-conf`, which replaces a `spark.jars` default of the k8s job executor, so list the
   Iceberg runtime there too if that default provides it; with the local job executor, by installing
   it into `SPARK_HOME/jars`, as the driver applies `--spark-conf` only after it starts.
-- `--spark-conf` and `--updater-options` are flat JSON maps.
+- `--spark-conf`, `--updater-options`, and `--options` are flat JSON maps. `--options` is the same bag rewrite uses; MSE reads `target-file-size-bytes` from it.
 
 ## List Table Metrics
 
@@ -291,7 +292,7 @@ missing keys. An empty string is a value, not an omission: it overrides the defa
 | Job template                          | Required keys                                                                           | Optional keys and defaults                                                                                                                                                 |
 | ------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Every Iceberg job                     | `catalog_name`, `table_identifier`, `catalog_type`, `catalog_uri`, `warehouse_location` | `spark_master` (empty), `spark_executor_instances` (`1`), `spark_executor_cores` (`1`), `spark_executor_memory` (`1g`), `spark_driver_memory` (`1g`), `spark_conf` (empty) |
-| `builtin-iceberg-update-stats`        | —                                                                                       | `update_mode` (`all`), `updater_options` (empty). `metrics`/`all` JDBC: [Update Statistics](#update-statistics).                                                           |
+| `builtin-iceberg-update-stats`        | —                                                                                       | `update_mode` (`all`), `updater_options` (empty), `options` (empty). `metrics`/`all` JDBC: [Update Statistics](#update-statistics).                   |
 | `builtin-iceberg-rewrite-data-files`  | `where_clause` (pass `""` to rewrite the whole table)                                   | `strategy` (`binpack`), `sort_order` (empty), `options` (empty)                                                                                                            |
 | `builtin-iceberg-expire-snapshots`    | —                                                                                       | `older_than` (empty), `retain_last` (empty), `stream_results` (`false`)                                                                                                    |
 | `builtin-iceberg-remove-orphan-files` | —                                                                                       | `older_than` (empty), `location` (empty), `dry_run` (`false`), `prefix_listing` (empty)                                                                                    |
@@ -317,6 +318,10 @@ loads `gravitino.schema.separator` from that server's `GET /configs` and maps Sp
 `a|b.events`). For `stats` or `all`, also include `metalake`. For `metrics` or `all`, also include
 non-blank `gravitino.optimizer.jdbcMetrics.jdbcUrl`, `jdbcUser`, and `jdbcDriver` (`jdbcPassword`
 may be empty). Metrics are written over JDBC to that repository; there is no embedded H2 fallback.
+
+Optional jobConf `options` is the same Iceberg rewrite options JSON used by
+`builtin-iceberg-rewrite-data-files`. The job reads `target-file-size-bytes` from that map when
+computing `custom-data-file-mse`. If the key is absent, the default is `134217728`.
 
 Its `jobConf` is documented in [Configuration](./optimizer-configuration.md#job-submission-configuration).
 

@@ -124,6 +124,7 @@ class TestPolicyDTOConverters(unittest.TestCase):
         )
         self.assertIsInstance(dto, IcebergCompactionContentDTO)
         self.assertEqual(405323966463344, dto.min_data_file_mse())
+        self.assertEqual(134217728, dto.target_file_size_bytes())
 
         dto = DTOConverters.to_policy_content_dto(
             PolicyContents.access_control([Privilege.Name.SELECT_TABLE], ["analyst"])

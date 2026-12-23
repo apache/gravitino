@@ -123,7 +123,8 @@ public class OptimizerCmd {
                   CliOption.DRY_RUN,
                   CliOption.UPDATE_MODE,
                   CliOption.UPDATER_OPTIONS,
-                  CliOption.SPARK_CONF),
+                  CliOption.SPARK_CONF,
+                  CliOption.OPTIONS),
               "Submit built-in Iceberg update stats/metrics Spark jobs for table identifiers.",
               "./bin/gravitino-optimizer.sh --type submit-update-stats-job --identifiers "
                   + "rest.ab.t1,rest.ab.t2 --update-mode all "
@@ -187,8 +188,10 @@ public class OptimizerCmd {
       String updateMode = cmd.getOptionValue(CliOption.UPDATE_MODE.longOpt());
       String updaterOptions = cmd.getOptionValue(CliOption.UPDATER_OPTIONS.longOpt());
       String sparkConf = cmd.getOptionValue(CliOption.SPARK_CONF.longOpt());
+      String rewriteOptions = cmd.getOptionValue(CliOption.OPTIONS.longOpt());
       OptimizerCommandContext.UpdateStatsJobOptions updateStatsJobOptions =
-          new OptimizerCommandContext.UpdateStatsJobOptions(updateMode, updaterOptions, sparkConf);
+          new OptimizerCommandContext.UpdateStatsJobOptions(
+              updateMode, updaterOptions, sparkConf, rewriteOptions);
       String statisticsPayload = cmd.getOptionValue(CliOption.STATISTICS_PAYLOAD.longOpt());
       String filePath = cmd.getOptionValue(CliOption.FILE_PATH.longOpt());
       Optional<StatisticsInputContent> statisticsInputContent =
@@ -526,7 +529,14 @@ public class OptimizerCmd {
         "spark-conf",
         CliOptionArgType.SINGLE,
         null,
-        "Flat JSON map for Spark configs in submit-update-stats-job");
+        "Flat JSON map for Spark configs in submit-update-stats-job"),
+    OPTIONS(
+        "options",
+        CliOptionArgType.SINGLE,
+        null,
+        "JSON map of Iceberg rewrite options for submit-update-stats-job; "
+            + "same bag as builtin-iceberg-rewrite-data-files. When omitted, submit uses the "
+            + "table compaction policy rewriteOptions");
 
     private final String longOpt;
     private final CliOptionArgType argType;

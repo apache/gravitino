@@ -43,7 +43,7 @@ public class TestIcebergUpdateStatsJob {
     assertNotNull(template);
     assertEquals("builtin-iceberg-update-stats", template.name());
     assertTrue(template.name().matches(JobTemplateProvider.BUILTIN_NAME_PATTERN));
-    assertEquals("v5", template.customFields().get(JobTemplateProvider.PROPERTY_VERSION_KEY));
+    assertEquals("v6", template.customFields().get(JobTemplateProvider.PROPERTY_VERSION_KEY));
   }
 
   @Test
@@ -59,6 +59,8 @@ public class TestIcebergUpdateStatsJob {
             "{{table_identifier}}",
             "--update-mode",
             "{{update_mode:-all}}",
+            "--options",
+            "{{options:-}}",
             "--updater-options",
             "{{updater_options:-}}",
             "--spark-conf",
@@ -124,6 +126,14 @@ public class TestIcebergUpdateStatsJob {
     assertTrue(partitionSql.startsWith("SELECT partition"));
     assertTrue(partitionSql.contains("file_size_in_bytes < 33554432"));
     assertTrue(partitionSql.contains("134217728 - LEAST(134217728, file_size_in_bytes)"));
+
+    String customSql =
+        IcebergUpdateStatsAndMetricsJob.buildTableStatsSql("cat", "db.tbl", 268435456L);
+    assertTrue(customSql.contains("268435456 - LEAST(268435456, file_size_in_bytes)"));
+    assertEquals(134217728L, IcebergJobUtils.resolveTargetFileSizeBytes(null));
+    assertEquals(
+        268435456L,
+        IcebergJobUtils.resolveTargetFileSizeBytes("{\"target-file-size-bytes\":\"268435456\"}"));
   }
 
   @Test

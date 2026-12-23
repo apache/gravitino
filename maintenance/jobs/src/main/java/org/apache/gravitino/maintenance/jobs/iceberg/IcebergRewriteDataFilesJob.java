@@ -339,7 +339,21 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
    * @return map of option keys to values
    */
   static Map<String, String> parseOptionsJson(String optionsJson) {
-    return IcebergSparkConfigUtils.parseFlatJsonMap(optionsJson, "options");
+    return IcebergJobUtils.parseOptionsJson(optionsJson);
+  }
+
+  /**
+   * Resolves the MSE target from rewrite {@code options}, falling back to the policy default.
+   *
+   * @param argsByName job arguments that may contain {@code options}
+   * @return target file size in bytes
+   */
+  @VisibleForTesting
+  static long resolveTargetFileSizeBytes(Map<String, String> argsByName) {
+    if (argsByName == null) {
+      return IcebergJobUtils.resolveTargetFileSizeBytes(null);
+    }
+    return IcebergJobUtils.resolveTargetFileSizeBytes(argsByName.get("options"));
   }
 
   /**
@@ -401,7 +415,8 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
       String tableIdentifier,
       Map<String, String> argsByName) {
     long snapshotId = IcebergJobUtils.requireCurrentSnapshotId(spark, catalogName, tableIdentifier);
-    Map<String, Object> metrics = collectCompactionMetrics(spark, catalogName, tableIdentifier);
+    Map<String, Object> metrics =
+        collectCompactionMetrics(spark, catalogName, tableIdentifier, argsByName);
     return TableSnapshotMetrics.of(snapshotId, metrics);
   }
 
@@ -427,7 +442,7 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
         IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("options")));
     return TableSnapshotMetrics.of(
         IcebergJobUtils.requireCurrentSnapshotId(spark, catalogName, tableIdentifier),
-        collectCompactionMetrics(spark, catalogName, tableIdentifier));
+        collectCompactionMetrics(spark, catalogName, tableIdentifier, argsByName));
   }
 
   // -------------------------------------------------------------------------
@@ -442,16 +457,29 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
   @VisibleForTesting
   static Map<String, Object> collectCompactionMetrics(
       SparkSession spark, String catalogName, String tableIdentifier) {
+    return collectCompactionMetrics(spark, catalogName, tableIdentifier, Collections.emptyMap());
+  }
+
+  @VisibleForTesting
+  static Map<String, Object> collectCompactionMetrics(
+      SparkSession spark,
+      String catalogName,
+      String tableIdentifier,
+      Map<String, String> argsByName) {
+    long targetFileSizeBytes = resolveTargetFileSizeBytes(argsByName);
     boolean partitioned =
         IcebergUpdateStatsAndMetricsJob.isPartitionedTable(spark, catalogName, tableIdentifier);
     if (partitioned) {
       String sql =
-          IcebergUpdateStatsAndMetricsJob.buildPartitionStatsSql(catalogName, tableIdentifier);
+          IcebergUpdateStatsAndMetricsJob.buildPartitionStatsSql(
+              catalogName, tableIdentifier, targetFileSizeBytes);
       Row[] rows = (Row[]) spark.sql(sql).collect();
       return aggregatePartitionCompactionMetrics(rows);
     }
 
-    String sql = IcebergUpdateStatsAndMetricsJob.buildTableStatsSql(catalogName, tableIdentifier);
+    String sql =
+        IcebergUpdateStatsAndMetricsJob.buildTableStatsSql(
+            catalogName, tableIdentifier, targetFileSizeBytes);
     Row[] rows = (Row[]) spark.sql(sql).collect();
     if (rows.length == 0) {
       return compactionMetrics(0D, 0L, 0D, 0L, 0L, 0L);

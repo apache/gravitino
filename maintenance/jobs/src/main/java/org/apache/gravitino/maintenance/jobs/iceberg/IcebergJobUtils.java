@@ -39,6 +39,7 @@ import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfigUtils;
 import org.apache.gravitino.maintenance.optimizer.common.util.IdentifierUtils;
+import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.IcebergSnapshotExpirationContent;
 import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
@@ -417,6 +418,56 @@ public final class IcebergJobUtils {
   public static Map<String, String> parseCustomSparkConfigs(String sparkConfJson) {
     return filterCustomSparkConfigs(
         IcebergSparkConfigUtils.parseFlatJsonMap(sparkConfJson, "spark-conf"));
+  }
+
+  /**
+   * Parses the shared Iceberg rewrite/update-stats {@code --options} JSON map.
+   *
+   * <p>Both {@code builtin-iceberg-rewrite-data-files} and {@code builtin-iceberg-update-stats}
+   * receive the same compaction {@code rewriteOptions} bag through this argument. Parse errors name
+   * {@code --options}. Nested objects and arrays are rejected.
+   *
+   * @param optionsJson JSON string; {@code null} or empty yields an empty map
+   * @return option keys to values
+   */
+  public static Map<String, String> parseOptionsJson(@Nullable String optionsJson) {
+    return IcebergSparkConfigUtils.parseFlatJsonMap(optionsJson, "options");
+  }
+
+  /**
+   * Resolves the MSE target from shared {@code options}, falling back to the policy default.
+   *
+   * @param optionsJson rewrite/update-stats {@code options} JSON, or {@code null} when unset
+   * @return target file size in bytes
+   */
+  public static long resolveTargetFileSizeBytes(@Nullable String optionsJson) {
+    String resolved = nullIfUnresolvedPlaceholder(optionsJson);
+    if (resolved == null || resolved.trim().isEmpty()) {
+      return IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES;
+    }
+    return parseTargetFileSizeBytes(
+        parseOptionsJson(resolved).get(IcebergDataCompactionContent.TARGET_FILE_SIZE_OPTION));
+  }
+
+  /**
+   * Parses {@code target-file-size-bytes}. Blank values use the policy default.
+   *
+   * @param value option value, or {@code null} when unset
+   * @return target file size in bytes
+   */
+  public static long parseTargetFileSizeBytes(@Nullable String value) {
+    if (value == null || value.trim().isEmpty()) {
+      return IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES;
+    }
+    try {
+      long parsed = Long.parseLong(value.trim());
+      if (parsed <= 0) {
+        throw new IllegalArgumentException("target-file-size-bytes must be a positive long");
+      }
+      return parsed;
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException("target-file-size-bytes must be a positive long", e);
+    }
   }
 
   /**

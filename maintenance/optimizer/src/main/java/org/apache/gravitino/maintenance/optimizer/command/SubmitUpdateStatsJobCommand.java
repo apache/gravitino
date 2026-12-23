@@ -24,11 +24,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.client.GravitinoClient;
@@ -37,6 +39,9 @@ import org.apache.gravitino.maintenance.optimizer.common.conf.OptimizerConfig;
 import org.apache.gravitino.maintenance.optimizer.common.util.GravitinoClientUtils;
 import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfigUtils;
 import org.apache.gravitino.maintenance.optimizer.common.util.IdentifierUtils;
+import org.apache.gravitino.policy.IcebergDataCompactionContent;
+import org.apache.gravitino.policy.Policy;
+import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.secret.SecretPropertyUtils;
 
 /**
@@ -49,6 +54,7 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
   private static final String DEFAULT_UPDATE_MODE = "all";
   private static final String OPTION_UPDATER_OPTIONS = "updater-options";
   private static final String OPTION_SPARK_CONF = "spark-conf";
+  private static final String OPTION_OPTIONS = "options";
   private static final String SPARK_SQL_CATALOG_PREFIX = "spark.sql.catalog.";
   private static final String ICEBERG_SPARK_CATALOG_IMPL = "org.apache.iceberg.spark.SparkCatalog";
   private static final String REDACTED = "******";
@@ -67,6 +73,12 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
         resolveJsonOption(context.updaterOptions(), submitterConfigs.get("updater_options"));
     String sparkConfJson =
         resolveJsonOption(context.sparkConf(), submitterConfigs.get("spark_conf"));
+    String explicitOptionsJson =
+        resolveJsonOption(context.options(), submitterConfigs.get(OPTION_OPTIONS));
+    Map<String, String> explicitOptions =
+        explicitOptionsJson == null
+            ? null
+            : IcebergSparkConfigUtils.parseFlatJsonMap(explicitOptionsJson, OPTION_OPTIONS);
 
     Map<String, String> updaterOptions =
         IcebergSparkConfigUtils.parseFlatJsonMap(updaterOptionsJson, OPTION_UPDATER_OPTIONS);
@@ -108,7 +120,8 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
                 updaterOptions,
                 sparkConfigs,
                 submitterConfigs,
-                schemaSeparator);
+                schemaSeparator,
+                explicitOptions);
         context
             .output()
             .printf(
@@ -125,6 +138,10 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
         GravitinoClientUtils.createClient(context.optimizerEnv(), updaterOptions)) {
       int submitted = 0;
       for (TableTarget tableTarget : tableTargets) {
+        Map<String, String> options =
+            explicitOptions != null
+                ? explicitOptions
+                : resolvePolicyRewriteOptions(client, tableTarget);
         Map<String, String> jobConfig =
             buildJobConfig(
                 tableTarget,
@@ -132,7 +149,8 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
                 updaterOptions,
                 sparkConfigs,
                 submitterConfigs,
-                schemaSeparator);
+                schemaSeparator,
+                options);
         JobHandle jobHandle = client.runJob(JOB_TEMPLATE_NAME, jobConfig);
         submitted++;
         context
@@ -158,7 +176,8 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
       Map<String, String> updaterOptions,
       Map<String, String> sparkConfigs,
       Map<String, String> submitterConfigs,
-      String schemaSeparator) {
+      String schemaSeparator,
+      @Nullable Map<String, String> options) {
     Map<String, String> jobConfig = new LinkedHashMap<>();
     jobConfig.put("catalog_name", tableTarget.catalogName);
     jobConfig.putAll(
@@ -173,7 +192,36 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
     jobConfig.put("update_mode", updateMode);
     jobConfig.put("updater_options", toCanonicalJson(updaterOptions));
     jobConfig.put("spark_conf", toCanonicalJson(sparkConfigs));
+    if (options != null && !options.isEmpty()) {
+      jobConfig.put(OPTION_OPTIONS, toCanonicalJson(options));
+    }
     return jobConfig;
+  }
+
+  @Nullable
+  static Map<String, String> resolvePolicyRewriteOptions(
+      GravitinoClient client, TableTarget tableTarget) {
+    try {
+      Table table =
+          client
+              .loadCatalog(tableTarget.catalogName)
+              .asTableCatalog()
+              .loadTable(NameIdentifier.of(tableTarget.schemaName, tableTarget.tableName));
+      for (Policy policy : table.supportsPolicies().listPolicyInfos()) {
+        if (policy != null
+            && policy.enabled()
+            && policy.content() instanceof IcebergDataCompactionContent) {
+          Map<String, String> rewriteOptions =
+              ((IcebergDataCompactionContent) policy.content()).rewriteOptions();
+          return rewriteOptions == null || rewriteOptions.isEmpty()
+              ? null
+              : Collections.unmodifiableMap(new LinkedHashMap<>(rewriteOptions));
+        }
+      }
+    } catch (RuntimeException ignored) {
+      // Stats collection still runs with the job default when policy lookup is unavailable.
+    }
+    return null;
   }
 
   /**

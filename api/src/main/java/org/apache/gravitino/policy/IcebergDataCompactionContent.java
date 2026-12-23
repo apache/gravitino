@@ -29,6 +29,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.MetadataObject;
 
@@ -73,6 +74,12 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
 
   /** Rule key for minimum data file MSE threshold. */
   public static final String MIN_DATA_FILE_MSE_KEY = "minDataFileMse";
+
+  /** Content and rule key for the compaction target file size in bytes. */
+  public static final String TARGET_FILE_SIZE_BYTES_KEY = "targetFileSizeBytes";
+
+  /** Content key for the fraction of {@link #TARGET_FILE_SIZE_BYTES_KEY} used as MSE tolerance. */
+  public static final String TOLERANCE_KEY = "tolerance";
 
   /** Rule key for minimum delete file count threshold. */
   public static final String MIN_DELETE_FILE_NUMBER_KEY = "minDeleteFileNumber";
@@ -123,7 +130,15 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
    */
   public static final String DATA_MSE_RATIO_METRIC = "custom-data-mse-ratio";
 
-  /** Default minimum threshold for data file MSE metric, equals (128 MiB * 0.15)^2. */
+  /** Default compaction target file size: 128 MiB. */
+  public static final long DEFAULT_TARGET_FILE_SIZE_BYTES = 128L * 1024 * 1024;
+
+  /** Default MSE tolerance as a fraction of {@link #DEFAULT_TARGET_FILE_SIZE_BYTES}. */
+  public static final double DEFAULT_TOLERANCE = 0.15D;
+
+  /**
+   * Default minimum threshold for data file MSE metric, equals {@code (long) ((128 MiB * 0.15)^2)}.
+   */
   public static final long DEFAULT_MIN_DATA_FILE_MSE = 405323966463344L;
 
   /** Default minimum threshold for delete file number metric. */
@@ -150,6 +165,9 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
    */
   public static final String DELETE_FILE_THRESHOLD_OPTION = "delete-file-threshold";
 
+  /** Iceberg {@code rewrite_data_files} option for the rewrite target file size. */
+  public static final String TARGET_FILE_SIZE_OPTION = "target-file-size-bytes";
+
   /**
    * Iceberg {@code rewrite_data_files} option that requires a minimum number of input files before
    * a file group is rewritten.
@@ -168,7 +186,8 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
    * <p>{@value DELETE_FILE_THRESHOLD_OPTION} defaults to {@value DEFAULT_DELETE_FILE_THRESHOLD}.
    * Leaving it unset would fall through to Iceberg's procedure default, which often leaves most
    * delete files in place when deletes are sparse per data file, so the same tables keep
-   * re-triggering compaction.
+   * re-triggering compaction. Policies created with target file size also fill {@value
+   * TARGET_FILE_SIZE_OPTION} from that target.
    */
   public static final Map<String, String> DEFAULT_REWRITE_OPTIONS =
       ImmutableMap.of(DELETE_FILE_THRESHOLD_OPTION, DEFAULT_DELETE_FILE_THRESHOLD);
@@ -202,7 +221,7 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   // Names mirror Iceberg RewriteDataFiles / SizeBasedFileRewriter / SizeBasedDataRewriter.
   private static final Map<String, RewriteOptionValueKind> SUPPORTED_REWRITE_OPTIONS =
       ImmutableMap.<String, RewriteOptionValueKind>builder()
-          .put("target-file-size-bytes", RewriteOptionValueKind.POSITIVE_LONG)
+          .put(TARGET_FILE_SIZE_OPTION, RewriteOptionValueKind.POSITIVE_LONG)
           .put("min-file-size-bytes", RewriteOptionValueKind.POSITIVE_LONG)
           .put("max-file-size-bytes", RewriteOptionValueKind.POSITIVE_LONG)
           .put("max-file-group-size-bytes", RewriteOptionValueKind.POSITIVE_LONG)
@@ -244,7 +263,10 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
           + " * "
           + DELETE_FILE_NUMBER_WEIGHT_KEY;
 
+  private final Long targetFileSizeBytes;
+  private final Double tolerance;
   private final Long minDataFileMse;
+  private final boolean legacyMinDataFileMse;
   private final Long minDeleteFileNumber;
   private final Long minInputFiles;
   private final Long dataFileMseWeight;
@@ -256,9 +278,25 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
 
   /** Default constructor for Jackson deserialization only. */
   private IcebergDataCompactionContent() {
-    this(null, null, null, null, null, null, null, null, PolicyExecutionSpec.empty());
+    this(
+        (Long) null,
+        (Double) null,
+        (Long) null,
+        (Long) null,
+        (Long) null,
+        (Long) null,
+        (String) null,
+        (String) null,
+        (Map<String, String>) null,
+        PolicyExecutionSpec.empty());
   }
 
+  /**
+   * Creates content that keeps a stored {@code minDataFileMse} threshold.
+   *
+   * <p>Used by compatibility factories and by policies persisted before target file size and
+   * tolerance became the source of truth.
+   */
   IcebergDataCompactionContent(
       Long minDataFileMse,
       Long minDeleteFileNumber,
@@ -290,12 +328,91 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
       String sortOrder,
       Map<String, String> rewriteOptions,
       PolicyExecutionSpec executionSpec) {
+    this(
+        null,
+        null,
+        true,
+        minDataFileMse,
+        minDeleteFileNumber,
+        dataFileMseWeight,
+        deleteFileNumberWeight,
+        maxPartitionNum,
+        rewriteStrategy,
+        sortOrder,
+        rewriteOptions,
+        executionSpec);
+  }
+
+  /**
+   * Creates content whose MSE threshold is derived from target file size and tolerance.
+   *
+   * @param targetFileSizeBytes compaction target file size, or {@code null} for the default
+   * @param tolerance MSE tolerance ratio, or {@code null} for the default
+   * @param minDeleteFileNumber minimum delete file count, or {@code null} for the default
+   * @param dataFileMseWeight MSE score weight, or {@code null} for the default
+   * @param deleteFileNumberWeight delete-file score weight, or {@code null} for the default
+   * @param maxPartitionNum maximum partitions selected, or {@code null} for the default
+   * @param rewriteStrategy Iceberg rewrite strategy, or {@code null} for the default
+   * @param sortOrder Iceberg sort order, or {@code null} for the default
+   * @param rewriteOptions rewrite options, or {@code null} for defaults
+   * @param executionSpec execution peers
+   */
+  IcebergDataCompactionContent(
+      @Nullable Long targetFileSizeBytes,
+      @Nullable Double tolerance,
+      @Nullable Long minDeleteFileNumber,
+      @Nullable Long dataFileMseWeight,
+      @Nullable Long deleteFileNumberWeight,
+      @Nullable Long maxPartitionNum,
+      @Nullable String rewriteStrategy,
+      @Nullable String sortOrder,
+      @Nullable Map<String, String> rewriteOptions,
+      PolicyExecutionSpec executionSpec) {
+    this(
+        targetFileSizeBytes,
+        tolerance,
+        false,
+        null,
+        minDeleteFileNumber,
+        dataFileMseWeight,
+        deleteFileNumberWeight,
+        maxPartitionNum,
+        rewriteStrategy,
+        sortOrder,
+        rewriteOptions,
+        executionSpec);
+  }
+
+  private IcebergDataCompactionContent(
+      @Nullable Long targetFileSizeBytes,
+      @Nullable Double tolerance,
+      boolean legacyMinDataFileMse,
+      @Nullable Long storedMinDataFileMse,
+      @Nullable Long minDeleteFileNumber,
+      @Nullable Long dataFileMseWeight,
+      @Nullable Long deleteFileNumberWeight,
+      @Nullable Long maxPartitionNum,
+      @Nullable String rewriteStrategy,
+      @Nullable String sortOrder,
+      @Nullable Map<String, String> rewriteOptions,
+      PolicyExecutionSpec executionSpec) {
     super(executionSpec);
-    // Nullable inputs are treated as "use default" to simplify policy creation.
-    this.minDataFileMse = minDataFileMse == null ? DEFAULT_MIN_DATA_FILE_MSE : minDataFileMse;
+    this.legacyMinDataFileMse = legacyMinDataFileMse;
+    Map<String, String> normalizedRewriteOptions = normalizeRewriteOptions(rewriteOptions);
+    this.tolerance = tolerance == null ? DEFAULT_TOLERANCE : tolerance;
+    this.targetFileSizeBytes =
+        resolveTargetFileSizeBytes(
+            targetFileSizeBytes, normalizedRewriteOptions, legacyMinDataFileMse);
+    this.minDataFileMse =
+        legacyMinDataFileMse
+            ? (storedMinDataFileMse == null ? DEFAULT_MIN_DATA_FILE_MSE : storedMinDataFileMse)
+            : computeMinDataFileMse(this.targetFileSizeBytes, this.tolerance);
+    this.rewriteOptions =
+        legacyMinDataFileMse
+            ? normalizedRewriteOptions
+            : fillTargetRewriteOption(normalizedRewriteOptions, this.targetFileSizeBytes);
     this.minDeleteFileNumber =
         minDeleteFileNumber == null ? DEFAULT_MIN_DELETE_FILE_NUMBER : minDeleteFileNumber;
-    this.rewriteOptions = normalizeRewriteOptions(rewriteOptions);
     this.minInputFiles = resolveMinInputFiles(this.rewriteOptions);
     this.dataFileMseWeight =
         dataFileMseWeight == null ? DEFAULT_DATA_FILE_MSE_WEIGHT : dataFileMseWeight;
@@ -309,6 +426,28 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
     // Null → "" for binpack (Iceberg leaves sort_order unset). When rewriteStrategy is
     // "sort", validate() requires a non-blank sortOrder — do not treat "" as valid for sort.
     this.sortOrder = sortOrder == null ? DEFAULT_SORT_ORDER : sortOrder.trim();
+  }
+
+  /**
+   * Derives {@code minDataFileMse} from target file size and tolerance.
+   *
+   * <p>The product is squared as a {@code double} and then truncated to {@code long}, matching the
+   * documented default {@value #DEFAULT_MIN_DATA_FILE_MSE}.
+   *
+   * @param targetFileSizeBytes compaction target file size in bytes
+   * @param tolerance allowed size deviation as a fraction of the target
+   * @return derived MSE threshold
+   */
+  public static long computeMinDataFileMse(long targetFileSizeBytes, double tolerance) {
+    double delta = targetFileSizeBytes * tolerance;
+    double mse = delta * delta;
+    Preconditions.checkArgument(
+        Double.isFinite(mse) && mse >= 0D && mse <= Long.MAX_VALUE,
+        "derived minDataFileMse overflows a 64-bit integer for targetFileSizeBytes=%s and"
+            + " tolerance=%s",
+        targetFileSizeBytes,
+        Double.valueOf(tolerance));
+    return (long) mse;
   }
 
   /**
@@ -329,12 +468,42 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   }
 
   /**
+   * Returns the compaction target file size in bytes.
+   *
+   * @return target file size in bytes
+   */
+  public Long targetFileSizeBytes() {
+    return targetFileSizeBytes;
+  }
+
+  /**
+   * Returns the MSE tolerance as a fraction of {@link #targetFileSizeBytes()}.
+   *
+   * @return tolerance ratio
+   */
+  public Double tolerance() {
+    return tolerance;
+  }
+
+  /**
    * Returns the minimum threshold for {@value DATA_FILE_MSE_METRIC}.
+   *
+   * <p>For policies created with target file size and tolerance, this value is derived at runtime
+   * and is not the persisted source of truth.
    *
    * @return minimum data file MSE threshold
    */
   public Long minDataFileMse() {
     return minDataFileMse;
+  }
+
+  /**
+   * Returns whether this content still stores a pre-target {@code minDataFileMse} threshold.
+   *
+   * @return {@code true} when persistence should keep {@code minDataFileMse}
+   */
+  public boolean legacyMinDataFileMse() {
+    return legacyMinDataFileMse;
   }
 
   /**
@@ -425,6 +594,8 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   @Override
   public Map<String, Object> rules() {
     Map<String, Object> rules = new LinkedHashMap<>();
+    rules.put(TARGET_FILE_SIZE_BYTES_KEY, targetFileSizeBytes);
+    rules.put(TOLERANCE_KEY, tolerance);
     rules.put(MIN_DATA_FILE_MSE_KEY, minDataFileMse);
     rules.put(MIN_DELETE_FILE_NUMBER_KEY, minDeleteFileNumber);
     rules.put(MIN_INPUT_FILES_KEY, minInputFiles);
@@ -442,6 +613,9 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   @Override
   public void validate() throws IllegalArgumentException {
     super.validate();
+    Preconditions.checkArgument(targetFileSizeBytes > 0, "targetFileSizeBytes must be > 0");
+    Preconditions.checkArgument(
+        tolerance >= 0D && tolerance <= 1D, "tolerance must be between 0 and 1");
     // All fields are defaulted in the constructor, so only range checks are needed here.
     Preconditions.checkArgument(minDataFileMse >= 0, "minDataFileMse must be >= 0");
     Preconditions.checkArgument(minDeleteFileNumber >= 0, "minDeleteFileNumber must be >= 0");
@@ -468,6 +642,14 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
     }
 
     rewriteOptions.forEach(IcebergDataCompactionContent::validateRewriteOption);
+    if (!legacyMinDataFileMse) {
+      String rewriteTarget = rewriteOptions.get(TARGET_FILE_SIZE_OPTION);
+      Preconditions.checkArgument(
+          rewriteTarget != null && Long.parseLong(rewriteTarget.trim()) == targetFileSizeBytes,
+          "rewriteOptions.%s must equal targetFileSizeBytes (%s)",
+          TARGET_FILE_SIZE_OPTION,
+          targetFileSizeBytes);
+    }
   }
 
   @Override
@@ -477,7 +659,10 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
     }
     IcebergDataCompactionContent that = (IcebergDataCompactionContent) o;
     return executionFieldsEqual(that)
+        && Objects.equals(targetFileSizeBytes, that.targetFileSizeBytes)
+        && Objects.equals(tolerance, that.tolerance)
         && Objects.equals(minDataFileMse, that.minDataFileMse)
+        && legacyMinDataFileMse == that.legacyMinDataFileMse
         && Objects.equals(minDeleteFileNumber, that.minDeleteFileNumber)
         && Objects.equals(dataFileMseWeight, that.dataFileMseWeight)
         && Objects.equals(deleteFileNumberWeight, that.deleteFileNumberWeight)
@@ -491,7 +676,10 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   public int hashCode() {
     return Objects.hash(
         executionFieldsHashCode(),
+        targetFileSizeBytes,
+        tolerance,
         minDataFileMse,
+        legacyMinDataFileMse,
         minDeleteFileNumber,
         dataFileMseWeight,
         deleteFileNumberWeight,
@@ -505,7 +693,11 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   public String toString() {
     StringBuilder sb =
         new StringBuilder("IcebergDataCompactionContent{")
-            .append("minDataFileMse=")
+            .append("targetFileSizeBytes=")
+            .append(targetFileSizeBytes)
+            .append(", tolerance=")
+            .append(tolerance)
+            .append(", minDataFileMse=")
             .append(minDataFileMse)
             .append(", minDeleteFileNumber=")
             .append(minDeleteFileNumber)
@@ -528,6 +720,41 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
     appendExecutionFields(sb);
     sb.append('}');
     return sb.toString();
+  }
+
+  private static long resolveTargetFileSizeBytes(
+      @Nullable Long targetFileSizeBytes,
+      Map<String, String> rewriteOptions,
+      boolean legacyMinDataFileMse) {
+    if (targetFileSizeBytes != null) {
+      return targetFileSizeBytes;
+    }
+    if (legacyMinDataFileMse) {
+      Long rewriteTarget = parseRewriteTarget(rewriteOptions.get(TARGET_FILE_SIZE_OPTION));
+      if (rewriteTarget != null && rewriteTarget > 0) {
+        return rewriteTarget;
+      }
+    }
+    return DEFAULT_TARGET_FILE_SIZE_BYTES;
+  }
+
+  @Nullable
+  private static Long parseRewriteTarget(@Nullable String value) {
+    if (StringUtils.isBlank(value)) {
+      return null;
+    }
+    try {
+      return Long.parseLong(value.trim());
+    } catch (NumberFormatException e) {
+      return null;
+    }
+  }
+
+  private static Map<String, String> fillTargetRewriteOption(
+      Map<String, String> rewriteOptions, long targetFileSizeBytes) {
+    LinkedHashMap<String, String> options = new LinkedHashMap<>(rewriteOptions);
+    options.putIfAbsent(TARGET_FILE_SIZE_OPTION, Long.toString(targetFileSizeBytes));
+    return Collections.unmodifiableMap(options);
   }
 
   private static void validateRewriteOption(String key, String value) {

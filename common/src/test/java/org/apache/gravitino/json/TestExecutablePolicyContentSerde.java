@@ -125,5 +125,37 @@ public class TestExecutablePolicyContentSerde {
     Assertions.assertEquals(
         ImmutableMap.of("gravitino.uri", "http://localhost:8090"),
         deserialized.executionSpec().updaterOptions());
+    Assertions.assertTrue(deserialized.legacyMinDataFileMse());
+    Assertions.assertFalse(json.contains("\"targetFileSizeBytes\""));
+  }
+
+  @Test
+  public void testCompactionContentPersistsTargetAndTolerance() throws Exception {
+    IcebergDataCompactionContent content =
+        (IcebergDataCompactionContent) PolicyContents.icebergDataCompaction();
+
+    String json = MAPPER.writeValueAsString(content);
+    Assertions.assertTrue(json.contains("\"targetFileSizeBytes\":134217728"));
+    Assertions.assertTrue(json.contains("\"tolerance\":0.15"));
+    Assertions.assertFalse(json.contains("\"minDataFileMse\""));
+
+    IcebergDataCompactionContent deserialized =
+        MAPPER.readValue(json, IcebergDataCompactionContent.class);
+    Assertions.assertEquals(content, deserialized);
+    Assertions.assertFalse(deserialized.legacyMinDataFileMse());
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE, deserialized.minDataFileMse());
+  }
+
+  @Test
+  public void testCompactionContentReadsLegacyMinDataFileMse() throws Exception {
+    IcebergDataCompactionContent deserialized =
+        MAPPER.readValue("{\"minDataFileMse\":1000}", IcebergDataCompactionContent.class);
+
+    Assertions.assertTrue(deserialized.legacyMinDataFileMse());
+    Assertions.assertEquals(1000L, deserialized.minDataFileMse());
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+        deserialized.targetFileSizeBytes());
   }
 }

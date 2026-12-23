@@ -144,6 +144,25 @@ public class TestIcebergJobUtils {
   }
 
   @Test
+  public void testParseAndResolveSharedRewriteOptions() {
+    Map<String, String> parsed =
+        IcebergJobUtils.parseOptionsJson(
+            "{\"min-input-files\":\"2\",\"target-file-size-bytes\":\"536870912\"}");
+    assertEquals("2", parsed.get("min-input-files"));
+    assertEquals("536870912", parsed.get("target-file-size-bytes"));
+    assertEquals(
+        536870912L,
+        IcebergJobUtils.resolveTargetFileSizeBytes(
+            "{\"min-input-files\":\"2\",\"target-file-size-bytes\":\"536870912\"}"));
+    assertEquals(
+        134217728L, IcebergJobUtils.resolveTargetFileSizeBytes("{\"min-input-files\":\"2\"}"));
+    assertEquals(134217728L, IcebergJobUtils.resolveTargetFileSizeBytes("{{options:-}}"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> IcebergJobUtils.resolveTargetFileSizeBytes("{\"target-file-size-bytes\":\"-1\"}"));
+  }
+
+  @Test
   public void testFormatCliUsageIncludesSharedSparkConfNote() {
     String usage =
         IcebergJobUtils.formatCliUsage(

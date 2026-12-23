@@ -137,6 +137,24 @@ public interface PolicyContentDTO extends PolicyContent {
   }
 
   /**
+   * Reads a floating-point number without silently coercing strings or booleans.
+   *
+   * <p>Used by Iceberg compaction {@code tolerance}, which accepts both integer and fractional JSON
+   * numbers.
+   */
+  class StrictDoubleDeserializer extends JsonDeserializer<Double> {
+    @Override
+    public Double deserialize(JsonParser parser, DeserializationContext context)
+        throws IOException {
+      if (parser.hasToken(JsonToken.VALUE_NUMBER_INT)
+          || parser.hasToken(JsonToken.VALUE_NUMBER_FLOAT)) {
+        return parser.getDoubleValue();
+      }
+      return context.reportInputMismatch(Double.class, "Value must be a number");
+    }
+  }
+
+  /**
    * Reads a boolean without silently coercing numbers or strings.
    *
    * <p>Shared by Iceberg maintenance policy boolean fields ({@code dryRun}, {@code prefixListing},
@@ -258,8 +276,19 @@ public interface PolicyContentDTO extends PolicyContent {
   @AllArgsConstructor(access = lombok.AccessLevel.PRIVATE)
   class IcebergCompactionContentDTO implements PolicyContentDTO, ExecutionPeersDTO {
 
+    @JsonProperty("targetFileSizeBytes")
+    @JsonDeserialize(using = StrictLongDeserializer.class)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Long targetFileSizeBytes;
+
+    @JsonProperty("tolerance")
+    @JsonDeserialize(using = StrictDoubleDeserializer.class)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Double tolerance;
+
     @JsonProperty("minDataFileMse")
     @JsonDeserialize(using = StrictLongDeserializer.class)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     private Long minDataFileMse;
 
     @JsonProperty("minDeleteFileNumber")
@@ -327,14 +356,35 @@ public interface PolicyContentDTO extends PolicyContent {
     private IcebergCompactionContentDTO() {}
 
     /**
+     * Returns the compaction target file size in bytes.
+     *
+     * @return target file size in bytes
+     */
+    public Long targetFileSizeBytes() {
+      return targetFileSizeBytes == null
+          ? IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES
+          : targetFileSizeBytes;
+    }
+
+    /**
+     * Returns the MSE tolerance as a fraction of {@link #targetFileSizeBytes()}.
+     *
+     * @return tolerance ratio
+     */
+    public Double tolerance() {
+      return tolerance == null ? IcebergDataCompactionContent.DEFAULT_TOLERANCE : tolerance;
+    }
+
+    /**
      * Returns the minimum threshold for custom-data-file-mse metric.
      *
      * @return minimum data file MSE threshold
      */
     public Long minDataFileMse() {
-      return minDataFileMse == null
-          ? IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE
-          : minDataFileMse;
+      if (minDataFileMse != null) {
+        return minDataFileMse;
+      }
+      return IcebergDataCompactionContent.computeMinDataFileMse(targetFileSizeBytes(), tolerance());
     }
 
     /**
@@ -407,7 +457,7 @@ public interface PolicyContentDTO extends PolicyContent {
      * @return rewrite options map
      */
     public Map<String, String> rewriteOptions() {
-      return IcebergDataCompactionContent.normalizeRewriteOptions(rewriteOptions);
+      return ((IcebergDataCompactionContent) toDomainContent()).rewriteOptions();
     }
 
     @Override
@@ -470,15 +520,17 @@ public interface PolicyContentDTO extends PolicyContent {
      */
     public PolicyContent toDomainContent() {
       PolicyExecutionSpec spec = executionSpec();
-      return PolicyContents.icebergDataCompaction(
-          minDataFileMse(),
+      return PolicyContents.icebergDataCompactionFromFields(
+          minDataFileMse,
+          targetFileSizeBytes,
+          tolerance,
           minDeleteFileNumber(),
           dataFileMseWeight(),
           deleteFileNumberWeight(),
           maxPartitionNum(),
           rewriteStrategy(),
           sortOrder(),
-          rewriteOptions(),
+          rewriteOptions,
           spec.timeTrigger(),
           spec.commitTrigger(),
           spec.minIntervalMs(),
