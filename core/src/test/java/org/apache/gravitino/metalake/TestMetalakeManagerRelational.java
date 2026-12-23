@@ -25,12 +25,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import org.apache.commons.lang3.reflect.FieldUtils;
+import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity.EntityType;
@@ -48,6 +53,9 @@ import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.storage.relational.RelationalEntityStore;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
+import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
+import org.apache.gravitino.storage.relational.service.CatalogMetaService;
+import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.TestTemplate;
@@ -80,6 +88,101 @@ public class TestMetalakeManagerRelational extends TestJDBCBackend {
   @AfterEach
   void restoreLockManager() throws IllegalAccessException {
     FieldUtils.writeField(GravitinoEnv.getInstance(), "lockManager", previousLockManager, true);
+  }
+
+  @TestTemplate
+  void testNewMetalakeWinsAfterEnumeration() throws Exception {
+    createAndInsertMakeLake(METALAKE);
+    CatalogEntity target = hiveCatalog(METALAKE, "target");
+    Runnable cleanup = Mockito.mock(Runnable.class);
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    SessionUtils.beginTransaction();
+    try {
+      // Enumerate the parents during preflight, then let a second
+      // session commit both rows before cleanup acquires its first parent lock.
+      assertEquals(
+          1,
+          SessionUtils.getWithoutCommit(
+                  MetalakeMetaMapper.class, mapper -> mapper.listMetalakePOs())
+              .size());
+      CatalogEntity peer =
+          executor
+              .submit(
+                  () -> {
+                    createAndInsertMakeLake("new_ml");
+                    return hiveCatalog("new_ml", "peer");
+                  })
+              .get(15, TimeUnit.SECONDS);
+      assertThrows(
+          OptimisticLockException.class,
+          () -> store.deleteCatalogWithCleanup(target.nameIdentifier(), List.of(target), cleanup));
+      Mockito.verifyNoInteractions(cleanup);
+      assertTrue(backend.exists(peer.nameIdentifier(), EntityType.CATALOG));
+    } finally {
+      SessionUtils.rollbackTransaction();
+      executor.shutdownNow();
+    }
+  }
+
+  @TestTemplate
+  void testWarehouseCleanupFencesNewMetalakeAndLateGrant() throws Exception {
+    createAndInsertMakeLake(METALAKE);
+    CatalogEntity target = hiveCatalog(METALAKE, "target");
+    CatalogEntity peer = hiveCatalog(METALAKE, "peer");
+    AtomicBoolean published = new AtomicBoolean();
+    CountDownLatch started = new CountDownLatch(2);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<CatalogEntity> creation;
+      Future<?> callback;
+      SessionUtils.beginTransaction();
+      try {
+        // Hold the actual cleanup locks across the interval from the locked HMS read to
+        // Ranger mutation. A callback can start here even for an already committed grant.
+        CatalogMetaService.getInstance()
+            .lockCatalogSnapshot(target.nameIdentifier(), List.of(target, peer));
+        creation =
+            executor.submit(
+                () -> {
+                  started.countDown();
+                  createAndInsertMakeLake("new_ml");
+                  return hiveCatalog("new_ml", "other");
+                });
+        callback =
+            executor.submit(
+                () -> {
+                  started.countDown();
+                  store.withWarehouseChange(peer, () -> published.getAndSet(true));
+                });
+        assertTrue(started.await(10, TimeUnit.SECONDS));
+        assertThrows(TimeoutException.class, () -> creation.get(250, TimeUnit.MILLISECONDS));
+        assertThrows(TimeoutException.class, () -> callback.get(250, TimeUnit.MILLISECONDS));
+        assertFalse(published.get());
+      } finally {
+        SessionUtils.rollbackTransaction();
+      }
+      assertTrue(
+          backend.exists(creation.get(15, TimeUnit.SECONDS).nameIdentifier(), EntityType.CATALOG));
+      callback.get(15, TimeUnit.SECONDS);
+      assertTrue(published.get());
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @TestTemplate
+  void testDelayedCallbackCannotPublishForRecreatedCatalog() throws Exception {
+    createAndInsertMakeLake(METALAKE);
+    CatalogEntity original = hiveCatalog(METALAKE, "target");
+    assertTrue(
+        store.deleteCatalogWithCleanup(original.nameIdentifier(), List.of(original), () -> {}));
+    CatalogEntity replacement = hiveCatalog(METALAKE, "target");
+    Supplier<Boolean> publish = Mockito.mock(Supplier.class);
+    Mockito.when(publish.get()).thenReturn(true);
+    assertThrows(OptimisticLockException.class, () -> store.withWarehouseChange(original, publish));
+    Mockito.verifyNoInteractions(publish);
+    assertEquals(Boolean.TRUE, store.withWarehouseChange(replacement, publish));
+    Mockito.verify(publish).get();
   }
 
   @TestTemplate
@@ -271,5 +374,30 @@ public class TestMetalakeManagerRelational extends TestJDBCBackend {
     assertTrue(manager.dropMetalake(ident, false));
     assertFalse(backend.exists(ident, EntityType.METALAKE));
     assertFalse(manager.dropMetalake(ident, false));
+  }
+
+  private CatalogEntity hiveCatalog(String metalake, String name) throws Exception {
+    CatalogEntity catalog =
+        CatalogEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName(name)
+            .withNamespace(Namespace.of(metalake))
+            .withType(Catalog.Type.RELATIONAL)
+            .withProvider("hive")
+            .withComment("")
+            .withAuditInfo(AUDIT_INFO)
+            .withProperties(
+                Map.of(
+                    Catalog.AUTHORIZATION_PROVIDER,
+                    "ranger",
+                    "authorization.ranger.service.type",
+                    "HDFS",
+                    "authorization.ranger.service.name",
+                    "shared",
+                    "authorization.ranger.admin.url",
+                    "http://ranger"))
+            .build();
+    backend.insert(catalog, false);
+    return backend.get(catalog.nameIdentifier(), EntityType.CATALOG);
   }
 }

@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.Config;
@@ -600,6 +601,11 @@ public class RelationalEntityStore
       allEntities.add(entity);
     }
     return allEntities;
+  }
+
+  @Override
+  public <T> T withWarehouseChange(CatalogEntity catalog, Supplier<T> change) {
+    return CatalogMetaService.getInstance().withWarehouseChange(catalog, change);
   }
 
   @Override

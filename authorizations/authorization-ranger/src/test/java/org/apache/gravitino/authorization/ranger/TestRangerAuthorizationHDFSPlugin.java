@@ -66,9 +66,23 @@ class TestRangerAuthorizationHDFSPlugin {
     MetadataObjectChange.RemoveMetadataObject drop =
         (MetadataObjectChange.RemoveMetadataObject) removal;
     Assertions.assertTrue(
-        plugin.onCatalogRemoval(drop, Map.of("service", Set.of("hdfs://alias/warehouse/"))));
+        plugin.onCatalogRemoval(
+            drop, Map.of("service", Set.of("hdfs://alias/warehouse/")), () -> {}));
     Mockito.verifyNoInteractions(client);
-    Assertions.assertTrue(plugin.onCatalogRemoval(drop, Map.of("other", Set.of("/warehouse"))));
+    Assertions.assertThrows(
+        IllegalStateException.class,
+        () ->
+            plugin.onCatalogRemoval(
+                drop,
+                Map.of(),
+                () -> {
+                  throw new IllegalStateException("Warehouse moved");
+                }));
+    Mockito.verify(client, Mockito.never()).updatePolicy(Mockito.anyLong(), Mockito.any());
+    Mockito.verify(client, Mockito.never()).deletePolicy(Mockito.anyLong());
+    Assertions.assertEquals(List.of(managed, unmanaged), policy.getPolicyItems());
+    Assertions.assertTrue(
+        plugin.onCatalogRemoval(drop, Map.of("other", Set.of("/warehouse")), () -> {}));
     Assertions.assertEquals(List.of(unmanaged), policy.getPolicyItems());
     Assertions.assertTrue(policy.getDenyPolicyItems().isEmpty());
     Mockito.verify(client).updatePolicy(7L, policy);
@@ -108,8 +122,8 @@ class TestRangerAuthorizationHDFSPlugin {
             MetadataObjectChange.remove(
                 MetadataObjects.of(null, "catalog", MetadataObject.Type.CATALOG),
                 List.of("hdfs://nn/warehouse/"));
-    Assertions.assertTrue(plugin.onCatalogRemoval(drop, Map.of()));
-    Assertions.assertTrue(plugin.onCatalogRemoval(drop, Map.of()));
+    Assertions.assertTrue(plugin.onCatalogRemoval(drop, Map.of(), () -> {}));
+    Assertions.assertTrue(plugin.onCatalogRemoval(drop, Map.of(), () -> {}));
     Mockito.verify(client, Mockito.times(2)).findPolicies(Mockito.any());
     Mockito.verify(client).deletePolicy(1L);
     Mockito.verify(client).deletePolicy(2L);
@@ -122,7 +136,8 @@ class TestRangerAuthorizationHDFSPlugin {
             MetadataObjectChange.remove(
                 MetadataObjects.of(null, "catalog", MetadataObject.Type.CATALOG), List.of());
     Assertions.assertThrows(
-        IllegalArgumentException.class, () -> plugin.onCatalogRemoval(emptyDrop, Map.of()));
+        IllegalArgumentException.class,
+        () -> plugin.onCatalogRemoval(emptyDrop, Map.of(), () -> {}));
   }
 
   @Test

@@ -25,6 +25,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.EntityStore;
@@ -90,19 +91,20 @@ final class HiveCatalogCleanup {
           ident,
           snapshot,
           () -> {
-            // Re-read target and matching peer warehouses fresh after locking the catalog snapshot
-            // so out-of-band HMS default schema location changes between preflight and cleanup
-            // cannot revoke grants for a surviving peer.
             String currentLocation = warehouse(target);
-            Map<String, Set<String>> currentPeers = new HashMap<>();
-            List<String> preCleanupPeerPaths = new ArrayList<>(peerReaders.size());
-            for (PeerReader peerReader : peerReaders) {
-              String currentPath = warehouse(peerReader.reader);
-              preCleanupPeerPaths.add(currentPath);
-              for (String service : peerReader.commonServices) {
-                currentPeers.computeIfAbsent(service, ignored -> new HashSet<>()).add(currentPath);
-              }
-            }
+            List<String> paths =
+                peerReaders.stream()
+                    .map(peer -> warehouse(peer.reader))
+                    .collect(Collectors.toList());
+            Map<String, Set<String>> currentPeers = peerLocations(peerReaders, paths);
+            Runnable validateLocations =
+                () -> {
+                  if (!currentLocation.equals(warehouse(target))
+                      || !samePeerLocations(peerReaders, paths)) {
+                    throw new OptimisticLockException(
+                        "Hive warehouses changed during cleanup for %s. Retry the drop", ident);
+                  }
+                };
             MetadataObjectChange.RemoveMetadataObject removal =
                 (MetadataObjectChange.RemoveMetadataObject)
                     MetadataObjectChange.remove(
@@ -110,28 +112,25 @@ final class HiveCatalogCleanup {
                         List.of(currentLocation));
             try {
               Boolean success =
-                  target.doWithCatalog(catalog -> plugin.onCatalogRemoval(removal, currentPeers));
+                  target.doWithCatalog(
+                      catalog -> plugin.onCatalogRemoval(removal, currentPeers, validateLocations));
               if (!Boolean.TRUE.equals(success)) {
                 throw new AuthorizationPluginException(
                     "Failed to remove privileges for catalog %s", ident);
               }
-            } catch (AuthorizationPluginException e) {
+            } catch (AuthorizationPluginException | OptimisticLockException e) {
               throw e;
             } catch (Exception e) {
               throw new AuthorizationPluginException(
                   e, "Failed to remove privileges for catalog %s", ident);
             }
-            // Verify after Ranger cleanup that no matching peer changed its HMS default schema
-            // location during the external Ranger call. Because HMS is external to Gravitino's
-            // database locks, aborting here surfaces the race instead of silently committing.
-            for (int i = 0; i < peerReaders.size(); i++) {
-              String postCleanupPath = warehouse(peerReaders.get(i).reader);
-              if (!postCleanupPath.equals(preCleanupPeerPaths.get(i))) {
-                throw new OptimisticLockException(
-                    "Peer Hive warehouse location changed during cleanup for %s. "
-                        + "Verify surviving catalog grants and retry the drop",
-                    ident);
-              }
+            // Direct HMS writers do not participate in Gravitino locks. Ranger changes
+            // cannot be rolled back with the local transaction.
+            if (!currentLocation.equals(warehouse(target))
+                || !samePeerLocations(peerReaders, paths)) {
+              throw new OptimisticLockException(
+                  "Hive warehouse location changed during cleanup for %s. Verify surviving catalog grants and retry the drop",
+                  ident);
             }
           });
     } finally {
@@ -139,6 +138,27 @@ final class HiveCatalogCleanup {
         peerReader.reader.close();
       }
     }
+  }
+
+  private static boolean samePeerLocations(List<PeerReader> readers, List<String> paths) {
+    for (int i = 0; i < readers.size(); i++) {
+      if (!paths.get(i).equals(warehouse(readers.get(i).reader))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static Map<String, Set<String>> peerLocations(
+      List<PeerReader> readers, List<String> paths) {
+    Map<String, Set<String>> locations = new HashMap<>();
+    for (int i = 0; i < readers.size(); i++) {
+      String path = paths.get(i);
+      for (String service : readers.get(i).commonServices) {
+        locations.computeIfAbsent(service, ignored -> new HashSet<>()).add(path);
+      }
+    }
+    return locations;
   }
 
   private static List<CatalogEntity> listAllCatalogs(EntityStore store) throws IOException {

@@ -27,22 +27,32 @@ cleanup and emits its drop events. Catalogs already dropped stay deleted. Retry 
 if another client added a catalog during cleanup.
 
 If setting the owner or applying grants fails during creation, Gravitino tries to drop the new
-catalog. If cleanup also fails, check whether the catalog still exists and retry the drop after
-restoring the plugin before creating it again.
+catalog. If the post-create hook reports an optimistic lock conflict, Gravitino skips the
+rollback because the name may already refer to a different catalog. Check the current catalog
+and its grants before retrying. For other failures, if cleanup also fails, verify the catalog
+identity and retry the drop after restoring the plugin before creating it again.
 
 For Hive catalogs with Ranger HDFS pushdown, Gravitino reads the warehouse from the default
 schema. It keeps the managed policy items while another Hive catalog in any metalake uses
-that path on the same Ranger admin endpoint and service. The HDFS authority is ignored when
+that path on the same Ranger admin endpoint and service. Disabled peers still count. Cleanup
+reads their default schema without enabling or caching the catalog. The HDFS authority is ignored when
 comparing Ranger paths. Use the same Ranger hostname across catalogs. Gravitino does not
 resolve DNS aliases. A secret-backed service identifier on a peer prevents comparison and
 stops the drop. Cleanup covers the warehouse and the exact schema and table patterns generated
 by catalog grants. Other services in a chain still receive the drop. If a required warehouse
-cannot be read, restore access to Hive and retry. Gravitino rechecks catalog membership across
-metalakes, fences concurrent metalake creation, and re-reads matching peer warehouses before and
-after updating Ranger while holding the metalake and catalog row locks. A slow Ranger response
-can delay concurrent catalog or metalake changes. Out-of-band HMS default schema location changes
-do not participate in Gravitino's database locks; if a peer location changes during Ranger
-cleanup, Gravitino aborts the drop so surviving catalog grants can be verified before retrying.
+cannot be read, restore access to Hive and retry.
+
+Cleanup locks live metalakes and catalogs, checks for newly committed metalakes, and keeps
+the locks through the Ranger update and local deletion. Metalake creation, Hive default schema writes, and
+Ranger HDFS callbacks lock the first live metalake in shared mode (exclusive on H2). A slow Ranger
+response can delay those operations and catalog changes across metalakes. A callback that
+finds its catalog deleted or changed fails before writing to Ranger.
+
+Gravitino checks the warehouse locations after the Ranger policy search and again after
+cleanup. If they changed, Gravitino aborts local deletion. Check surviving grants and restore
+any missing grants before retrying. These locks coordinate Gravitino writers only.
+Schedule direct HMS warehouse moves and external Ranger edits separately from catalog drops.
+An external change after the last location check cannot be made atomic with the Ranger write.
 
 ## Ranger
 

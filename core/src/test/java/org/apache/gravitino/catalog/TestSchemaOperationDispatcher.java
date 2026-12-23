@@ -69,6 +69,7 @@ import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.meta.AuditInfo;
+import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.secret.SecretBinding;
 import org.apache.gravitino.secret.SecretConstants;
@@ -597,6 +598,45 @@ public class TestSchemaOperationDispatcher extends TestOperationDispatcher {
                 "does not automatically reconcile conflicting external schema registrations"));
     Assertions.assertTrue(exception.getMessage().contains("catalog-specific recovery guidance"));
     verify(entityStore).put(any(SchemaEntity.class), eq(false));
+  }
+
+  @Test
+  void testHiveDefaultSchemaChangesParticipateInWarehouseCleanup() throws Exception {
+    NameIdentifier ident = NameIdentifier.of(metalake, catalog, "default");
+    TestCatalog source =
+        (TestCatalog)
+            catalogManager.loadCatalogAndWrap(NameIdentifier.of(metalake, catalog)).catalog();
+    CatalogEntity entity = source.entity();
+    String original = entity.getProvider();
+    // Exercise real dispatcher and connector operations with a Hive provider identity.
+    FieldUtils.writeField(entity, "provider", "hive", true);
+    try {
+      dispatcher.createSchema(ident, "comment", Map.of("k1", "before", "k2", "v2"));
+      verify(entityStore).withWarehouseChange(eq(entity), any());
+      clearInvocations(entityStore);
+      doThrow(new OptimisticLockException("Cleanup in progress"))
+          .when(entityStore)
+          .withWarehouseChange(eq(entity), any());
+      Assertions.assertThrows(
+          OptimisticLockException.class,
+          () -> dispatcher.alterSchema(ident, SchemaChange.setProperty("k1", "after")));
+      Assertions.assertEquals(
+          "before",
+          ((TestCatalogOperations) source.ops()).loadSchema(ident).properties().get("k1"));
+      reset(entityStore);
+      Assertions.assertEquals(
+          "after",
+          dispatcher
+              .alterSchema(ident, SchemaChange.setProperty("k1", "after"))
+              .properties()
+              .get("k1"));
+      clearInvocations(entityStore);
+      Assertions.assertTrue(dispatcher.dropSchema(ident, false));
+      verify(entityStore).withWarehouseChange(eq(entity), any());
+    } finally {
+      FieldUtils.writeField(entity, "provider", original, true);
+      reset(entityStore);
+    }
   }
 
   @Test

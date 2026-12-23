@@ -749,7 +749,9 @@ public class RangerAuthorizationHDFSPlugin extends RangerAuthorizationPlugin {
 
   @Override
   public Boolean onCatalogRemoval(
-      MetadataObjectChange.RemoveMetadataObject removal, Map<String, Set<String>> peerLocations) {
+      MetadataObjectChange.RemoveMetadataObject removal,
+      Map<String, Set<String>> peerLocations,
+      Runnable validateLocations) {
     Preconditions.checkArgument(
         removal.getLocations() != null && !removal.getLocations().isEmpty(),
         "Missing catalog warehouse location");
@@ -775,7 +777,11 @@ public class RangerAuthorizationHDFSPlugin extends RangerAuthorizationPlugin {
             PathBasedMetadataObject.CATALOG_PATH);
     searchObject.validateAuthorizationMetadataObject();
     String pathResource = policyResourceDefinesRule().get(0);
-    for (RangerPolicy policy : wildcardSearchPolicies(searchObject)) {
+    List<RangerPolicy> policies = wildcardSearchPolicies(searchObject);
+    // HMS may have moved during the Ranger search. Gravitino grant callbacks stay fenced
+    // throughout this batch, including the interval after this last external read.
+    validateLocations.run();
+    for (RangerPolicy policy : policies) {
       if (policy.getResources() == null || policy.getResources().size() != 1) {
         continue;
       }

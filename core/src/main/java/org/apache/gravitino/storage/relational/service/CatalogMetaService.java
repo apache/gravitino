@@ -29,6 +29,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.HasIdentifier;
@@ -486,6 +487,38 @@ public class CatalogMetaService {
   }
 
   /**
+   * Runs a Hive warehouse change under the same locks used by warehouse cleanup. The originating
+   * metadata transaction can already have committed when this callback runs.
+   *
+   * @param catalog catalog whose plugin resolved the change
+   * @param change synchronous schema mutation or authorization callback, including location lookup
+   * @param <T> result type
+   * @return the callback result
+   * @throws OptimisticLockException if the catalog changed before the callback could run
+   */
+  public <T> T withWarehouseChange(CatalogEntity catalog, Supplier<T> change) {
+    return SessionUtils.doWithCommitAndFetchResult(
+        MetalakeMetaMapper.class,
+        parents -> {
+          parents.selectFirstMetalakeMetaForShare();
+          CatalogPO current =
+              SessionUtils.getWithoutCommitFresh(
+                  CatalogMetaMapper.class,
+                  mapper -> mapper.selectCatalogMetaByIdForShare(catalog.id()));
+          if (current == null
+              || !current
+                  .getMetalakeId()
+                  .equals(parents.selectMetalakeIdMetaByName(catalog.namespace().level(0)))
+              || !catalog.equals(POConverters.fromCatalogPO(current, catalog.namespace()))) {
+            throw new OptimisticLockException(
+                "Catalog %s changed before warehouse update. Reload the catalog and retry",
+                catalog.nameIdentifier());
+          }
+          return change.get();
+        });
+  }
+
+  /**
    * Locks all live metalakes in deterministic ID order before their catalog rows to serialize
    * shared policy cleanup with concurrent metalake creations and catalog creates, alters, and drops
    * across metalakes.
@@ -510,7 +543,7 @@ public class CatalogMetaService {
     // Re-enumerate with a current locking read so a metalake committed right before the anchor
     // row was locked cannot escape the snapshot check.
     List<MetalakePO> verified =
-        SessionUtils.getWithoutCommit(
+        SessionUtils.getWithoutCommitFresh(
             MetalakeMetaMapper.class, MetalakeMetaMapper::listMetalakePOsForUpdate);
     if (verified.size() != lockedIds.size()
         || verified.stream().anyMatch(m -> !lockedIds.contains(m.getMetalakeId()))) {

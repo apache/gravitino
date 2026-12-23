@@ -74,6 +74,7 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.authorization.MetadataObjectChange;
 import org.apache.gravitino.connector.BaseCatalog;
+import org.apache.gravitino.connector.BaseCatalogPropertiesMetadata;
 import org.apache.gravitino.connector.CatalogDropAware;
 import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
@@ -2046,6 +2047,41 @@ public class TestCatalogManager {
   }
 
   @Test
+  void testDisabledPeerWarehouseReaderDoesNotEnableOrCachePeer() throws Exception {
+    CatalogEntity peer =
+        CatalogEntity.builder()
+            .withName("disabled_peer")
+            .withNamespace(Namespace.of(metalake))
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withType(Catalog.Type.RELATIONAL)
+            .withProvider(provider)
+            .withAuditInfo(metalakeEntity.auditInfo())
+            .withProperties(
+                Map.of(
+                    BaseCatalogPropertiesMetadata.PROPERTY_METALAKE_IN_USE, "false",
+                    Catalog.PROPERTY_IN_USE, "false",
+                    Catalog.AUTHORIZATION_PROVIDER, "unavailable",
+                    BaseCatalog.CATALOG_OPERATION_IMPL,
+                        SingleSchemaCatalogOperations.class.getName()))
+            .build();
+    CatalogManager.CatalogWrapper reader = catalogManager.createWarehouseReader(peer);
+    try {
+      Assertions.assertNotNull(
+          reader.doWithSchemaOps(
+              ops -> ops.loadSchema(NameIdentifier.of(metalake, peer.name(), "default"))));
+      Assertions.assertNull(reader.catalog().getAuthorizationPlugin());
+    } finally {
+      reader.close();
+    }
+    Assertions.assertNull(catalogManager.getCatalogCache().getIfPresent(peer.nameIdentifier()));
+    Assertions.assertEquals(
+        "false", peer.getProperties().get(BaseCatalogPropertiesMetadata.PROPERTY_METALAKE_IN_USE));
+    Assertions.assertEquals("false", peer.getProperties().get(Catalog.PROPERTY_IN_USE));
+    Assertions.assertEquals(
+        "unavailable", peer.getProperties().get(Catalog.AUTHORIZATION_PROVIDER));
+  }
+
+  @Test
   void testHiveDropSkipsUnrelatedColdCatalog() throws Exception {
     NameIdentifier id = NameIdentifier.of(metalake, "hive_drop");
     CatalogEntity target = hiveCatalog(id.name());
@@ -2053,7 +2089,7 @@ public class TestCatalogManager {
     AuthorizationPlugin plugin = Mockito.mock(AuthorizationPlugin.class);
     Mockito.when(plugin.requiresCatalogLocation()).thenReturn(true);
     Mockito.when(plugin.sharedCatalogLocationServices(any())).thenReturn(Set.of());
-    Mockito.when(plugin.onCatalogRemoval(any(), eq(Map.of()))).thenReturn(true);
+    Mockito.when(plugin.onCatalogRemoval(any(), eq(Map.of()), any())).thenReturn(true);
     EntityStore store = Mockito.mock(EntityStore.class);
     BaseMetalake metalakeEntity = Mockito.mock(BaseMetalake.class);
     Mockito.when(metalakeEntity.name()).thenReturn(metalake);
@@ -2099,12 +2135,12 @@ public class TestCatalogManager {
             new CatalogManager(config, store, new RandomIdGenerator(), secrets)) {
       manager.getCatalogCache().put(id, wrapper);
       Assertions.assertTrue(manager.dropCatalog(id, true));
-      Mockito.verify(plugin).onCatalogRemoval(any(), eq(Map.of()));
+      Mockito.verify(plugin).onCatalogRemoval(any(), eq(Map.of()), any());
       Mockito.verify(store, Mockito.never())
           .get(peer.nameIdentifier(), EntityType.CATALOG, CatalogEntity.class);
       Mockito.verify(plugin)
           .sharedCatalogLocationServices(eq(Map.of(Catalog.AUTHORIZATION_PROVIDER, "ranger")));
-      Mockito.verify(ops, Mockito.times(2))
+      Mockito.verify(ops, Mockito.times(3))
           .loadSchema(NameIdentifier.of(metalake, id.name(), "default"));
     }
   }

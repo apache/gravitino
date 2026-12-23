@@ -76,7 +76,8 @@ class TestHiveCatalogCleanup {
               call.getArgument(2, Runnable.class).run();
               return true;
             });
-    Mockito.when(plugin.onCatalogRemoval(any(), any())).thenReturn(!scenario.equals("rejected"));
+    Mockito.when(plugin.onCatalogRemoval(any(), any(), any()))
+        .thenReturn(!scenario.equals("rejected"));
     if (scenario.equals("unavailable") || scenario.equals("missing")) {
       if (scenario.equals("unavailable")) {
         Mockito.doThrow(new IllegalStateException("HMS unavailable"))
@@ -88,7 +89,7 @@ class TestHiveCatalogCleanup {
       Assertions.assertThrows(
           AuthorizationPluginException.class,
           () -> HiveCatalogCleanup.drop(manager, store, id, target, plugin));
-      Mockito.verify(plugin, Mockito.never()).onCatalogRemoval(any(), any());
+      Mockito.verify(plugin, Mockito.never()).onCatalogRemoval(any(), any(), any());
       Mockito.verify(store, Mockito.never()).deleteCatalogWithCleanup(any(), any(), any());
       return;
     }
@@ -100,11 +101,12 @@ class TestHiveCatalogCleanup {
     }
     Assertions.assertTrue(HiveCatalogCleanup.drop(manager, store, id, target, plugin));
     if (scenario.equals("shared")) {
-      Mockito.verify(plugin).onCatalogRemoval(any(), eq(Map.of("service", Set.of("/warehouse"))));
+      Mockito.verify(plugin)
+          .onCatalogRemoval(any(), eq(Map.of("service", Set.of("/warehouse"))), any());
       Mockito.verify(peer).close();
     } else {
       Mockito.verify(manager, Mockito.never()).createWarehouseReader(any());
-      Mockito.verify(plugin).onCatalogRemoval(any(), eq(Map.of()));
+      Mockito.verify(plugin).onCatalogRemoval(any(), eq(Map.of()), any());
     }
   }
 
@@ -132,15 +134,17 @@ class TestHiveCatalogCleanup {
               call.getArgument(2, Runnable.class).run();
               return true;
             });
-    Mockito.when(plugin.onCatalogRemoval(any(), any())).thenReturn(true);
+    Mockito.when(plugin.onCatalogRemoval(any(), any(), any())).thenReturn(true);
 
     Assertions.assertTrue(HiveCatalogCleanup.drop(manager, store, id, target, plugin));
-    Mockito.verify(plugin).onCatalogRemoval(any(), eq(Map.of("service", Set.of("/warehouse"))));
+    Mockito.verify(plugin)
+        .onCatalogRemoval(any(), eq(Map.of("service", Set.of("/warehouse"))), any());
     Mockito.verify(otherMetalakePeer).close();
   }
 
-  @Test
-  void testPeerWarehouseChangeBetweenPreflightAndCleanupRetainsPolicy() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testPeerWarehouseChangeDuringCleanup(boolean afterLockedRead) throws Exception {
     CatalogWrapper target = wrapper("ml", "target", plugin);
     AuthorizationPlugin otherPlugin = Mockito.mock(AuthorizationPlugin.class);
     CatalogWrapper peer = wrapper("ml", "peer", otherPlugin);
@@ -160,14 +164,34 @@ class TestHiveCatalogCleanup {
             call -> {
               // Simulate an out-of-band HMS default schema location change after preflight without
               // modifying the peer's CatalogEntity row.
-              peerWarehouse.set("/warehouse");
+              if (!afterLockedRead) {
+                peerWarehouse.set("/warehouse");
+              }
               call.getArgument(2, Runnable.class).run();
               return true;
             });
-    Mockito.when(plugin.onCatalogRemoval(any(), any())).thenReturn(true);
+    Mockito.when(plugin.onCatalogRemoval(any(), any(), any())).thenReturn(true);
 
+    if (afterLockedRead) {
+      Runnable write = Mockito.mock(Runnable.class);
+      Mockito.when(plugin.onCatalogRemoval(any(), eq(Map.of("service", Set.of("/other"))), any()))
+          .thenAnswer(
+              call -> {
+                peerWarehouse.set("/warehouse");
+                call.getArgument(2, Runnable.class).run();
+                write.run();
+                return true;
+              });
+      Assertions.assertThrows(
+          OptimisticLockException.class,
+          () -> HiveCatalogCleanup.drop(manager, store, id, target, plugin));
+      Mockito.verifyNoInteractions(write);
+      Mockito.verify(peer).close();
+      return;
+    }
     Assertions.assertTrue(HiveCatalogCleanup.drop(manager, store, id, target, plugin));
-    Mockito.verify(plugin).onCatalogRemoval(any(), eq(Map.of("service", Set.of("/warehouse"))));
+    Mockito.verify(plugin)
+        .onCatalogRemoval(any(), eq(Map.of("service", Set.of("/warehouse"))), any());
     Mockito.verify(peer, Mockito.times(3)).doWithSchemaOps(any());
     Mockito.verify(peer).close();
   }
@@ -195,7 +219,7 @@ class TestHiveCatalogCleanup {
               call.getArgument(2, Runnable.class).run();
               return true;
             });
-    Mockito.when(plugin.onCatalogRemoval(any(), eq(Map.of("service", Set.of("/other")))))
+    Mockito.when(plugin.onCatalogRemoval(any(), eq(Map.of("service", Set.of("/other"))), any()))
         .thenAnswer(
             call -> {
               // Simulate an out-of-band HMS default schema location change after the second read

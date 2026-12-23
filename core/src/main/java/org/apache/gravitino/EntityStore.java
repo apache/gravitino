@@ -26,10 +26,12 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SemanticModelEntity;
@@ -326,6 +328,21 @@ public interface EntityStore extends Closeable {
    * @throws IOException if the delete operation fails
    */
   boolean delete(NameIdentifier ident, EntityType entityType, boolean cascade) throws IOException;
+
+  /**
+   * Runs warehouse changes under a barrier shared with catalog cleanup. Stores that do not support
+   * shared cleanup retain their existing callback behavior. Stores implementing
+   * deleteCatalogWithCleanup must exclude publication for the duration of that cleanup.
+   *
+   * @param catalog catalog whose warehouse may be used
+   * @param change synchronous schema mutation or authorization callback, including location lookup
+   * @param <T> result type
+   * @return the callback result
+   * @throws OptimisticLockException if the catalog changed before the callback could run
+   */
+  default <T> T withWarehouseChange(CatalogEntity catalog, Supplier<T> change) {
+    return change.get();
+  }
 
   /**
    * Validates and locks the catalog snapshot before cleaning up a shared resource. An exception

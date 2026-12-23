@@ -49,10 +49,14 @@ interface MetadataAuthorizationPlugin {
    *
    * @param removal catalog removal with the warehouse location
    * @param peerLocations other warehouses by policy service across all metalakes
+   * @param validateLocations synchronous check to run after policy lookup and before modifying
+   *     warehouse policies. If it throws, abort the operation and propagate the failure.
    * @return true on success, including when a shared resource must be retained
    */
   default Boolean onCatalogRemoval(
-      MetadataObjectChange.RemoveMetadataObject removal, Map<String, Set<String>> peerLocations) {
+      MetadataObjectChange.RemoveMetadataObject removal,
+      Map<String, Set<String>> peerLocations,
+      Runnable validateLocations) {
     return onMetadataUpdated(removal);
   }
 

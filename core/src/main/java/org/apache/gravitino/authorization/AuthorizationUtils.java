@@ -30,11 +30,13 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Entity;
+import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
@@ -44,6 +46,7 @@ import org.apache.gravitino.Schema;
 import org.apache.gravitino.catalog.CatalogManager;
 import org.apache.gravitino.catalog.FilesetDispatcher;
 import org.apache.gravitino.catalog.hive.HiveConstants;
+import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.apache.gravitino.dto.authorization.PrivilegeDTO;
 import org.apache.gravitino.dto.util.DTOConverters;
@@ -53,6 +56,8 @@ import org.apache.gravitino.exceptions.IllegalPrivilegeException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.file.Fileset;
+import org.apache.gravitino.lock.LockType;
+import org.apache.gravitino.lock.TreeLockUtils;
 import org.apache.gravitino.meta.RoleEntity;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.utils.MetadataObjectUtil;
@@ -607,6 +612,32 @@ public class AuthorizationUtils {
     return !SKIP_APPLY_TYPES.contains(type);
   }
 
+  static void runCatalogCallback(
+      BaseCatalog<?> catalog,
+      AuthorizationPlugin plugin,
+      Supplier<EntityStore> store,
+      Runnable callback) {
+    // Metalake grants can resolve Hive paths even through a fileset catalog's HDFS plugin.
+    if (plugin.requiresCatalogLocation()) {
+      // Catalog drop takes the metalake tree write lock before the database locks.
+      // Enter the tree first too, since the plugin can load catalogs while resolving paths.
+      TreeLockUtils.doWithTreeLock(
+          NameIdentifier.of(catalog.entity().namespace().levels()),
+          LockType.READ,
+          () ->
+              store
+                  .get()
+                  .withWarehouseChange(
+                      catalog.entity(),
+                      () -> {
+                        callback.run();
+                        return null;
+                      }));
+    } else {
+      callback.run();
+    }
+  }
+
   private static void callAuthorizationPluginImpl(
       BiConsumer<AuthorizationPlugin, String> consumer,
       CatalogManager catalogManager,
@@ -616,7 +647,11 @@ public class AuthorizationUtils {
         catalog -> {
           AuthorizationPlugin authorizationPlugin = catalog.getAuthorizationPlugin();
           if (authorizationPlugin != null) {
-            consumer.accept(authorizationPlugin, catalog.name());
+            runCatalogCallback(
+                catalog,
+                authorizationPlugin,
+                () -> GravitinoEnv.getInstance().entityStore(),
+                () -> consumer.accept(authorizationPlugin, catalog.name()));
           }
           return null;
         });

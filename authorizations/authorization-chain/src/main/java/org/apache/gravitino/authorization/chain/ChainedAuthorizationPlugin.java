@@ -115,9 +115,13 @@ public class ChainedAuthorizationPlugin implements AuthorizationPlugin {
 
   @Override
   public Boolean onCatalogRemoval(
-      MetadataObjectChange.RemoveMetadataObject removal, Map<String, Set<String>> peerLocations) {
+      MetadataObjectChange.RemoveMetadataObject removal,
+      Map<String, Set<String>> peerLocations,
+      Runnable validateLocations) {
     return chainedAction(
-        plugin -> Boolean.TRUE.equals(plugin.onCatalogRemoval(removal, peerLocations)));
+        plugin ->
+            Boolean.TRUE.equals(
+                plugin.onCatalogRemoval(removal, peerLocations, validateLocations)));
   }
 
   @Override

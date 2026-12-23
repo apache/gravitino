@@ -52,11 +52,12 @@ class TestChainedAuthorizationPlugin {
                 MetadataObjects.of(null, "hive", MetadataObject.Type.CATALOG),
                 List.of("/warehouse"));
     Map<String, Set<String>> peers = Map.of("a", Set.of("/warehouse"));
-    Mockito.when(first.onCatalogRemoval(drop, peers)).thenReturn(true);
-    Mockito.when(second.onCatalogRemoval(drop, peers)).thenReturn(null, false, true);
-    Assertions.assertFalse(chain.onCatalogRemoval(drop, peers));
-    Assertions.assertFalse(chain.onCatalogRemoval(drop, peers));
-    Assertions.assertTrue(chain.onCatalogRemoval(drop, peers));
+    Runnable validate = () -> {};
+    Mockito.when(first.onCatalogRemoval(drop, peers, validate)).thenReturn(true);
+    Mockito.when(second.onCatalogRemoval(drop, peers, validate)).thenReturn(null, false, true);
+    Assertions.assertFalse(chain.onCatalogRemoval(drop, peers, validate));
+    Assertions.assertFalse(chain.onCatalogRemoval(drop, peers, validate));
+    Assertions.assertTrue(chain.onCatalogRemoval(drop, peers, validate));
     MetadataObjectChange removal = Mockito.mock(MetadataObjectChange.class);
     Mockito.when(first.onMetadataUpdated(removal)).thenReturn(true);
     Mockito.when(second.onMetadataUpdated(removal)).thenReturn(null, false, true);

@@ -1569,13 +1569,19 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
         });
   }
 
-  // A peer may use additional, unavailable Ranger services. Read only Hive, never publish this
-  // wrapper to the cache, and keep the original entity for snapshot checks.
+  // A disabled peer can still own warehouse grants. Only this uncached, read-only connector
+  // may look up its default schema. Keep the stored entity and the lock snapshot unchanged.
   CatalogWrapper createWarehouseReader(CatalogEntity peer) {
-    Map<String, String> conf =
-        new HashMap<>(secretManager.toPlaintextOrMasked(peer.getProperties()));
-    conf.remove(Catalog.AUTHORIZATION_PROVIDER);
-    return createCatalogWrapper(peer, null, false, conf);
+    Map<String, String> properties = new HashMap<>(peer.getProperties());
+    properties.remove(PROPERTY_METALAKE_IN_USE);
+    properties.remove(PROPERTY_IN_USE);
+    properties.remove(Catalog.AUTHORIZATION_PROVIDER);
+    CatalogEntity reader =
+        copyCatalogIdentity(peer.namespace(), peer)
+            .withAuditInfo((AuditInfo) peer.auditInfo())
+            .withProperties(properties)
+            .build();
+    return createCatalogWrapper(reader, null, false);
   }
 
   private void removeCatalogPrivileges(
@@ -1841,16 +1847,18 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
     }
   }
 
-  private CatalogEntity.Builder newCatalogBuilder(Namespace namespace, CatalogEntity catalog) {
-    CatalogEntity.Builder builder =
-        CatalogEntity.builder()
-            .withId(catalog.id())
-            .withName(catalog.name())
-            .withNamespace(namespace)
-            .withType(catalog.getType())
-            .withProvider(catalog.getProvider())
-            .withComment(catalog.getComment());
+  private CatalogEntity.Builder copyCatalogIdentity(Namespace namespace, CatalogEntity catalog) {
+    return CatalogEntity.builder()
+        .withId(catalog.id())
+        .withName(catalog.name())
+        .withNamespace(namespace)
+        .withType(catalog.getType())
+        .withProvider(catalog.getProvider())
+        .withComment(catalog.getComment());
+  }
 
+  private CatalogEntity.Builder newCatalogBuilder(Namespace namespace, CatalogEntity catalog) {
+    CatalogEntity.Builder builder = copyCatalogIdentity(namespace, catalog);
     AuditInfo newInfo =
         AuditInfo.builder()
             .withCreator(catalog.auditInfo().creator())
