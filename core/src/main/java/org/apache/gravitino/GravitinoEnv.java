@@ -116,6 +116,7 @@ import org.apache.gravitino.metrics.MetricsSystem;
 import org.apache.gravitino.metrics.source.JVMMetricsSource;
 import org.apache.gravitino.policy.PolicyDispatcher;
 import org.apache.gravitino.policy.PolicyManager;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.apache.gravitino.secret.SecretManager;
 import org.apache.gravitino.secret.SecretPropertyOperationDispatcher;
 import org.apache.gravitino.secret.SecretPropertyUtils;
@@ -199,6 +200,7 @@ public class GravitinoEnv {
 
   private PolicyDispatcher policyDispatcher;
   private PolicyDispatcher internalPolicyDispatcher;
+  private PolicyAttributeAllowlists policyAttributeAllowlists = PolicyAttributeAllowlists.EMPTY;
 
   private DomainDispatcher domainDispatcher;
   private DomainDispatcher internalDomainDispatcher;
@@ -729,6 +731,11 @@ public class GravitinoEnv {
     return internalPolicyDispatcher;
   }
 
+  /** Returns the attribute allowlists shared by policy writes and read restriction binding. */
+  public PolicyAttributeAllowlists policyAttributeAllowlists() {
+    return policyAttributeAllowlists;
+  }
+
   /**
    * Get the DomainDispatcher associated with the Gravitino environment.
    *
@@ -952,10 +959,18 @@ public class GravitinoEnv {
     metricsSystem.register(new JVMMetricsSource());
   }
 
-  private MetadataOperations initMetadataComponents(@Nullable EventBus articleEventBus) {
+  private MetadataOperations initMetadataComponents(@Nullable EventBus metadataEventBus) {
     initEntityStoreAndCatalogManager();
 
-    this.metalakeManager = new MetalakeManager(entityStore, idGenerator, catalogManager);
+    // Build the catalog chain first so a forced metalake drop uses the same hooks and events
+    // as a direct catalog drop. The metadata-only profile has no public event dispatchers.
+    CatalogDispatcher catalogDrops =
+        new CatalogNormalizeDispatcher(new CatalogHookDispatcher(catalogManager));
+    if (metadataEventBus != null) {
+      this.catalogDispatcher = new CatalogEventDispatcher(metadataEventBus, catalogDrops);
+      catalogDrops = catalogDispatcher;
+    }
+    this.metalakeManager = new MetalakeManager(entityStore, idGenerator, catalogDrops);
     this.internalMetalakeDispatcher = new MetalakeNormalizeDispatcher(metalakeManager);
     this.internalCatalogDispatcher = new CatalogNormalizeDispatcher(catalogManager);
 
@@ -981,7 +996,9 @@ public class GravitinoEnv {
     initInternalAuthorizationComponents();
 
     this.internalTagDispatcher = new TagManager(idGenerator, entityStore);
-    this.internalPolicyDispatcher = new PolicyManager(idGenerator, entityStore);
+    this.policyAttributeAllowlists = new PolicyAttributeAllowlists(config);
+    this.internalPolicyDispatcher =
+        new PolicyManager(idGenerator, entityStore, policyAttributeAllowlists);
     this.glossaryManager =
         new GlossaryManager(
             idGenerator, config.get(Configs.ENABLE_AUTHORIZATION), TermPublicationPolicy.load());
@@ -990,7 +1007,7 @@ public class GravitinoEnv {
             idGenerator,
             config.get(Configs.KB_ARTICLE_MAX_BODY_BYTES),
             config.get(Configs.ENABLE_AUTHORIZATION),
-            articleEventBus);
+            metadataEventBus);
     this.domainManager = new DomainManager(idGenerator, entityStore);
     this.internalDomainDispatcher = new DomainNormalizeDispatcher(domainManager);
 
@@ -1143,13 +1160,6 @@ public class GravitinoEnv {
     MetalakeNormalizeDispatcher metalakeNormalizeDispatcher =
         new MetalakeNormalizeDispatcher(metalakeHookDispatcher);
     this.metalakeDispatcher = new MetalakeEventDispatcher(eventBus, metalakeNormalizeDispatcher);
-
-    // CatalogEventDispatcher -> CatalogNormalizeDispatcher -> CatalogHookDispatcher ->
-    // CatalogManager
-    CatalogHookDispatcher catalogHookDispatcher = new CatalogHookDispatcher(catalogManager);
-    CatalogNormalizeDispatcher catalogNormalizeDispatcher =
-        new CatalogNormalizeDispatcher(catalogHookDispatcher);
-    this.catalogDispatcher = new CatalogEventDispatcher(eventBus, catalogNormalizeDispatcher);
 
     FilesetHookDispatcher filesetHookDispatcher =
         new FilesetHookDispatcher(metadataOperations.filesetOperationDispatcher);

@@ -26,6 +26,7 @@ import org.apache.gravitino.catalog.jdbc.converter.JdbcTypeConverter;
 import org.apache.gravitino.rel.expressions.UnparsedExpression;
 import org.apache.gravitino.rel.expressions.literals.Literal;
 import org.apache.gravitino.rel.expressions.literals.Literals;
+import org.apache.gravitino.rel.types.Decimal;
 import org.apache.gravitino.rel.types.Types;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -35,6 +36,20 @@ public class TestDorisColumnDefaultValueConverter {
 
   private static final DorisColumnDefaultValueConverter CONVERTER =
       new DorisColumnDefaultValueConverter();
+
+  @Test
+  void testDecimalDefaultPrecisionBoundary() {
+    JdbcTypeConverter.JdbcTypeBean type = new JdbcTypeConverter.JdbcTypeBean("decimal");
+    type.setScale(4);
+    type.setColumnSize(38);
+    Assertions.assertEquals(
+        Literals.decimalLiteral(Decimal.of("0", 38, 4)),
+        CONVERTER.toGravitino(type, "0", false, false));
+    type.setColumnSize(39);
+    Assertions.assertEquals(
+        UnparsedExpression.of("0"), CONVERTER.toGravitino(type, "0", false, false));
+    Assertions.assertEquals(Literals.NULL, CONVERTER.toGravitino(type, null, false, true));
+  }
 
   @Test
   public void testEscapeStringLikeDefaultValues() {

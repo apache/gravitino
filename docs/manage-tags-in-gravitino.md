@@ -76,6 +76,7 @@ curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
   -H "Content-Type: application/json" -d '{
   "name": "data_domain",
   "comment": "Business data domain",
+  "properties": {"multiValue": "true"},
   "allowedValues": ["finance", "risk", "ml"]
 }' http://localhost:8090/api/metalakes/test/tags
 ```
@@ -87,7 +88,7 @@ curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
 Tag tag = client.createTag(
     "data_domain",
     "Business data domain",
-    ImmutableMap.of(),
+    ImmutableMap.of(Tag.PROPERTY_MULTI_VALUE, "true"),
     TagValueConstraint.ofAllowedValues("finance", "risk", "ml"));
 ```
 
@@ -101,12 +102,46 @@ Use `TagValueConstraint.anyValue()` for an unrestricted tag and
 tag = client.create_tag(
     tag_name="data_domain",
     comment="Business data domain",
-    properties={},
+    properties={"multiValue": "true"},
     allowed_values=["finance", "risk", "ml"])
 ```
 
 </TabItem>
 </Tabs>
+
+### Single-Value and Multi-Value Assignments
+
+Tags accept one assignment value per object by default. Assigning a new value replaces the old
+value atomically. A request with several distinct values for a single-value tag is rejected unless
+all requested values already exist, which preserves legacy batch replays. Submit only the desired
+value for replacement. Repeating that same request is a no-op; a batch mixing existing and new values
+is rejected without changing the assignment, including when retried.
+
+To opt in to several values, create the tag with `"properties": {"multiValue": "true"}`, or set
+the property on an existing tag. For example, Java uses
+`TagChange.setProperty(Tag.PROPERTY_MULTI_VALUE, "true")`; Python uses
+`TagChange.set_property(Tag.PROPERTY_MULTI_VALUE, "true")`.
+The property accepts the strings `true` and `false` (case-insensitive) and defaults to false.
+Once true, it cannot be set to false or removed. Other tag properties remain editable.
+
+A multi-value tag permits at most **10 distinct values per object**. Additions are incremental;
+duplicates do not consume extra slots. In a combined remove/add request, removals free slots first.
+If the final assignment would exceed the limit, the whole request fails without changing any tag.
+The limit is enforced across concurrent requests. Each object has its own limit, and nearest-ancestor
+inheritance continues to replace the whole assignment rather than merging levels.
+
+Key-only assignments remain supported where the value constraint permits them. Adding a value to a
+key-only assignment converts it to a valued assignment. A key-only add over an existing valued
+assignment preserves its values and succeeds.
+
+Before resuming assignment writes after upgrading from a version that allowed multiple values by
+default, identify tags with existing multi-valued assignments and set `multiValue=true` on those tags
+to retain incremental writes. Existing rows remain readable and are not automatically collapsed.
+Replaying an existing value preserves the other values; adding a different value while the property
+is absent or false replaces them. If any object has more than 10 values, first remove its excess
+pairs explicitly. Enabling multi-value mode is rejected until every object meets the limit. Requests
+that add or replay values must finish within the limit for each affected tag; removal-only requests
+can reduce oversized assignments incrementally.
 
 ### List Tags
 
@@ -334,9 +369,11 @@ the v1 tag-name API and the v2 tag-value API; it bypasses the v1 duplicate-assig
 case. Duplicate valueless assignments keep their existing v1 conflict behavior. Adding a value
 to an assignment without a value converts it into a valued assignment.
 
-Tag values are updated as pairs of tag name and value. Adding a pair preserves the tag's other
-values; removing a pair removes only that value. Omit `value` to represent an assignment without a
-value. The REST operation uses the v2 media type for the request body.
+Tag values are updated as pairs of tag name and value. For a tag with `multiValue=true`, adding a
+pair preserves the tag's other values. In default single-value mode, adding a new value replaces the
+old values; replaying an existing pair is a no-op. Removing a pair removes only that value in either
+mode. Omit `value` to represent an assignment without a value. The multi-value examples below assume
+the tag has `multiValue=true`. The REST operation uses the v2 media type for the request body.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">

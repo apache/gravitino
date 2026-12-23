@@ -142,8 +142,18 @@ Refer to [Manage Catalogs and Schemas](./manage-catalogs-and-schemas.md#schema-o
 | `Decimal`            | `Decimal`           |
 | `VarChar`            | `VarChar`           |
 | `FixedChar`          | `FixedChar`         |
-| `Binary`             | `Binary`            |
+| `Binary`             | `LONGBLOB`          |
 | `BOOLEAN`            | `BIT`               |
+
+New `Binary` columns use variable-length `LONGBLOB`. Existing `LONGBLOB` columns now load as
+`Binary`. Native `BINARY(n)` columns load as external types so subsequent alterations retain
+their width, including `BINARY(0)`. To store more than one byte in an existing `BINARY(1)` column,
+change its type explicitly.
+
+For new definitions the catalog accepts `CHAR` lengths from 1 to 255 and `VARCHAR` lengths
+from 1 to 65535. The database can impose tighter row size and character set limits.
+Existing `CHAR(0)` and `VARCHAR(0)` columns load as external types so that changing a comment
+preserves the original declaration.
 
 :::info
 MySQL doesn't support Gravitino `Fixed` `Struct` `List` `Map` `IntervalDay` `IntervalYear` `Union` `UUID` type.

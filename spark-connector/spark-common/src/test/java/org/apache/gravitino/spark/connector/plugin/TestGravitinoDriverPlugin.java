@@ -79,6 +79,8 @@ public class TestGravitinoDriverPlugin {
 
   private static final String COMMA = ",";
   private static final String AUTHZ_EXTENSION = "org.example.AuthorizationExtensions";
+  private static final String VISIBILITY_EXTENSION =
+      "org.apache.gravitino.spark.connector.catalog.GravitinoCatalogVisibilitySparkSessionExtensions";
   private static final String USER_EXTENSION = "org.example.UserExtensions";
   private static final String HIVE_CATALOG = "org.example.HiveCatalog";
   private static final String ICEBERG_CATALOG = "org.example.IcebergCatalog";
@@ -159,7 +161,9 @@ public class TestGravitinoDriverPlugin {
 
       Mockito.verify(catalogManager).loadRelationalCatalogs();
       assertEquals(HIVE_CATALOG, sparkConf.get("spark.sql.catalog.my_hive"));
-      assertEquals(AUTHZ_EXTENSION, sparkConf.get(StaticSQLConf.SPARK_SESSION_EXTENSIONS().key()));
+      assertEquals(
+          AUTHZ_EXTENSION + COMMA + VISIBILITY_EXTENSION,
+          sparkConf.get(StaticSQLConf.SPARK_SESSION_EXTENSIONS().key()));
       plugin.shutdown();
       plugin.shutdown();
       Mockito.verify(catalogManager).close();
@@ -290,7 +294,9 @@ public class TestGravitinoDriverPlugin {
 
     new GravitinoDriverPlugin(withoutPaimon()).registerSqlExtensions(sparkConf);
 
-    assertEquals(AUTHZ_EXTENSION, sparkConf.get(StaticSQLConf.SPARK_SESSION_EXTENSIONS().key()));
+    assertEquals(
+        AUTHZ_EXTENSION + COMMA + VISIBILITY_EXTENSION,
+        sparkConf.get(StaticSQLConf.SPARK_SESSION_EXTENSIONS().key()));
   }
 
   @Test
@@ -300,8 +306,11 @@ public class TestGravitinoDriverPlugin {
 
     new GravitinoDriverPlugin(withoutPaimon()).registerSqlExtensions(sparkConf);
 
-    assertEquals(AUTHZ_EXTENSION, sparkConf.get(StaticSQLConf.SPARK_SESSION_EXTENSIONS().key()));
+    assertEquals(
+        AUTHZ_EXTENSION + COMMA + VISIBILITY_EXTENSION,
+        sparkConf.get(StaticSQLConf.SPARK_SESSION_EXTENSIONS().key()));
   }
+
   /**
    * Paimon publishes no paimon-spark artifact for every Spark version and Scala version this
    * connector supports, so some builds bind no Paimon catalog. Registering the Paimon session
@@ -543,6 +552,9 @@ public class TestGravitinoDriverPlugin {
         sparkConf, ImmutableMap.of("my_clickhouse", catalogWithProvider("jdbc-clickhouse")));
 
     assertEquals("org.example.ClickHouseCatalog", sparkConf.get("spark.sql.catalog.my_clickhouse"));
+    assertEquals(
+        "org.example.ClickHouseCatalog",
+        sparkConf.get(GravitinoSparkConfig.GRAVITINO_REGISTERED_CATALOG_PREFIX + "my_clickhouse"));
   }
 
   @Test
@@ -555,6 +567,9 @@ public class TestGravitinoDriverPlugin {
         sparkConf, ImmutableMap.of("my_clickhouse", catalogWithProvider("jdbc-clickhouse")));
 
     assertEquals("org.example.ExistingCatalog", sparkConf.get("spark.sql.catalog.my_clickhouse"));
+    assertFalse(
+        sparkConf.contains(
+            GravitinoSparkConfig.GRAVITINO_REGISTERED_CATALOG_PREFIX + "my_clickhouse"));
   }
 
   @Test

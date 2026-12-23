@@ -31,6 +31,10 @@ public @interface IcebergAuthorizationMetadata {
   enum RequestType {
     LOAD_TABLE,
     LOAD_VIEW,
+    /** A table drop that may check for a missing table. */
+    DROP_TABLE,
+    /** A view drop that may check for a missing view. */
+    DROP_VIEW,
     RENAME_TABLE,
     RENAME_VIEW,
     CREATE_NAMESPACE,
@@ -40,6 +44,7 @@ public @interface IcebergAuthorizationMetadata {
     /** A table commit that may complete staged creation. */
     UPDATE_TABLE,
   }
+
   /**
    * The type of the parameter to be used for authorization.
    *

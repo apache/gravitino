@@ -60,7 +60,9 @@ public final class DomainAccess {
 
   /**
    * Evaluates ownership and allow/deny policies over the whole scope. Management implies usage; a
-   * usage deny still overrides that implied usage. Owners bypass privilege denies.
+   * usage deny still overrides that implied usage. Owners bypass privilege denies. Everyone can use
+   * the built-in {@link Domain#GENERAL} domain of the metalake unless a usage deny applies;
+   * managing it still needs a grant or ownership.
    *
    * @param authorizer The authorizer.
    * @param principal The caller.
@@ -85,6 +87,9 @@ public final class DomainAccess {
         .anyMatch(scope -> authorizer.deny(principal, metalake, scope, privilege, context))) {
       return false;
     }
+    if (privilege == Privilege.Name.USE_DOMAIN && isGeneral(scopes)) {
+      return true;
+    }
     boolean granted =
         scopes.stream()
             .anyMatch(
@@ -93,5 +98,14 @@ public final class DomainAccess {
         || (privilege == Privilege.Name.USE_DOMAIN
             && allowed(
                 authorizer, principal, metalake, scopes, Privilege.Name.MANAGE_DOMAIN, context));
+  }
+
+  // The domain is the last scope; General has no parent, so its scopes are the metalake and itself.
+  private static boolean isGeneral(List<MetadataObject> scopes) {
+    if (scopes.isEmpty()) {
+      return false;
+    }
+    MetadataObject domain = scopes.get(scopes.size() - 1);
+    return domain.type() == MetadataObject.Type.DOMAIN && Domain.GENERAL.equals(domain.name());
   }
 }

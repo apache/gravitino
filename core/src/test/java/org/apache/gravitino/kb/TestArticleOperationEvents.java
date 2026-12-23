@@ -156,6 +156,41 @@ class TestArticleOperationEvents extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void recordsRevisionReadsWithTheirActualOutcomes() throws IOException {
+    createAndInsertMakeLake(LAKE);
+    var created =
+        articles.createArticle(
+            LAKE, ArticleCreate.builder().withTitle("Guide").withBody(BODY).build());
+    var updated =
+        articles.alterArticle(
+            LAKE,
+            GUIDE,
+            created.revisionToken(),
+            KnowledgeBaseArticleChange.updateTitle("Revised"));
+    events.clear();
+
+    for (int offset : List.of(0, 1)) {
+      articles.listArticleRevisions(LAKE, GUIDE, 1, offset);
+      assertEvents(
+          OperationType.LIST_ARTICLE_REVISIONS,
+          OperationStatus.UNPROCESSED,
+          OperationStatus.SUCCESS);
+      assertEquals(offset == 0 ? 1 : 0, ((ArticleListEvent) events.get(1)).resultCount());
+      events.clear();
+    }
+
+    articles.getArticleRevision(LAKE, GUIDE, updated.article().revision());
+    assertEvents(
+        OperationType.LOAD_ARTICLE_REVISION, OperationStatus.UNPROCESSED, OperationStatus.SUCCESS);
+    events.clear();
+    assertThrows(
+        NoSuchKnowledgeBaseArticleException.class,
+        () -> articles.getArticleRevision(LAKE, GUIDE, created.article().revision()));
+    assertEvents(
+        OperationType.LOAD_ARTICLE_REVISION, OperationStatus.UNPROCESSED, OperationStatus.FAILURE);
+  }
+
+  @TestTemplate
   void countsVisibleListsAndSuppressesRepeatedDetachAndDrop() throws Exception {
     createAndInsertMakeLake(LAKE);
     long domainId = insertDomain(LAKE, "Sales", Domain.Status.PUBLISHED, null, AUDIT_INFO);

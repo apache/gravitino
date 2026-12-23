@@ -16,11 +16,13 @@
 # under the License.
 
 
+import math
 from typing import Any, TypeVar
 
 from gravitino.api.rel.types.type import Type
 from gravitino.api.rel.types.types import Types
 from gravitino.api.stats.statistic_value import StatisticValue
+from gravitino.exceptions.base import IllegalArgumentException
 from gravitino.utils.precondition import Precondition
 
 T = TypeVar("T")
@@ -130,6 +132,10 @@ class StatisticValues:
         """A statistic value that holds a Boolean value."""
 
         def __init__(self, value: bool) -> None:
+            Precondition.check_argument(
+                isinstance(value, bool),
+                "Boolean statistic value must be a boolean",
+            )
             self._value = value
 
         def value(self) -> bool:
@@ -150,6 +156,14 @@ class StatisticValues:
         """A statistic value that holds a Long value."""
 
         def __init__(self, value: int) -> None:
+            Precondition.check_argument(
+                isinstance(value, int) and not isinstance(value, bool),
+                "Long statistic value must be an integer",
+            )
+            Precondition.check_argument(
+                -(2**63) <= value <= 2**63 - 1,
+                "Long statistic value must be within the signed 64-bit range",
+            )
             self._value = value
 
         def value(self) -> int:
@@ -170,7 +184,20 @@ class StatisticValues:
         """A statistic value that holds a Double value."""
 
         def __init__(self, value: float) -> None:
-            self._value = value
+            Precondition.check_argument(
+                isinstance(value, (int, float)) and not isinstance(value, bool),
+                "Double statistic value must be a number",
+            )
+            try:
+                number = float(value)
+            except OverflowError as error:
+                raise IllegalArgumentException(
+                    "Double statistic value must be finite"
+                ) from error
+            Precondition.check_argument(
+                math.isfinite(number), "Double statistic value must be finite"
+            )
+            self._value = number
 
         def value(self) -> float:
             return self._value
@@ -190,6 +217,10 @@ class StatisticValues:
         """A statistic value that holds a String value."""
 
         def __init__(self, value: str) -> None:
+            Precondition.check_argument(
+                isinstance(value, str),
+                "String statistic value must be a string",
+            )
             self._value = value
 
         def value(self) -> str:

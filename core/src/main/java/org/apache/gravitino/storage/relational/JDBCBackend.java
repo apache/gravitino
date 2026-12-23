@@ -48,6 +48,7 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.RelationEdgeTarget;
 import org.apache.gravitino.RelationQuery;
 import org.apache.gravitino.RelationUpdate;
+import org.apache.gravitino.RelationUpdateResult;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.UnsupportedEntityTypeException;
@@ -314,7 +315,10 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     boolean committed = false;
     try {
       E updatedEntity = updateEntity(ident, entityType, updater);
-      EntityChangeLogWriter.append(ident, entityType, OperateType.ALTER);
+      // PolicyMetaService appends its own ALTER only when the policy actually changes.
+      if (entityType != Entity.EntityType.POLICY) {
+        EntityChangeLogWriter.append(ident, entityType, OperateType.ALTER);
+      }
       if (transactionOwner) {
         SessionUtils.commitTransaction();
       }
@@ -663,7 +667,7 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
             .collect(legacyTimeline, GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
       case AUDIT:
         return 0;
-        // TODO: Implement hard delete logic for these entity types.
+      // TODO: Implement hard delete logic for these entity types.
 
       default:
         throw new IllegalArgumentException(
@@ -1127,6 +1131,23 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
             toNameIdentifiers(update.targetsToAdd()),
             toNameIdentifiers(update.targetsToRemove()));
     }
+  }
+
+  @Override
+  public <E extends Entity & HasIdentifier> RelationUpdateResult<E> updateEntityRelationsWithResult(
+      RelationUpdate update)
+      throws IOException, NoSuchEntityException, EntityAlreadyExistsException {
+    if (update.relationType() == SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL) {
+      return (RelationUpdateResult<E>)
+          TagMetaService.getInstance()
+              .associateTagValuesWithMetadataObjectWithResult(
+                  update.sourceIdentifier(),
+                  update.sourceEntityType(),
+                  toTagValues(update.targetsToAdd()),
+                  toTagValues(update.targetsToRemove()),
+                  update.auditInfo().orElse(null));
+    }
+    return RelationUpdateResult.withoutChanges(this.<E>updateEntityRelations(update));
   }
 
   private <E extends Entity & HasIdentifier> Optional<E> deleteWithCallback(

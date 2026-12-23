@@ -15,7 +15,7 @@ import TabItem from '@theme/TabItem';
 
 The Lance REST service provides a RESTful interface for managing Lance datasets through HTTP endpoints. It enables seamless interaction with Lance datasets for data operations and metadata management.
 
-The service implements the [Lance REST API specification](https://docs.lancedb.com/api-reference/introduction). For detailed specification documentation, see the [official Lance REST documentation](https://lance.org/format/namespace/rest/catalog-spec/).
+The service implements the [Lance REST API specification](https://lance.org/format/catalog/rest/). For detailed specification documentation, see the [official Lance REST documentation](https://lance.org/format/catalog/rest/).
 
 ### About Lance
 
@@ -82,7 +82,7 @@ The Lance REST service provides comprehensive support for namespace management a
 | DeregisterTable   | Unregister a table from a namespace (metadata only, data remains)         | POST        | `/lance/v1/table/{id}/deregister`     |
 | DeclareTable      | Declare a table and store the metadata without touching lance table data. | POST        | `/lance/v1/table/{id}/declare`        |
 
-More details, refer to the [Lance REST API specification](https://lance.org/format/namespace/rest/catalog-spec/)
+More details, refer to the [Lance REST API specification](https://lance.org/format/catalog/rest/)
 
 ### Operation Details
 
