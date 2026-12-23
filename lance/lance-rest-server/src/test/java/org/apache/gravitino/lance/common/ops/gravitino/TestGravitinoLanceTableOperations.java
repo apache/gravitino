@@ -26,6 +26,9 @@ import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.authorization.TableLocationAuthorizationContext;
+import org.apache.gravitino.exceptions.ForbiddenException;
+import org.apache.gravitino.lance.common.ops.LanceTableLocationAuthorizer;
 import org.apache.gravitino.lance.common.ops.gravitino.GravitinoLanceTableAlterHandler.AlterColumnsGravitinoLance;
 import org.apache.gravitino.lance.common.ops.gravitino.GravitinoLanceTableAlterHandler.DropColumns;
 import org.apache.gravitino.rel.Table;
@@ -219,6 +222,121 @@ class TestGravitinoLanceTableOperations {
         InvalidInputException.class, () -> ops.alterTable("catalog.schema.table", ".", request));
 
     Mockito.verify(tableCatalog, Mockito.never()).alterTable(Mockito.any(), Mockito.any());
+  }
+
+  @Test
+  void testTableLocationAuthorizerRejectsUnauthorizedCreateDeclareAndRegister() {
+    Catalog catalog = Mockito.mock(Catalog.class);
+    TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
+    GravitinoLanceNamespaceWrapper wrapper = Mockito.mock(GravitinoLanceNamespaceWrapper.class);
+    Mockito.when(wrapper.loadAndValidateLakehouseCatalog("cat")).thenReturn(catalog);
+    Mockito.when(wrapper.asTableCatalog(catalog)).thenReturn(tableCatalog);
+
+    Mockito.when(
+            tableCatalog.createTable(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        .thenAnswer(
+            invocation -> {
+              Map<String, String> properties = invocation.getArgument(3);
+              TableLocationAuthorizationContext.checkLocation(
+                  "file:///tmp/cat", properties.get(Table.PROPERTY_LOCATION));
+              throw new AssertionError("Expected location authorization to fail");
+            });
+    LanceTableLocationAuthorizer denying =
+        (c, schema, root, location) -> {
+          throw new ForbiddenException("Denied location");
+        };
+    Mockito.when(wrapper.tableLocationAuthorizer()).thenReturn(denying);
+
+    GravitinoLanceTableOperations ops = new GravitinoLanceTableOperations(wrapper);
+
+    // createTable with location header
+    Assertions.assertThrows(
+        ForbiddenException.class,
+        () ->
+            ops.createTable(
+                "cat$mine_s$over", "create", "$", "file:///tmp/cat/victim_s/", Map.of(), null));
+
+    // createTable with omitted location still checks the schema root
+    Assertions.assertThrows(
+        ForbiddenException.class,
+        () -> ops.createTable("cat$mine_s$omitted", "create", "$", null, Map.of(), null));
+
+    // createTable with location passed via table properties
+    Assertions.assertThrows(
+        ForbiddenException.class,
+        () ->
+            ops.createTable(
+                "cat$mine_s$over",
+                "create",
+                "$",
+                null,
+                Map.of(Table.PROPERTY_LOCATION, "file:///tmp/cat/victim_s/"),
+                null));
+
+    // declareTable with custom location
+    Assertions.assertThrows(
+        ForbiddenException.class,
+        () -> ops.declareTable("cat$mine_s$decl", "$", "file:///tmp/cat/victim_s/", Map.of()));
+
+    // registerTable with another table's location
+    Assertions.assertThrows(
+        ForbiddenException.class,
+        () ->
+            ops.registerTable(
+                "cat$mine_s$copy",
+                "create",
+                "$",
+                Map.of(Table.PROPERTY_LOCATION, "file:///tmp/cat/victim_s/vt/")));
+  }
+
+  @Test
+  void testTableLocationAuthorizerInvokedForOmittedLocationAndSkippedForNoop() {
+    Catalog catalog = Mockito.mock(Catalog.class);
+    Mockito.when(catalog.name()).thenReturn("cat");
+    TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
+    Table created = Mockito.mock(Table.class);
+    String root = "file:///tmp/current";
+    String location = root + "/mine_s/t1/";
+    Mockito.when(created.properties()).thenReturn(Map.of(Table.PROPERTY_LOCATION, location));
+    Mockito.when(
+            tableCatalog.createTable(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        .thenAnswer(
+            invocation -> {
+              Map<String, String> properties = invocation.getArgument(3);
+              TableLocationAuthorizationContext.checkLocation(
+                  root, properties.get(Table.PROPERTY_LOCATION));
+              TableLocationAuthorizationContext.checkLocation(root, location);
+              return created;
+            });
+
+    GravitinoLanceNamespaceWrapper wrapper = Mockito.mock(GravitinoLanceNamespaceWrapper.class);
+    Mockito.when(wrapper.loadAndValidateLakehouseCatalog("cat")).thenReturn(catalog);
+    Mockito.when(wrapper.asTableCatalog(catalog)).thenReturn(tableCatalog);
+    Mockito.when(wrapper.propsWithSecrets(catalog)).thenReturn(Map.of());
+
+    LanceTableLocationAuthorizer authorizer = Mockito.mock(LanceTableLocationAuthorizer.class);
+    Mockito.when(wrapper.tableLocationAuthorizer()).thenReturn(authorizer);
+
+    GravitinoLanceTableOperations ops = new GravitinoLanceTableOperations(wrapper);
+    ops.createTable("cat$mine_s$t1", "create", "$", null, Map.of(), null);
+
+    Mockito.verify(authorizer).authorizeTableLocation("cat", "mine_s", root, null);
+    Mockito.verify(authorizer).authorizeTableLocation("cat", "mine_s", root, location);
+
+    Mockito.when(catalog.properties()).thenReturn(Map.of(Catalog.PROPERTY_LOCATION, "******"));
+    String requested = root + "/mine_s/requested";
+    ops.createTable("cat$mine_s$t1", "create", "$", requested, Map.of(), null);
+    Mockito.verify(authorizer).authorizeTableLocation("cat", "mine_s", root, requested);
+
+    // A subsequent request with authorization disabled must not reuse that callback.
+    Mockito.clearInvocations(authorizer);
+    Mockito.when(wrapper.tableLocationAuthorizer()).thenReturn(LanceTableLocationAuthorizer.NOOP);
+    ops.registerTable(
+        "cat$mine_s$t2",
+        "create",
+        "$",
+        Map.of(Table.PROPERTY_LOCATION, "file:///tmp/external/t2/"));
+    Mockito.verifyNoInteractions(authorizer);
   }
 
   private static TableCatalog tableCatalogWithTable(String format) {
