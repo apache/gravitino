@@ -196,9 +196,17 @@ This behavior is skipped in either of these cases:
 
 ### Fileset Properties
 
-A fileset location cannot equal a schema location or be an ancestor of it.
-This applies to both `MANAGED` and `EXTERNAL` filesets. If the schema has multiple
-locations, Gravitino checks each fileset location against every location of that schema.
+For both `MANAGED` and `EXTERNAL` filesets, do not use any of the schema's locations
+or their parent directories. Use fully qualified paths with the same scheme and authority
+for locations on the same filesystem.
+
+Gravitino compares path strings and rejects a fileset path that matches any location
+of its schema or a parent of that location.
+With filesystem operations enabled, Gravitino qualifies the fileset path before comparison
+but can leave the schema path unqualified. For example, the check can miss that
+`/warehouse/sales` and `file:/warehouse/sales` refer to the same local directory.
+Dropping a `MANAGED` fileset with filesystem operations enabled recursively deletes its
+storage directories. An overlap can therefore cause data loss across the schema.
 
 All the schema properties are inherited by the fileset. include the properties inherited from the catalog.
 Besides, the Fileset catalog fileset has the following properties:

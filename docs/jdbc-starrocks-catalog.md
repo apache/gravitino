@@ -84,8 +84,9 @@ Sensitive catalog properties such as `jdbc-password` are hidden from the default
 
 Gravitino does not support setting schema properties because StarRocks cannot return them after creation.
 
-When creating a schema, omit `comment` or use an empty string. StarRocks does not support
-schema comments. A non-empty comment returns HTTP 400.
+StarRocks does not support schema comments. When creating a schema through the REST API,
+omit `comment` or use an empty string. Gravitino treats whitespace-only comments as empty
+and returns HTTP 400 for a non-blank comment.
 
 ### Schema Operations
 
