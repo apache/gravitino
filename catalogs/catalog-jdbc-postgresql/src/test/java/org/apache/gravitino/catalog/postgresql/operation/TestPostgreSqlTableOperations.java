@@ -66,6 +66,7 @@ import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.indexes.Index.IndexType;
 import org.apache.gravitino.rel.indexes.Indexes;
+import org.apache.gravitino.rel.types.Decimal;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.utils.RandomNameUtils;
@@ -169,6 +170,77 @@ public class TestPostgreSqlTableOperations extends TestPostgreSql {
       } finally {
         ops.drop(TEST_DB_NAME, table);
       }
+    }
+  }
+
+  @Test
+  void testAlterDefaultUsesCurrentTypeAndRejectsEntireInvalidBatch() throws SQLException {
+    String table = RandomNameUtils.genRandomName("alter_defaults_");
+    String[] name = {"n"};
+    var set = TableChange.updateColumnDefaultValue(name, Literals.integerLiteral(32768));
+    try (Connection connection = DATA_SOURCE.getConnection();
+        Statement statement = connection.createStatement()) {
+      statement.execute("CREATE TABLE " + TEST_DB_NAME + "." + table + " (n smallint)");
+      try {
+        TABLE_OPERATIONS.alterTable(
+            TEST_DB_NAME, table, TableChange.updateColumnType(name, INT), set);
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                TABLE_OPERATIONS.alterTable(
+                    TEST_DB_NAME,
+                    table,
+                    TableChange.updateColumnType(name, Types.ShortType.get()),
+                    set));
+        Column column = TABLE_OPERATIONS.load(TEST_DB_NAME, table).columns()[0];
+        Assertions.assertEquals(INT, column.dataType());
+        Assertions.assertEquals(Literals.integerLiteral(32768), column.defaultValue());
+      } finally {
+        TABLE_OPERATIONS.drop(TEST_DB_NAME, table);
+      }
+    }
+  }
+
+  @Test
+  void testPostgresRoundsNumericDefaultsOnAssignment() throws SQLException {
+    String table = RandomNameUtils.genRandomName("round_defaults_");
+    String qualified = TEST_DB_NAME + "." + table;
+    JdbcColumn n =
+        JdbcColumn.builder()
+            .withName("n")
+            .withType(INT)
+            .withDefaultValue(Literals.decimalLiteral(Decimal.of("1.5")))
+            .build();
+    TABLE_OPERATIONS.create(
+        TEST_DB_NAME,
+        table,
+        new JdbcColumn[] {n},
+        null,
+        Map.of(),
+        null,
+        Distributions.NONE,
+        Indexes.EMPTY_INDEXES);
+    try (Connection connection = DATA_SOURCE.getConnection();
+        Statement statement = connection.createStatement()) {
+      TABLE_OPERATIONS.alterTable(
+          TEST_DB_NAME,
+          table,
+          TableChange.addColumn(
+              new String[] {"s"},
+              Types.ShortType.get(),
+              Literals.decimalLiteral(Decimal.of("-32768.49"))),
+          TableChange.addColumn(new String[] {"m"}, INT),
+          TableChange.updateColumnDefaultValue(new String[] {"m"}, Literals.doubleLiteral(-1.5)));
+      try (ResultSet row =
+          statement.executeQuery(
+              "INSERT INTO " + qualified + " DEFAULT VALUES RETURNING n, s, m")) {
+        Assertions.assertTrue(row.next());
+        Assertions.assertEquals(2, row.getInt("n"));
+        Assertions.assertEquals(-32768, row.getInt("s"));
+        Assertions.assertEquals(-2, row.getInt("m"));
+      }
+    } finally {
+      TABLE_OPERATIONS.drop(TEST_DB_NAME, table);
     }
   }
 

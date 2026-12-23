@@ -36,6 +36,7 @@ import org.apache.gravitino.catalog.jdbc.converter.JdbcExceptionConverter;
 import org.apache.gravitino.catalog.postgresql.converter.PostgreSqlColumnDefaultValueConverter;
 import org.apache.gravitino.catalog.postgresql.converter.PostgreSqlTypeConverter;
 import org.apache.gravitino.dto.requests.TableUpdateRequest;
+import org.apache.gravitino.exceptions.NoSuchColumnException;
 import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
 import org.apache.gravitino.rel.expressions.literals.Literals;
@@ -43,6 +44,7 @@ import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.indexes.Index.IndexType;
 import org.apache.gravitino.rel.indexes.Indexes;
+import org.apache.gravitino.rel.types.Decimal;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 import org.junit.jupiter.api.Assertions;
@@ -124,6 +126,73 @@ public class TestPostgreSqlTableOperationsSqlGeneration {
             IllegalArgumentException.class,
             () -> ops.alterTableSql("table", TableChange.deleteIndex("native_unique", ifExists)));
     Assertions.assertTrue(error.getMessage().contains("standalone unique index"));
+  }
+
+  @Test
+  void testDefaultUsesOnlyPrecedingColumnChanges() {
+    var ops = new TestablePostgreSqlTableOperations();
+    String[] name = {"col1"};
+    var narrow = TableChange.updateColumnType(name, Types.ShortType.get());
+    var widen = TableChange.updateColumnType(name, Types.IntegerType.get());
+    var set = TableChange.updateColumnDefaultValue(name, Literals.integerLiteral(32768));
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> ops.alterTableSql("numbers", narrow, set, widen));
+    Assertions.assertTrue(
+        ops.alterTableSql("numbers", narrow, widen, set).contains("SET DEFAULT 32768"));
+  }
+
+  @Test
+  void testDefaultTracksRenamedAndReplacedColumns() {
+    var ops = new TestablePostgreSqlTableOperations();
+    String[] name = {"col1"};
+    var narrow = TableChange.updateColumnType(name, Types.ShortType.get());
+    var rename = TableChange.renameColumn(name, "renamed");
+    var set = TableChange.updateColumnDefaultValue(name, Literals.integerLiteral(32768));
+    var setRenamed =
+        TableChange.updateColumnDefaultValue(
+            new String[] {"renamed"}, Literals.integerLiteral(32768));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> ops.alterTableSql("numbers", narrow, rename, setRenamed));
+    Assertions.assertThrows(
+        NoSuchColumnException.class, () -> ops.alterTableSql("numbers", rename, set));
+    var drop = TableChange.deleteColumn(name, false);
+    Assertions.assertThrows(
+        NoSuchColumnException.class, () -> ops.alterTableSql("numbers", drop, set));
+    var add = TableChange.addColumn(name, Types.IntegerType.get());
+    Assertions.assertTrue(
+        ops.alterTableSql("numbers", narrow, drop, add, set).contains("SET DEFAULT 32768"));
+  }
+
+  @Test
+  void testOnlyNumericDefaultsUseAssignmentRounding() {
+    var ops = new TestablePostgreSqlTableOperations();
+    var type = Types.ShortType.get();
+    Assertions.assertEquals(
+        "32767.49", ops.renderDefaultValue(type, Literals.decimalLiteral(Decimal.of("32767.49"))));
+    Assertions.assertEquals("0.01", ops.renderDefaultValue(type, Literals.doubleLiteral(0.01)));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> ops.renderDefaultValue(type, Literals.stringLiteral("1.5")));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"32767.5", "-32768.5"})
+  void testRejectOverflowAfterRounding(String value) {
+    var ops = new TestablePostgreSqlTableOperations();
+    var literal = Literals.decimalLiteral(Decimal.of(value));
+    var column =
+        JdbcColumn.builder()
+            .withName("n")
+            .withType(Types.ShortType.get())
+            .withDefaultValue(literal)
+            .build();
+    var error =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> ops.createTableSql("numbers", new JdbcColumn[] {column}));
+    Assertions.assertTrue(error.getMessage().contains("short"));
+    Assertions.assertInstanceOf(ArithmeticException.class, error.getCause());
   }
 
   private static Stream<Arguments> overflowingDefaults() {
