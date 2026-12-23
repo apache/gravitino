@@ -60,6 +60,13 @@ Spark reaches these catalogs through the Kyuubi authorization plugin. That plugi
 | `authorization.ranger.password`                       | Ranger admin login password, or the path to the keytab file                                                    | (none)                            |
 | `authorization.ranger.service.create-if-absent`       | Creates the Ranger service when it does not already exist                                                      | `false`                           |
 
+When Gravitino creates a Ranger service, it removes the built-in Hive or HDFS policies it
+recognizes by their exact Ranger 2.8 names. It preserves Gravitino grants in those policies.
+Policies with custom names remain in place, so review any additional defaults your Ranger
+installation creates. If two initializers try to create the same service, the one that receives
+a name conflict verifies the service name and type and waits for cleanup. If cleanup is still
+pending after five retries, catalog initialization fails.
+
 The remaining properties apply only when `create-if-absent` is `true`, since they describe the service Gravitino creates.
 
 | Property Name                                         | Description                                                              | Default Value                     |

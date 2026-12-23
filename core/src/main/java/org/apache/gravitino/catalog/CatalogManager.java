@@ -2248,12 +2248,26 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       String catalogConfPath = buildConfPath(conf, provider);
       ArrayList<String> libAndResourcesPaths = Lists.newArrayList(catalogPkgPath, catalogConfPath);
       BaseAuthorization.buildAuthorizationPkgPath(conf).ifPresent(libAndResourcesPaths::add);
-      return IsolatedClassLoader.buildClassLoader(libAndResourcesPaths);
+      return buildCatalogClassLoader(provider, libAndResourcesPaths);
     } else {
       // This will use the current class loader, it is mainly used for test.
       return new IsolatedClassLoader(
           Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
     }
+  }
+
+  @VisibleForTesting
+  static IsolatedClassLoader buildCatalogClassLoader(String provider, List<String> paths) {
+    if ("fileset".equalsIgnoreCase(provider)) {
+      // Isolate Hadoop's registry to avoid reusing S3A statistics across class loaders.
+      ClassLoader parent = IsolatedClassLoader.getBaseClassLoader();
+      if (parent.getResource("org/apache/hadoop/fs/GlobalStorageStatistics.class") != null
+          && parent.getResource("org/apache/hadoop/fs/s3a/S3AStorageStatistics.class") == null) {
+        return IsolatedClassLoader.buildClassLoaderWithBarriers(
+            paths, Collections.singletonList("org.apache.hadoop.fs.GlobalStorageStatistics"));
+      }
+    }
+    return IsolatedClassLoader.buildClassLoader(paths);
   }
 
   private BaseCatalog<?> createCatalogInstance(IsolatedClassLoader classLoader, String provider) {

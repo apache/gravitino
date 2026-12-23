@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
 import io.jsonwebtoken.security.Keys;
+import java.nio.charset.StandardCharsets;
 import java.security.Key;
 import java.security.KeyPair;
 import java.security.Principal;
@@ -37,6 +38,7 @@ import java.util.Base64;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.exceptions.TokenExpiredException;
@@ -73,6 +75,81 @@ public class TestStaticSignKeyValidator {
     config.put("gravitino.authenticator.oauth.serverUri", "http://localhost:8080");
     config.put("gravitino.authenticator.oauth.tokenPath", "/oauth/token");
     return config;
+  }
+
+  @Test
+  void testAttributesRequireVerifiedIssuerAndSurviveForwarding() {
+    Map<String, String> properties = createBaseConfig();
+    properties.put("gravitino.authenticator.oauth.serviceAudience", serviceAudience);
+    properties.put("gravitino.authenticator.oauth.userAttributes", "country_code,number");
+    properties.put("gravitino.authenticator.oauth.requestAttributes", "azp");
+    assertThrows(
+        IllegalArgumentException.class, () -> validator.initialize(createConfig(properties)));
+    properties.put("gravitino.authenticator.oauth.authority", "trusted");
+    OAuth2TokenAuthenticator authenticator = new OAuth2TokenAuthenticator();
+    authenticator.initialize(createConfig(properties));
+    for (boolean grouped : new boolean[] {false, true}) {
+      String header =
+          "Bearer "
+              + Jwts.builder()
+                  .setSubject("alice")
+                  .setIssuer("trusted")
+                  .setAudience(serviceAudience)
+                  .setExpiration(Date.from(Instant.now().plusSeconds(600)))
+                  .claim("country_code", "CA")
+                  .claim("azp", "hr-portal")
+                  .claim("client_id", "other")
+                  .claim("number", 123)
+                  .claim("groups", grouped ? Arrays.asList("staff") : null)
+                  .signWith(hmacKey)
+                  .compact();
+      UserPrincipal principal =
+          (UserPrincipal) authenticator.authenticateToken(header.getBytes(StandardCharsets.UTF_8));
+      assertEquals(header, principal.getAccessToken().orElseThrow());
+      assertEquals(grouped ? 1 : 0, principal.getGroups().size());
+      assertEquals("CA", principal.userAttribute("country_code").orElseThrow());
+      assertEquals("hr-portal", principal.requestAttribute("azp").orElseThrow());
+      assertTrue(principal.requestAttribute("client_id").isEmpty());
+      assertTrue(principal.userAttribute("country").isEmpty());
+      assertTrue(principal.userAttribute("number").isEmpty());
+    }
+    validator.initialize(createConfig(properties));
+    for (String issuer : new String[] {"wrong", null, "trusted"}) {
+      String token =
+          Jwts.builder()
+              .setSubject("alice")
+              .setIssuer(issuer)
+              .setAudience(serviceAudience)
+              .setExpiration(
+                  "trusted".equals(issuer) ? null : Date.from(Instant.now().plusSeconds(600)))
+              .claim("country_code", "CA")
+              .signWith(hmacKey)
+              .compact();
+      assertThrows(
+          UnauthorizedException.class, () -> validator.validateToken(token, serviceAudience));
+    }
+  }
+
+  @Test
+  void testSubjectAttributeRetainsJsonType() {
+    Map<String, String> properties = createBaseConfig();
+    properties.put("gravitino.authenticator.oauth.authority", "trusted");
+    properties.put("gravitino.authenticator.oauth.userAttributes", "sub");
+    validator.initialize(createConfig(properties));
+    for (Object subject : new Object[] {"123", 123}) {
+      String token =
+          Jwts.builder()
+              .setIssuer("trusted")
+              .setAudience(serviceAudience)
+              .setExpiration(Date.from(Instant.now().plusSeconds(600)))
+              .claim("sub", subject)
+              .signWith(hmacKey)
+              .compact();
+      UserPrincipal principal = (UserPrincipal) validator.validateToken(token, serviceAudience);
+      assertEquals(
+          subject instanceof String ? Optional.of("123") : Optional.empty(),
+          principal.userAttribute("sub"));
+    }
   }
 
   @Test
