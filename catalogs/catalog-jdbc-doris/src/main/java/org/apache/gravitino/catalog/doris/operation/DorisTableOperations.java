@@ -943,7 +943,7 @@ public class DorisTableOperations extends JdbcTableOperations {
         setProperties.add(((TableChange.SetProperty) change));
       } else if (change instanceof TableChange.RemoveProperty) {
         // Doris only support set properties, remove property is not supported yet
-        throw new IllegalArgumentException("Remove property is not supported yet");
+        throw new UnsupportedOperationException("Remove property is not supported yet");
       } else if (change instanceof TableChange.AddColumn) {
         TableChange.AddColumn addColumn = (TableChange.AddColumn) change;
         lazyLoadTable = getOrCreateTable(databaseName, tableName, lazyLoadTable);

@@ -402,21 +402,37 @@ public class AuthorizationUtils {
   }
 
   /**
-   * Removes catalog privileges using the live catalog's name while its operation lease is held.
+   * Removes catalog privileges for locations already resolved by the caller.
    *
    * @param catalogIdent the identifier used to load the catalog
    * @param locations the catalog storage locations
    */
   public static void removeCatalogPrivileges(NameIdentifier catalogIdent, List<String> locations) {
     callAuthorizationPluginImpl(
-        (authorizationPlugin, catalogName) -> {
-          MetadataObject metadataObject =
-              MetadataObjects.of(null, catalogName, MetadataObject.Type.CATALOG);
-          authorizationPlugin.onMetadataUpdated(
-              MetadataObjectChange.remove(metadataObject, locations));
-        },
+        (plugin, name) -> removeCatalogPrivileges(plugin, name, locations),
         GravitinoEnv.getInstance().catalogManager(),
         catalogIdent);
+  }
+
+  /**
+   * Runs removal on the plugin of the leased catalog before deleting its metadata.
+   *
+   * @param plugin the live plugin
+   * @param name the catalog name
+   * @param locations the resolved storage locations
+   */
+  public static void removeCatalogPrivileges(
+      AuthorizationPlugin plugin, String name, List<String> locations) {
+    MetadataObject object = MetadataObjects.of(null, name, MetadataObject.Type.CATALOG);
+    Boolean removed;
+    try {
+      removed = plugin.onMetadataUpdated(MetadataObjectChange.remove(object, locations));
+    } catch (RuntimeException e) {
+      throw new AuthorizationPluginException(e, "Failed to remove privileges for catalog %s", name);
+    }
+    if (!Boolean.TRUE.equals(removed)) {
+      throw new AuthorizationPluginException("Failed to remove privileges for catalog %s", name);
+    }
   }
 
   public static void authorizationPluginRenamePrivileges(

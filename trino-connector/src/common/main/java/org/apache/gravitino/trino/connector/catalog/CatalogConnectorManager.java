@@ -574,12 +574,24 @@ public class CatalogConnectorManager {
         GravitinoCatalog gravitinoCatalog =
             new GravitinoCatalog(metalakeName, catalog, visibleProps(catalog));
         provider = gravitinoCatalog.getProvider();
+        if ("false"
+            .equalsIgnoreCase(gravitinoCatalog.getProperties().get(Catalog.PROPERTY_IN_USE))) {
+          String reason = "The catalog is not in use";
+          if (!alreadyRegistered || unloadIneligible(gravitinoCatalog, trinoCatalogName, reason)) {
+            recordCatalogState(
+                CatalogRegistrationState.skipped(
+                    metalakeName, catalogName, trinoCatalogName, reason),
+                null);
+          }
+          continue;
+        }
         // Checked before the already-registered path: a catalog can be dropped and recreated
         // under the same name with a type or provider this connector cannot serve, and treating
         // it as a refresh would leave Trino serving a catalog that no longer qualifies.
         String unsupportedReason = unsupportedReason(catalog, gravitinoCatalog);
         if (unsupportedReason != null) {
-          if (alreadyRegistered && !unloadUnsupported(gravitinoCatalog, trinoCatalogName)) {
+          if (alreadyRegistered
+              && !unloadIneligible(gravitinoCatalog, trinoCatalogName, unsupportedReason)) {
             // Still live in Trino, so reporting it as merely unsupported would hide that it is
             // also still being served.
             continue;
@@ -667,7 +679,8 @@ public class CatalogConnectorManager {
    *
    * @return true if it is gone from Trino, false if it is still there and was reported as failed
    */
-  private boolean unloadUnsupported(GravitinoCatalog catalog, String trinoCatalogName) {
+  private boolean unloadIneligible(
+      GravitinoCatalog catalog, String trinoCatalogName, String reason) {
     try {
       unloadCatalog(catalog);
       return true;
@@ -678,8 +691,7 @@ public class CatalogConnectorManager {
               catalog.getName(),
               trinoCatalogName,
               catalog.getProvider(),
-              "The catalog is no longer supported but could not be unregistered from Trino: "
-                  + toErrorMessage(e)),
+              reason + " but could not be unregistered from Trino: " + toErrorMessage(e)),
           e);
       return false;
     }

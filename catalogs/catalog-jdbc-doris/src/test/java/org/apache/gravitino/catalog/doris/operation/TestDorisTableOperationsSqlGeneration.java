@@ -159,6 +159,14 @@ public class TestDorisTableOperationsSqlGeneration {
 
   /** Verifies a nullable column cannot be changed to not null, without querying server version. */
   @Test
+  void testUnsupportedPropertyChanges() {
+    TestableDorisTableOperations ops = new TestableDorisTableOperations();
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () -> ops.alterTableSql("test_table", TableChange.removeProperty("key")));
+  }
+
+  @Test
   public void testUpdateColumnNullabilityRejectsNullableToNotNull() {
     TestableDorisTableOperations ops = new TestableDorisTableOperations();
     DataSource versionDataSource = Mockito.mock(DataSource.class);

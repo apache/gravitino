@@ -721,6 +721,7 @@ public class DTOConverters {
           .withOlderThanDays(content.olderThanDays())
           .withLocation(content.location())
           .withDryRun(content.dryRun())
+          .withPrefixListing(content.prefixListing())
           .withExecutionSpec(executionSpec)
           .build();
     }

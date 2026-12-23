@@ -175,6 +175,17 @@ public class TestPostgreSqlTableOperationsSqlGeneration {
   }
 
   @Test
+  void testUnsupportedPropertyChanges() {
+    TestablePostgreSqlTableOperations ops = new TestablePostgreSqlTableOperations();
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () -> ops.alterTableSql("test_table", TableChange.setProperty("key", "value")));
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () -> ops.alterTableSql("test_table", TableChange.removeProperty("key")));
+  }
+
+  @Test
   void testQuotedTableAndColumnNamesCannotEscapeIdentifiers() {
     TestablePostgreSqlTableOperations ops = new TestablePostgreSqlTableOperations();
     String name = "t\"; DROP TABLE victim; --";

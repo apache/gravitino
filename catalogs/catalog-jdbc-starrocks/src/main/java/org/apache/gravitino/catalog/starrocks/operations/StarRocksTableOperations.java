@@ -168,7 +168,7 @@ public class StarRocksTableOperations extends JdbcTableOperations {
           alterSql.add(deleteColSql);
         }
       } else if (change instanceof TableChange.RemoveProperty) {
-        throw new IllegalArgumentException("Remove property is not supported yet.");
+        throw new UnsupportedOperationException("Remove property is not supported yet.");
       } else if (change instanceof TableChange.RenameColumn) {
         TableChange.RenameColumn renameColumn = (TableChange.RenameColumn) change;
         lazyLoadTable = getOrCreateTable(databaseName, tableName, lazyLoadTable);

@@ -36,7 +36,7 @@ public final class CatalogRegistrationState {
     REGISTERED,
     /** The last registration attempt failed. */
     FAILED,
-    /** The catalog matches `gravitino.trino.skip-catalog-patterns` and is not registered. */
+    /** The catalog is disabled or matches a skip pattern and is not registered. */
     SKIPPED,
     /** The catalog type or provider is not supported by the connector. */
     UNSUPPORTED
@@ -142,8 +142,8 @@ public final class CatalogRegistrationState {
   }
 
   /**
-   * Creates a state for a catalog that is deliberately not registered because it matches {@code
-   * gravitino.trino.skip-catalog-patterns}.
+   * Creates a state for a catalog deliberately excluded from engine discovery, for example because
+   * it is disabled or matches {@code gravitino.trino.skip-catalog-patterns}.
    *
    * @param metalake the name of the metalake the catalog belongs to
    * @param catalogName the name of the catalog in Gravitino
