@@ -263,7 +263,7 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
         with self.assertRaises(IllegalArgumentException):
             PolicyContents.iceberg_data_compaction(rewrite_strategy="zipper").validate()
         with self.assertRaises(IllegalArgumentException):
-            PolicyContents.iceberg_data_compaction(min_data_file_mse=-1).validate()
+            PolicyContents.iceberg_data_compaction(target_file_size_bytes=0).validate()
         with self.assertRaises(IllegalArgumentException):
             PolicyContents.iceberg_data_compaction(max_partition_num=0).validate()
 

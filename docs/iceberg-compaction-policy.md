@@ -25,9 +25,8 @@ The typed content for `system_iceberg_compaction` supports the following fields:
 
 | Field                    | Required | Default     | Description                                                                                              |
 | ------------------------ | -------- | ----------- | -------------------------------------------------------------------------------------------------------- |
-| `targetFileSizeBytes`    | No       | `134217728` | Compaction target file size in bytes. Must be `> 0`. New policies persist this value.                    |
+| `targetFileSizeBytes`    | No       | `134217728` | Compaction target file size in bytes. Must be `> 0`.                                                     |
 | `tolerance`              | No       | `0.15`      | Allowed size deviation as a fraction of `targetFileSizeBytes`. Must be between `0` and `1`.              |
-| `minDataFileMse`         | No       | derived     | Derived as `(targetFileSizeBytes * tolerance)^2`. Accepted for compatibility with older stored policies. |
 | `minDeleteFileNumber`    | No       | `1`         | Minimum threshold for metric `custom-delete-file-number`. Must be `>= 0`.                                |
 | `dataFileMseWeight`      | No       | `1`         | Score weight of `custom-data-file-mse`. Must be `>= 0`.                                                  |
 | `deleteFileNumberWeight` | No       | `100`       | Score weight of `custom-delete-file-number`. Must be `>= 0`.                                             |
@@ -40,7 +39,7 @@ When `rewriteOptions` omits `delete-file-threshold` (including an empty map), Gr
 `delete-file-threshold = 1` so delete-based triggers rewrite data files that have matching delete
 files. Explicit values are kept as provided.
 
-New policies also fill `rewriteOptions.target-file-size-bytes` from `targetFileSizeBytes`. If both
+Gravitino fills `rewriteOptions.target-file-size-bytes` from `targetFileSizeBytes`. If both
 are set, they must be equal. `builtin-iceberg-rewrite-data-files` and
 `builtin-iceberg-update-stats` both receive this map as job `options`. Update-stats reads
 `target-file-size-bytes` from that bag when computing `custom-data-file-mse`.
@@ -92,8 +91,7 @@ Default values use:
 - `tolerance = 0.15`
 - derived `minDataFileMse = 405323966463344`
 
-Policies persisted before these fields existed may still contain only `minDataFileMse`. Those
-rows keep the stored threshold.
+`minDataFileMse` is an internal trigger threshold. It is not a policy content field.
 
 ### Trigger Behavior
 

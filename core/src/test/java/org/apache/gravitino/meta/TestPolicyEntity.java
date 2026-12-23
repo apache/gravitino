@@ -125,8 +125,21 @@ public class TestPolicyEntity {
         AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build();
 
     PolicyContent icebergCompactionContent =
-        PolicyContents.icebergDataCompaction(
-            1000L, 1L, Map.of("target-file-size-bytes", "1048576"));
+        PolicyContents.icebergDataCompactionByTarget(
+            1048576L,
+            null,
+            1L,
+            null,
+            null,
+            null,
+            null,
+            null,
+            Map.of("target-file-size-bytes", "1048576"),
+            null,
+            null,
+            null,
+            null,
+            null);
     Assertions.assertDoesNotThrow(
         () ->
             PolicyEntity.builder()

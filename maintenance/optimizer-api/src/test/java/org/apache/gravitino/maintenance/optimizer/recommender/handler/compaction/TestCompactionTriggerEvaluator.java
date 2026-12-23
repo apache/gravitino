@@ -85,7 +85,6 @@ public class TestCompactionTriggerEvaluator {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
             PolicyContents.icebergDataCompaction(
-                IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
                 IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                 Map.of(IcebergDataCompactionContent.MIN_INPUT_FILES_OPTION, "4"));
     Assertions.assertEquals(4L, content.minInputFiles());

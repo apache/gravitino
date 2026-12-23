@@ -454,10 +454,21 @@ public class TestPolicyOperations extends BaseOperationsTest {
   @Test
   public void testCreatePolicyWithIcebergCompactionType() {
     PolicyContent content =
-        PolicyContents.icebergDataCompaction(
-            1000L,
+        PolicyContents.icebergDataCompactionByTarget(
+            1048576L,
+            null,
             1L,
-            ImmutableMap.of("target-file-size-bytes", "1048576", "min-input-files", "1"));
+            null,
+            null,
+            null,
+            null,
+            null,
+            ImmutableMap.of("target-file-size-bytes", "1048576", "min-input-files", "1"),
+            null,
+            null,
+            null,
+            null,
+            null);
     PolicyEntity policy1 =
         PolicyEntity.builder()
             .withId(1L)

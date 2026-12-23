@@ -571,7 +571,6 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
 
     def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,
-        min_data_file_mse: int | None = None,
         min_delete_file_number: int | None = None,
         data_file_mse_weight: int | None = None,
         delete_file_number_weight: int | None = None,
@@ -584,45 +583,19 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
         tolerance: float | None = None,
     ):
         super().__init__(execution_spec)
-        self._legacy_min_data_file_mse = (
-            min_data_file_mse is not None
-            and target_file_size_bytes is None
-            and tolerance is None
-        )
         self._tolerance = tolerance if tolerance is not None else self.DEFAULT_TOLERANCE
         options = self._normalize_rewrite_options(rewrite_options)
-        if target_file_size_bytes is not None:
-            self._target_file_size_bytes = target_file_size_bytes
-        elif self._legacy_min_data_file_mse:
-            rewrite_target = options.get(self.TARGET_FILE_SIZE_OPTION)
-            try:
-                self._target_file_size_bytes = (
-                    int(rewrite_target)
-                    if rewrite_target is not None and rewrite_target.strip() != ""
-                    else self.DEFAULT_TARGET_FILE_SIZE_BYTES
-                )
-            except ValueError:
-                self._target_file_size_bytes = self.DEFAULT_TARGET_FILE_SIZE_BYTES
-        else:
-            self._target_file_size_bytes = self.DEFAULT_TARGET_FILE_SIZE_BYTES
-        if self._legacy_min_data_file_mse:
-            self._min_data_file_mse = min_data_file_mse
-            self._rewrite_options = options
-        else:
-            derived = self.compute_min_data_file_mse(
-                self._target_file_size_bytes, self._tolerance
-            )
-            if min_data_file_mse is not None and min_data_file_mse != derived:
-                raise IllegalArgumentException(
-                    "minDataFileMse must equal the value derived from "
-                    f"targetFileSizeBytes and tolerance ({derived})"
-                )
-            self._min_data_file_mse = derived
-            if self.TARGET_FILE_SIZE_OPTION not in options:
-                options[self.TARGET_FILE_SIZE_OPTION] = str(
-                    self._target_file_size_bytes
-                )
-            self._rewrite_options = options
+        self._target_file_size_bytes = (
+            target_file_size_bytes
+            if target_file_size_bytes is not None
+            else self.DEFAULT_TARGET_FILE_SIZE_BYTES
+        )
+        self._min_data_file_mse = self.compute_min_data_file_mse(
+            self._target_file_size_bytes, self._tolerance
+        )
+        if self.TARGET_FILE_SIZE_OPTION not in options:
+            options[self.TARGET_FILE_SIZE_OPTION] = str(self._target_file_size_bytes)
+        self._rewrite_options = options
         self._min_delete_file_number = (
             min_delete_file_number
             if min_delete_file_number is not None
@@ -697,9 +670,6 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
 
     def min_data_file_mse(self) -> int:
         return self._min_data_file_mse
-
-    def legacy_min_data_file_mse(self) -> bool:
-        return self._legacy_min_data_file_mse
 
     def min_delete_file_number(self) -> int:
         return self._min_delete_file_number
@@ -794,16 +764,15 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
             )
         for key, value in self._rewrite_options.items():
             self._validate_rewrite_option(key, value)
-        if not self._legacy_min_data_file_mse:
-            rewrite_target = self._rewrite_options.get(self.TARGET_FILE_SIZE_OPTION)
-            if (
-                rewrite_target is None
-                or int(rewrite_target) != self._target_file_size_bytes
-            ):
-                raise IllegalArgumentException(
-                    "rewriteOptions.target-file-size-bytes must equal "
-                    f"targetFileSizeBytes ({self._target_file_size_bytes})"
-                )
+        rewrite_target = self._rewrite_options.get(self.TARGET_FILE_SIZE_OPTION)
+        if (
+            rewrite_target is None
+            or int(rewrite_target) != self._target_file_size_bytes
+        ):
+            raise IllegalArgumentException(
+                "rewriteOptions.target-file-size-bytes must equal "
+                f"targetFileSizeBytes ({self._target_file_size_bytes})"
+            )
 
     @staticmethod
     def _validate_rewrite_option(key: str, value: str) -> None:
@@ -895,7 +864,6 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
             and self._target_file_size_bytes == other._target_file_size_bytes
             and self._tolerance == other._tolerance
             and self._min_data_file_mse == other._min_data_file_mse
-            and self._legacy_min_data_file_mse == other._legacy_min_data_file_mse
             and self._min_delete_file_number == other._min_delete_file_number
             and self._data_file_mse_weight == other._data_file_mse_weight
             and self._delete_file_number_weight == other._delete_file_number_weight
@@ -912,7 +880,6 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
                 self._target_file_size_bytes,
                 self._tolerance,
                 self._min_data_file_mse,
-                self._legacy_min_data_file_mse,
                 self._min_delete_file_number,
                 self._data_file_mse_weight,
                 self._delete_file_number_weight,

@@ -88,8 +88,9 @@ public class TestExecutablePolicyContentSerde {
     rewriteOptions.put("min-input-files", "5");
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
-            PolicyContents.icebergDataCompaction(
-                1000L,
+            PolicyContents.icebergDataCompactionByTarget(
+                536870912L,
+                null,
                 1L,
                 1L,
                 100L,
@@ -125,8 +126,8 @@ public class TestExecutablePolicyContentSerde {
     Assertions.assertEquals(
         ImmutableMap.of("gravitino.uri", "http://localhost:8090"),
         deserialized.executionSpec().updaterOptions());
-    Assertions.assertTrue(deserialized.legacyMinDataFileMse());
-    Assertions.assertFalse(json.contains("\"targetFileSizeBytes\""));
+    Assertions.assertTrue(json.contains("\"targetFileSizeBytes\":536870912"));
+    Assertions.assertFalse(json.contains("\"minDataFileMse\""));
   }
 
   @Test
@@ -142,20 +143,19 @@ public class TestExecutablePolicyContentSerde {
     IcebergDataCompactionContent deserialized =
         MAPPER.readValue(json, IcebergDataCompactionContent.class);
     Assertions.assertEquals(content, deserialized);
-    Assertions.assertFalse(deserialized.legacyMinDataFileMse());
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE, deserialized.minDataFileMse());
   }
 
   @Test
-  public void testCompactionContentReadsLegacyMinDataFileMse() throws Exception {
+  public void testCompactionContentIgnoresStoredMinDataFileMse() throws Exception {
     IcebergDataCompactionContent deserialized =
         MAPPER.readValue("{\"minDataFileMse\":1000}", IcebergDataCompactionContent.class);
 
-    Assertions.assertTrue(deserialized.legacyMinDataFileMse());
-    Assertions.assertEquals(1000L, deserialized.minDataFileMse());
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
         deserialized.targetFileSizeBytes());
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE, deserialized.minDataFileMse());
   }
 }

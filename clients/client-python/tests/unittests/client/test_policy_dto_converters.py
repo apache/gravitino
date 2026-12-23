@@ -65,7 +65,6 @@ class TestPolicyDTOConverters(unittest.TestCase):
         contents = [
             PolicyContents.custom({"rule": 1}, {MetadataObject.Type.TABLE}, {"k": "v"}),
             PolicyContents.iceberg_data_compaction(
-                min_data_file_mse=10,
                 rewrite_strategy="sort",
                 sort_order="id",
                 rewrite_options={"a": "b"},
@@ -107,9 +106,7 @@ class TestPolicyDTOConverters(unittest.TestCase):
                 )
                 dto = DTOConverters.to_policy_content_dto(content)
                 self.assertEqual(prefix_listing, dto.prefix_listing())
-                self.assertEqual(
-                    content, DTOConverters.from_policy_content_dto(dto)
-                )
+                self.assertEqual(content, DTOConverters.from_policy_content_dto(dto))
                 if prefix_listing is None:
                     self.assertNotIn("prefixListing", dto.to_json())
                 else:
@@ -123,8 +120,8 @@ class TestPolicyDTOConverters(unittest.TestCase):
             PolicyContents.iceberg_data_compaction()
         )
         self.assertIsInstance(dto, IcebergCompactionContentDTO)
-        self.assertEqual(405323966463344, dto.min_data_file_mse())
         self.assertEqual(134217728, dto.target_file_size_bytes())
+        self.assertEqual(0.15, dto.tolerance())
 
         dto = DTOConverters.to_policy_content_dto(
             PolicyContents.access_control([Privilege.Name.SELECT_TABLE], ["analyst"])

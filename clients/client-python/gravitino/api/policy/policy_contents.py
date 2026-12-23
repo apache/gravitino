@@ -115,7 +115,6 @@ class PolicyContents:
 
     @staticmethod
     def iceberg_data_compaction(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-        min_data_file_mse: int | None = None,
         min_delete_file_number: int | None = None,
         data_file_mse_weight: int | None = None,
         delete_file_number_weight: int | None = None,
@@ -134,7 +133,6 @@ class PolicyContents:
         """Creates the content of an Iceberg data-compaction policy; unset
         arguments take the content class's documented defaults."""
         return IcebergDataCompactionContent(
-            min_data_file_mse,
             min_delete_file_number,
             data_file_mse_weight,
             delete_file_number_weight,

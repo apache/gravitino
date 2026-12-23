@@ -425,15 +425,8 @@ class DTOConverters:
         if isinstance(content, IcebergDataCompactionContent):
             spec = content.execution_spec()
             return IcebergCompactionContentDTO(
-                _target_file_size_bytes=(
-                    None
-                    if content.legacy_min_data_file_mse()
-                    else content.target_file_size_bytes()
-                ),
-                _tolerance=(
-                    None if content.legacy_min_data_file_mse() else content.tolerance()
-                ),
-                _min_data_file_mse=content.min_data_file_mse(),
+                _target_file_size_bytes=content.target_file_size_bytes(),
+                _tolerance=content.tolerance(),
                 _min_delete_file_number=content.min_delete_file_number(),
                 _data_file_mse_weight=content.data_file_mse_weight(),
                 _delete_file_number_weight=content.delete_file_number_weight(),

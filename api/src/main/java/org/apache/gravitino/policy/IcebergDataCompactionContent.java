@@ -219,24 +219,39 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   private static final Set<String> REWRITE_JOB_ORDERS =
       ImmutableSet.of("bytes-asc", "bytes-desc", "files-asc", "files-desc", "none");
   // Names mirror Iceberg RewriteDataFiles / SizeBasedFileRewriter / SizeBasedDataRewriter.
+  private static final String MIN_FILE_SIZE_BYTES_OPTION = "min-file-size-bytes";
+  private static final String MAX_FILE_SIZE_BYTES_OPTION = "max-file-size-bytes";
+  private static final String MAX_FILE_GROUP_SIZE_BYTES_OPTION = "max-file-group-size-bytes";
+  private static final String MAX_CONCURRENT_FILE_GROUP_REWRITES_OPTION =
+      "max-concurrent-file-group-rewrites";
+  private static final String PARTIAL_PROGRESS_MAX_COMMITS_OPTION = "partial-progress.max-commits";
+  private static final String PARTIAL_PROGRESS_MAX_FAILED_COMMITS_OPTION =
+      "partial-progress.max-failed-commits";
+  private static final String OUTPUT_SPEC_ID_OPTION = "output-spec-id";
+  private static final String REWRITE_ALL_OPTION = "rewrite-all";
+  private static final String PARTIAL_PROGRESS_ENABLED_OPTION = "partial-progress.enabled";
+  private static final String USE_STARTING_SEQUENCE_NUMBER_OPTION = "use-starting-sequence-number";
+  private static final String REMOVE_DANGLING_DELETES_OPTION = "remove-dangling-deletes";
+  private static final String REWRITE_JOB_ORDER_OPTION = "rewrite-job-order";
+  private static final String DELETE_RATIO_THRESHOLD_OPTION = "delete-ratio-threshold";
   private static final Map<String, RewriteOptionValueKind> SUPPORTED_REWRITE_OPTIONS =
       ImmutableMap.<String, RewriteOptionValueKind>builder()
           .put(TARGET_FILE_SIZE_OPTION, RewriteOptionValueKind.POSITIVE_LONG)
-          .put("min-file-size-bytes", RewriteOptionValueKind.POSITIVE_LONG)
-          .put("max-file-size-bytes", RewriteOptionValueKind.POSITIVE_LONG)
-          .put("max-file-group-size-bytes", RewriteOptionValueKind.POSITIVE_LONG)
+          .put(MIN_FILE_SIZE_BYTES_OPTION, RewriteOptionValueKind.POSITIVE_LONG)
+          .put(MAX_FILE_SIZE_BYTES_OPTION, RewriteOptionValueKind.POSITIVE_LONG)
+          .put(MAX_FILE_GROUP_SIZE_BYTES_OPTION, RewriteOptionValueKind.POSITIVE_LONG)
           .put(MIN_INPUT_FILES_OPTION, RewriteOptionValueKind.POSITIVE_INT)
-          .put("max-concurrent-file-group-rewrites", RewriteOptionValueKind.POSITIVE_INT)
-          .put("partial-progress.max-commits", RewriteOptionValueKind.POSITIVE_INT)
-          .put("partial-progress.max-failed-commits", RewriteOptionValueKind.NON_NEGATIVE_INT)
-          .put("output-spec-id", RewriteOptionValueKind.NON_NEGATIVE_INT)
+          .put(MAX_CONCURRENT_FILE_GROUP_REWRITES_OPTION, RewriteOptionValueKind.POSITIVE_INT)
+          .put(PARTIAL_PROGRESS_MAX_COMMITS_OPTION, RewriteOptionValueKind.POSITIVE_INT)
+          .put(PARTIAL_PROGRESS_MAX_FAILED_COMMITS_OPTION, RewriteOptionValueKind.NON_NEGATIVE_INT)
+          .put(OUTPUT_SPEC_ID_OPTION, RewriteOptionValueKind.NON_NEGATIVE_INT)
           .put(DELETE_FILE_THRESHOLD_OPTION, RewriteOptionValueKind.NON_NEGATIVE_INT)
-          .put("rewrite-all", RewriteOptionValueKind.BOOLEAN)
-          .put("partial-progress.enabled", RewriteOptionValueKind.BOOLEAN)
-          .put("use-starting-sequence-number", RewriteOptionValueKind.BOOLEAN)
-          .put("remove-dangling-deletes", RewriteOptionValueKind.BOOLEAN)
-          .put("rewrite-job-order", RewriteOptionValueKind.REWRITE_JOB_ORDER)
-          .put("delete-ratio-threshold", RewriteOptionValueKind.RATIO)
+          .put(REWRITE_ALL_OPTION, RewriteOptionValueKind.BOOLEAN)
+          .put(PARTIAL_PROGRESS_ENABLED_OPTION, RewriteOptionValueKind.BOOLEAN)
+          .put(USE_STARTING_SEQUENCE_NUMBER_OPTION, RewriteOptionValueKind.BOOLEAN)
+          .put(REMOVE_DANGLING_DELETES_OPTION, RewriteOptionValueKind.BOOLEAN)
+          .put(REWRITE_JOB_ORDER_OPTION, RewriteOptionValueKind.REWRITE_JOB_ORDER)
+          .put(DELETE_RATIO_THRESHOLD_OPTION, RewriteOptionValueKind.RATIO)
           .build();
   private static final Set<MetadataObject.Type> SUPPORTED_OBJECT_TYPES =
       ImmutableSet.of(
@@ -266,7 +281,6 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   private final Long targetFileSizeBytes;
   private final Double tolerance;
   private final Long minDataFileMse;
-  private final boolean legacyMinDataFileMse;
   private final Long minDeleteFileNumber;
   private final Long minInputFiles;
   private final Long dataFileMseWeight;
@@ -289,58 +303,6 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
         (String) null,
         (Map<String, String>) null,
         PolicyExecutionSpec.empty());
-  }
-
-  /**
-   * Creates content that keeps a stored {@code minDataFileMse} threshold.
-   *
-   * <p>Used by compatibility factories and by policies persisted before target file size and
-   * tolerance became the source of truth.
-   */
-  IcebergDataCompactionContent(
-      Long minDataFileMse,
-      Long minDeleteFileNumber,
-      Long dataFileMseWeight,
-      Long deleteFileNumberWeight,
-      Long maxPartitionNum,
-      String rewriteStrategy,
-      String sortOrder,
-      Map<String, String> rewriteOptions) {
-    this(
-        minDataFileMse,
-        minDeleteFileNumber,
-        dataFileMseWeight,
-        deleteFileNumberWeight,
-        maxPartitionNum,
-        rewriteStrategy,
-        sortOrder,
-        rewriteOptions,
-        PolicyExecutionSpec.empty());
-  }
-
-  IcebergDataCompactionContent(
-      Long minDataFileMse,
-      Long minDeleteFileNumber,
-      Long dataFileMseWeight,
-      Long deleteFileNumberWeight,
-      Long maxPartitionNum,
-      String rewriteStrategy,
-      String sortOrder,
-      Map<String, String> rewriteOptions,
-      PolicyExecutionSpec executionSpec) {
-    this(
-        null,
-        null,
-        true,
-        minDataFileMse,
-        minDeleteFileNumber,
-        dataFileMseWeight,
-        deleteFileNumberWeight,
-        maxPartitionNum,
-        rewriteStrategy,
-        sortOrder,
-        rewriteOptions,
-        executionSpec);
   }
 
   /**
@@ -368,49 +330,14 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
       @Nullable String sortOrder,
       @Nullable Map<String, String> rewriteOptions,
       PolicyExecutionSpec executionSpec) {
-    this(
-        targetFileSizeBytes,
-        tolerance,
-        false,
-        null,
-        minDeleteFileNumber,
-        dataFileMseWeight,
-        deleteFileNumberWeight,
-        maxPartitionNum,
-        rewriteStrategy,
-        sortOrder,
-        rewriteOptions,
-        executionSpec);
-  }
-
-  private IcebergDataCompactionContent(
-      @Nullable Long targetFileSizeBytes,
-      @Nullable Double tolerance,
-      boolean legacyMinDataFileMse,
-      @Nullable Long storedMinDataFileMse,
-      @Nullable Long minDeleteFileNumber,
-      @Nullable Long dataFileMseWeight,
-      @Nullable Long deleteFileNumberWeight,
-      @Nullable Long maxPartitionNum,
-      @Nullable String rewriteStrategy,
-      @Nullable String sortOrder,
-      @Nullable Map<String, String> rewriteOptions,
-      PolicyExecutionSpec executionSpec) {
     super(executionSpec);
-    this.legacyMinDataFileMse = legacyMinDataFileMse;
     Map<String, String> normalizedRewriteOptions = normalizeRewriteOptions(rewriteOptions);
     this.tolerance = tolerance == null ? DEFAULT_TOLERANCE : tolerance;
     this.targetFileSizeBytes =
-        resolveTargetFileSizeBytes(
-            targetFileSizeBytes, normalizedRewriteOptions, legacyMinDataFileMse);
-    this.minDataFileMse =
-        legacyMinDataFileMse
-            ? (storedMinDataFileMse == null ? DEFAULT_MIN_DATA_FILE_MSE : storedMinDataFileMse)
-            : computeMinDataFileMse(this.targetFileSizeBytes, this.tolerance);
+        targetFileSizeBytes == null ? DEFAULT_TARGET_FILE_SIZE_BYTES : targetFileSizeBytes;
+    this.minDataFileMse = computeMinDataFileMse(this.targetFileSizeBytes, this.tolerance);
     this.rewriteOptions =
-        legacyMinDataFileMse
-            ? normalizedRewriteOptions
-            : fillTargetRewriteOption(normalizedRewriteOptions, this.targetFileSizeBytes);
+        fillTargetRewriteOption(normalizedRewriteOptions, this.targetFileSizeBytes);
     this.minDeleteFileNumber =
         minDeleteFileNumber == null ? DEFAULT_MIN_DELETE_FILE_NUMBER : minDeleteFileNumber;
     this.minInputFiles = resolveMinInputFiles(this.rewriteOptions);
@@ -488,22 +415,13 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   /**
    * Returns the minimum threshold for {@value DATA_FILE_MSE_METRIC}.
    *
-   * <p>For policies created with target file size and tolerance, this value is derived at runtime
-   * and is not the persisted source of truth.
+   * <p>This value is derived at runtime from {@link #targetFileSizeBytes()} and {@link
+   * #tolerance()}. It is not a persisted or REST content field.
    *
    * @return minimum data file MSE threshold
    */
   public Long minDataFileMse() {
     return minDataFileMse;
-  }
-
-  /**
-   * Returns whether this content still stores a pre-target {@code minDataFileMse} threshold.
-   *
-   * @return {@code true} when persistence should keep {@code minDataFileMse}
-   */
-  public boolean legacyMinDataFileMse() {
-    return legacyMinDataFileMse;
   }
 
   /**
@@ -642,14 +560,12 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
     }
 
     rewriteOptions.forEach(IcebergDataCompactionContent::validateRewriteOption);
-    if (!legacyMinDataFileMse) {
-      String rewriteTarget = rewriteOptions.get(TARGET_FILE_SIZE_OPTION);
-      Preconditions.checkArgument(
-          rewriteTarget != null && Long.parseLong(rewriteTarget.trim()) == targetFileSizeBytes,
-          "rewriteOptions.%s must equal targetFileSizeBytes (%s)",
-          TARGET_FILE_SIZE_OPTION,
-          targetFileSizeBytes);
-    }
+    String rewriteTarget = rewriteOptions.get(TARGET_FILE_SIZE_OPTION);
+    Preconditions.checkArgument(
+        rewriteTarget != null && Long.parseLong(rewriteTarget.trim()) == targetFileSizeBytes,
+        "rewriteOptions.%s must equal targetFileSizeBytes (%s)",
+        TARGET_FILE_SIZE_OPTION,
+        targetFileSizeBytes);
   }
 
   @Override
@@ -662,7 +578,6 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
         && Objects.equals(targetFileSizeBytes, that.targetFileSizeBytes)
         && Objects.equals(tolerance, that.tolerance)
         && Objects.equals(minDataFileMse, that.minDataFileMse)
-        && legacyMinDataFileMse == that.legacyMinDataFileMse
         && Objects.equals(minDeleteFileNumber, that.minDeleteFileNumber)
         && Objects.equals(dataFileMseWeight, that.dataFileMseWeight)
         && Objects.equals(deleteFileNumberWeight, that.deleteFileNumberWeight)
@@ -679,7 +594,6 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
         targetFileSizeBytes,
         tolerance,
         minDataFileMse,
-        legacyMinDataFileMse,
         minDeleteFileNumber,
         dataFileMseWeight,
         deleteFileNumberWeight,
@@ -720,34 +634,6 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
     appendExecutionFields(sb);
     sb.append('}');
     return sb.toString();
-  }
-
-  private static long resolveTargetFileSizeBytes(
-      @Nullable Long targetFileSizeBytes,
-      Map<String, String> rewriteOptions,
-      boolean legacyMinDataFileMse) {
-    if (targetFileSizeBytes != null) {
-      return targetFileSizeBytes;
-    }
-    if (legacyMinDataFileMse) {
-      Long rewriteTarget = parseRewriteTarget(rewriteOptions.get(TARGET_FILE_SIZE_OPTION));
-      if (rewriteTarget != null && rewriteTarget > 0) {
-        return rewriteTarget;
-      }
-    }
-    return DEFAULT_TARGET_FILE_SIZE_BYTES;
-  }
-
-  @Nullable
-  private static Long parseRewriteTarget(@Nullable String value) {
-    if (StringUtils.isBlank(value)) {
-      return null;
-    }
-    try {
-      return Long.parseLong(value.trim());
-    } catch (NumberFormatException e) {
-      return null;
-    }
   }
 
   private static Map<String, String> fillTargetRewriteOption(

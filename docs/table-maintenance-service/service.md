@@ -170,7 +170,8 @@ metrics.
 
 Before and after inventory comes from Spark SQL on the Iceberg `files` metadata table.
 `custom-data-mse-ratio` is computed in the job as
-`custom-data-file-mse / minDataFileMse` (policy field). It is stored as a JSON number
+`custom-data-file-mse / minDataFileMse`, where `minDataFileMse` is the derived trigger
+threshold from `targetFileSizeBytes` and `tolerance`. It is stored as a JSON number
 (`double`) for display; `minDataFileMse` itself is not stored as a metric.
 
 | Phase            | Key                         | Source                                      |

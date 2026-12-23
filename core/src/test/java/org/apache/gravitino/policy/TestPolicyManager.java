@@ -794,7 +794,7 @@ public class TestPolicyManager {
     String policyName = "legacy_compaction_" + UUID.randomUUID().toString().replace("-", "");
     // Constructed without content validate(); would fail rewriteOptions allowlist on create.
     PolicyContent legacyContent =
-        PolicyContents.icebergDataCompaction(1000L, 1L, ImmutableMap.of("no-such-option", "x"));
+        PolicyContents.icebergDataCompaction(1L, ImmutableMap.of("no-such-option", "x"));
     PolicyEntity legacyPolicy =
         PolicyEntity.builder()
             .withId(new RandomIdGenerator().nextId())
@@ -824,7 +824,7 @@ public class TestPolicyManager {
                 PolicyChange.updateContent(
                     "system_iceberg_compaction",
                     PolicyContents.icebergDataCompaction(
-                        1000L, 1L, ImmutableMap.of("no-such-option", "y")))));
+                        1L, ImmutableMap.of("no-such-option", "y")))));
   }
 
   @Test

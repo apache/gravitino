@@ -119,7 +119,8 @@ public class TestPolicyDTO {
     AuditDTO audit = AuditDTO.builder().withCreator("user1").withCreateTime(Instant.now()).build();
     PolicyContentDTO.IcebergCompactionContentDTO typedContent =
         PolicyContentDTO.IcebergCompactionContentDTO.builder()
-            .withMinDataFileMse(1000L)
+            .withTargetFileSizeBytes(1048576L)
+            .withTolerance(0.15D)
             .withMinDeleteFileNumber(1L)
             .withDataFileMseWeight(2L)
             .withDeleteFileNumberWeight(150L)
@@ -167,8 +168,6 @@ public class TestPolicyDTO {
         IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
         contentDTO.targetFileSizeBytes());
     Assertions.assertEquals(IcebergDataCompactionContent.DEFAULT_TOLERANCE, contentDTO.tolerance());
-    Assertions.assertEquals(
-        IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE, contentDTO.minDataFileMse());
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
         contentDTO.minDeleteFileNumber());

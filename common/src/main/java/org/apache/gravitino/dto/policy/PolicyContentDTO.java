@@ -286,11 +286,6 @@ public interface PolicyContentDTO extends PolicyContent {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Double tolerance;
 
-    @JsonProperty("minDataFileMse")
-    @JsonDeserialize(using = StrictLongDeserializer.class)
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    private Long minDataFileMse;
-
     @JsonProperty("minDeleteFileNumber")
     @JsonDeserialize(using = StrictLongDeserializer.class)
     private Long minDeleteFileNumber;
@@ -373,18 +368,6 @@ public interface PolicyContentDTO extends PolicyContent {
      */
     public Double tolerance() {
       return tolerance == null ? IcebergDataCompactionContent.DEFAULT_TOLERANCE : tolerance;
-    }
-
-    /**
-     * Returns the minimum threshold for custom-data-file-mse metric.
-     *
-     * @return minimum data file MSE threshold
-     */
-    public Long minDataFileMse() {
-      if (minDataFileMse != null) {
-        return minDataFileMse;
-      }
-      return IcebergDataCompactionContent.computeMinDataFileMse(targetFileSizeBytes(), tolerance());
     }
 
     /**
@@ -521,7 +504,6 @@ public interface PolicyContentDTO extends PolicyContent {
     public PolicyContent toDomainContent() {
       PolicyExecutionSpec spec = executionSpec();
       return PolicyContents.icebergDataCompactionFromFields(
-          minDataFileMse,
           targetFileSizeBytes,
           tolerance,
           minDeleteFileNumber(),

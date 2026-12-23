@@ -128,17 +128,17 @@ class TestPolicyDTO(unittest.TestCase):
 
     def test_compaction_round_trip_and_defaults(self) -> None:
         policy = PolicyDTO.from_json(
-            _policy_json("system_iceberg_compaction", {"minDataFileMse": 7})
+            _policy_json("system_iceberg_compaction", {"targetFileSizeBytes": 1048576})
         )
         content = policy.content()
         self.assertIsInstance(content, IcebergCompactionContentDTO)
-        self.assertEqual(7, content.min_data_file_mse())
+        self.assertEqual(1048576, content.target_file_size_bytes())
         self.assertEqual(1, content.min_delete_file_number())
         self.assertEqual(100, content.delete_file_number_weight())
         self.assertEqual("binpack", content.rewrite_strategy())
         self.assertEqual(PolicyExecutionSpec.empty(), content.execution_spec())
         # Unset fields are omitted from the wire form.
-        self.assertEqual({"minDataFileMse": 7}, policy.to_dict()["content"])
+        self.assertEqual({"targetFileSizeBytes": 1048576}, policy.to_dict()["content"])
         self.assertEqual(policy, PolicyDTO.from_json(policy.to_json()))
 
     def test_compaction_execution_peers_round_trip(self) -> None:

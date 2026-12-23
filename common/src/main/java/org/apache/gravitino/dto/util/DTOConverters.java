@@ -744,16 +744,10 @@ public class DTOConverters {
     if (policyContent instanceof IcebergDataCompactionContent) {
       IcebergDataCompactionContent icebergCompactionContent =
           (IcebergDataCompactionContent) policyContent;
-      PolicyContentDTO.IcebergCompactionContentDTO.IcebergCompactionContentDTOBuilder builder =
-          PolicyContentDTO.IcebergCompactionContentDTO.builder()
-              .withMinDataFileMse(icebergCompactionContent.minDataFileMse())
-              .withMinDeleteFileNumber(icebergCompactionContent.minDeleteFileNumber());
-      if (!icebergCompactionContent.legacyMinDataFileMse()) {
-        builder
-            .withTargetFileSizeBytes(icebergCompactionContent.targetFileSizeBytes())
-            .withTolerance(icebergCompactionContent.tolerance());
-      }
-      return builder
+      return PolicyContentDTO.IcebergCompactionContentDTO.builder()
+          .withTargetFileSizeBytes(icebergCompactionContent.targetFileSizeBytes())
+          .withTolerance(icebergCompactionContent.tolerance())
+          .withMinDeleteFileNumber(icebergCompactionContent.minDeleteFileNumber())
           .withDataFileMseWeight(icebergCompactionContent.dataFileMseWeight())
           .withDeleteFileNumberWeight(icebergCompactionContent.deleteFileNumberWeight())
           .withMaxPartitionNum(icebergCompactionContent.maxPartitionNum())

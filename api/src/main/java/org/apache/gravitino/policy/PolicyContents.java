@@ -18,7 +18,6 @@
  */
 package org.apache.gravitino.policy;
 
-import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableSet;
 import java.util.List;
 import java.util.Map;
@@ -59,11 +58,8 @@ public class PolicyContents {
   /**
    * Creates iceberg compaction content from persisted or REST fields.
    *
-   * <p>If {@code targetFileSizeBytes} or {@code tolerance} is present, {@code minDataFileMse} is
-   * derived from those values. If only {@code minDataFileMse} is present, the stored threshold is
-   * kept so policies created before target and tolerance remain readable.
+   * <p>{@code minDataFileMse} is derived from {@code targetFileSizeBytes} and {@code tolerance}.
    *
-   * @param minDataFileMse legacy MSE threshold, or {@code null} when unset
    * @param targetFileSizeBytes compaction target file size, or {@code null} when unset
    * @param tolerance MSE tolerance ratio, or {@code null} when unset
    * @param minDeleteFileNumber minimum delete file count, or {@code null} for the default
@@ -81,7 +77,6 @@ public class PolicyContents {
    * @return iceberg compaction policy content
    */
   public static PolicyContent icebergDataCompactionFromFields(
-      @Nullable Long minDataFileMse,
       @Nullable Long targetFileSizeBytes,
       @Nullable Double tolerance,
       @Nullable Long minDeleteFileNumber,
@@ -96,56 +91,9 @@ public class PolicyContents {
       @Nullable Long minIntervalMs,
       @Nullable Map<String, String> jobOptions,
       @Nullable Map<String, String> updaterOptions) {
-    PolicyExecutionSpec executionSpec =
-        PolicyExecutionSpec.of(
-            timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
-    if (targetFileSizeBytes != null || tolerance != null) {
-      if (minDataFileMse != null) {
-        long target =
-            targetFileSizeBytes == null
-                ? IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES
-                : targetFileSizeBytes;
-        double resolvedTolerance =
-            tolerance == null ? IcebergDataCompactionContent.DEFAULT_TOLERANCE : tolerance;
-        long derived =
-            IcebergDataCompactionContent.computeMinDataFileMse(target, resolvedTolerance);
-        Preconditions.checkArgument(
-            minDataFileMse == derived,
-            "minDataFileMse must equal the value derived from targetFileSizeBytes and tolerance"
-                + " (%s)",
-            derived);
-      }
-      return icebergDataCompactionByTarget(
-          targetFileSizeBytes,
-          tolerance,
-          minDeleteFileNumber,
-          dataFileMseWeight,
-          deleteFileNumberWeight,
-          maxPartitionNum,
-          rewriteStrategy,
-          sortOrder,
-          rewriteOptions,
-          timeTrigger,
-          commitTrigger,
-          minIntervalMs,
-          jobOptions,
-          updaterOptions);
-    }
-    if (minDataFileMse != null) {
-      return new IcebergDataCompactionContent(
-          minDataFileMse,
-          minDeleteFileNumber,
-          dataFileMseWeight,
-          deleteFileNumberWeight,
-          maxPartitionNum,
-          rewriteStrategy,
-          sortOrder,
-          rewriteOptions,
-          executionSpec);
-    }
     return icebergDataCompactionByTarget(
-        null,
-        null,
+        targetFileSizeBytes,
+        tolerance,
         minDeleteFileNumber,
         dataFileMseWeight,
         deleteFileNumberWeight,
@@ -211,15 +159,13 @@ public class PolicyContents {
   /**
    * Creates an iceberg compaction policy content.
    *
-   * @param minDataFileMse minimum threshold for custom-data-file-mse
    * @param minDeleteFileNumber minimum threshold for custom-delete-file-number
    * @param rewriteOptions rewrite options forwarded as job.options.*
    * @return iceberg compaction policy content
    */
   public static PolicyContent icebergDataCompaction(
-      long minDataFileMse, long minDeleteFileNumber, Map<String, String> rewriteOptions) {
+      long minDeleteFileNumber, Map<String, String> rewriteOptions) {
     return icebergDataCompaction(
-        minDataFileMse,
         minDeleteFileNumber,
         IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
         IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -232,7 +178,6 @@ public class PolicyContents {
   /**
    * Creates an iceberg compaction policy content with configurable score weights.
    *
-   * @param minDataFileMse minimum threshold for custom-data-file-mse
    * @param minDeleteFileNumber minimum threshold for custom-delete-file-number
    * @param dataFileMseWeight weight used for custom-data-file-mse score contribution
    * @param deleteFileNumberWeight weight used for custom-delete-file-number score contribution
@@ -241,14 +186,12 @@ public class PolicyContents {
    * @return iceberg compaction policy content
    */
   public static PolicyContent icebergDataCompaction(
-      long minDataFileMse,
       long minDeleteFileNumber,
       long dataFileMseWeight,
       long deleteFileNumberWeight,
       long maxPartitionNum,
       Map<String, String> rewriteOptions) {
     return icebergDataCompaction(
-        minDataFileMse,
         minDeleteFileNumber,
         dataFileMseWeight,
         deleteFileNumberWeight,
@@ -261,7 +204,6 @@ public class PolicyContents {
   /**
    * Creates an iceberg compaction policy content with rewrite strategy and sort order.
    *
-   * @param minDataFileMse minimum threshold for custom-data-file-mse
    * @param minDeleteFileNumber minimum threshold for custom-delete-file-number
    * @param dataFileMseWeight weight used for custom-data-file-mse score contribution
    * @param deleteFileNumberWeight weight used for custom-delete-file-number score contribution
@@ -274,7 +216,6 @@ public class PolicyContents {
    * @return iceberg compaction policy content
    */
   public static PolicyContent icebergDataCompaction(
-      long minDataFileMse,
       long minDeleteFileNumber,
       long dataFileMseWeight,
       long deleteFileNumberWeight,
@@ -283,7 +224,6 @@ public class PolicyContents {
       String sortOrder,
       Map<String, String> rewriteOptions) {
     return icebergDataCompaction(
-        minDataFileMse,
         minDeleteFileNumber,
         dataFileMseWeight,
         deleteFileNumberWeight,
@@ -302,7 +242,6 @@ public class PolicyContents {
    * Creates an iceberg compaction policy content with rewrite strategy, sort order, and execution
    * peers.
    *
-   * @param minDataFileMse minimum threshold for custom-data-file-mse
    * @param minDeleteFileNumber minimum threshold for custom-delete-file-number
    * @param dataFileMseWeight weight used for custom-data-file-mse score contribution
    * @param deleteFileNumberWeight weight used for custom-delete-file-number score contribution
@@ -318,7 +257,6 @@ public class PolicyContents {
    * @return iceberg compaction policy content
    */
   public static PolicyContent icebergDataCompaction(
-      long minDataFileMse,
       long minDeleteFileNumber,
       long dataFileMseWeight,
       long deleteFileNumberWeight,
@@ -331,8 +269,9 @@ public class PolicyContents {
       @Nullable Long minIntervalMs,
       @Nullable Map<String, String> jobOptions,
       @Nullable Map<String, String> updaterOptions) {
-    return new IcebergDataCompactionContent(
-        minDataFileMse,
+    return icebergDataCompactionByTarget(
+        null,
+        null,
         minDeleteFileNumber,
         dataFileMseWeight,
         deleteFileNumberWeight,
@@ -340,8 +279,11 @@ public class PolicyContents {
         rewriteStrategy,
         sortOrder,
         rewriteOptions,
-        PolicyExecutionSpec.of(
-            timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
+        timeTrigger,
+        commitTrigger,
+        minIntervalMs,
+        jobOptions,
+        updaterOptions);
   }
 
   /**
