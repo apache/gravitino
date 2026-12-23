@@ -1577,6 +1577,16 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
     return createCatalogWrapper(reader, null, false);
   }
 
+  /**
+   * Checks whether the catalog is configured to publish Hive warehouse grants.
+   *
+   * @param catalog catalog whose authorization configuration determines the drop order
+   * @return true for a direct or chained Ranger HDFS publisher
+   */
+  public static boolean publishesWarehouses(CatalogEntity catalog) {
+    return HiveCatalogCleanup.publishesWarehouses(catalog);
+  }
+
   static Runnable catalogPrivilegeRemoval(
       NameIdentifier ident, CatalogWrapper wrapper, AuthorizationPlugin plugin) {
     List<String> locations =

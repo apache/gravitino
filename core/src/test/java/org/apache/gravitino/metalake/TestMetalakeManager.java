@@ -713,27 +713,36 @@ public class TestMetalakeManager {
       CatalogManager catalogs = Mockito.mock(CatalogManager.class);
       MetalakeManager manager = new MetalakeManager(store, new RandomIdGenerator(), catalogs);
       manager.createMetalake(parent, "comment", Map.of());
+      Map<String, String> hdfs =
+          Map.of(
+              Catalog.AUTHORIZATION_PROVIDER,
+              "ranger",
+              "authorization.ranger.service.type",
+              "HDFS");
       CatalogEntity files =
-          childCatalog(
-              NameIdentifier.of(parent.name(), "files"),
-              107L,
-              "hadoop",
-              Map.of(Catalog.AUTHORIZATION_PROVIDER, "ranger"));
+          childCatalog(NameIdentifier.of(parent.name(), "files"), 107L, "hadoop", hdfs);
       CatalogEntity publisher =
-          childCatalog(
-              NameIdentifier.of(parent.name(), "publisher"),
-              108L,
-              "hive",
-              Map.of(Catalog.AUTHORIZATION_PROVIDER, "ranger"));
+          childCatalog(NameIdentifier.of(parent.name(), "publisher"), 108L, "hive", hdfs);
       CatalogEntity consumer =
           childCatalog(NameIdentifier.of(parent.name(), "consumer"), 109L, "hive", Map.of());
-      Mockito.doReturn(List.of(files, publisher, consumer))
+      CatalogEntity sql =
+          childCatalog(
+              NameIdentifier.of(parent.name(), "sql"),
+              110L,
+              "hive",
+              Map.of(
+                  Catalog.AUTHORIZATION_PROVIDER,
+                  "ranger",
+                  "authorization.ranger.service.type",
+                  "HadoopSQL"));
+      Mockito.doReturn(List.of(files, publisher, consumer, sql))
           .doReturn(List.of())
           .when(store)
           .list(ns, CatalogEntity.class, EntityType.CATALOG);
       Assertions.assertTrue(manager.dropMetalake(parent, true));
       InOrder order = Mockito.inOrder(catalogs);
       order.verify(catalogs).dropCatalog(consumer.nameIdentifier(), true);
+      order.verify(catalogs).dropCatalog(sql.nameIdentifier(), true);
       order.verify(catalogs).dropCatalog(publisher.nameIdentifier(), true);
       order.verify(catalogs).dropCatalog(files.nameIdentifier(), true);
     }

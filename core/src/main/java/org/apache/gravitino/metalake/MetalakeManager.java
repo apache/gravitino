@@ -33,7 +33,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
-import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.EntityStore;
@@ -448,10 +447,7 @@ public class MetalakeManager implements MetalakeDispatcher, Closeable {
     if (!"hive".equals(catalog.getProvider())) {
       return 2;
     }
-    return catalog.getProperties() != null
-            && catalog.getProperties().containsKey(Catalog.AUTHORIZATION_PROVIDER)
-        ? 1
-        : 0;
+    return CatalogManager.publishesWarehouses(catalog) ? 1 : 0;
   }
 
   /**

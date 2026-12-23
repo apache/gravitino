@@ -135,7 +135,7 @@ final class HiveCatalogCleanup {
     }
   }
 
-  private static boolean publishesWarehouses(CatalogEntity catalog) {
+  static boolean publishesWarehouses(CatalogEntity catalog) {
     Map<String, String> properties = catalog.getProperties();
     if (properties == null) {
       return false;
