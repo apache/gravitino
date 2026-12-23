@@ -172,9 +172,9 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
   private static final long PARTIAL_ROLE_LOAD_RETRY_MS = 10_000L;
 
   /**
-   * How many times a single authorization check reloads the caller's roles when their policies were
-   * cleared after the request loaded them. Beyond this the check fails closed; see {@link
-   * #evaluateWithLoadedRolePolicies}.
+   * How many times a single authorization check reloads each bound role after its policies were
+   * cleared. Distinct roles do not share a retry budget. Beyond this the check fails closed; see
+   * {@link #evaluateWithLoadedRolePolicies}.
    */
   private static final int MAX_ROLE_POLICY_RELOADS = 3;
 
@@ -2253,24 +2253,34 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
           requestContext.getUnreadableRoleIds());
       return Optional.empty();
     }
-    for (int reloads = 0; ; reloads++) {
+    Map<Long, Integer> reloadsByRole = null;
+    while (true) {
+      List<Long> clearedRoles;
       rolePolicyLock.readLock().lock();
       try {
-        if (!hasClearedBoundRole(requestContext)) {
+        clearedRoles = clearedBoundRoles(requestContext);
+        if (clearedRoles.isEmpty()) {
           return Optional.of(evaluation.getAsBoolean());
         }
       } finally {
         rolePolicyLock.readLock().unlock();
       }
 
-      if (reloads == MAX_ROLE_POLICY_RELOADS) {
-        LOG.warn(
-            "Policies of roles {} were cleared again after {} reloads within one authorization "
-                + "check; failing closed. Check for frequent privilege changes on these roles or a "
-                + "loaded role cache that is too small on this node.",
-            requestContext.getBoundRoleIds(),
-            MAX_ROLE_POLICY_RELOADS);
-        return Optional.empty();
+      // Different roles may expire in successive passes. Only count retries for roles
+      // cleared since the previous pass, and allocate counters only on the reload path.
+      if (reloadsByRole == null) {
+        reloadsByRole = new HashMap<>();
+      }
+      for (Long roleId : clearedRoles) {
+        if (reloadsByRole.merge(roleId, 1, Integer::sum) > MAX_ROLE_POLICY_RELOADS) {
+          LOG.warn(
+              "Policies of role {} were cleared again after {} reloads within one authorization "
+                  + "check, failing closed. Check for frequent privilege changes on this role or a "
+                  + "loaded role cache that is too small on this node.",
+              roleId,
+              MAX_ROLE_POLICY_RELOADS);
+          return Optional.empty();
+        }
       }
 
       long rolePolicyGeneration = rolePolicyGenerationCounter.get();
@@ -2302,23 +2312,28 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
   }
 
   /**
-   * Returns whether a role bound by this request was cleared after the request's recorded
-   * generation. Must be called under {@link #rolePolicyLock}.
+   * Returns the roles cleared after this request's recorded generation. Must be called under {@link
+   * #rolePolicyLock}. This inspects generations only; probing the role cache under the read lock
+   * could run an expiration callback that needs the write lock.
    */
-  private boolean hasClearedBoundRole(AuthorizationRequestContext requestContext) {
+  private List<Long> clearedBoundRoles(AuthorizationRequestContext requestContext) {
     long rolePolicyGeneration = requestContext.getRolePolicyGeneration();
     List<Long> boundRoleIds = requestContext.getBoundRoleIds();
     if (!boundRoleIds.isEmpty() && rolePolicyGeneration < prunedRoleClearGeneration) {
       // A clear of one of these roles may have been pruned from roleClearGenerations.
-      return true;
+      return boundRoleIds;
     }
+    List<Long> clearedRoles = Collections.emptyList();
     for (Long roleId : boundRoleIds) {
       Long clearedAt = roleClearGenerations.get(roleId);
       if (clearedAt != null && clearedAt > rolePolicyGeneration) {
-        return true;
+        if (clearedRoles.isEmpty()) {
+          clearedRoles = new ArrayList<>();
+        }
+        clearedRoles.add(roleId);
       }
     }
-    return false;
+    return clearedRoles;
   }
 
   // ---------------------------------------------------------------------------

@@ -3795,6 +3795,67 @@ public class TestJcasbinAuthorizer {
             eq(RoleEntity.class));
   }
 
+  /** Different roles expiring once each must not exhaust a shared retry budget. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testCascadingRoleExpirationsReloadEveryRole(boolean denyLastRole) throws Exception {
+    Principal principal = PrincipalUtils.getCurrentPrincipal();
+    GravitinoCache<Long, Long> loadedRoles = getLoadedRolesCache(jcasbinAuthorizer);
+    List<RoleEntity> roles = new ArrayList<>();
+    for (int i = 0; i < 6; i++) {
+      long roleId = 100L + i;
+      roles.add(
+          mockRoleInStore(
+              roleId,
+              "expiringRole" + i,
+              ImmutableList.of(
+                  buildSecurableObject(
+                      roleId,
+                      MetadataObject.Type.CATALOG,
+                      "testCatalog",
+                      USE_CATALOG,
+                      denyLastRole && i == 5 ? "DENY" : "ALLOW"))));
+    }
+    mockDirectUserRoles(roles.toArray(new RoleEntity[0]));
+    AuthorizationRequestContext context = new AuthorizationRequestContext();
+    assertFalse(
+        jcasbinAuthorizer.authorize(principal, METALAKE, metalakeObject(), USE_CATALOG, context));
+
+    AtomicInteger expirations = new AtomicInteger();
+    for (int i = 0; i < roles.size() - 1; i++) {
+      RoleEntity role = roles.get(i);
+      long nextRoleId = roles.get(i + 1).id();
+      AtomicBoolean expired = new AtomicBoolean();
+      doAnswer(
+              invocation -> {
+                // Model a later role expiring during the preceding role's store read. Its
+                // invalidation happens after stale-role selection, so another pass is needed.
+                // Each role expires only once; there is no repeated churn or privilege change.
+                if (expired.compareAndSet(false, true)) {
+                  loadedRoles.invalidate(nextRoleId);
+                  expirations.incrementAndGet();
+                }
+                return role;
+              })
+          .when(entityStore)
+          .get(eq(role.nameIdentifier()), eq(Entity.EntityType.ROLE), eq(RoleEntity.class));
+    }
+    loadedRoles.invalidate(roles.get(0).id());
+
+    assertEquals(
+        !denyLastRole,
+        jcasbinAuthorizer.authorize(principal, METALAKE, catalogObject(), USE_CATALOG, context),
+        "finite expirations of distinct roles must converge without a spurious denial");
+    assertEquals(5, expirations.get(), "all six roles must reach the reload path");
+    for (RoleEntity role : roles) {
+      assertTrue(loadedRoles.getIfPresent(role.id()).isPresent());
+    }
+    assertEquals(
+        denyLastRole,
+        jcasbinAuthorizer.deny(principal, METALAKE, catalogObject(), USE_CATALOG, context),
+        "a deny on the last role must survive the cascading reloads");
+  }
+
   @Test
   public void testRepeatedEvictionsFailClosed() throws Exception {
     Principal currentPrincipal = PrincipalUtils.getCurrentPrincipal();
