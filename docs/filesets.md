@@ -154,6 +154,10 @@ These checks do not make it safe to share storage between unrelated data:
   of them.
 - Filesets removed by the same cascading drop do not protect each other. If the drop fails partway,
   a fileset that was not removed yet stays, but data it shared with a removed fileset is gone.
+- Force dropping a catalog removes its privileges from the authorization plugin after the check of the
+  whole drop and before any files are deleted. If the drop is refused or fails after that, for example
+  because another server registered an overlapping fileset in between, the catalog stays but those
+  privileges are already removed. Resolve the conflict and retry the drop.
 
 #### Find Existing Overlaps
 
