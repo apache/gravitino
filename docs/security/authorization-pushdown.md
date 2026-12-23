@@ -34,9 +34,11 @@ identity and retry the drop after restoring the plugin before creating it again.
 
 For Hive catalogs with Ranger HDFS pushdown, Gravitino reads the warehouse from the default
 schema. It keeps the managed policy items while another Hive catalog in any metalake uses
-that path on the same Ranger admin endpoint and service. Disabled peers still count. Cleanup
-reads their default schema without enabling or caching the catalog. The HDFS authority is ignored when
-comparing Ranger paths. Use the same Ranger hostname across catalogs. Gravitino does not
+that path on the same Ranger admin endpoint and service. Metalake grants can cover a Hive
+warehouse through another catalog's HDFS plugin, including a fileset catalog. Disabled peers
+still count. Cleanup reads their default schema without enabling or caching the catalog.
+The HDFS authority is ignored when comparing Ranger paths.
+Use the same Ranger hostname across catalogs. Gravitino does not
 resolve DNS aliases. A secret-backed service identifier on a peer prevents comparison and
 stops the drop. Cleanup covers the warehouse and the exact schema and table patterns generated
 by catalog grants. Other services in a chain still receive the drop. If a required warehouse

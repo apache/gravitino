@@ -21,6 +21,7 @@ package org.apache.gravitino.catalog;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -110,8 +111,10 @@ class TestHiveCatalogCleanup {
     }
   }
 
-  @Test
-  void testCrossMetalakePeerRetainsSharedWarehousePolicy() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testCrossMetalakePeerRetainsSharedWarehousePolicy(boolean filesetPublisher)
+      throws Exception {
     CatalogWrapper target = wrapper("ml", "target", plugin);
     AuthorizationPlugin otherPlugin = Mockito.mock(AuthorizationPlugin.class);
     CatalogWrapper otherMetalakePeer = wrapper("other_ml", "survivor", otherPlugin);
@@ -125,9 +128,17 @@ class TestHiveCatalogCleanup {
         .thenReturn(List.of(ml1, ml2));
     Mockito.when(store.list(Namespace.of("ml"), CatalogEntity.class, EntityType.CATALOG))
         .thenReturn(List.of(targetEntity));
+    List<CatalogEntity> peers = List.of(peerEntity);
+    if (filesetPublisher) {
+      CatalogEntity publisher = wrapper("other_ml", "files", otherPlugin).catalog().entity();
+      Mockito.when(publisher.getProvider()).thenReturn("fileset");
+      Mockito.when(peerEntity.getProperties()).thenReturn(Map.of());
+      peers = List.of(peerEntity, publisher);
+    }
     Mockito.when(store.list(Namespace.of("other_ml"), CatalogEntity.class, EntityType.CATALOG))
-        .thenReturn(List.of(peerEntity));
-    List<CatalogEntity> expectedSnapshot = List.of(targetEntity, peerEntity);
+        .thenReturn(peers);
+    List<CatalogEntity> expectedSnapshot = new ArrayList<>(List.of(targetEntity));
+    expectedSnapshot.addAll(peers);
     Mockito.when(store.deleteCatalogWithCleanup(eq(id), eq(expectedSnapshot), any()))
         .thenAnswer(
             call -> {

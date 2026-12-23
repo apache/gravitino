@@ -37,7 +37,7 @@ interface MetadataAuthorizationPlugin {
   /**
    * Identifies shared policy services without initializing another catalog's authorization plugins.
    *
-   * @param identity provider, chain names and service identifiers of another Hive catalog
+   * @param identity provider, chain names and service identifiers of another catalog
    * @return opaque identifiers of services shared with this plugin
    */
   default Set<String> sharedCatalogLocationServices(Map<String, String> identity) {

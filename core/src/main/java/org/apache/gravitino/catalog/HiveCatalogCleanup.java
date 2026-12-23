@@ -71,20 +71,44 @@ final class HiveCatalogCleanup {
     }
     // Preflight target warehouse so unreachable HMS fails fast before acquiring database locks.
     warehouse(target);
+    // Metalake-wide grants resolve every Hive warehouse, including through an HDFS
+    // plugin on a different catalog (for example, a fileset catalog).
+    Map<Namespace, List<CatalogEntity>> warehouses = new HashMap<>();
+    for (CatalogEntity peer : snapshot) {
+      if (!peer.nameIdentifier().equals(ident) && "hive".equals(peer.getProvider())) {
+        warehouses
+            .computeIfAbsent(peer.nameIdentifier().namespace(), ignored -> new ArrayList<>())
+            .add(peer);
+      }
+    }
+    Map<Namespace, Set<String>> services = new HashMap<>();
+    for (CatalogEntity publisher : snapshot) {
+      Namespace metalake = publisher.nameIdentifier().namespace();
+      if (!publisher.nameIdentifier().equals(ident)
+          && warehouses.containsKey(metalake)
+          && publisher.getProperties() != null
+          && publisher.getProperties().containsKey(Catalog.AUTHORIZATION_PROVIDER)) {
+        services
+            .computeIfAbsent(metalake, ignored -> new HashSet<>())
+            .addAll(matchingServices(target, plugin, publisher));
+      }
+    }
     List<PeerReader> peerReaders = new ArrayList<>();
     try {
-      for (CatalogEntity peer : snapshot) {
-        if (peer.nameIdentifier().equals(ident)
-            || !"hive".equals(peer.getProvider())
-            || peer.getProperties() == null
-            || !peer.getProperties().containsKey(Catalog.AUTHORIZATION_PROVIDER)) {
+      for (Map.Entry<Namespace, Set<String>> entry : services.entrySet()) {
+        if (entry.getValue().isEmpty()) {
           continue;
         }
-        PeerReader peerReader = openMatchingPeer(manager, target, plugin, peer);
-        if (peerReader != null) {
-          peerReaders.add(peerReader);
-          // Preflight peer warehouse before locking database rows.
-          warehouse(peerReader.reader);
+        for (CatalogEntity peer : warehouses.get(entry.getKey())) {
+          CatalogWrapper reader;
+          try {
+            reader = manager.createWarehouseReader(peer);
+          } catch (RuntimeException e) {
+            throw new AuthorizationPluginException(
+                e, "Cannot open warehouse reader for catalog %s", peer.nameIdentifier());
+          }
+          peerReaders.add(new PeerReader(entry.getValue(), reader));
+          warehouse(reader);
         }
       }
       return store.deleteCatalogWithCleanup(
@@ -172,11 +196,8 @@ final class HiveCatalogCleanup {
     return allCatalogs;
   }
 
-  private static PeerReader openMatchingPeer(
-      CatalogManager manager,
-      CatalogWrapper target,
-      AuthorizationPlugin plugin,
-      CatalogEntity peer) {
+  private static Set<String> matchingServices(
+      CatalogWrapper target, AuthorizationPlugin plugin, CatalogEntity peer) {
     try {
       Map<String, String> identity = new HashMap<>();
       // Only pass routing properties to the target plugin. Never expose peer credentials.
@@ -197,12 +218,7 @@ final class HiveCatalogCleanup {
                   identity.put(key, value);
                 }
               });
-      Set<String> common =
-          target.doWithCatalog(catalog -> plugin.sharedCatalogLocationServices(identity));
-      if (common.isEmpty()) {
-        return null;
-      }
-      return new PeerReader(common, manager.createWarehouseReader(peer));
+      return target.doWithCatalog(catalog -> plugin.sharedCatalogLocationServices(identity));
     } catch (AuthorizationPluginException e) {
       throw e;
     } catch (Exception e) {
