@@ -19,13 +19,18 @@
 
 package org.apache.gravitino.gcs.credential;
 
+import com.google.auth.credentialaccessboundary.ClientSideCredentialAccessBoundaryFactory;
 import com.google.auth.oauth2.AccessToken;
+import com.google.auth.oauth2.ComputeEngineCredentials;
 import com.google.auth.oauth2.CredentialAccessBoundary;
 import com.google.auth.oauth2.CredentialAccessBoundary.AccessBoundaryRule;
 import com.google.auth.oauth2.DownscopedCredentials;
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.auth.oauth2.ImpersonatedCredentials;
+import com.google.auth.oauth2.ServiceAccountCredentials;
+import com.google.auth.oauth2.UserCredentials;
 import com.google.common.base.Preconditions;
+import dev.cel.common.CelValidationException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -33,6 +38,7 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -42,6 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.credential.CredentialContext;
 import org.apache.gravitino.credential.CredentialGenerator;
@@ -55,13 +62,16 @@ public class GCSTokenGenerator implements CredentialGenerator<GCSTokenCredential
   private static final String INITIAL_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
   // The downscoped token inherits the remaining lifetime of this service account token.
   private static final int IMPERSONATED_TOKEN_LIFETIME_SECONDS = 3600;
+
   private GoogleCredentials sourceCredentials;
+  @Nullable private ClientSideCredentialAccessBoundaryFactory tokenFactory;
 
   @Override
   public void initialize(Map<String, String> properties) {
     GCSCredentialConfig gcsCredentialConfig = new GCSCredentialConfig(properties);
     try {
-      this.sourceCredentials = getSourceCredentials(gcsCredentialConfig);
+      sourceCredentials = getSourceCredentials(gcsCredentialConfig);
+      tokenFactory = createTokenFactory(sourceCredentials);
     } catch (IOException e) {
       throw new RuntimeException(e);
     }
@@ -76,22 +86,45 @@ public class GCSTokenGenerator implements CredentialGenerator<GCSTokenCredential
     PathBasedCredentialContext pathBasedCredentialContext = (PathBasedCredentialContext) context;
     AccessToken accessToken =
         getToken(
-            sourceCredentials,
-            pathBasedCredentialContext.getReadPaths(),
-            pathBasedCredentialContext.getWritePaths());
+            getAccessBoundary(
+                pathBasedCredentialContext.getReadPaths(),
+                pathBasedCredentialContext.getWritePaths()));
 
     String tokenValue = accessToken.getTokenValue();
     long expireTime = accessToken.getExpirationTime().toInstant().toEpochMilli();
     return new GCSTokenCredential(tokenValue, expireTime);
   }
 
-  private AccessToken getToken(
-      GoogleCredentials sourceCredentials, Set<String> readLocations, Set<String> writeLocations)
-      throws IOException {
+  @Nullable
+  private static ClientSideCredentialAccessBoundaryFactory createTokenFactory(
+      GoogleCredentials source) {
+    // The factory forces a refresh of the source for each intermediate token. Keep the
+    // server-side exchange for fixed access tokens and unknown credential types.
+    if (source instanceof ServiceAccountCredentials
+        || source instanceof ComputeEngineCredentials
+        || source instanceof ImpersonatedCredentials
+        || (source instanceof UserCredentials
+            && ((UserCredentials) source).getRefreshToken() != null)) {
+      return ClientSideCredentialAccessBoundaryFactory.newBuilder()
+          .setSourceCredential(source)
+          .build();
+    }
+    return null;
+  }
+
+  private AccessToken getToken(CredentialAccessBoundary boundary) throws IOException {
+    if (tokenFactory != null) {
+      try {
+        return tokenFactory.generateToken(boundary);
+      } catch (GeneralSecurityException | CelValidationException e) {
+        throw new IOException("Failed to generate downscoped GCS token", e);
+      }
+    }
+
     DownscopedCredentials downscopedCredentials =
         DownscopedCredentials.newBuilder()
             .setSourceCredential(sourceCredentials)
-            .setCredentialAccessBoundary(getAccessBoundary(readLocations, writeLocations))
+            .setCredentialAccessBoundary(boundary)
             .build();
     return downscopedCredentials.refreshAccessToken();
   }
