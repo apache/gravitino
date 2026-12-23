@@ -131,11 +131,11 @@ Expression evaluates from stored decisions --> allow / 403 / 503
 |---|---|---|
 | Privileges | OPA | |
 | Ownership (`isOwner`) | OPA, as action `OWNER` | The input says whether the caller owns the object in Gravitino |
-| Set owner; grant or revoke privileges | OPA | Uses `OWNER` and `MANAGE_GRANTS`, following the current rules |
+| Set owner; grant or revoke privileges | OPA | Uses `OWNER` and `MANAGE_GRANTS`. See [Grant and owner management](#grant-and-owner-management) |
 | Service administrator | Gravitino | Needed to create the first metalake |
 | Metalake membership, `SELF`, active-role validation | Gravitino | Identity facts, not policy |
 | Tag-based grants | Not supported | Startup fails if `tagBasedAuthorization.enabled` is also `true`, so tag policies are never silently ignored |
-| Domains, glossary terms, knowledge base articles | Privileges refused in phase 1 | See [Phase 1 limits](#phase-1-limits) |
+| Domain and definition privileges | Refused at every scope in phase 1 | Domains, glossary terms and knowledge base articles. See [Phase 1 limits](#phase-1-limits) |
 
 **Ownership.** OPA decides ownership because many operations, including dropping a table, depend only on it. Gravitino still records owners and reports them as `resource.owned`, but that is an input to the policy and grants nothing by itself. Policy authors need to know three things:
 
@@ -192,6 +192,23 @@ The `CREATE_TABLE` case matters. Iceberg REST accepts `CREATE_TABLE` as one way 
 **`deny()`** returns `false`. OPA returns one final decision, so there is no separate deny. One current rule relies on deny alone: built-in job templates are visible to metalake users unless `USE_JOB_TEMPLATE` is denied. OPA cannot hide those templates in phase 1. Running them still needs an allowed `RUN_JOB`.
 
 **List shortcut.** The parent-privilege shortcut is skipped, because access to a parent does not prove access to each child. The owner shortcut remains: `OWNER` on a parent already grants access to its children in the current expressions.
+
+### Grant and owner management
+
+`CAN_OPERATE_METADATA_PRIVILEGE` and `CAN_SET_OWNER` do not expand to `ANY_*` checks. They call `hasMetadataPrivilegePermission()` and `hasSetOwnerPermission()`, and the built-in versions walk the parents themselves. `OpaAuthorizer` implements both methods and does not delegate them to its `JcasbinAuthorizer`.
+
+| Method | Allowed when |
+|---|---|
+| `hasSetOwnerPermission` | `OWNER` is allowed on the metalake; or `OWNER` is allowed on the target or one of its parents, and parent usage is allowed for that object |
+| `hasMetadataPrivilegePermission` | `MANAGE_GRANTS` is allowed on the target and parent usage is allowed for the target; or `hasSetOwnerPermission` allows it |
+
+- **`MANAGE_GRANTS` is asked only about the target.** Allowing it on a catalog does not allow grant changes on a table in that catalog. `OWNER` on a parent still does, as described above.
+- **Parent usage** means `USE_CATALOG` on the catalog for a schema, and both `USE_CATALOG` on the catalog and `USE_SCHEMA` on the schema for objects inside a schema. Each is asked about that catalog or schema only. The built-in authorizer accepts `USE_SCHEMA` unless `USE_CATALOG` is denied. OPA has no separate deny, so `USE_CATALOG` must be allowed.
+- **Each method prefetches its own checks**, because the expression converter cannot see inside the method. A grant on a table needs one OPA request with 7 checks: `OWNER` on the metalake, catalog, schema and table, plus `MANAGE_GRANTS`, `USE_CATALOG` and `USE_SCHEMA`.
+
+**Requests that change grants on several objects.** Overriding a role's privileges needs only `MANAGE_GRANTS` on the metalake, and creating a role needs only `CREATE_ROLE`. Both accept grants on any object, so they would bypass a refusal on a child. The single and bulk endpoints will call `authorizeEffective` with `MANAGE_GRANTS` for each object. If it returns a decision, they also require `hasMetadataPrivilegePermission` for that object. If it returns empty, as the built-in authorizer does, behavior is unchanged. An override checks the objects in the request and those already in the role, because it also removes grants. One refused object rejects that role's whole change.
+
+These grants do not affect OPA decisions, but they are stored, can be pushed to external systems, and take effect if the server returns to the built-in authorizer.
 
 ### OPA contract
 
@@ -338,11 +355,22 @@ TLS uses the JVM trust store. HTTP redirects are not followed. A plain `http` UR
 
 **Checks not collected in advance.** Custom handlers may call the authorizer directly. A missing decision is requested individually and stored for the rest of the request.
 
-**Failures.** `OpaAuthorizer` throws the existing `ServiceUnavailableException`. Three places must preserve it:
+**Failures.** `OpaAuthorizer` throws Gravitino's existing `ServiceUnavailableException`. It must reach the client as `503` whether it occurs before the endpoint runs or while the endpoint filters its results.
 
-1. `AuthorizationExpressionEvaluator` unwraps it from the OGNL exception.
-2. `MetadataAuthzHelper.doFilter` rethrows it. Other exceptions keep their current behavior.
-3. The Gravitino, Iceberg REST and Lance REST interceptors return `503` in their own error formats.
+*Shared code:*
+
+1. `AuthorizationExpressionEvaluator` unwraps it from the OGNL exception and the `RuntimeException` around it.
+2. `MetadataAuthzHelper.doFilter` calls `prefetch` on the request thread, so most outages are thrown there directly. A check that was not prefetched can still fail in a worker thread. The worker rethrows `ServiceUnavailableException` instead of dropping the object, and `doFilter` unwraps the `CompletionException` from `join()`. Callers never see a `CompletionException`. Other exceptions keep their current behavior.
+
+*Each server, because each maps exceptions differently:*
+
+| Server | Before the endpoint runs | Inside the endpoint, such as list filtering |
+|---|---|---|
+| Gravitino REST | `GravitinoInterceptionService` returns `500` for unknown exceptions. Add a `503` case | `BaseExceptionHandler` already returns `503`. `OntologyRestSupport.run` returns `500` and needs a `503` case. Bulk role creation and removal record failures per item in a `200` response and must rethrow this one |
+| Iceberg REST | `isExceptionPropagate` accepts only Iceberg exceptions, so others are wrapped and become `500`. Accept Gravitino's `ServiceUnavailableException` | `IcebergExceptionMapper` maps only Iceberg's `ServiceUnavailableException`. Convert Gravitino's to it in `toClientFacingException`, which `toRESTResponse` always calls |
+| Lance REST | `isExceptionPropagate` accepts only Lance exceptions. Accept Gravitino's `ServiceUnavailableException` | `LanceExceptionMapper` returns an internal error for unknown exceptions. Convert Gravitino's exception to Lance's `ServiceUnavailableException` |
+
+The response says that authorization is unavailable. It does not include the OPA URL or response body, which are only logged.
 
 There are no automatic retries. A client can retry the `503`.
 
@@ -354,11 +382,25 @@ There are no automatic retries. A client can retry the `503`.
 
 Domains, glossary terms and knowledge base articles do not use the shared expressions. `DomainAccess`, `GlossaryAccess`, `GlossaryBindingAccess` and `ArticleAssetAccess` check each scope themselves, so they have the parent-scope problem. Some also run inside a database transaction, where an HTTP call would hold a connection.
 
-In phase 1, `OpaAuthorizer` refuses privileges for these objects without asking OPA. The effects are:
+In phase 1, `OpaAuthorizer` refuses these five privileges **by action, at every scope**, without asking OPA:
 
-- An owner accepted by the policy can still use the domain, glossary and article APIs, because those helpers check ownership first. This ownership check can still call OPA inside a transaction.
+- `USE_DOMAIN` and `MANAGE_DOMAIN`
+- `VIEW_DEFINITION`, `CREATE_DEFINITION` and `MANAGE_DEFINITIONS`
+
+The rule cannot depend on the resource type. `DomainAccess.allowed()` and `GlossaryAccess.effective()` also check these privileges on the metalake, so refusing them only on domains, terms and articles would let an allow on the metalake grant access to all of them. The refusal is applied in `authorize`, `authorizeEffective` and `prefetch`, before a request is built. A policy that allows one of these actions therefore has no effect in phase 1.
+
+The effects are:
+
+| Caller | Domains | Glossary terms and articles |
+|---|---|---|
+| OPA allows `OWNER` on the metalake | Full access | Full access, except asset bindings |
+| OPA allows `OWNER` on a domain or its parent domain | Can read and manage that domain | No access |
+| Anyone else, including owners of a term or article | Only the built-in General domain, read-only | No access |
+
+- These ownership checks can still call OPA inside a transaction.
 - Binding glossary terms or articles to assets fails for everyone. It requires `supportsResolvedTargetAuthorization()`, which this name-based authorizer does not support.
 - The built-in General domain stays visible to all metalake users, because only a deny can hide it.
+- `MANAGE_GRANTS` on a domain is not one of the five. OPA decides it for that domain only.
 
 Phase 2 moves these helpers to `authorizeEffective` and resolves decisions before a transaction starts.
 
@@ -369,7 +411,7 @@ The standalone Iceberg REST server has no access control today, and this design 
 - The default authorizer, REST APIs, clients and stored metadata do not change.
 - Switching to OPA is a server configuration change. Stored roles and grants are kept, so switching back restores the previous behavior.
 - All servers in a cluster should use the same authorizer. During a rolling change, different servers can reach different decisions.
-- The `ServiceUnavailableException` handling is shared, but the built-in authorizer does not throw that exception.
+- The built-in authorizer does not throw `ServiceUnavailableException`, so its decisions are unaffected. The mapper changes are visible elsewhere: if another component throws Gravitino's `ServiceUnavailableException`, Iceberg REST, Lance REST and the ontology APIs will return `503` instead of `500`.
 
 ### Testing
 
@@ -378,7 +420,10 @@ The standalone Iceberg REST server has no access control today, and this design 
 | Bypass | The `restricted_` policy above hides and refuses the restricted table on load and list, including Iceberg REST loads by a user with `CREATE_TABLE` on the schema |
 | Built-in authorizer | Expression decisions are identical before and after the converter change, including denies and tag grants |
 | Batching | One request for a table load; at most 7 for 1,000 tables |
+| Grant bypass | OPA allows `MANAGE_GRANTS` on the metalake, catalog and schema but refuses it on a table. Grant, revoke, bulk grant, role override and role creation for that table are refused and store nothing. They return `403`, except bulk role creation, which reports the refused role as a per-item error. Refusing `USE_CATALOG` or `USE_SCHEMA` also refuses the change. `OWNER` on the catalog still allows it |
+| Phase 1 refusals | OPA allows all five domain and definition privileges on the metalake for a caller it refuses `OWNER`. The caller cannot create, read or manage domains, terms or articles, except to read the General domain, and OPA receives none of the five actions |
 | Failure | Timeout, `500`, missing `result` and invalid indices give `503` on point and list requests in all three servers |
+| Outage during filtering | OPA answers the endpoint check, then fails. Listing tables returns `503` in each server's error format, never `200` or `500`. This is tested with the failure in `prefetch` and in a worker thread. Ontology APIs and bulk role creation and removal are also covered |
 | Ownership | A policy can preserve, restrict or replace Gravitino ownership. With no `OWNER` rule, a recorded owner cannot drop a table |
 | Active roles | `principal.roles` contains only held, active roles |
 | Data exposure | Tokens, properties and locations are absent from the OPA input |
@@ -386,7 +431,7 @@ The standalone Iceberg REST server has no access control today, and this design 
 
 ### Open questions
 
-1. Are the [phase 1 limits](#phase-1-limits) on domains, glossary terms and articles acceptable?
+1. Is it acceptable that domains, glossary terms and articles are [mostly limited to metalake owners](#phase-1-limits) in phase 1?
 2. Should role and grant changes be rejected while OPA is active, instead of being stored with a warning?
 
 ---
@@ -399,10 +444,13 @@ The standalone Iceberg REST server has no access control today, and this design 
 - [ ] Route all `ANY_*` privileges through `TagAuthorizationAdapter`, with decision-equivalence tests
 - [ ] Return the checks contained in each expression from `AuthorizationExpressionConverter`
 - [ ] Call `prefetch` for point requests and list filtering
-- [ ] Preserve `ServiceUnavailableException` through evaluation, list filtering and the three interceptors (parallel)
+- [ ] Preserve `ServiceUnavailableException` through evaluation and list filtering, including `CompletionException` unwrapping (parallel)
+- [ ] Return `503` from the interceptors and exception mappers of all three servers, `OntologyRestSupport` and bulk role creation and removal (parallel)
 - [ ] Expose a caller's effective role names from `JcasbinAuthorizer` (parallel)
 - [ ] Implement the OPA HTTP client, configuration and response validation
-- [ ] Implement `OpaAuthorizer` and its startup checks
+- [ ] Implement `OpaAuthorizer` and its startup checks, including the five phase 1 refusals
+- [ ] Implement target-only `hasMetadataPrivilegePermission` and `hasSetOwnerPermission`
+- [ ] Check every affected object when a role is created or its privileges are overridden
 - [ ] Ship the Rego adapter and example policy, with `opa test` coverage
 - [ ] Add Docker integration tests with a real OPA server
 - [ ] Add OPA setup, input contract and limits to `docs/security/`
