@@ -37,6 +37,10 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import org.apache.gravitino.catalog.PropertiesMetadataHelpers;
 import org.apache.gravitino.cloud.storage.AWSPropertiesMetadata;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -141,15 +145,41 @@ class TestGlueCatalogPropertiesMetadata {
   }
 
   @Test
-  void testWarehouseMustBeUriWithScheme() {
-    decode(WAREHOUSE, "s3://bucket/warehouse");
-    decode(WAREHOUSE, "s3a://bucket");
-    // Hive-only catalogs may keep their tables on other file systems.
-    decode(WAREHOUSE, "hdfs://nn:8020/user/hive/warehouse");
-    decode(WAREHOUSE, "file:///tmp/warehouse");
-    assertInvalid(WAREHOUSE, "/tmp/warehouse");
-    assertInvalid(WAREHOUSE, "s3://");
-    assertInvalid(WAREHOUSE, "");
+  void testS3WarehouseIsAcceptedOnCreateAndAlter() {
+    for (String warehouse :
+        List.of("s3://bucket/warehouse", "s3a://bucket", "s3n://bucket/prefix")) {
+      PropertiesMetadataHelpers.validatePropertyForCreate(
+          metadata, Map.of(AWS_REGION, "us-east-1", WAREHOUSE, warehouse));
+      PropertiesMetadataHelpers.validatePropertyForAlter(
+          metadata, Map.of(WAREHOUSE, warehouse), Collections.emptyMap());
+    }
+  }
+
+  @Test
+  void testInvalidWarehouseIsRejectedOnCreateAndAlter() {
+    for (String warehouse :
+        List.of(
+            "file:///tmp/warehouse",
+            "hdfs://nn:8020/warehouse",
+            "/tmp/warehouse",
+            "s3:///warehouse",
+            "s3://",
+            "")) {
+      IllegalArgumentException createError =
+          assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  PropertiesMetadataHelpers.validatePropertyForCreate(
+                      metadata, Map.of(AWS_REGION, "us-east-1", WAREHOUSE, warehouse)));
+      assertTrue(createError.getMessage().contains("'warehouse'"), createError.getMessage());
+      IllegalArgumentException alterError =
+          assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  PropertiesMetadataHelpers.validatePropertyForAlter(
+                      metadata, Map.of(WAREHOUSE, warehouse), Collections.emptyMap()));
+      assertTrue(alterError.getMessage().contains("'warehouse'"), alterError.getMessage());
+    }
   }
 
   @Test
