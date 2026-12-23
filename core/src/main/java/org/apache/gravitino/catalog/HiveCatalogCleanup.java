@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.EntityStore;
@@ -36,6 +37,7 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.authorization.MetadataObjectChange;
 import org.apache.gravitino.catalog.CatalogManager.CatalogWrapper;
 import org.apache.gravitino.catalog.hive.HiveConstants;
+import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.apache.gravitino.exceptions.AuthorizationPluginException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
@@ -58,14 +60,105 @@ final class HiveCatalogCleanup {
     }
   }
 
+  private static final class Publisher {
+    private final CatalogWrapper wrapper;
+    private final AuthorizationPlugin plugin;
+
+    private Publisher(CatalogWrapper wrapper, AuthorizationPlugin plugin) {
+      this.wrapper = wrapper;
+      this.plugin = plugin;
+    }
+  }
+
   static boolean drop(
       CatalogManager manager,
       EntityStore store,
       NameIdentifier ident,
       CatalogWrapper target,
-      AuthorizationPlugin plugin)
+      @Nullable AuthorizationPlugin plugin)
       throws IOException {
-    List<CatalogEntity> snapshot = listAllCatalogs(store);
+    // A metalake grant can reach this warehouse through a sibling catalog's HDFS plugin.
+    // Keep plain Hive drops local and independent of HMS when no such publisher exists.
+    List<CatalogEntity> local =
+        store.list(ident.namespace(), CatalogEntity.class, EntityType.CATALOG);
+    List<Publisher> publishers = new ArrayList<>();
+    if (plugin != null) {
+      publishers.add(new Publisher(target, plugin));
+    }
+    List<CatalogWrapper> opened = new ArrayList<>();
+    try {
+      for (CatalogEntity sibling : local) {
+        if (ident.equals(sibling.nameIdentifier()) || !publishesWarehouses(sibling)) {
+          continue;
+        }
+        // A direct publisher has only one service. A chain can introduce additional services.
+        if ("ranger".equalsIgnoreCase(sibling.getProperties().get(Catalog.AUTHORIZATION_PROVIDER))
+            && publishers.stream()
+                .anyMatch(p -> !matchingServices(p.wrapper, p.plugin, sibling).isEmpty())) {
+          continue;
+        }
+        try {
+          CatalogWrapper wrapper =
+              manager.createCatalogWrapper(sibling.withCurrentProvider(), null, false);
+          opened.add(wrapper);
+          AuthorizationPlugin other = wrapper.doWithCatalog(BaseCatalog::getAuthorizationPlugin);
+          if (other == null || !wrapper.doWithCatalog(ignored -> other.requiresCatalogLocation())) {
+            throw new IllegalStateException("Warehouse authorization plugin unavailable");
+          }
+          publishers.add(new Publisher(wrapper, other));
+        } catch (Exception e) {
+          throw new AuthorizationPluginException(
+              e, "Cannot load warehouse publisher %s", sibling.nameIdentifier());
+        }
+      }
+      if (publishers.isEmpty()) {
+        return store.delete(ident, EntityType.CATALOG, true);
+      }
+      List<CatalogEntity> snapshot = listAllCatalogs(store, ident.namespace(), local);
+      return dropWithPublishers(manager, store, ident, target, publishers, snapshot);
+    } finally {
+      opened.forEach(CatalogWrapper::close);
+    }
+  }
+
+  private static boolean publishesWarehouses(CatalogEntity catalog) {
+    Map<String, String> properties = catalog.getProperties();
+    if (properties == null) {
+      return false;
+    }
+    String provider = properties.get(Catalog.AUTHORIZATION_PROVIDER);
+    if ("ranger".equalsIgnoreCase(provider)) {
+      return isHdfs(properties, "authorization.ranger.service.type");
+    }
+    if ("chain".equalsIgnoreCase(provider)) {
+      for (String name : properties.getOrDefault("authorization.chain.plugins", "").split(",")) {
+        String prefix = "authorization.chain." + name + ".";
+        if ("ranger".equalsIgnoreCase(properties.get(prefix + "provider"))
+            && isHdfs(properties, prefix + "ranger.service.type")) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static boolean isHdfs(Map<String, String> properties, String key) {
+    String type = properties.get(key);
+    if (type != null && SecretPropertyUtils.isSecretProperty(key, type)) {
+      throw new AuthorizationPluginException(
+          "Cannot compare a secret-backed service identifier %s", key);
+    }
+    return "hdfs".equalsIgnoreCase(type);
+  }
+
+  private static boolean dropWithPublishers(
+      CatalogManager manager,
+      EntityStore store,
+      NameIdentifier ident,
+      CatalogWrapper target,
+      List<Publisher> publishers,
+      List<CatalogEntity> snapshot)
+      throws IOException {
     if (!snapshot.contains(target.catalog().entity())) {
       throw new OptimisticLockException("Catalog %s changed before cleanup. Retry the drop", ident);
     }
@@ -88,9 +181,10 @@ final class HiveCatalogCleanup {
           && warehouses.containsKey(metalake)
           && publisher.getProperties() != null
           && publisher.getProperties().containsKey(Catalog.AUTHORIZATION_PROVIDER)) {
-        services
-            .computeIfAbsent(metalake, ignored -> new HashSet<>())
-            .addAll(matchingServices(target, plugin, publisher));
+        Set<String> common = services.computeIfAbsent(metalake, ignored -> new HashSet<>());
+        for (Publisher owner : publishers) {
+          common.addAll(matchingServices(owner.wrapper, owner.plugin, publisher));
+        }
       }
     }
     List<PeerReader> peerReaders = new ArrayList<>();
@@ -134,19 +228,26 @@ final class HiveCatalogCleanup {
                     MetadataObjectChange.remove(
                         MetadataObjects.of(null, ident.name(), MetadataObject.Type.CATALOG),
                         List.of(currentLocation));
-            try {
-              Boolean success =
-                  target.doWithCatalog(
-                      catalog -> plugin.onCatalogRemoval(removal, currentPeers, validateLocations));
-              if (!Boolean.TRUE.equals(success)) {
+            for (Publisher publisher : publishers) {
+              try {
+                Boolean success =
+                    publisher.wrapper.doWithCatalog(
+                        catalog ->
+                            publisher.wrapper == target
+                                ? publisher.plugin.onCatalogRemoval(
+                                    removal, currentPeers, validateLocations)
+                                : publisher.plugin.onWarehouseRemoval(
+                                    removal, currentPeers, validateLocations));
+                if (!Boolean.TRUE.equals(success)) {
+                  throw new AuthorizationPluginException(
+                      "Failed to remove privileges for catalog %s", ident);
+                }
+              } catch (AuthorizationPluginException | OptimisticLockException e) {
+                throw e;
+              } catch (Exception e) {
                 throw new AuthorizationPluginException(
-                    "Failed to remove privileges for catalog %s", ident);
+                    e, "Failed to remove privileges for catalog %s", ident);
               }
-            } catch (AuthorizationPluginException | OptimisticLockException e) {
-              throw e;
-            } catch (Exception e) {
-              throw new AuthorizationPluginException(
-                  e, "Failed to remove privileges for catalog %s", ident);
             }
             // Direct HMS writers do not participate in Gravitino locks. Ranger changes
             // cannot be rolled back with the local transaction.
@@ -185,13 +286,17 @@ final class HiveCatalogCleanup {
     return locations;
   }
 
-  private static List<CatalogEntity> listAllCatalogs(EntityStore store) throws IOException {
+  private static List<CatalogEntity> listAllCatalogs(
+      EntityStore store, Namespace localNamespace, List<CatalogEntity> local) throws IOException {
     List<BaseMetalake> metalakes =
         store.list(Namespace.empty(), BaseMetalake.class, EntityType.METALAKE);
     List<CatalogEntity> allCatalogs = new ArrayList<>();
     for (BaseMetalake metalake : metalakes) {
+      Namespace ns = Namespace.of(metalake.name());
       allCatalogs.addAll(
-          store.list(Namespace.of(metalake.name()), CatalogEntity.class, EntityType.CATALOG));
+          ns.equals(localNamespace)
+              ? local
+              : store.list(ns, CatalogEntity.class, EntityType.CATALOG));
     }
     return allCatalogs;
   }

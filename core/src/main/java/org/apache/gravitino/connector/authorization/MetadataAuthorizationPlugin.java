@@ -61,6 +61,24 @@ interface MetadataAuthorizationPlugin {
   }
 
   /**
+   * Removes only warehouse policies published for a different Hive catalog in this metalake. A
+   * composite plugin must skip members that do not publish warehouse grants.
+   *
+   * @param removal the Hive catalog and its warehouse, not the publishing catalog
+   * @param peerLocations remaining warehouses by policy service
+   * @param validateLocations check to run before modifying warehouse policies
+   * @return true on success or when this plugin does not manage warehouse policies
+   */
+  default Boolean onWarehouseRemoval(
+      MetadataObjectChange.RemoveMetadataObject removal,
+      Map<String, Set<String>> peerLocations,
+      Runnable validateLocations) {
+    return requiresCatalogLocation()
+        ? onCatalogRemoval(removal, peerLocations, validateLocations)
+        : Boolean.TRUE;
+  }
+
+  /**
    * Updates permissions in the underlying system. Catalog removal runs after drop validation and
    * before Gravitino deletes the catalog. Return true if cleanup succeeded or the privileges are
    * already absent. A false or null result or an exception aborts the drop. A later plugin or the

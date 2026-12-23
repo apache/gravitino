@@ -35,7 +35,11 @@ identity and retry the drop after restoring the plugin before creating it again.
 For Hive catalogs with Ranger HDFS pushdown, Gravitino reads the warehouse from the default
 schema. It keeps the managed policy items while another Hive catalog in any metalake uses
 that path on the same Ranger admin endpoint and service. Metalake grants can cover a Hive
-warehouse through another catalog's HDFS plugin, including a fileset catalog. Disabled peers
+warehouse through another catalog's HDFS plugin, including a fileset catalog. When dropping
+the final Hive catalog using the path, Gravitino also uses HDFS plugins configured on other
+catalogs in its metalake, even if the Hive catalog has no plugin of its own. Other members
+of those catalogs' authorization chains do not receive the removal. Keep the publishing
+catalog configured until the Hive warehouses it covers have been cleaned up. Disabled peers
 still count. Cleanup reads their default schema without enabling or caching the catalog.
 The HDFS authority is ignored when comparing Ranger paths.
 Use the same Ranger hostname across catalogs. Gravitino does not
@@ -46,7 +50,8 @@ cannot be read, restore access to Hive and retry.
 
 Cleanup locks live metalakes and catalogs, checks for newly committed metalakes, and keeps
 the locks through the Ranger update and local deletion. Metalake creation and Ranger HDFS warehouse
-policy callbacks lock the first live metalake. Hive default schema changes lock the catalog
+policy callbacks lock the first live metalake. Callbacks read Hive locations directly from
+the connector without importing schemas or tables. Hive default schema changes lock the catalog
 row. These locks are shared on MySQL and PostgreSQL and exclusive on H2. A slow Ranger
 response can delay those operations and catalog changes across metalakes. A callback that
 finds its catalog deleted or changed fails before writing to Ranger.

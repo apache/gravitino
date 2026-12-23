@@ -58,6 +58,11 @@ class TestChainedAuthorizationPlugin {
     Assertions.assertFalse(chain.onCatalogRemoval(drop, peers, validate));
     Assertions.assertFalse(chain.onCatalogRemoval(drop, peers, validate));
     Assertions.assertTrue(chain.onCatalogRemoval(drop, peers, validate));
+    Mockito.when(second.onWarehouseRemoval(drop, peers, validate)).thenReturn(false, true);
+    Assertions.assertFalse(chain.onWarehouseRemoval(drop, peers, validate));
+    Assertions.assertTrue(chain.onWarehouseRemoval(drop, peers, validate));
+    Mockito.verify(first, Mockito.never()).onWarehouseRemoval(drop, peers, validate);
+    Mockito.verify(first, Mockito.times(3)).onCatalogRemoval(drop, peers, validate);
     MetadataObjectChange removal = Mockito.mock(MetadataObjectChange.class);
     Mockito.when(first.onMetadataUpdated(removal)).thenReturn(true);
     Mockito.when(second.onMetadataUpdated(removal)).thenReturn(null, false, true);

@@ -25,19 +25,27 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Catalog;
+import org.apache.gravitino.Config;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.EntityStore;
+import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.catalog.CatalogManager.CatalogWrapper;
 import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
+import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.exceptions.AuthorizationPluginException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
+import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.secret.SecretManager;
+import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.utils.ThrowableFunction;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -108,6 +116,114 @@ class TestHiveCatalogCleanup {
     } else {
       Mockito.verify(manager, Mockito.never()).createWarehouseReader(any());
       Mockito.verify(plugin).onCatalogRemoval(any(), eq(Map.of()), any());
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testLastHiveDropUsesFilesetPublisher(boolean chained) throws Exception {
+    CatalogWrapper first = wrapper("ml", "target", plugin);
+    CatalogWrapper last = wrapper("other_ml", "survivor", null);
+    AuthorizationPlugin files = Mockito.mock(AuthorizationPlugin.class);
+    CatalogWrapper publisher = wrapper("other_ml", "files", files);
+    CatalogEntity lastEntity = last.catalog().entity();
+    CatalogEntity filesEntity = publisher.catalog().entity();
+    NameIdentifier lastId = lastEntity.nameIdentifier();
+    Mockito.when(lastEntity.getProperties()).thenReturn(Map.of());
+    Mockito.when(filesEntity.getProvider()).thenReturn("fileset");
+    Mockito.when(filesEntity.withCurrentProvider()).thenReturn(filesEntity);
+    Mockito.when(filesEntity.getProperties())
+        .thenReturn(
+            chained
+                ? Map.of(
+                    Catalog.AUTHORIZATION_PROVIDER,
+                    "chain",
+                    "authorization.chain.plugins",
+                    "sql,fs",
+                    "authorization.chain.sql.provider",
+                    "ranger",
+                    "authorization.chain.sql.ranger.service.type",
+                    "HadoopSQL",
+                    "authorization.chain.fs.provider",
+                    "ranger",
+                    "authorization.chain.fs.ranger.service.type",
+                    "HDFS")
+                : Map.of(
+                    Catalog.AUTHORIZATION_PROVIDER,
+                    "ranger",
+                    "authorization.ranger.service.type",
+                    "HDFS"));
+    Mockito.when(plugin.requiresCatalogLocation()).thenReturn(true);
+    Mockito.when(files.requiresCatalogLocation()).thenReturn(true);
+    Mockito.when(files.onWarehouseRemoval(any(), any(), any())).thenCallRealMethod();
+    Mockito.when(plugin.sharedCatalogLocationServices(any())).thenReturn(Set.of("service"));
+    AtomicBoolean managed = new AtomicBoolean(true);
+    Mockito.when(plugin.onCatalogRemoval(any(), any(), any()))
+        .thenAnswer(
+            call -> {
+              Map<String, Set<String>> paths = call.getArgument(1);
+              managed.set(paths.getOrDefault("service", Set.of()).contains("/warehouse"));
+              return true;
+            });
+    Mockito.when(files.onCatalogRemoval(any(), eq(Map.of()), any()))
+        .thenReturn(false)
+        .thenAnswer(
+            call -> {
+              call.getArgument(2, Runnable.class).run();
+              managed.set(false);
+              return true;
+            });
+    BaseMetalake firstLake = metalake("ml");
+    BaseMetalake otherLake = metalake("other_ml");
+    Mockito.when(store.list(Namespace.empty(), BaseMetalake.class, EntityType.METALAKE))
+        .thenReturn(List.of(firstLake, otherLake));
+    List<CatalogEntity> firstCatalogs = new ArrayList<>(List.of(first.catalog().entity()));
+    Mockito.when(store.list(id.namespace(), CatalogEntity.class, EntityType.CATALOG))
+        .thenAnswer(call -> List.copyOf(firstCatalogs));
+    Mockito.when(store.list(lastId.namespace(), CatalogEntity.class, EntityType.CATALOG))
+        .thenReturn(List.of(lastEntity, filesEntity));
+    Mockito.when(store.deleteCatalogWithCleanup(any(), any(), any()))
+        .thenAnswer(
+            call -> {
+              call.getArgument(2, Runnable.class).run();
+              if (id.equals(call.getArgument(0))) {
+                firstCatalogs.clear();
+              }
+              return true;
+            });
+    Mockito.when(store.delete(lastId, EntityType.CATALOG, true)).thenReturn(true);
+    Config config = new Config(false) {};
+    GravitinoEnv env = GravitinoEnv.getInstance();
+    LockManager previous = env.lockManager();
+    FieldUtils.writeField(env, "lockManager", new LockManager(config), true);
+    try (SecretManager secrets = new SecretManager(config);
+        CatalogManager catalogs =
+            Mockito.spy(new CatalogManager(config, store, RandomIdGenerator.INSTANCE, secrets))) {
+      for (CatalogWrapper live : List.of(first, last)) {
+        Mockito.when(live.catalog().provider()).thenReturn("hive");
+        Mockito.when(live.tryAcquire()).thenReturn(true);
+        Mockito.when(live.capabilities()).thenReturn(Capability.DEFAULT);
+        catalogs.getCatalogCache().put(live.catalog().entity().nameIdentifier(), live);
+      }
+      Mockito.doReturn(wrapper("other_ml", "survivor", null))
+          .when(catalogs)
+          .createWarehouseReader(lastEntity);
+      Mockito.doReturn(publisher).when(catalogs).createCatalogWrapper(filesEntity, null, false);
+      Assertions.assertTrue(catalogs.dropCatalog(id, true));
+      Assertions.assertTrue(managed.get());
+      Mockito.verify(plugin)
+          .onCatalogRemoval(any(), eq(Map.of("service", Set.of("/warehouse"))), any());
+      Assertions.assertThrows(
+          AuthorizationPluginException.class, () -> catalogs.dropCatalog(lastId, true));
+      Assertions.assertTrue(managed.get());
+      Mockito.verify(store, Mockito.never()).delete(lastId, EntityType.CATALOG, true);
+      catalogs.getCatalogCache().put(lastId, last);
+      Assertions.assertTrue(catalogs.dropCatalog(lastId, true));
+      Assertions.assertFalse(managed.get());
+      Mockito.verify(files, Mockito.times(2)).onCatalogRemoval(any(), eq(Map.of()), any());
+      Mockito.verify(publisher, Mockito.times(2)).close();
+    } finally {
+      FieldUtils.writeField(env, "lockManager", previous, true);
     }
   }
 

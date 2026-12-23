@@ -125,6 +125,18 @@ public class ChainedAuthorizationPlugin implements AuthorizationPlugin {
   }
 
   @Override
+  public Boolean onWarehouseRemoval(
+      MetadataObjectChange.RemoveMetadataObject removal,
+      Map<String, Set<String>> peerLocations,
+      Runnable validateLocations) {
+    return chainedAction(
+        plugin ->
+            !plugin.requiresCatalogLocation()
+                || Boolean.TRUE.equals(
+                    plugin.onWarehouseRemoval(removal, peerLocations, validateLocations)));
+  }
+
+  @Override
   public Boolean onMetadataUpdated(MetadataObjectChange... changes)
       throws AuthorizationPluginException {
     return chainedAction(plugin -> plugin.onMetadataUpdated(changes));

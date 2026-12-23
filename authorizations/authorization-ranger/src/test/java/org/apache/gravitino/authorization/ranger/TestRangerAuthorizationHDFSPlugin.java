@@ -82,7 +82,7 @@ class TestRangerAuthorizationHDFSPlugin {
     Mockito.verify(client, Mockito.never()).deletePolicy(Mockito.anyLong());
     Assertions.assertEquals(List.of(managed, unmanaged), policy.getPolicyItems());
     Assertions.assertTrue(
-        plugin.onCatalogRemoval(drop, Map.of("other", Set.of("/warehouse")), () -> {}));
+        plugin.onWarehouseRemoval(drop, Map.of("other", Set.of("/warehouse")), () -> {}));
     Assertions.assertEquals(List.of(unmanaged), policy.getPolicyItems());
     Assertions.assertTrue(policy.getDenyPolicyItems().isEmpty());
     Mockito.verify(client).updatePolicy(7L, policy);

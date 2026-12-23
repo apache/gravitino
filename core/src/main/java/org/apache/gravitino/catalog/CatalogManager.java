@@ -1478,9 +1478,10 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
             // delete finishes and run the plugin before any managed storage is removed.
             AuthorizationPlugin plugin =
                 catalogWrapper.doWithCatalog(BaseCatalog::getAuthorizationPlugin);
+            boolean hive = "hive".equals(catalogWrapper.catalog().provider());
             boolean warehouseCleanup =
                 plugin != null
-                    && "hive".equals(catalogWrapper.catalog().provider())
+                    && hive
                     && catalogWrapper.doWithCatalog(catalog -> plugin.requiresCatalogLocation());
             if (plugin != null && !warehouseCleanup) {
               removeCatalogPrivileges(ident, catalogWrapper, plugin);
@@ -1523,8 +1524,9 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
             Map<String, String> catalogProperties =
                 copyProperties(catalogWrapper.catalog().entity().getProperties());
             boolean deleted =
-                warehouseCleanup
-                    ? HiveCatalogCleanup.drop(this, store, ident, catalogWrapper, plugin)
+                hive
+                    ? HiveCatalogCleanup.drop(
+                        this, store, ident, catalogWrapper, warehouseCleanup ? plugin : null)
                     : store.delete(ident, EntityType.CATALOG, true);
             if (deleted) {
               try {
