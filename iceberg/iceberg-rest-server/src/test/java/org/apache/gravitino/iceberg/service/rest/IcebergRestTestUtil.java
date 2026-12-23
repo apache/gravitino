@@ -208,6 +208,7 @@ public class IcebergRestTestUtil {
           String.format(
               "%s.%s", catalogConfigPrefix, IcebergConstants.ICEBERG_S3_PATH_STYLE_ACCESS),
           "true");
+      catalogConf.putAll(serverConf);
       IcebergConfigProvider configProvider = IcebergConfigProviderFactory.create(catalogConf);
       configProvider.initialize(catalogConf);
       // used to override register table interface
