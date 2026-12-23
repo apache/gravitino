@@ -31,6 +31,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.Audit;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
@@ -247,12 +248,12 @@ public class PolicyManager implements PolicyDispatcher {
   }
 
   @Override
-  public boolean deletePolicy(String metalake, String policyName) {
+  public boolean deletePolicy(String metalake, String policyName, AssociationCheck check) {
     NameIdentifier metalakeIdent = NameIdentifierUtil.ofMetalake(metalake);
     checkMetalake(metalakeIdent, entityStore);
     try {
       return entityStore.delete(
-          NameIdentifierUtil.ofPolicy(metalake, policyName), Entity.EntityType.POLICY);
+          NameIdentifierUtil.ofPolicy(metalake, policyName), Entity.EntityType.POLICY, check);
     } catch (IOException ioe) {
       LOG.error("Failed to delete policy {} under metalake {}", policyName, metalake, ioe);
       throw new RuntimeException(ioe);

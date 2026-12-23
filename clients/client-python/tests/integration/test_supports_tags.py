@@ -156,10 +156,10 @@ class TestSupportsTags(IntegrationTestEnv):
                 name=cls._fileset_catalog_name, force=True
             )
 
-            cls._gravitino_client.delete_tag(cls._tag_name1)
-            cls._gravitino_client.delete_tag(cls._tag_name2)
-            cls._gravitino_client.delete_tag(cls._tag_name3)
-            cls._gravitino_client.delete_tag(cls._tag_name4)
+            cls._gravitino_client.delete_tag(cls._tag_name1, force=True)
+            cls._gravitino_client.delete_tag(cls._tag_name2, force=True)
+            cls._gravitino_client.delete_tag(cls._tag_name3, force=True)
+            cls._gravitino_client.delete_tag(cls._tag_name4, force=True)
 
             cls._gravitino_admin_client.drop_metalake(
                 name=cls._metalake_name, force=True

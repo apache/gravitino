@@ -360,7 +360,7 @@ class MockTagRepo:
 
         return self.tag_store[tag_name]
 
-    def mock_delete_tag(self, tag_name: str) -> bool:
+    def mock_delete_tag(self, tag_name: str, force: bool = False) -> bool:
         if tag_name not in self.tag_store:
             return False
         del self.tag_store[tag_name]
@@ -490,7 +490,7 @@ class MockPolicyRepo:
 
         return self.policy_store[policy_name]
 
-    def mock_delete_policy(self, policy_name: str) -> bool:
+    def mock_delete_policy(self, policy_name: str, force: bool = False) -> bool:
         if policy_name not in self.policy_store:
             return False
         del self.policy_store[policy_name]

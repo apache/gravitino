@@ -392,6 +392,10 @@ public class AuthorizationExpressionConstants {
           ((CAN_ACCESS_METADATA) && (TAG::OWNER || ANY_APPLY_TAG))
           """;
 
+  /** Authority required to remove a policy from a tag, including during forced deletion. */
+  public static final String UNBIND_TAG_POLICY_AUTHORIZATION_EXPRESSION =
+      "METALAKE::OWNER || ((TAG::OWNER || ANY_APPLY_TAG) && (POLICY::OWNER || ANY_APPLY_POLICY))";
+
   /** Authority required to bind an access-control policy to a tag. */
   public static final String BIND_ACCESS_POLICY_AUTHORIZATION_EXPRESSION =
       """

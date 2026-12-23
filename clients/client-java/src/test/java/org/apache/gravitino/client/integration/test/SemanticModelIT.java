@@ -56,6 +56,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.client.GravitinoMetalake;
 import org.apache.gravitino.exceptions.IllegalSemanticModelException;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchSemanticModelException;
@@ -187,10 +188,10 @@ public class SemanticModelIT extends BaseIT {
       semanticModelCatalog.dropSemanticModel(ident);
     }
     for (String policy : metalake.listPolicies()) {
-      metalake.deletePolicy(policy);
+      metalake.deletePolicy(policy, true);
     }
     for (String tag : metalake.listTags()) {
-      metalake.deleteTag(tag);
+      metalake.deleteTag(tag, true);
     }
   }
 
@@ -1149,6 +1150,8 @@ public class SemanticModelIT extends BaseIT {
             .collect(Collectors.toMap(Policy::name, policy -> policy.inherited().orElseThrow())));
 
     metalake.disablePolicy(modelPolicy.name());
+    assertThrows(InUseException.class, () -> metalake.deleteTag(modelTag.name()));
+    assertThrows(InUseException.class, () -> metalake.deletePolicy(modelPolicy.name()));
     assertEquals(
         Set.of(catalogPolicy.name(), schemaPolicy.name()), Set.of(policies.listPolicies()));
     assertEquals(
@@ -1166,6 +1169,11 @@ public class SemanticModelIT extends BaseIT {
     catalog.supportsTags().associateTags(null, new String[] {catalogTag.name()});
     assertArrayEquals(new String[0], policies.listPolicies());
     assertArrayEquals(new Policy[0], policies.listPolicyInfos());
+
+    assertTrue(metalake.deletePolicy(modelPolicy.name(), true));
+    assertTrue(metalake.deleteTag(modelTag.name()));
+    assertTrue(metalake.deleteTag(catalogTag.name(), true));
+    assertTrue(metalake.deletePolicy(catalogPolicy.name()));
   }
 
   /** Verifies tag values, ancestor precedence, direct overrides, and value-filtered lookup. */

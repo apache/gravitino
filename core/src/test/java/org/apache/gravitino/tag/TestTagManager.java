@@ -105,6 +105,7 @@ import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.connector.capability.CapabilityResult;
 import org.apache.gravitino.dto.util.DTOConverters;
 import org.apache.gravitino.exceptions.IllegalNamespaceException;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
@@ -455,7 +456,8 @@ public class TestTagManager {
     String[] functionTags = tagManager.listTagsForMetadataObject(METALAKE, functionObject);
     tagManager.associateTagsForMetadataObject(METALAKE, functionObject, null, functionTags);
 
-    Arrays.stream(tagManager.listTags(METALAKE)).forEach(n -> tagManager.deleteTag(METALAKE, n));
+    Arrays.stream(tagManager.listTags(METALAKE))
+        .forEach(n -> tagManager.deleteTag(METALAKE, n, (bindings, objects) -> {}));
   }
 
   @ParameterizedTest
@@ -2267,7 +2269,8 @@ public class TestTagManager {
             NameIdentifierUtil.ofPolicy(METALAKE, policy.name()), Entity.EntityType.POLICY);
         entityStore.delete(
             NameIdentifierUtil.ofPolicy(METALAKE, "renamed_hidden_policy"),
-            Entity.EntityType.POLICY);
+            Entity.EntityType.POLICY,
+            (bindings, objects) -> {});
         connection.commit();
       }
     } finally {
@@ -2428,7 +2431,12 @@ public class TestTagManager {
       TreeLockTestSupport.assertRunsConcurrentlyWith(
           metalakeWriter, () -> tagManager.listMetadataObjectsForTag(METALAKE, "lock_free_tag"));
       TreeLockTestSupport.assertRunsConcurrentlyWith(
-          metalakeWriter, () -> tagManager.deleteTag(METALAKE, "lock_free_tag"));
+          metalakeWriter,
+          () ->
+              tagManager.deleteTag(
+                  METALAKE,
+                  "lock_free_tag",
+                  (bindings, objects) -> Assertions.assertEquals(List.of(tableObject), objects)));
     } finally {
       entityStore.delete(
           NameIdentifierUtil.ofPolicy(METALAKE, policyName), Entity.EntityType.POLICY);
@@ -2465,6 +2473,15 @@ public class TestTagManager {
                       tagManager.associateTagsForMetadataObject(
                           METALAKE, tableObject, new String[] {tagName}, null)));
 
+      if (outcomes.get(0) instanceof InUseException) {
+        Assertions.assertTrue(
+            Arrays.asList(tagManager.listTagsForMetadataObject(METALAKE, tableObject))
+                .contains(tagName));
+        tagManager.associateTagsForMetadataObject(
+            METALAKE, tableObject, null, new String[] {tagName});
+        Assertions.assertTrue(tagManager.deleteTag(METALAKE, tagName));
+        continue;
+      }
       Assertions.assertEquals(Boolean.TRUE, outcomes.get(0));
       Object associate = outcomes.get(1);
       // A tag dropped while the association runs is ignored like a tag that never existed, so the

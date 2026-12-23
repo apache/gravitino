@@ -185,7 +185,8 @@ public class TestDomainManager {
         .forEach(domain -> domainManager.deleteDomain(METALAKE, domain.name()));
     for (TagEntity tag :
         entityStore.list(NamespaceUtil.ofTag(METALAKE), TagEntity.class, Entity.EntityType.TAG)) {
-      entityStore.delete(tag.nameIdentifier(), Entity.EntityType.TAG);
+      entityStore.delete(
+          tag.nameIdentifier(), Entity.EntityType.TAG, (bindings, assignments) -> {});
     }
   }
 
@@ -505,7 +506,10 @@ public class TestDomainManager {
         Assertions.assertEquals(
             1, domainManager.listDomainsForMetadataObject(METALAKE, leaf).length);
         domainManager.attachDomain(METALAKE, "Trading", "Finance");
-        entityStore.delete(NameIdentifierUtil.ofTag(METALAKE, "trading"), Entity.EntityType.TAG);
+        entityStore.delete(
+            NameIdentifierUtil.ofTag(METALAKE, "trading"),
+            Entity.EntityType.TAG,
+            (bindings, assignments) -> {});
         createTag("trading", TagValueConstraint.noValue());
         assignMembershipTag(table.nameIdentifier(), Entity.EntityType.TABLE, "trading", null);
         Assertions.assertEquals(

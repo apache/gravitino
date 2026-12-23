@@ -126,18 +126,19 @@ class TagOperations(ABC):
         pass
 
     @abstractmethod
-    def delete_tag(self, tag_name: str) -> bool:
+    def delete_tag(self, tag_name: str, force: bool = False) -> bool:
         """
         Delete a tag under a metalake.
 
         Args:
             tag_name (str): The name of the tag.
+            force (bool): Remove existing associations if authorized.
 
         Returns:
             bool: True if the tag was deleted, False otherwise.
 
         Raises:
-            InUseException: If a row filter or column mask is bound to the tag.
+            InUseException: If the tag has associations and force is False.
             NoSuchTagException: If the tag does not exist.
             NoSuchMetalakeException: If the metalake does not exist.
         """

@@ -19,6 +19,7 @@ package org.apache.gravitino.hook;
 
 import java.util.Arrays;
 import java.util.Map;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
@@ -102,8 +103,8 @@ public class TagHookDispatcher implements TagDispatcher {
   }
 
   @Override
-  public boolean deleteTag(String metalake, String name) {
-    boolean deleted = dispatcher.deleteTag(metalake, name);
+  public boolean deleteTag(String metalake, String name, AssociationCheck check) {
+    boolean deleted = dispatcher.deleteTag(metalake, name, check);
     if (deleted) {
       // A tag created later under the same name gets a new id, so drop the cached mapping.
       AuthorizationUtils.notifyEntityNameIdMappingChange(

@@ -19,6 +19,7 @@
 package org.apache.gravitino.policy;
 
 import org.apache.gravitino.annotation.Evolving;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.exceptions.PolicyAlreadyExistsException;
@@ -105,8 +106,25 @@ public interface PolicyOperations {
    *
    * @param name The name of the policy.
    * @return True if the policy is deleted, false if the policy does not exist.
+   * @throws InUseException If the policy has tag associations.
    */
   boolean deletePolicy(String name);
+
+  /**
+   * Deletes a policy, optionally removing its associations.
+   *
+   * @param name The policy name.
+   * @param force Whether to remove tag associations after checking permissions.
+   * @return True if deleted, false if absent.
+   * @throws InUseException If associations remain and force is false.
+   * @throws UnsupportedOperationException If the implementation does not support forced deletion.
+   */
+  default boolean deletePolicy(String name, boolean force) {
+    if (force) {
+      throw new UnsupportedOperationException("Forced policy deletion is not supported");
+    }
+    return deletePolicy(name);
+  }
 
   /**
    * Lists all direct tag associations for a policy.

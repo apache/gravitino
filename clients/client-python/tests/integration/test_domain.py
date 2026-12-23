@@ -1028,7 +1028,7 @@ class TestDomain(DomainApiEdgesMixin, IntegrationTestEnv):
             "renamed-first-tag", self.lake.get_domain(first.name()).backing_tag()
         )
         self._assert_table_relations(parent, table, {first_path})
-        self.lake.delete_tag("renamed-first-tag")
+        self.lake.delete_tag("renamed-first-tag", force=True)
         self.assertIsNone(self.lake.get_domain(first.name()).backing_tag())
         self._assert_table_relations(parent, table, set())
         self.lake.create_tag("renamed-first-tag", None, {})

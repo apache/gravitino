@@ -40,6 +40,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
@@ -603,10 +604,24 @@ public class RelationalEntityStore
   @Override
   public boolean delete(NameIdentifier ident, Entity.EntityType entityType, boolean cascade)
       throws IOException {
+    return delete(ident, entityType, cascade, AssociationCheck.RESTRICT);
+  }
+
+  @Override
+  public boolean delete(NameIdentifier ident, Entity.EntityType entityType, AssociationCheck check)
+      throws IOException {
+    return delete(ident, entityType, false, check);
+  }
+
+  private boolean delete(
+      NameIdentifier ident, Entity.EntityType entityType, boolean cascade, AssociationCheck check)
+      throws IOException {
     boolean deferRelease = shouldDeferCacheRelease();
     beginOrDeferWrite(ident, entityType, deferRelease);
     try {
-      return backend.delete(ident, entityType, cascade);
+      return check == AssociationCheck.RESTRICT
+          ? backend.delete(ident, entityType, cascade)
+          : backend.delete(ident, entityType, check);
     } catch (NoSuchEntityException e) {
       return false;
     } catch (RuntimeException re) {

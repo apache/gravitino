@@ -410,9 +410,12 @@ class TestTagAPI(unittest.TestCase):
         with patch(
             "gravitino.utils.http_client.HTTPClient.delete",
             return_value=mock_resp,
-        ):
+        ) as delete:
             is_dropped = client.delete_tag("tag1")
             self.assertTrue(is_dropped)
+            self.assertIsNone(delete.call_args.kwargs["params"])
+            self.assertTrue(client.delete_tag("tag1", force=True))
+            self.assertEqual({"force": "true"}, delete.call_args.kwargs["params"])
 
     def test_gravitino_metalake_delete_tag_api_with_empty_tag_name(
         self, *mock_method

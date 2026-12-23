@@ -1605,7 +1605,7 @@ public class CatalogHive2IT extends BaseIT {
               .toLowerCase(Locale.ROOT),
           objects[0].fullName().toLowerCase(Locale.ROOT));
     } finally {
-      metalake.deleteTag(tagName);
+      metalake.deleteTag(tagName, true);
     }
   }
 

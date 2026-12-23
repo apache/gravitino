@@ -329,8 +329,11 @@ class TestPolicyClientAPI(unittest.TestCase):
         with patch(
             "gravitino.utils.http_client.HTTPClient.delete",
             return_value=mock_resp,
-        ):
+        ) as delete:
             self.assertTrue(client.delete_policy("policyA"))
+            self.assertIsNone(delete.call_args.kwargs["params"])
+            self.assertTrue(client.delete_policy("policyA", force=True))
+            self.assertEqual({"force": "true"}, delete.call_args.kwargs["params"])
 
     def test_gravitino_list_tag_associations_for_policy(self, *mock_method) -> None:
         policy = mock_base.build_policy_dto()

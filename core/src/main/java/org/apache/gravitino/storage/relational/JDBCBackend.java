@@ -37,6 +37,7 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
@@ -497,8 +498,20 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
   @Override
   public boolean delete(NameIdentifier ident, Entity.EntityType entityType, boolean cascade)
       throws IOException {
+    return delete(ident, entityType, cascade, AssociationCheck.RESTRICT);
+  }
+
+  @Override
+  public boolean delete(NameIdentifier ident, Entity.EntityType entityType, AssociationCheck check)
+      throws IOException {
+    return delete(ident, entityType, false, check);
+  }
+
+  private boolean delete(
+      NameIdentifier ident, Entity.EntityType entityType, boolean cascade, AssociationCheck check)
+      throws IOException {
     if (!shouldRecordEntityDrop(entityType)) {
-      return deleteEntity(ident, entityType, cascade);
+      return deleteEntity(ident, entityType, cascade, check);
     }
 
     boolean transactionOwner = !SessionUtils.isInTransaction();
@@ -507,7 +520,7 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     }
     boolean committed = false;
     try {
-      boolean deleted = deleteEntity(ident, entityType, cascade);
+      boolean deleted = deleteEntity(ident, entityType, cascade, check);
       if (deleted) {
         EntityChangeLogWriter.append(ident, entityType, OperateType.DROP);
       }
@@ -1395,7 +1408,8 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     }
   }
 
-  private boolean deleteEntity(NameIdentifier ident, Entity.EntityType entityType, boolean cascade)
+  private boolean deleteEntity(
+      NameIdentifier ident, Entity.EntityType entityType, boolean cascade, AssociationCheck check)
       throws IOException {
     switch (entityType) {
       case METALAKE:
@@ -1421,7 +1435,7 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
       case KNOWLEDGE_BASE_ARTICLE:
         return KnowledgeBaseArticleMetaService.getInstance().delete(ident);
       case TAG:
-        return TagMetaService.getInstance().deleteTag(ident);
+        return TagMetaService.getInstance().deleteTag(ident, check);
       case MODEL:
         return ModelMetaService.getInstance().deleteModel(ident);
       case MODEL_VERSION:
@@ -1429,7 +1443,7 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
       case FUNCTION:
         return FunctionMetaService.getInstance().deleteFunction(ident);
       case POLICY:
-        return PolicyMetaService.getInstance().deletePolicy(ident);
+        return PolicyMetaService.getInstance().deletePolicy(ident, check);
       case JOB_TEMPLATE:
         return JobTemplateMetaService.getInstance().deleteJobTemplate(ident);
       case DOMAIN:

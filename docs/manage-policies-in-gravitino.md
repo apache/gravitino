@@ -275,7 +275,16 @@ client.enable_policy("retention_30d")
 
 ### Delete a Policy
 
-Deleting a policy also removes its associations with tags.
+Deletion returns HTTP 409 (`InUseException`) if the policy is linked to a user tag.
+The error shows the number of visible dependencies and up to three names per category.
+It indicates when other dependencies are hidden.
+
+The server also deletes the policy's internal tag automatically. It does not count as a dependency.
+
+Remove the associations first or use `?force=true` in REST, `client.deletePolicy("retention_30d", true)`
+in Java, or `client.delete_policy("retention_30d", force=True)` in Python. Forced deletion requires
+permission to remove every association. If any check fails, the server returns HTTP 403 and
+leaves the policy and all its associations intact.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">

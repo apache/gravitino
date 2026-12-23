@@ -31,6 +31,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.client.GravitinoMetalake;
 import org.apache.gravitino.dto.tag.MetadataObjectDTO;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.TagAlreadyAssociatedException;
@@ -248,7 +249,7 @@ public class TagIT extends BaseIT {
 
     String[] tags = metalake.listTags();
     for (String tag : tags) {
-      metalake.deleteTag(tag);
+      metalake.deleteTag(tag, true);
     }
   }
 
@@ -1062,7 +1063,8 @@ public class TagIT extends BaseIT {
     boolean deleted = metalake.deleteTag("null");
     Assertions.assertFalse(deleted);
 
-    deleted = metalake.deleteTag(tag1.name());
+    Assertions.assertThrows(InUseException.class, () -> metalake.deleteTag(tag1.name()));
+    deleted = metalake.deleteTag(tag1.name(), true);
     Assertions.assertTrue(deleted);
     deleted = metalake.deleteTag(tag1.name());
     Assertions.assertFalse(deleted);

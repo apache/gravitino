@@ -877,6 +877,11 @@ public class GravitinoMetalake extends MetalakeDTO
    */
   @Override
   public boolean deleteTag(String name) {
+    return deleteTag(name, false);
+  }
+
+  @Override
+  public boolean deleteTag(String name, boolean force) {
     Preconditions.checkArgument(StringUtils.isNotBlank(name), "tag name must not be null or empty");
 
     DropResponse resp =
@@ -884,6 +889,7 @@ public class GravitinoMetalake extends MetalakeDTO
             String.format(API_METALAKES_TAGS_PATH, RESTUtils.encodeString(this.name()))
                 + "/"
                 + RESTUtils.encodeString(name),
+            force ? Collections.singletonMap("force", "true") : Collections.emptyMap(),
             DropResponse.class,
             Collections.emptyMap(),
             ErrorHandlers.tagErrorHandler());
@@ -1111,6 +1117,11 @@ public class GravitinoMetalake extends MetalakeDTO
    */
   @Override
   public boolean deletePolicy(String name) {
+    return deletePolicy(name, false);
+  }
+
+  @Override
+  public boolean deletePolicy(String name, boolean force) {
     Preconditions.checkArgument(
         StringUtils.isNotBlank(name), "policy name must not be null or empty");
 
@@ -1119,6 +1130,7 @@ public class GravitinoMetalake extends MetalakeDTO
             String.format(API_METALAKES_POLICIES_PATH, RESTUtils.encodeString(this.name()))
                 + "/"
                 + RESTUtils.encodeString(name),
+            force ? Collections.singletonMap("force", "true") : Collections.emptyMap(),
             DropResponse.class,
             Collections.emptyMap(),
             ErrorHandlers.policyErrorHandler());

@@ -560,21 +560,31 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
 
   /** The first writer holds the tag lock until commit, so only one operation can succeed. */
   @TestTemplate
-  public void testConcurrentMaskBindingAndTagDeletion() throws Exception {
+  public void testConcurrentBindingAndEndpointDeletion() throws Exception {
     createAndInsertMakeLake(METALAKE);
-    RelationEndpoints bindFirst = createMaskEndpoints("bind_first");
-    RelationEndpoints deleteFirst = createMaskEndpoints("delete_first");
-    assertConcurrentConflict(
-        () -> backend.updateEntityRelations(relationUpdate(bindFirst, null, true)),
-        () -> backend.delete(bindFirst.tag.nameIdentifier(), Entity.EntityType.TAG, false),
-        InUseException.class);
-    Assertions.assertNotNull(getRelation(bindFirst));
+    for (Entity.EntityType type : List.of(Entity.EntityType.TAG, Entity.EntityType.POLICY)) {
+      RelationEndpoints bindFirst = createMaskEndpoints("bind_first_" + type);
+      RelationEndpoints deleteFirst = createMaskEndpoints("delete_first_" + type);
+      NameIdentifier bound =
+          type == Entity.EntityType.TAG
+              ? bindFirst.tag.nameIdentifier()
+              : bindFirst.policy.nameIdentifier();
+      NameIdentifier deleted =
+          type == Entity.EntityType.TAG
+              ? deleteFirst.tag.nameIdentifier()
+              : deleteFirst.policy.nameIdentifier();
+      assertConcurrentConflict(
+          () -> backend.updateEntityRelations(relationUpdate(bindFirst, null, true)),
+          () -> backend.delete(bound, type, false),
+          InUseException.class);
+      Assertions.assertNotNull(getRelation(bindFirst));
 
-    assertConcurrentConflict(
-        () -> backend.delete(deleteFirst.tag.nameIdentifier(), Entity.EntityType.TAG, false),
-        () -> backend.updateEntityRelations(relationUpdate(deleteFirst, null, true)),
-        NoSuchEntityException.class);
-    Assertions.assertFalse(backend.exists(deleteFirst.tag.nameIdentifier(), Entity.EntityType.TAG));
+      assertConcurrentConflict(
+          () -> backend.delete(deleted, type, false),
+          () -> backend.updateEntityRelations(relationUpdate(deleteFirst, null, true)),
+          NoSuchEntityException.class);
+      Assertions.assertFalse(backend.exists(deleted, type));
+    }
   }
 
   @TestTemplate
@@ -582,8 +592,14 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
     createAndInsertMakeLake(METALAKE);
     TagEntity policyDeletedTag =
         createAssociation(METALAKE, "policy_deleted_tag", "deleted_policy");
+    NameIdentifier policy = NameIdentifierUtil.ofPolicy(METALAKE, "deleted_policy");
+    Assertions.assertThrows(
+        InUseException.class, () -> backend.delete(policy, Entity.EntityType.POLICY, false));
     backend.delete(
-        NameIdentifierUtil.ofPolicy(METALAKE, "deleted_policy"), Entity.EntityType.POLICY, false);
+        policy,
+        Entity.EntityType.POLICY,
+        (tags, objects) ->
+            Assertions.assertEquals(Collections.singletonList(policyDeletedTag.name()), tags));
     Assertions.assertTrue(
         backend
             .batchListEntitiesByRelation(
@@ -593,7 +609,14 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
             .isEmpty());
 
     TagEntity deletedTag = createAssociation(METALAKE, "deleted_tag", "surviving_policy");
-    backend.delete(deletedTag.nameIdentifier(), Entity.EntityType.TAG, false);
+    Assertions.assertThrows(
+        InUseException.class,
+        () -> backend.delete(deletedTag.nameIdentifier(), Entity.EntityType.TAG, false));
+    backend.delete(
+        deletedTag.nameIdentifier(),
+        Entity.EntityType.TAG,
+        (policies, objects) ->
+            Assertions.assertEquals(Collections.singletonList("surviving_policy"), policies));
     Assertions.assertTrue(
         backend
             .batchListEntitiesByRelation(

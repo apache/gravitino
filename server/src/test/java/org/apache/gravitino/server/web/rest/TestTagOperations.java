@@ -21,6 +21,7 @@ package org.apache.gravitino.server.web.rest;
 import static org.apache.gravitino.Configs.CACHE_ENABLED;
 import static org.apache.gravitino.Configs.ENABLE_AUTHORIZATION;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -159,7 +160,7 @@ public class TestTagOperations extends BaseOperationsTest {
         new Response[] {
           operations.getTag(metalake, name),
           operations.alterTag(metalake, name, update),
-          operations.deleteTag(metalake, name),
+          operations.deleteTag(metalake, name, false),
           operations.listMetadataObjectsForTag(metalake, name, null),
           operations.listPoliciesForTag(metalake, name, false),
           operations.addPolicyForTag(metalake, name, "policy", null),
@@ -845,7 +846,7 @@ public class TestTagOperations extends BaseOperationsTest {
 
   @Test
   public void testDeleteTag() {
-    when(tagManager.deleteTag(metalake, "tag1")).thenReturn(true);
+    when(tagManager.deleteTag(eq(metalake), eq("tag1"), any())).thenReturn(true);
 
     Response resp =
         target(tagPath(metalake))
@@ -861,7 +862,7 @@ public class TestTagOperations extends BaseOperationsTest {
     Assertions.assertEquals(0, dropResp.getCode());
     Assertions.assertTrue(dropResp.dropped());
 
-    when(tagManager.deleteTag(metalake, "tag1")).thenReturn(false);
+    when(tagManager.deleteTag(eq(metalake), eq("tag1"), any())).thenReturn(false);
     Response resp1 =
         target(tagPath(metalake))
             .path("tag1")
@@ -876,7 +877,7 @@ public class TestTagOperations extends BaseOperationsTest {
     Assertions.assertFalse(dropResp1.dropped());
 
     // Test throw RuntimeException
-    doThrow(new RuntimeException("mock error")).when(tagManager).deleteTag(any(), any());
+    doThrow(new RuntimeException("mock error")).when(tagManager).deleteTag(any(), any(), any());
 
     Response resp2 =
         target(tagPath(metalake))

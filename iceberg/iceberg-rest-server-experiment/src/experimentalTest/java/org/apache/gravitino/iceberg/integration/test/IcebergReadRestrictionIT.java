@@ -224,7 +224,9 @@ public class IcebergReadRestrictionIT extends IcebergAuthorizationIT {
     assertRows(tableName, new Object[] {1, 10});
 
     metalakeClientWithAllPrivilege.removePolicyFromTag(tag, policy);
-    Assertions.assertTrue(metalakeClientWithAllPrivilege.deleteTag(tag));
+    Assertions.assertThrows(
+        InUseException.class, () -> metalakeClientWithAllPrivilege.deleteTag(tag));
+    Assertions.assertTrue(metalakeClientWithAllPrivilege.deleteTag(tag, true));
     assertRows(tableName, new Object[] {1, 10}, new Object[] {2, 20});
     assertNoReadRestrictions(SCHEMA_NAME, tableName);
   }

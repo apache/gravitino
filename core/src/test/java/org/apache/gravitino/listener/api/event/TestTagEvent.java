@@ -29,6 +29,7 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
@@ -645,7 +646,7 @@ public class TestTagEvent {
     when(dispatcher.alterTag(any(String.class), any(String.class), any(TagChange[].class)))
         .thenReturn(tag);
     when(dispatcher.getTag(any(String.class), any(String.class))).thenReturn(tag);
-    when(dispatcher.deleteTag(metalake, tag.name())).thenReturn(true);
+    when(dispatcher.deleteTag(metalake, tag.name(), AssociationCheck.RESTRICT)).thenReturn(true);
     when(dispatcher.getTagForMetadataObject(
             any(String.class), any(MetadataObject.class), any(String.class)))
         .thenReturn(tag);

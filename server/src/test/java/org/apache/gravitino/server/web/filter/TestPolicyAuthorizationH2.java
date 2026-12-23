@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -103,54 +104,124 @@ import org.mockito.stubbing.Answer;
 @Tag("server-policy-h2-test")
 public class TestPolicyAuthorizationH2 extends TestJDBCBackend {
   @TestTemplate
-  void testDeleteTagBoundToDisabledRowFilter() throws Throwable {
+  void testDeleteAssignedTagWithMaintenancePolicy() throws Throwable {
     String metalake = "policy_auth_h2";
     createAndInsertMakeLake(metalake);
+    createAndInsertCatalog(metalake, "catalog");
     createAndInsertTagEntity("visible", "", metalake);
     RelationalEntityStore store = newStore();
     TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
+    PolicyManager policies = new PolicyManager(RandomIdGenerator.INSTANCE, store);
     putPolicy(
         store,
         metalake,
-        "private_filter",
-        Policy.BuiltInType.ROW_FILTER,
-        PolicyContents.rowFilter("(col_1 INTEGER) RETURNS BOOLEAN -> col_1 = 1"));
+        "maintenance",
+        Policy.BuiltInType.ICEBERG_COMPACTION,
+        PolicyContents.icebergDataCompaction());
 
     try (EnvOverride overrides = new EnvOverride();
         MockedSecurity security = new MockedSecurity(new UserPrincipal("tester"))) {
       overrides
-          .setPolicyAndTagDispatchers(new PolicyManager(RandomIdGenerator.INSTANCE, store), tags)
+          .setPolicyAndTagDispatchers(policies, tags)
+          .set("internalCatalogDispatcher", existingCatalogs())
           .set("eventBus", mock(EventBus.class));
-      tags.addPolicyForTag(metalake, "visible", "private_filter", AllValuesSelector.get());
+      tags.addPolicyForTag(metalake, "visible", "maintenance", AllValuesSelector.get());
+      tags.associateTagsForMetadataObject(
+          metalake,
+          MetadataObjects.parse("catalog", MetadataObject.Type.CATALOG),
+          new String[] {"visible"},
+          new String[0]);
       TagOperations operations = withHttpRequest(new TagOperations(tags));
       GravitinoAuthorizer authorizer = security.mockAuthorizer(MetadataObject.Type.TAG);
-      Method method = TagOperations.class.getMethod("deleteTag", String.class, String.class);
+      Method method =
+          TagOperations.class.getMethod("deleteTag", String.class, String.class, boolean.class);
       MethodInvocation delete =
           invocation(
               method,
-              new Object[] {metalake, "visible"},
-              ignored -> operations.deleteTag(metalake, "visible"));
+              new Object[] {metalake, "visible", false},
+              ignored -> operations.deleteTag(metalake, "visible", false));
+      MethodInvocation force =
+          invocation(
+              method,
+              new Object[] {metalake, "visible", true},
+              ignored -> operations.deleteTag(metalake, "visible", true));
       Response response = intercept(method, delete);
       assertEquals(409, response.getStatus());
       ErrorResponse error = (ErrorResponse) response.getEntity();
       assertEquals("InUseException", error.getType());
-      assertTrue(error.getMessage().contains("Unbind"));
-      assertFalse(error.getMessage().contains("private_filter"));
+      assertFalse(error.getMessage().contains("maintenance"));
+      assertFalse(error.getMessage().contains("catalog"));
+      assertEquals(403, intercept(method, force).getStatus());
 
-      Method unbindMethod = removePolicyFromTagMethod();
-      MethodInvocation unbind =
-          invocation(
-              unbindMethod,
-              new Object[] {metalake, "visible", "private_filter"},
-              ignored -> operations.removePolicyFromTag(metalake, "visible", "private_filter"));
-      assertEquals(403, intercept(unbindMethod, unbind).getStatus());
-      assertEquals(409, intercept(method, delete).getStatus());
+      doAnswer(ownerOf(MetadataObject.Type.TAG, MetadataObject.Type.POLICY))
+          .when(authorizer)
+          .isOwner(any(), any(), any(), any());
+      assertEquals(403, intercept(method, force).getStatus());
+      assertTrue(bindingNames(policies, metalake, "maintenance").contains("visible"));
+      assertEquals(1, tags.listMetadataObjectsForTag(metalake, "visible").length);
 
       doReturn(true).when(authorizer).isOwner(any(), any(), any(), any());
-      assertEquals(200, intercept(unbindMethod, unbind).getStatus());
-      assertEquals(200, intercept(method, delete).getStatus());
+      String message = ((ErrorResponse) intercept(method, delete).getEntity()).getMessage();
+      assertTrue(message.contains("policies: 1 [maintenance]"), message);
+      assertTrue(message.contains("objects: 1 [catalog]"), message);
+      assertEquals(200, intercept(method, force).getStatus());
+      assertFalse(bindingNames(policies, metalake, "maintenance").contains("visible"));
       assertFalse(
           store.exists(NameIdentifierUtil.ofTag(metalake, "visible"), Entity.EntityType.TAG));
+    }
+  }
+
+  @TestTemplate
+  void testDeletePolicyChecksEveryTagAndCleansUpHiddenTag() throws Throwable {
+    String metalake = "policy_auth_h2";
+    createAndInsertMakeLake(metalake);
+    RelationalEntityStore store = newStore();
+    TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
+    PolicyManager policies = new PolicyManager(RandomIdGenerator.INSTANCE, store);
+    PolicyEntity policy =
+        putPolicy(
+            store,
+            metalake,
+            "filter",
+            Policy.BuiltInType.ROW_FILTER,
+            PolicyContents.rowFilter("(col_1 INTEGER) RETURNS BOOLEAN -> col_1 = 1"));
+    String hidden = HiddenPolicyTag.name(policy.id());
+    try (EnvOverride overrides = new EnvOverride();
+        MockedSecurity security = new MockedSecurity(new UserPrincipal("tester"))) {
+      overrides.setPolicyAndTagDispatchers(policies, tags).set("eventBus", mock(EventBus.class));
+      for (String tag : List.of("first", "second", "third", "z_last")) {
+        createAndInsertTagEntity(tag, "", metalake);
+        tags.addPolicyForTag(metalake, tag, "filter", AllValuesSelector.get());
+      }
+      PolicyOperations operations = withHttpRequest(new PolicyOperations(policies));
+      GravitinoAuthorizer authorizer = security.mockAuthorizer(MetadataObject.Type.POLICY);
+      Method method =
+          PolicyOperations.class.getMethod(
+              "deletePolicy", String.class, String.class, boolean.class);
+      MethodInvocation delete =
+          invocation(
+              method,
+              new Object[] {metalake, "filter", false},
+              ignored -> operations.deletePolicy(metalake, "filter", false));
+      MethodInvocation force =
+          invocation(
+              method,
+              new Object[] {metalake, "filter", true},
+              ignored -> operations.deletePolicy(metalake, "filter", true));
+      Response response = intercept(method, delete);
+      assertEquals(409, response.getStatus());
+      assertFalse(((ErrorResponse) response.getEntity()).getMessage().contains("[first"));
+      assertEquals(403, intercept(method, force).getStatus());
+      assertEquals(5, bindingNames(policies, metalake, "filter").size());
+
+      doReturn(true).when(authorizer).isOwner(any(), any(), any(), any());
+      String message = ((ErrorResponse) intercept(method, delete).getEntity()).getMessage();
+      assertTrue(message.contains("tags: 4 [first, second, third]"), message);
+      assertFalse(message.contains(hidden));
+      assertEquals(200, intercept(method, force).getStatus());
+      assertFalse(store.exists(NameIdentifierUtil.ofTag(metalake, hidden), Entity.EntityType.TAG));
+      assertTrue(store.exists(NameIdentifierUtil.ofTag(metalake, "first"), Entity.EntityType.TAG));
+      assertEquals(0, tags.listPolicyAssociationsForTag(metalake, "first").length);
     }
   }
 

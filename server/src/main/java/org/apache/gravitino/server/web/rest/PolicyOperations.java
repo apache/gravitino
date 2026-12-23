@@ -313,14 +313,19 @@ public class PolicyOperations {
   public Response deletePolicy(
       @PathParam("metalake") @AuthorizationMetadata(type = Entity.EntityType.METALAKE)
           String metalake,
-      @PathParam("policy") @AuthorizationMetadata(type = Entity.EntityType.POLICY) String name) {
+      @PathParam("policy") @AuthorizationMetadata(type = Entity.EntityType.POLICY) String name,
+      @QueryParam("force") @DefaultValue("false") boolean force) {
     LOG.info("Received delete policy request for policy: {} under metalake: {}", name, metalake);
 
     try {
       return Utils.doAs(
           httpRequest,
           () -> {
-            boolean deleted = policyDispatcher.deletePolicy(metalake, name);
+            boolean deleted =
+                policyDispatcher.deletePolicy(
+                    metalake,
+                    name,
+                    new AssociationDeletionCheck(metalake, Entity.EntityType.POLICY, name, force));
             if (!deleted) {
               LOG.warn("Cannot find to be deleted policy {} under metalake {}", name, metalake);
             } else {

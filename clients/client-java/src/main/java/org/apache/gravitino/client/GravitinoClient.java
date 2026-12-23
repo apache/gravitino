@@ -738,7 +738,12 @@ public class GravitinoClient extends GravitinoClientBase
 
   @Override
   public boolean deleteTag(String name) {
-    return getMetalake().deleteTag(name);
+    return deleteTag(name, false);
+  }
+
+  @Override
+  public boolean deleteTag(String name, boolean force) {
+    return getMetalake().deleteTag(name, force);
   }
 
   @Override
@@ -855,7 +860,12 @@ public class GravitinoClient extends GravitinoClientBase
 
   @Override
   public boolean deletePolicy(String name) {
-    return getMetalake().deletePolicy(name);
+    return deletePolicy(name, false);
+  }
+
+  @Override
+  public boolean deletePolicy(String name, boolean force) {
+    return getMetalake().deletePolicy(name, force);
   }
 
   @Override

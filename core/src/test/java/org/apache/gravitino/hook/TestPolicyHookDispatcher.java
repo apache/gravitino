@@ -27,6 +27,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.apache.commons.lang3.reflect.FieldUtils;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.authorization.GravitinoAuthorizer;
@@ -93,7 +94,8 @@ public class TestPolicyHookDispatcher {
 
   @Test
   public void testDeletePolicyInvalidatesNameIdMapping() {
-    when(mockDispatcher.deletePolicy("test_metalake", "test_policy")).thenReturn(true);
+    when(mockDispatcher.deletePolicy("test_metalake", "test_policy", AssociationCheck.RESTRICT))
+        .thenReturn(true);
 
     Assertions.assertTrue(hookDispatcher.deletePolicy("test_metalake", "test_policy"));
     verify(mockAuthorizer)
@@ -105,7 +107,8 @@ public class TestPolicyHookDispatcher {
 
   @Test
   public void testDeleteMissingPolicyDoesNotInvalidateNameIdMapping() {
-    when(mockDispatcher.deletePolicy("test_metalake", "test_policy")).thenReturn(false);
+    when(mockDispatcher.deletePolicy("test_metalake", "test_policy", AssociationCheck.RESTRICT))
+        .thenReturn(false);
 
     Assertions.assertFalse(hookDispatcher.deletePolicy("test_metalake", "test_policy"));
     verify(mockAuthorizer, never()).handleEntityNameIdMappingChange(any(), any(), any());

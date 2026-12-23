@@ -25,6 +25,7 @@ import com.google.common.base.Preconditions;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,7 +33,9 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.annotation.Nullable;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.GravitinoEnv;
@@ -199,17 +202,23 @@ public class PolicyMetaService {
     return updatedPolicyEntity;
   }
 
+  /** Deletes an unassociated policy. */
+  public boolean deletePolicy(NameIdentifier ident) {
+    return deletePolicy(ident, AssociationCheck.RESTRICT);
+  }
+
+  /** Checks associations while holding the row lock before deleting the policy. */
   @Monitored(
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "deletePolicy")
-  public boolean deletePolicy(NameIdentifier ident) {
+  public boolean deletePolicy(NameIdentifier ident, AssociationCheck check) {
     PolicyPO policyPO;
     try {
       policyPO = getPolicyPOByMetalakeAndName(ident.namespace().level(0), ident.name());
     } catch (NoSuchEntityException e) {
       return false;
     }
-    return deletePolicy(ident, policyPO);
+    return deletePolicy(ident, policyPO, check);
   }
 
   /**
@@ -224,10 +233,42 @@ public class PolicyMetaService {
    */
   @VisibleForTesting
   boolean deletePolicy(NameIdentifier ident, PolicyPO policyPO) {
+    return deletePolicy(ident, policyPO, AssociationCheck.RESTRICT);
+  }
+
+  private boolean deletePolicy(NameIdentifier ident, PolicyPO policyPO, AssociationCheck check) {
     long policyId = policyPO.getPolicyId();
 
     try {
       SessionUtils.doMultipleWithCommit(
+          () -> {
+            PolicyPO locked =
+                lockPolicies(Collections.singletonList(policyPO)).get(policyPO.getPolicyId());
+            if (!Objects.equals(locked.getOccVersion(), policyPO.getOccVersion())) {
+              throw policyWriteFailure(ident, policyPO);
+            }
+            SessionUtils.clearSessionCache();
+            List<PolicyTagRelPO> bindings =
+                SessionUtils.getWithoutCommit(
+                    PolicyTagRelMapper.class,
+                    mapper ->
+                        mapper.listByPolicyNames(
+                            ident.namespace().level(0), Collections.singletonList(ident.name())));
+            List<TagPO> assigned =
+                SessionUtils.getWithoutCommit(
+                    TagMetadataObjectRelMapper.class,
+                    mapper ->
+                        mapper.listTagPOsByMetadataObjectIdAndType(
+                            policyId, MetadataObject.Type.POLICY.name()));
+            check.check(
+                Stream.concat(
+                        bindings.stream().map(PolicyTagRelPO::getTagName),
+                        assigned.stream().map(TagPO::getTagName))
+                    .filter(name -> !HiddenPolicyTag.name(policyId).equals(name))
+                    .distinct()
+                    .collect(Collectors.toList()),
+                Collections.emptyList());
+          },
           () -> beforeRemove(policyId),
           () -> deletePolicyWithVersion(ident, policyPO),
           () -> deleteHiddenTagWithoutCommit(policyPO, ident.namespace().level(0)),
@@ -672,7 +713,7 @@ public class PolicyMetaService {
     }
     NameIdentifier tagIdentifier = NameIdentifierUtil.ofTag(metalake, tag.getTagName());
     Preconditions.checkState(
-        TagMetaService.getInstance().deleteTag(tagIdentifier, tag),
+        TagMetaService.getInstance().deleteHiddenTag(tagIdentifier, tag, policy.getPolicyId()),
         "Failed to delete hidden tag %s for policy %s",
         tag.getTagName(),
         policy.getPolicyId());

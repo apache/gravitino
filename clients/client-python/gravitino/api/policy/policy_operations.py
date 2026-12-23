@@ -139,16 +139,18 @@ class PolicyOperations(ABC):
         raise NotImplementedError()
 
     @abstractmethod
-    def delete_policy(self, policy_name: str) -> bool:
+    def delete_policy(self, policy_name: str, force: bool = False) -> bool:
         """Deletes a policy from the metalake.
 
         Args:
             policy_name: The name of the policy.
+            force (bool): Remove existing associations if authorized.
 
         Returns:
             bool: True if the policy was deleted, False if it did not exist.
 
         Raises:
+            InUseException: If the policy has tag associations and force is False.
             NoSuchPolicyException: If the policy does not exist.
         """
         raise NotImplementedError()

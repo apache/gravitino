@@ -23,9 +23,11 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.annotation.Evolving;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.exceptions.PolicyAlreadyExistsException;
 import org.apache.gravitino.meta.PolicyEntity;
@@ -118,8 +120,14 @@ public interface PolicyDispatcher {
    * @param metalake the name of the metalake
    * @param policyName the name of the policy
    * @return True if the policy was successfully deleted, false otherwise.
+   * @throws InUseException If a user tag is associated with the policy.
    */
-  boolean deletePolicy(String metalake, String policyName);
+  default boolean deletePolicy(String metalake, String policyName) {
+    return deletePolicy(metalake, policyName, AssociationCheck.RESTRICT);
+  }
+
+  /** Deletes the policy subject to a transactional check of its associations. */
+  boolean deletePolicy(String metalake, String policyName, AssociationCheck check);
 
   /**
    * List tag names directly associated with the specified policy.
