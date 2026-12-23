@@ -19,12 +19,17 @@
 
 package org.apache.gravitino.flink.connector.catalog;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
+import org.apache.gravitino.Catalog;
 import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactoryOptions;
 import org.junit.jupiter.api.AfterEach;
@@ -86,6 +91,22 @@ public class TestGravitinoCatalogManagerBasicAuth {
         IllegalArgumentException.class,
         () ->
             GravitinoCatalogManager.create(GRAVITINO_URI, METALAKE, basicAuthConfig("alice", " ")));
+  }
+
+  @Test
+  void testDiscoveryIncludesOnlyEnabledRelationalCatalogs() {
+    Catalog enabled = mock(Catalog.class);
+    when(enabled.name()).thenReturn("enabled");
+    when(enabled.type()).thenReturn(Catalog.Type.RELATIONAL);
+    when(enabled.properties()).thenReturn(Map.of());
+    Catalog disabled = mock(Catalog.class);
+    when(disabled.type()).thenReturn(Catalog.Type.RELATIONAL);
+    when(disabled.properties()).thenReturn(Map.of(Catalog.PROPERTY_IN_USE, "FaLsE"));
+    Catalog fileset = mock(Catalog.class);
+    when(fileset.type()).thenReturn(Catalog.Type.FILESET);
+    assertEquals(
+        Set.of("enabled"),
+        GravitinoCatalogManager.enabledCatalogNames(new Catalog[] {enabled, disabled, fileset}));
   }
 
   private static Map<String, String> basicAuthConfig(String username, String password) {

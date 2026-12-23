@@ -39,10 +39,10 @@ import org.apache.gravitino.policy.Policy;
  * {@code commit-job} rows.
  *
  * <p>Shape stays close to Iceberg update-stats {@code runJob} conf: each {@link Task} carries TMS
- * routing fields plus a flat {@code parameters} map (old template placeholders). Shared {@code
- * updater_options} and {@code spark_conf} sit at the top as JSON object strings. Submit applies
- * soft-slot {@code actionId} values onto tasks, then builds a {@code tasks[]} wire jobConf for
- * {@code runJob}.
+ * routing fields plus a flat {@code parameters} map (procedure placeholders; compaction {@code
+ * options} is a JSON object string). Shared {@code updater_options} and {@code spark_conf} sit at
+ * the top as JSON object strings. Submit applies soft-slot {@code actionId} values onto tasks, then
+ * builds a {@code tasks[]} wire jobConf for {@code runJob}.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public final class MaintenanceJobSpec {
@@ -224,7 +224,7 @@ public final class MaintenanceJobSpec {
      * @param policyId policy entity id
      * @param policyType {@link org.apache.gravitino.policy.Policy.BuiltInType#policyType()}
      * @param actionId soft-slot action id when known; null at schedule
-     * @param parameters flat template placeholders (old builtin jobConf keys)
+     * @param parameters procedure placeholders; compaction {@code options} is a JSON object string
      */
     public Task(
         long tableId,
@@ -240,7 +240,7 @@ public final class MaintenanceJobSpec {
      * @param policyId policy entity id
      * @param policyType {@link org.apache.gravitino.policy.Policy.BuiltInType#policyType()}
      * @param actionId soft-slot action id when known; null at schedule
-     * @param parameters flat template placeholders (old builtin jobConf keys)
+     * @param parameters procedure placeholders; compaction {@code options} is a JSON object string
      * @param minIntervalMs schedule-time effective cooldown; null when unknown
      */
     public Task(
@@ -333,14 +333,14 @@ public final class MaintenanceJobSpec {
     }
 
     /**
-     * @return flat template placeholders
+     * @return procedure placeholders; compaction {@code options} is a JSON object string
      */
     public Map<String, String> getParameters() {
       return parameters;
     }
 
     /**
-     * @param parameters flat template placeholders
+     * @param parameters procedure placeholders; compaction {@code options} is a JSON object string
      */
     public void setParameters(Map<String, String> parameters) {
       this.parameters =

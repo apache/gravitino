@@ -18,7 +18,7 @@ Apache Gravitino provides the ability to manage Apache Iceberg metadata.
 ### Requirements and Limitations
 
 :::info
-Builds with Apache Iceberg `1.11.0`. The Apache Iceberg table format version is `2` by default.
+Builds with Apache Iceberg `1.12.0`. The Apache Iceberg table format version is `2` by default.
 :::
 
 Flink and Spark clients may use a different Iceberg version than the server.
@@ -251,6 +251,8 @@ Supports using google credential file to access GCS data.
 |----------------------------|------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------|----------|
 | `io-impl`                  | The IO implementation for `FileIO` in Iceberg. Set it to `org.apache.iceberg.gcp.gcs.GCSFileIO` to explicitly use GCSFileIO. | `org.apache.iceberg.io.ResolvingFileIO` | No       |
 | `gcs-service-account-file` | Path of the GCS service account JSON file. Used for server-side FileIO and for `gcs-token` credential vending.               | GCS Application default credential.     | No       |
+
+GCS service account impersonation for token vending is available only in [static Iceberg REST server configuration](./iceberg-rest-service.md#gcs). Gravitino rejects `gcs-impersonate-service-account` in catalog properties.
 
 For other Iceberg GCS properties not managed by Gravitino like `gcs.project-id`, you could config it directly by `gravitino.bypass.gcs.project-id`.
 

@@ -139,8 +139,8 @@ public interface PolicyContentDTO extends PolicyContent {
   /**
    * Reads a boolean without silently coercing numbers or strings.
    *
-   * <p>Shared by Iceberg maintenance policy boolean fields ({@code dryRun}, {@code streamResults},
-   * {@code use_caching}, {@code commitTrigger}).
+   * <p>Shared by Iceberg maintenance policy boolean fields ({@code dryRun}, {@code prefixListing},
+   * {@code streamResults}, {@code use_caching}, {@code commitTrigger}).
    */
   class StrictBooleanDeserializer extends JsonDeserializer<Boolean> {
     @Override
@@ -531,6 +531,12 @@ public interface PolicyContentDTO extends PolicyContent {
     @JsonDeserialize(using = StrictBooleanDeserializer.class)
     private Boolean dryRun;
 
+    @Nullable
+    @JsonProperty("prefixListing")
+    @JsonDeserialize(using = StrictBooleanDeserializer.class)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean prefixListing;
+
     @EqualsAndHashCode.Exclude
     @Nullable
     @JsonProperty("timeTrigger")
@@ -588,6 +594,14 @@ public interface PolicyContentDTO extends PolicyContent {
      */
     public boolean dryRun() {
       return dryRun == null ? IcebergOrphanFileRemovalContent.DEFAULT_DRY_RUN : dryRun;
+    }
+
+    /**
+     * @return optional Iceberg {@code prefix_listing} override, or {@code null} for auto
+     */
+    @Nullable
+    public Boolean prefixListing() {
+      return prefixListing;
     }
 
     @Override
@@ -657,6 +671,7 @@ public interface PolicyContentDTO extends PolicyContent {
           olderThanDays(),
           location(),
           dryRun(),
+          prefixListing(),
           spec.timeTrigger(),
           spec.commitTrigger(),
           spec.minIntervalMs(),

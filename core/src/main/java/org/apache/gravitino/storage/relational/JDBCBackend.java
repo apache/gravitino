@@ -316,7 +316,10 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     boolean committed = false;
     try {
       E updatedEntity = updateEntity(ident, entityType, updater);
-      EntityChangeLogWriter.append(ident, entityType, OperateType.ALTER);
+      // PolicyMetaService appends its own ALTER only when the policy actually changes.
+      if (entityType != Entity.EntityType.POLICY) {
+        EntityChangeLogWriter.append(ident, entityType, OperateType.ALTER);
+      }
       if (transactionOwner) {
         SessionUtils.commitTransaction();
       }

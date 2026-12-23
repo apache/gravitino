@@ -589,6 +589,12 @@ components:
           type: boolean
           default: false
           description: List candidates without deleting them.
+        prefixListing:
+          type: boolean
+          nullable: true
+          description: >
+            Optional Iceberg `prefix_listing` override. When omitted, the built-in job
+            auto-enables prefix listing when `table.io()` supports prefix operations.
 
     IcebergOrphanFileRemovalPolicy:
       allOf:

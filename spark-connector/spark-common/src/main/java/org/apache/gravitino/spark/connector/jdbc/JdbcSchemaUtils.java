@@ -31,16 +31,22 @@ final class JdbcSchemaUtils {
 
   @Nullable
   static DataType fieldType(StructType schema, String name) {
-    DataType candidate = null;
+    StructField field = findField(schema, name);
+    return field == null ? null : field.dataType();
+  }
+
+  @Nullable
+  static StructField findField(StructType schema, String name) {
+    StructField candidate = null;
     boolean ambiguous = false;
     for (StructField field : schema.fields()) {
       // PostgreSQL can have distinct quoted columns that differ only in case.
       if (field.name().equals(name)) {
-        return field.dataType();
+        return field;
       }
       if (field.name().equalsIgnoreCase(name)) {
         ambiguous |= candidate != null;
-        candidate = field.dataType();
+        candidate = field;
       }
     }
     // Preserve case-insensitive lookup only when it identifies a single source column.

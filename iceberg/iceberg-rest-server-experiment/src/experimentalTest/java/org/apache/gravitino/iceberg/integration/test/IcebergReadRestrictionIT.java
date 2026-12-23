@@ -32,7 +32,9 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.authorization.Privilege;
 import org.apache.gravitino.authorization.Privileges;
@@ -81,6 +83,8 @@ public class IcebergReadRestrictionIT extends IcebergAuthorizationIT {
             ",",
             Paths.get(experimentalServerHome, "build", "libs").toString(),
             Paths.get(experimentalServerHome, "build", "dependencies").toString()));
+    customConfigs.put("gravitino.authenticator.oauth.userAttributes", "country");
+    customConfigs.put("gravitino.authenticator.oauth.requestAttributes", "client_id");
     super.startIntegrationTest();
     // Limit retries when table loads are expected to fail.
     sql("SET `spark.sql.catalog.%s.rest.client.max-retries`=1", SPARK_CATALOG_NAME);
@@ -282,6 +286,64 @@ public class IcebergReadRestrictionIT extends IcebergAuthorizationIT {
     Assertions.assertTrue(normalRestrictions.contains(NORMAL_USER));
     Assertions.assertTrue(superRestrictions.contains(SUPER_USER));
     Assertions.assertNotEquals(normalRestrictions, superRestrictions);
+  }
+
+  @Test
+  void testSameUserSessionsBindIndependentRestrictionsAndEtags() throws Exception {
+    String tableName = "request_attributes";
+    catalogClientWithAllPrivilege
+        .asTableCatalog()
+        .createTable(
+            NameIdentifier.of(SCHEMA_NAME, tableName),
+            new Column[] {
+              Column.of("country", Types.StringType.get(), "country"),
+              Column.of("account", Types.StringType.get(), "account")
+            },
+            "table_comment",
+            new HashMap<>());
+    HttpResponse<String> denied = loadSession(tableName, "mock", null).get();
+    Assertions.assertEquals(403, denied.statusCode(), denied.body());
+    grantTablePrivileges(tableName, Privileges.SelectTable.allow(), Privileges.ModifyTable.allow());
+    sql("USE %s", SPARK_CATALOG_NAME);
+    sql("USE %s", SCHEMA_NAME);
+    sql("INSERT INTO %s VALUES ('CA', 'A'), ('US', 'B')", tableName);
+    String filter =
+        createPolicyTag(
+            Policy.BuiltInType.ROW_FILTER,
+            "(country STRING) RETURNS BOOLEAN -> country = user_attribute('country')");
+    String mask =
+        createPolicyTag(
+            Policy.BuiltInType.COLUMN_MASK,
+            "(value STRING) RETURNS STRING -> CASE WHEN request_attribute('client_id') = 'portal' THEN value ELSE mask_to_fixed_value(value) END");
+    Table table = loadTable(tableName);
+    table.supportsTags().associateTags(new String[] {filter}, null);
+    table.columns()[1].supportsTags().associateTags(new String[] {mask}, null);
+
+    CompletableFuture<HttpResponse<String>> portal = loadSession(tableName, "mock", null);
+    CompletableFuture<HttpResponse<String>> editor = loadSession(tableName, "editor", null);
+    String portalTag = sessionTag(portal.get(), "CA", false);
+    String editorTag = sessionTag(editor.get(), "US", true);
+    Assertions.assertNotEquals(portalTag, editorTag);
+    Assertions.assertEquals(304, loadSession(tableName, "mock", portalTag).get().statusCode());
+    Assertions.assertEquals(
+        editorTag, sessionTag(loadSession(tableName, "editor", portalTag).get(), "US", true));
+    HttpResponse<String> missing = loadSession(tableName, "missing", portalTag).get();
+    Assertions.assertTrue(missing.statusCode() >= 400, missing.body());
+    Assertions.assertTrue(
+        missing.body().contains("Unable to resolve read restrictions"), missing.body());
+
+    List<Object[]> rows = sql("SELECT country, account FROM %s", tableName);
+    Assertions.assertEquals(1, rows.size());
+    Assertions.assertArrayEquals(new Object[] {"CA", "A"}, rows.get(0));
+    sql("SET spark.sql.catalog.editor=org.apache.iceberg.spark.SparkCatalog");
+    sql("SET spark.sql.catalog.editor.type=rest");
+    sql("SET spark.sql.catalog.editor.uri=%s", getIcebergRestServiceUri());
+    sql("SET spark.sql.catalog.editor.rest.auth.type=basic");
+    sql("SET spark.sql.catalog.editor.rest.auth.basic.username=%s", NORMAL_USER);
+    sql("SET spark.sql.catalog.editor.rest.auth.basic.password=editor");
+    rows = sql("SELECT country, account FROM editor.%s.%s", SCHEMA_NAME, tableName);
+    Assertions.assertEquals(1, rows.size());
+    Assertions.assertArrayEquals(new Object[] {"US", "XXXXXXXX"}, rows.get(0));
   }
 
   @Test
@@ -885,6 +947,35 @@ public class IcebergReadRestrictionIT extends IcebergAuthorizationIT {
 
   private JsonNode loadTableResponseAs(String schemaName, String tableName, String userName)
       throws Exception {
+    HttpResponse<String> response =
+        httpClient.send(
+            tableRequest(schemaName, tableName, userName, "mock").build(),
+            HttpResponse.BodyHandlers.ofString());
+    Assertions.assertEquals(200, response.statusCode(), response.body());
+    return new ObjectMapper().readTree(response.body());
+  }
+
+  private CompletableFuture<HttpResponse<String>> loadSession(
+      String tableName, String password, @Nullable String etag) {
+    HttpRequest.Builder request = tableRequest(SCHEMA_NAME, tableName, NORMAL_USER, password);
+    if (etag != null) {
+      request.header("If-None-Match", etag);
+    }
+    return httpClient.sendAsync(request.build(), HttpResponse.BodyHandlers.ofString());
+  }
+
+  private static String sessionTag(HttpResponse<String> response, String country, boolean masked)
+      throws Exception {
+    Assertions.assertEquals(200, response.statusCode(), response.body());
+    String restrictions =
+        new ObjectMapper().readTree(response.body()).path("read-restrictions").toString();
+    Assertions.assertTrue(restrictions.contains(country), restrictions);
+    Assertions.assertEquals(masked, restrictions.contains("mask-to-fixed-value"), restrictions);
+    return response.headers().firstValue("ETag").orElseThrow();
+  }
+
+  private HttpRequest.Builder tableRequest(
+      String schemaName, String tableName, String userName, String password) {
     String uri =
         getIcebergRestServiceUri()
             + "v1/"
@@ -893,17 +984,10 @@ public class IcebergReadRestrictionIT extends IcebergAuthorizationIT {
             + schemaName
             + "/tables/"
             + tableName;
-    String credentials = userName + ":mock";
+    String credentials = userName + ":" + password;
     String authorization =
         "Basic " + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
-    HttpRequest request =
-        HttpRequest.newBuilder(URI.create(uri))
-            .header("Authorization", authorization)
-            .GET()
-            .build();
-    HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-    Assertions.assertEquals(200, response.statusCode(), response.body());
-    return new ObjectMapper().readTree(response.body());
+    return HttpRequest.newBuilder(URI.create(uri)).header("Authorization", authorization).GET();
   }
 
   private void grantTablePrivileges(String tableName, Privilege... privileges) {
