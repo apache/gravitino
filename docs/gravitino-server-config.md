@@ -482,6 +482,17 @@ vended credentials; the mechanism it opts out of is described in
 | `gravitino.catalog.classloader.sharing.enabled`     | Whether catalogs whose isolation-relevant properties match may share one classloader. Sharing reduces Metaspace usage; disabling it gives every catalog its own.                                                                                                                                       | `true`        |
 | `gravitino.catalog.credential.backfillToProperties` | Whether to return hidden catalog credentials such as `jdbc-password` in the catalog properties response, for connectors that cannot consume vended credentials. Anyone who can read catalog properties can then read those credentials. Turn it off once your connectors are upgraded.                 | `false`       |
 
+### Fileset Storage Locations
+
+| Configuration Item                                    | Description                                                                                                                                                                                                                                                                                                                                                 | Default Value |
+|-------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------|
+| `gravitino.fileset.rejectOverlappingStorageLocations` | Whether to reject creating a fileset, or converting an `EXTERNAL` fileset to `MANAGED`, if its storage location overlaps the location of another fileset of the metalake and either of the two is `MANAGED`. If `false`, the request is accepted and a warning is logged. See [Overlapping Storage Locations](./filesets.md#overlapping-storage-locations). | `false`       |
+
+Drops that would delete data of another fileset are refused whatever the value. If several servers
+share a database, give all of them the same value. When the setting is `true`, the creates and the
+`EXTERNAL`-to-`MANAGED` conversions of the filesets of one metalake run one at a time while they are
+stored, and wait for other changes that lock the metalake.
+
 ### Sensitive property key matching
 
 Gravitino masks credential-like property keys on list/get responses and can recover undeclared

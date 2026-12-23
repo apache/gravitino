@@ -87,6 +87,7 @@ import org.apache.gravitino.connector.CatalogDropAware;
 import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
+import org.apache.gravitino.connector.SupportsCascadeDropCheck;
 import org.apache.gravitino.connector.SupportsSchemas;
 import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.apache.gravitino.connector.authorization.BaseAuthorization;
@@ -98,6 +99,7 @@ import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.GravitinoRuntimeException;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
@@ -1475,10 +1477,6 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
               checkCatalogSchemasBeforeDrop(ident, schemaEntities, catalogWrapper);
             }
 
-            // A refused drop must not revoke access. Keep the validated wrapper leased until the
-            // delete finishes and run the plugin before any managed storage is removed.
-            removeCatalogPrivileges(ident, catalogWrapper);
-
             // Child write-through secrets: capture properties (URNs) from the entity, then
             // deleteSecrets after a successful drop — same capture-before-delete pattern as
             // FilesetCatalogOperations.dropSchema. Fileset secrets are cleaned inside that
@@ -1486,27 +1484,24 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
             boolean managedStorage = isManagedStorageCatalog(catalogWrapper);
             List<Map<String, String>> unmanagedSchemaSecrets =
                 managedStorage ? null : new ArrayList<>();
-            if (managedStorage) {
-              for (SchemaEntity schema : schemaEntities) {
-                Map<String, String> schemaProps = copyProperties(schema.properties());
-                try {
-                  boolean dropped =
-                      catalogWrapper.doWithSchemaOps(
-                          ops -> ops.dropSchema(schema.nameIdentifier(), true));
-                  if (dropped) {
-                    secretManager.deleteSecretsFromProperties(schemaProps);
-                  }
-                } catch (OptimisticLockException e) {
-                  // A conflict with a concurrent writer, such as a lock wait timeout.
-                  throw e;
-                } catch (Exception e) {
-                  LOG.warn("Failed to drop schema {}", schema.nameIdentifier());
-                  throw new RuntimeException("Failed to drop schema " + schema.nameIdentifier(), e);
-                }
+            // The schemas of a catalog that is dropped with all of them do not block each other.
+            // The check of the whole drop and the deletion share this scope.
+            try (FilesetDropScope ignored = FilesetDropScope.enter(ident)) {
+              // Refuse the whole drop before anything of it, including its privileges, is removed.
+              if (managedStorage) {
+                checkManagedSchemasDrop(ident, schemaEntities, catalogWrapper);
               }
-            } else {
-              for (SchemaEntity schema : schemaEntities) {
-                unmanagedSchemaSecrets.add(copyProperties(schema.properties()));
+
+              // A refused drop must not revoke access. Keep the validated wrapper leased until the
+              // delete finishes and run the plugin before any managed storage is removed.
+              removeCatalogPrivileges(ident, catalogWrapper);
+
+              if (managedStorage) {
+                dropManagedSchemas(schemaEntities, catalogWrapper);
+              } else {
+                for (SchemaEntity schema : schemaEntities) {
+                  unmanagedSchemaSecrets.add(copyProperties(schema.properties()));
+                }
               }
             }
 
@@ -1571,6 +1566,44 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
           AuthorizationUtils.removeCatalogPrivileges(plugin, catalog.name(), locations);
           return null;
         });
+  }
+
+  private void checkManagedSchemasDrop(
+      NameIdentifier catalogIdent, List<SchemaEntity> schemaEntities, CatalogWrapper catalogWrapper)
+      throws Exception {
+    // Without schemas there is nothing to check, and the catalog operations must not be required:
+    // a catalog whose operations fail to initialize can still be dropped.
+    if (schemaEntities.isEmpty()) {
+      return;
+    }
+    catalogWrapper.doWithCatalogOps(
+        operations -> {
+          if (operations instanceof SupportsCascadeDropCheck) {
+            ((SupportsCascadeDropCheck) operations).checkCascadeDrop(catalogIdent);
+          }
+          return null;
+        });
+  }
+
+  private void dropManagedSchemas(
+      List<SchemaEntity> schemaEntities, CatalogWrapper catalogWrapper) {
+    for (SchemaEntity schema : schemaEntities) {
+      Map<String, String> schemaProps = copyProperties(schema.properties());
+      try {
+        boolean dropped =
+            catalogWrapper.doWithSchemaOps(ops -> ops.dropSchema(schema.nameIdentifier(), true));
+        if (dropped) {
+          secretManager.deleteSecretsFromProperties(schemaProps);
+        }
+      } catch (OptimisticLockException | InUseException e) {
+        // A conflict with a concurrent writer, such as a lock wait timeout, or a refusal that the
+        // caller must see as it is.
+        throw e;
+      } catch (Exception e) {
+        LOG.warn("Failed to drop schema {}", schema.nameIdentifier());
+        throw new RuntimeException("Failed to drop schema " + schema.nameIdentifier(), e);
+      }
+    }
   }
 
   private static Map<String, String> copyProperties(Map<String, String> properties) {

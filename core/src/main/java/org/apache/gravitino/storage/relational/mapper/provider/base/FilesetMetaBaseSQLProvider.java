@@ -24,11 +24,13 @@ import static org.apache.gravitino.storage.relational.mapper.FilesetMetaMapper.V
 
 import java.util.List;
 import java.util.Objects;
+import javax.annotation.Nullable;
 import org.apache.gravitino.storage.relational.mapper.CatalogMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.SchemaMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.provider.DatabaseTimeSQL;
 import org.apache.gravitino.storage.relational.po.FilesetPO;
+import org.apache.gravitino.storage.relational.utils.SqlLikePattern;
 import org.apache.ibatis.annotations.Param;
 
 public class FilesetMetaBaseSQLProvider {
@@ -417,5 +419,101 @@ public class FilesetMetaBaseSQLProvider {
         + " AND fm.deleted_at = 0 AND vi.deleted_at = 0 AND sm.deleted_at = 0"
         + " AND cm.deleted_at = 0 AND mm.deleted_at = 0"
         + "</script>";
+  }
+
+  /**
+   * Returns SQL that selects one page of fileset storage locations in ascending row ID order.
+   *
+   * @param metalakeName the metalake name
+   * @param catalogName the catalog to restrict to, or {@code null}
+   * @param schemaName the schema to restrict to, or {@code null}
+   * @param afterRowId the exclusive lower bound of the row ID
+   * @param limit the maximum number of rows
+   * @return the select SQL
+   */
+  public String listFilesetLocations(
+      @Param("metalakeName") String metalakeName,
+      @Param("catalogName") @Nullable String catalogName,
+      @Param("schemaName") @Nullable String schemaName,
+      @Param("afterRowId") long afterRowId,
+      @Param("limit") int limit) {
+    return "<script>"
+        + selectFilesetLocations()
+        + " AND vi.id > #{afterRowId}"
+        + "<if test='catalogName != null'> AND cm.catalog_name = #{catalogName}</if>"
+        + "<if test='schemaName != null'> AND sm.schema_name = #{schemaName}</if>"
+        + " ORDER BY vi.id LIMIT #{limit}"
+        + "</script>";
+  }
+
+  /**
+   * Returns SQL that selects the fileset storage locations that may overlap the paths described by
+   * the patterns.
+   *
+   * <p>The result must include every location that {@code StorageLocationPath} can consider
+   * overlapping. Besides the patterns it always includes the locations that a pattern over the path
+   * could miss: roots, spellings with redundant slashes or dot segments, and values that are
+   * neither absolute paths nor hierarchical URIs.
+   *
+   * @param metalakeName the metalake name
+   * @param pathPatterns LIKE patterns over the stored location, escaped by {@link SqlLikePattern}
+   * @return the select SQL
+   */
+  public String listFilesetLocationsByPath(
+      @Param("metalakeName") String metalakeName,
+      @Param("pathPatterns") List<String> pathPatterns) {
+    return "<script>"
+        + selectFilesetLocations()
+        + " AND ("
+        + "<foreach collection='pathPatterns' item='pattern' separator=' OR '>"
+        + "vi.storage_location LIKE #{pattern} "
+        + SqlLikePattern.ESCAPE_CLAUSE
+        + "</foreach>"
+        // Roots: "file:/", "file:///", "/" and a URI that has nothing after its authority.
+        + " OR vi.storage_location LIKE '%:/'"
+        + " OR vi.storage_location LIKE '%:///'"
+        + " OR vi.storage_location LIKE '/'"
+        + " OR (vi.storage_location LIKE '%://%'"
+        + " AND vi.storage_location NOT LIKE '%://%/_%')"
+        // Redundant slashes, after the one that may follow the scheme, and dot segments.
+        + " OR vi.storage_location LIKE '%:/%//%'"
+        + " OR vi.storage_location LIKE '/%//%'"
+        + " OR vi.storage_location LIKE '//%'"
+        + " OR vi.storage_location LIKE '%/.%'"
+        // Values that are neither absolute paths nor hierarchical URIs.
+        + " OR (vi.storage_location NOT LIKE '%:/%' AND vi.storage_location NOT LIKE '/%')"
+        + ")"
+        + "</script>";
+  }
+
+  /**
+   * Returns SQL that selects the greatest row ID of the fileset version table.
+   *
+   * @return the select SQL
+   */
+  public String selectMaxFilesetLocationRowId() {
+    return "SELECT COALESCE(MAX(id), 0) FROM " + VERSION_TABLE_NAME;
+  }
+
+  private String selectFilesetLocations() {
+    return "SELECT vi.id AS rowId, fm.fileset_id AS filesetId, cm.catalog_name AS catalogName,"
+        + " sm.schema_name AS schemaName, fm.fileset_name AS filesetName, fm.type AS type,"
+        + " vi.storage_location AS storageLocation"
+        + " FROM "
+        + MetalakeMetaMapper.TABLE_NAME
+        + " mm INNER JOIN "
+        + META_TABLE_NAME
+        + " fm ON fm.metalake_id = mm.metalake_id AND fm.deleted_at = 0"
+        + " INNER JOIN "
+        + CatalogMetaMapper.TABLE_NAME
+        + " cm ON cm.catalog_id = fm.catalog_id AND cm.deleted_at = 0"
+        + " INNER JOIN "
+        + SchemaMetaMapper.TABLE_NAME
+        + " sm ON sm.schema_id = fm.schema_id AND sm.deleted_at = 0"
+        + " INNER JOIN "
+        + VERSION_TABLE_NAME
+        + " vi ON vi.fileset_id = fm.fileset_id AND vi.version = fm.current_version"
+        + " AND vi.deleted_at = 0"
+        + " WHERE mm.metalake_name = #{metalakeName} AND mm.deleted_at = 0";
   }
 }

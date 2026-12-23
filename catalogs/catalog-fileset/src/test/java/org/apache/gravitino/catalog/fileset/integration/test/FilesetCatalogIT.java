@@ -48,6 +48,7 @@ import org.apache.gravitino.audit.InternalClientType;
 import org.apache.gravitino.client.GravitinoMetalake;
 import org.apache.gravitino.exceptions.FilesetAlreadyExistsException;
 import org.apache.gravitino.exceptions.IllegalNameIdentifierException;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchFilesetException;
 import org.apache.gravitino.file.Fileset;
@@ -1343,6 +1344,104 @@ public class FilesetCatalogIT extends BaseIT {
             type,
             storageLocations,
             properties);
+  }
+
+  @Test
+  public void testDropOfAFilesetWithOverlappingDataIsRefused() throws IOException {
+    String location = storageLocation(GravitinoITUtils.genRandomName("overlap_drop"));
+    NameIdentifier managed = overlapFileset(catalog, schemaName, MANAGED, location);
+    NameIdentifier external =
+        overlapFileset(catalog, schemaName, Fileset.Type.EXTERNAL, location + "/inner");
+    Path data = writeFile(location + "/inner/data.txt");
+
+    InUseException refusal =
+        Assertions.assertThrows(
+            InUseException.class, () -> catalog.asFilesetCatalog().dropFileset(managed));
+
+    Assertions.assertTrue(refusal.getMessage().contains(external.name()), refusal.getMessage());
+    Assertions.assertTrue(fileSystem.exists(data));
+    Assertions.assertTrue(catalog.asFilesetCatalog().filesetExists(managed));
+
+    Assertions.assertTrue(catalog.asFilesetCatalog().dropFileset(external));
+    Assertions.assertTrue(catalog.asFilesetCatalog().dropFileset(managed));
+    Assertions.assertFalse(fileSystem.exists(data));
+  }
+
+  @Test
+  public void testSchemaCascadeWithOverlappingDataIsRefused() throws IOException {
+    String schema = GravitinoITUtils.genRandomName("overlap_schema");
+    catalog.asSchemas().createSchema(schema, "comment", ImmutableMap.of());
+    String location = storageLocation(GravitinoITUtils.genRandomName("overlap_cascade"));
+    NameIdentifier managed = overlapFileset(catalog, schema, MANAGED, location);
+    NameIdentifier external =
+        overlapFileset(catalog, schemaName, Fileset.Type.EXTERNAL, location + "/inner");
+    Path data = writeFile(location + "/inner/data.txt");
+
+    Assertions.assertThrows(
+        InUseException.class, () -> catalog.asSchemas().dropSchema(schema, true));
+
+    Assertions.assertTrue(fileSystem.exists(data));
+    Assertions.assertTrue(catalog.asFilesetCatalog().filesetExists(managed));
+
+    Assertions.assertTrue(catalog.asFilesetCatalog().dropFileset(external));
+    Assertions.assertTrue(catalog.asSchemas().dropSchema(schema, true));
+    Assertions.assertFalse(fileSystem.exists(data));
+  }
+
+  @Test
+  public void testCatalogForceDropWithOverlappingDataIsRefused() throws IOException {
+    // The subclasses need storage settings that only their own catalog has.
+    Assumptions.assumeTrue(getClass() == FilesetCatalogIT.class);
+    String otherName = GravitinoITUtils.genRandomName("overlap_catalog");
+    Catalog other =
+        metalake.createCatalog(
+            otherName, Catalog.Type.FILESET, provider, "comment", ImmutableMap.of());
+    other.asSchemas().createSchema("overlap", "comment", ImmutableMap.of());
+    String location = storageLocation(GravitinoITUtils.genRandomName("overlap_force"));
+    NameIdentifier managed = overlapFileset(other, "overlap", MANAGED, location);
+    NameIdentifier external =
+        overlapFileset(catalog, schemaName, Fileset.Type.EXTERNAL, location + "/inner");
+    Path data = writeFile(location + "/inner/data.txt");
+
+    Assertions.assertThrows(InUseException.class, () -> metalake.dropCatalog(otherName, true));
+
+    Assertions.assertTrue(fileSystem.exists(data));
+    Assertions.assertTrue(other.asFilesetCatalog().filesetExists(managed));
+
+    Assertions.assertTrue(catalog.asFilesetCatalog().dropFileset(external));
+    Assertions.assertTrue(metalake.dropCatalog(otherName, true));
+    Assertions.assertFalse(fileSystem.exists(data));
+  }
+
+  @Test
+  public void testSchemaCascadeOverFilesetsThatOverlapEachOther() throws IOException {
+    String schema = GravitinoITUtils.genRandomName("overlap_inside");
+    catalog.asSchemas().createSchema(schema, "comment", ImmutableMap.of());
+    String location = storageLocation(GravitinoITUtils.genRandomName("overlap_inside"));
+    overlapFileset(catalog, schema, MANAGED, location);
+    overlapFileset(catalog, schema, Fileset.Type.EXTERNAL, location + "/inner");
+    overlapFileset(catalog, schema, Fileset.Type.EXTERNAL, location);
+    Path data = writeFile(location + "/inner/data.txt");
+
+    Assertions.assertTrue(catalog.asSchemas().dropSchema(schema, true));
+
+    Assertions.assertFalse(fileSystem.exists(data));
+  }
+
+  private NameIdentifier overlapFileset(
+      Catalog filesetCatalog, String schema, Fileset.Type type, String location) {
+    NameIdentifier ident =
+        NameIdentifier.of(schema, GravitinoITUtils.genRandomName("overlap_fileset"));
+    filesetCatalog.asFilesetCatalog().createFileset(ident, "comment", type, location, null);
+    return ident;
+  }
+
+  private Path writeFile(String location) throws IOException {
+    Path file = new Path(location);
+    try (FSDataOutputStream output = fileSystem.create(file)) {
+      output.writeUTF("data");
+    }
+    return file;
   }
 
   private void assertFilesetExists(String filesetName) throws IOException {

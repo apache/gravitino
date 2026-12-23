@@ -21,6 +21,7 @@ package org.apache.gravitino.storage.relational.service;
 import static org.apache.gravitino.file.Fileset.LOCATION_NAME_UNKNOWN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -29,15 +30,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
@@ -47,10 +58,14 @@ import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
+import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.StringIdentifier;
+import org.apache.gravitino.cache.NoOpsCache;
+import org.apache.gravitino.catalog.FilesetLocationOverlapChecker;
+import org.apache.gravitino.catalog.FilesetLocationOverlapException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.file.Fileset;
@@ -58,8 +73,10 @@ import org.apache.gravitino.integration.test.util.GravitinoITUtils;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.FilesetEntity;
+import org.apache.gravitino.meta.FilesetLocation;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.storage.RandomIdGenerator;
+import org.apache.gravitino.storage.relational.RelationalEntityStore;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.mapper.FilesetMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.FilesetVersionMapper;
@@ -69,6 +86,7 @@ import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
+import org.apache.gravitino.utils.StorageLocationPath;
 import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -1290,6 +1308,403 @@ public class TestFilesetMetaService extends TestJDBCBackend {
   private FilesetPO getFilesetPO(Long filesetId) {
     return SessionUtils.getWithoutCommit(
         FilesetMetaMapper.class, mapper -> mapper.selectFilesetMetaById(filesetId));
+  }
+
+  @TestTemplate
+  public void testListFilesetLocationsReadsCurrentLiveFilesetsOfTheMetalake() throws IOException {
+    FilesetEntity kept = insertFileset(metalakeName, catalogName, schemaName, "kept", "/kept");
+    FilesetEntity moved = insertFileset(metalakeName, catalogName, schemaName, "moved", "/old");
+    insertFileset(metalakeName, catalogName, schemaName, "dropped", "/dropped");
+    updateFilesetUnchecked(
+        moved.nameIdentifier(),
+        current ->
+            copyFileset(
+                current, current.id(), current.name(), "moved", "/new", current.auditInfo()));
+    FilesetMetaService.getInstance()
+        .deleteFileset(
+            NameIdentifierUtil.ofFileset(metalakeName, catalogName, schemaName, "dropped"));
+
+    createAndInsertSchema(metalakeName, catalogName, "other_schema");
+    insertFileset(metalakeName, catalogName, "other_schema", "in_schema", "/in_schema");
+    createAndInsertCatalog(metalakeName, "other_catalog");
+    createAndInsertSchema(metalakeName, "other_catalog", schemaName);
+    insertFileset(metalakeName, "other_catalog", schemaName, "in_catalog", "/in_catalog");
+    String otherMetalake = GravitinoITUtils.genRandomName("tst_other_metalake");
+    createAndInsertMakeLake(otherMetalake);
+    createAndInsertCatalog(otherMetalake, catalogName);
+    createAndInsertSchema(otherMetalake, catalogName, schemaName);
+    insertFileset(otherMetalake, catalogName, schemaName, "elsewhere", "/kept");
+
+    Assertions.assertEquals(
+        Set.of("/kept", "/new", "/in_schema", "/in_catalog"),
+        locations(listAllFilesetLocations(null, null, 100)));
+    Assertions.assertEquals(
+        locations(listAllFilesetLocations(null, null, 100)),
+        locations(listAllFilesetLocations(null, null, 1)));
+    Assertions.assertEquals(
+        Set.of("/kept", "/new", "/in_schema"),
+        locations(listAllFilesetLocations(catalogName, null, 100)));
+    Assertions.assertEquals(
+        Set.of("/kept", "/new"), locations(listAllFilesetLocations(catalogName, schemaName, 100)));
+
+    List<FilesetLocation> candidates =
+        backend.listFilesetLocationsByPath(
+            metalakeName, List.of(StorageLocationPath.of("/kept/child")));
+    Assertions.assertEquals(Set.of("/kept"), locations(candidates));
+    Assertions.assertEquals(kept.nameIdentifier(), candidates.get(0).filesetIdent());
+    Assertions.assertEquals(kept.id(), candidates.get(0).filesetId());
+    Assertions.assertEquals(Fileset.Type.MANAGED, candidates.get(0).filesetType());
+  }
+
+  @TestTemplate
+  public void testGetMaxFilesetLocationRowId() throws IOException {
+    insertFileset(metalakeName, catalogName, schemaName, "before", "/before");
+    long maxRowId = backend.getMaxFilesetLocationRowId();
+
+    Assertions.assertEquals(
+        List.of(), backend.listFilesetLocations(metalakeName, null, null, maxRowId, 100));
+    insertFileset(metalakeName, catalogName, schemaName, "after", "/after");
+    Assertions.assertEquals(
+        Set.of("/after"),
+        locations(backend.listFilesetLocations(metalakeName, null, null, maxRowId, 100)));
+    Assertions.assertTrue(backend.getMaxFilesetLocationRowId() > maxRowId);
+  }
+
+  @TestTemplate
+  public void testListFilesetLocationsByPathFindsEveryOverlap() throws IOException {
+    List<String> stored =
+        new ArrayList<>(
+            List.of(
+                "s3://bucket",
+                "s3a://Bucket/",
+                "S3N://bucket/a",
+                "s3://bucket/a/",
+                "s3a://bucket/a/b/c",
+                "s3://bucket/ab",
+                "s3://other/a",
+                "s3://bucket//a//b",
+                "s3://bucket/a/./b",
+                "s3://bucket/x/../a/b",
+                "s3://bucket/a/b//",
+                "s3://bucket/a/.",
+                "s3://bucket/a_b",
+                "s3://bucket/aXb",
+                "s3://bucket/a%b",
+                "s3://bucket/a!b",
+                "s3://bucket/a\\b",
+                "s3://bucket/a b/c",
+                "s3://bucket/A",
+                "abfs://c@acct.dfs.core.windows.net/a",
+                "wasbs://c@Acct.blob.core.windows.net/a/b",
+                "abfss://d@acct.dfs.core.windows.net/a",
+                "file:/",
+                "file:///",
+                "file:/data/a",
+                "file:///data/a/b",
+                "file://localhost/data",
+                "file://localhost",
+                "hdfs://nn/data",
+                "hdfs://NN:8020/data/a",
+                "hdfs://nn:9000/data",
+                "hdfs:///data/a",
+                "hdfs://nn:8020",
+                "gs://bucket/a",
+                "/data",
+                "/data/a/",
+                "/",
+                "data/a",
+                "s3:bucket/a",
+                "my_fs://bucket/a",
+                "c:/data/a"));
+    String[] prefixes = {"s3://bucket", "s3a://BUCKET", "file:", "hdfs://nn:8020", ""};
+    String[] segments = {"a", "ab", "a_", "a%", "b", ".", "..", "", "!"};
+    Random random = new Random(16002);
+    for (int i = 0; i < 100; i++) {
+      StringBuilder location = new StringBuilder(prefixes[random.nextInt(prefixes.length)]);
+      for (int depth = random.nextInt(4); depth >= 0; depth--) {
+        location.append('/').append(segments[random.nextInt(segments.length)]);
+      }
+      stored.add(location.toString());
+    }
+    for (int i = 0; i < stored.size(); i++) {
+      insertFileset(metalakeName, catalogName, schemaName, "fs" + i, stored.get(i));
+    }
+
+    List<FilesetLocation> all = listAllFilesetLocations(null, null, 50);
+    Assertions.assertEquals(stored.size(), all.size());
+    for (String target : stored) {
+      StorageLocationPath path = StorageLocationPath.of(target);
+      Assertions.assertEquals(
+          overlapping(all, path),
+          overlapping(backend.listFilesetLocationsByPath(metalakeName, List.of(path)), path),
+          target);
+    }
+
+    // The filter in SQL narrows the candidates, it does not return every location.
+    Set<String> candidates =
+        locations(
+            backend.listFilesetLocationsByPath(
+                metalakeName, List.of(StorageLocationPath.of("s3://bucket/a_b"))));
+    Assertions.assertTrue(candidates.contains("s3://bucket/a_b"));
+    Assertions.assertFalse(candidates.contains("s3://bucket/aXb"));
+    Assertions.assertFalse(candidates.contains("s3://bucket/ab"));
+    Assertions.assertFalse(candidates.contains("gs://bucket/a"));
+  }
+
+  @TestTemplate
+  public void testOverlappingCreatesInDifferentSchemasWaitForEachOther() throws Exception {
+    EntityStore store = prepareRacingSchemas();
+    FilesetEntity first = filesetAt(schemaName, "first", Fileset.Type.MANAGED, "s3://b/data");
+    FilesetEntity second = filesetAt("s2", "second", Fileset.Type.MANAGED, "s3://b/data/inner");
+
+    raceUnderMetalakeLock(
+        afterCheck -> createUnlessOverlapping(store, first, afterCheck),
+        afterCheck -> createUnlessOverlapping(store, second, afterCheck));
+
+    assertTrue(backend.exists(first.nameIdentifier(), Entity.EntityType.FILESET));
+    assertFalse(backend.exists(second.nameIdentifier(), Entity.EntityType.FILESET));
+  }
+
+  @TestTemplate
+  public void testCreateWaitsForAConversionOfAnOverlappingFileset() throws Exception {
+    EntityStore store = prepareRacingSchemas();
+    FilesetEntity converted =
+        filesetAt(schemaName, "converted", Fileset.Type.EXTERNAL, "s3://b/data");
+    backend.insert(converted, false);
+    FilesetEntity created = filesetAt("s2", "created", Fileset.Type.EXTERNAL, "s3://b/data/inner");
+
+    raceUnderMetalakeLock(
+        afterCheck -> convertUnlessOverlapping(store, converted, afterCheck),
+        afterCheck -> createUnlessOverlapping(store, created, afterCheck));
+
+    assertEquals(Fileset.Type.MANAGED, loadFileset(converted).filesetType());
+    assertFalse(backend.exists(created.nameIdentifier(), Entity.EntityType.FILESET));
+  }
+
+  @TestTemplate
+  public void testConversionWaitsForACreateOfAnOverlappingFileset() throws Exception {
+    EntityStore store = prepareRacingSchemas();
+    FilesetEntity converted =
+        filesetAt(schemaName, "converted", Fileset.Type.EXTERNAL, "s3://b/data");
+    backend.insert(converted, false);
+    FilesetEntity created = filesetAt("s2", "created", Fileset.Type.EXTERNAL, "s3://b/data/inner");
+
+    raceUnderMetalakeLock(
+        afterCheck -> createUnlessOverlapping(store, created, afterCheck),
+        afterCheck -> convertUnlessOverlapping(store, converted, afterCheck));
+
+    assertTrue(backend.exists(created.nameIdentifier(), Entity.EntityType.FILESET));
+    assertEquals(Fileset.Type.EXTERNAL, loadFileset(converted).filesetType());
+  }
+
+  @TestTemplate
+  public void testExactlyOneOfManyConcurrentOverlappingCreatesSucceeds() throws Exception {
+    EntityStore store = prepareRacingSchemas();
+    int writers = 4;
+    ExecutorService executor = Executors.newFixedThreadPool(writers);
+    try {
+      for (int round = 0; round < 10; round++) {
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<?>> creates = new ArrayList<>();
+        for (int writer = 0; writer < writers; writer++) {
+          FilesetEntity fileset =
+              filesetAt(
+                  writer % 2 == 0 ? schemaName : "s2",
+                  "f" + round + "_" + writer,
+                  Fileset.Type.MANAGED,
+                  "s3://b/round" + round);
+          creates.add(
+              executor.submit(
+                  () -> {
+                    start.await();
+                    createUnlessOverlapping(store, fileset, () -> {});
+                    return null;
+                  }));
+        }
+        start.countDown();
+
+        int succeeded = 0;
+        for (Future<?> create : creates) {
+          try {
+            create.get(30, TimeUnit.SECONDS);
+            succeeded++;
+          } catch (ExecutionException e) {
+            // A deadlock or a lock wait timeout would surface as another exception.
+            assertInstanceOf(FilesetLocationOverlapException.class, e.getCause());
+          }
+        }
+        assertEquals(1, succeeded, "round " + round);
+      }
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  /** A write that runs a callback after it checked the locations and before it stores them. */
+  private interface CheckedWrite {
+    void run(Runnable afterCheck) throws IOException;
+  }
+
+  private EntityStore prepareRacingSchemas() throws Exception {
+    createAndInsertSchema(metalakeName, catalogName, "s2");
+    Config config = new Config(false) {};
+    RelationalEntityStore store = new RelationalEntityStore();
+    FieldUtils.writeField(store, "backend", backend, true);
+    FieldUtils.writeField(store, "cache", new NoOpsCache(config), true);
+    return store;
+  }
+
+  private FilesetEntity filesetAt(String schema, String name, Fileset.Type type, String location) {
+    return FilesetEntity.builder()
+        .withId(RandomIdGenerator.INSTANCE.nextId())
+        .withName(name)
+        .withNamespace(NamespaceUtil.ofFileset(metalakeName, catalogName, schema))
+        .withFilesetType(type)
+        .withStorageLocations(ImmutableMap.of(LOCATION_NAME_UNKNOWN, location))
+        .withAuditInfo(AUDIT_INFO)
+        .build();
+  }
+
+  private FilesetEntity loadFileset(FilesetEntity fileset) throws IOException {
+    return backend.get(fileset.nameIdentifier(), Entity.EntityType.FILESET);
+  }
+
+  private void createUnlessOverlapping(
+      EntityStore store, FilesetEntity fileset, Runnable afterCheck) throws IOException {
+    new FilesetLocationOverlapChecker(store)
+        .writeIfNotOverlapping(
+            fileset.nameIdentifier(),
+            fileset.id(),
+            fileset.filesetType(),
+            fileset.storageLocations().values(),
+            () -> {
+              afterCheck.run();
+              store.put(fileset, false);
+              return null;
+            });
+  }
+
+  private void convertUnlessOverlapping(
+      EntityStore store, FilesetEntity fileset, Runnable afterCheck) throws IOException {
+    store.executeWithMetalakeLock(
+        metalakeName,
+        () ->
+            store.update(
+                fileset.nameIdentifier(),
+                FilesetEntity.class,
+                Entity.EntityType.FILESET,
+                existing -> {
+                  try {
+                    new FilesetLocationOverlapChecker(store)
+                        .checkNewLocations(
+                            existing.nameIdentifier(),
+                            existing.id(),
+                            Fileset.Type.MANAGED,
+                            existing.storageLocations().values());
+                  } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                  }
+                  afterCheck.run();
+                  return FilesetEntity.builder()
+                      .withId(existing.id())
+                      .withName(existing.name())
+                      .withNamespace(existing.namespace())
+                      .withFilesetType(Fileset.Type.MANAGED)
+                      .withStorageLocations(existing.storageLocations())
+                      .withProperties(existing.properties())
+                      .withAuditInfo(existing.auditInfo())
+                      .build();
+                }));
+  }
+
+  // Holds the first write between its check and its write, and expects the second one, which
+  // overlaps it, to wait and then to be rejected.
+  private void raceUnderMetalakeLock(CheckedWrite first, CheckedWrite second) throws Exception {
+    CountDownLatch checked = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> winner =
+          executor.submit(
+              () -> {
+                first.run(
+                    () -> {
+                      checked.countDown();
+                      awaitUninterruptibly(release);
+                    });
+                return null;
+              });
+      assertTrue(checked.await(30, TimeUnit.SECONDS));
+      Future<?> loser =
+          executor.submit(
+              () -> {
+                second.run(() -> {});
+                return null;
+              });
+      assertThrows(TimeoutException.class, () -> loser.get(300, TimeUnit.MILLISECONDS));
+      release.countDown();
+
+      winner.get(30, TimeUnit.SECONDS);
+      ExecutionException rejection =
+          assertThrows(ExecutionException.class, () -> loser.get(30, TimeUnit.SECONDS));
+      assertInstanceOf(FilesetLocationOverlapException.class, rejection.getCause());
+    } finally {
+      release.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  private static void awaitUninterruptibly(CountDownLatch latch) {
+    try {
+      assertTrue(latch.await(30, TimeUnit.SECONDS));
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private FilesetEntity insertFileset(
+      String metalake, String catalog, String schema, String name, String location)
+      throws IOException {
+    FilesetEntity fileset =
+        copyFileset(
+            createFilesetEntity(
+                RandomIdGenerator.INSTANCE.nextId(),
+                NamespaceUtil.ofFileset(metalake, catalog, schema),
+                name,
+                AUDIT_INFO),
+            RandomIdGenerator.INSTANCE.nextId(),
+            name,
+            "comment",
+            location,
+            AUDIT_INFO);
+    backend.insert(fileset, false);
+    return fileset;
+  }
+
+  private List<FilesetLocation> listAllFilesetLocations(String catalog, String schema, int pageSize)
+      throws IOException {
+    List<FilesetLocation> all = new ArrayList<>();
+    long afterRowId = 0;
+    List<FilesetLocation> page;
+    do {
+      page = backend.listFilesetLocations(metalakeName, catalog, schema, afterRowId, pageSize);
+      all.addAll(page);
+      afterRowId = page.isEmpty() ? afterRowId : page.get(page.size() - 1).rowId();
+    } while (page.size() == pageSize);
+    return all;
+  }
+
+  private static Set<String> locations(List<FilesetLocation> filesetLocations) {
+    return filesetLocations.stream().map(FilesetLocation::location).collect(Collectors.toSet());
+  }
+
+  private static Set<Long> overlapping(
+      List<FilesetLocation> filesetLocations, StorageLocationPath path) {
+    return filesetLocations.stream()
+        .filter(candidate -> path.overlaps(StorageLocationPath.of(candidate.location())))
+        .map(FilesetLocation::filesetId)
+        .collect(Collectors.toSet());
   }
 
   private FilesetEntity copyFileset(

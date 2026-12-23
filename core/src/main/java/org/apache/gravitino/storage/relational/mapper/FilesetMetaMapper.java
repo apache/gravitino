@@ -20,6 +20,8 @@
 package org.apache.gravitino.storage.relational.mapper;
 
 import java.util.List;
+import javax.annotation.Nullable;
+import org.apache.gravitino.storage.relational.po.FilesetLocationPO;
 import org.apache.gravitino.storage.relational.po.FilesetPO;
 import org.apache.gravitino.storage.relational.po.FilesetVersionPO;
 import org.apache.ibatis.annotations.DeleteProvider;
@@ -304,4 +306,44 @@ public interface FilesetMetaMapper {
       @Param("catalogName") String catalogName,
       @Param("schemaName") String schemaName,
       @Param("filesetNames") List<String> filesetNames);
+
+  /**
+   * Selects one page of the storage locations of the current fileset versions in a metalake.
+   *
+   * @param metalakeName the metalake name
+   * @param catalogName the catalog to restrict to, or {@code null} for the whole metalake
+   * @param schemaName the schema of that catalog to restrict to, or {@code null}
+   * @param afterRowId only rows with a greater ID are returned
+   * @param limit the maximum number of rows
+   * @return the locations in ascending row ID order
+   */
+  @SelectProvider(type = FilesetMetaSQLProviderFactory.class, method = "listFilesetLocations")
+  List<FilesetLocationPO> listFilesetLocations(
+      @Param("metalakeName") String metalakeName,
+      @Param("catalogName") @Nullable String catalogName,
+      @Param("schemaName") @Nullable String schemaName,
+      @Param("afterRowId") long afterRowId,
+      @Param("limit") int limit);
+
+  /**
+   * Selects the storage locations in a metalake whose path may overlap. The result can contain
+   * locations that do not overlap, the caller decides with {@code StorageLocationPath}.
+   *
+   * @param metalakeName the metalake name
+   * @param pathPatterns LIKE patterns over the stored location, escaped by {@code SqlLikePattern}
+   * @return the candidate locations
+   */
+  @SelectProvider(type = FilesetMetaSQLProviderFactory.class, method = "listFilesetLocationsByPath")
+  List<FilesetLocationPO> listFilesetLocationsByPath(
+      @Param("metalakeName") String metalakeName, @Param("pathPatterns") List<String> pathPatterns);
+
+  /**
+   * Selects the greatest row ID of the fileset version table.
+   *
+   * @return the greatest row ID, or 0 if the table is empty
+   */
+  @SelectProvider(
+      type = FilesetMetaSQLProviderFactory.class,
+      method = "selectMaxFilesetLocationRowId")
+  long selectMaxFilesetLocationRowId();
 }

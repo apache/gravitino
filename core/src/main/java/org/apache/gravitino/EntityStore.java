@@ -30,12 +30,14 @@ import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.meta.FilesetLocation;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SemanticModelEntity;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.utils.Executable;
+import org.apache.gravitino.utils.StorageLocationPath;
 
 public interface EntityStore extends Closeable {
 
@@ -195,6 +197,79 @@ public interface EntityStore extends Closeable {
    * @throws IOException if the check operation fails
    */
   boolean exists(NameIdentifier ident, EntityType entityType) throws IOException;
+
+  /**
+   * Returns one page of the storage locations of the current fileset versions in a metalake, read
+   * from the underlying storage.
+   *
+   * @param metalake the metalake name
+   * @param catalog the catalog to restrict to, or {@code null} for the whole metalake
+   * @param schema the schema of that catalog to restrict to, or {@code null}
+   * @param afterRowId only locations with a greater row ID are returned
+   * @param limit the maximum number of locations
+   * @return the locations in ascending row ID order
+   * @throws IOException if the read fails
+   * @throws UnsupportedOperationException if this store cannot list fileset locations
+   */
+  default List<FilesetLocation> listFilesetLocations(
+      String metalake,
+      @Nullable String catalog,
+      @Nullable String schema,
+      long afterRowId,
+      int limit)
+      throws IOException {
+    throw new UnsupportedOperationException("This store cannot list fileset locations");
+  }
+
+  /**
+   * Returns the fileset storage locations in a metalake that may overlap one of the given paths.
+   * The result contains every overlapping location and possibly others.
+   *
+   * @param metalake the metalake name
+   * @param paths the paths to look for
+   * @return the candidate locations
+   * @throws IOException if the read fails
+   * @throws UnsupportedOperationException if this store cannot list fileset locations
+   */
+  default List<FilesetLocation> listFilesetLocationsByPath(
+      String metalake, List<StorageLocationPath> paths) throws IOException {
+    throw new UnsupportedOperationException("This store cannot list fileset locations");
+  }
+
+  /**
+   * Returns the greatest row ID of any stored fileset location, so that a later {@link
+   * #listFilesetLocations} can read only the locations stored after this call.
+   *
+   * @return the greatest row ID, or 0 if no location is stored
+   * @throws IOException if the read fails
+   * @throws UnsupportedOperationException if this store cannot list fileset locations
+   */
+  default long getMaxFilesetLocationRowId() throws IOException {
+    throw new UnsupportedOperationException("This store cannot list fileset locations");
+  }
+
+  /**
+   * Runs work in one transaction that holds the write lock of a metalake. Calls of this method for
+   * the same metalake run one after another, so a check and the write that depends on it can not
+   * interleave with another pair. Store calls made by the work on the same thread join the
+   * transaction, which is rolled back if the work fails.
+   *
+   * <p>While the work runs, other writes that lock the metalake wait, so the work should be short.
+   * Avoid calls to external systems in it. A caller that can not, for example because an update in
+   * the work also writes secrets, makes the other writers wait for those calls too.
+   *
+   * @param <R> the type of the result
+   * @param metalake the name of the metalake
+   * @param work the work to run
+   * @return the result of the work
+   * @throws NoSuchEntityException if the metalake does not exist
+   * @throws IOException if the work or the transaction fails
+   * @throws UnsupportedOperationException if this store cannot lock a metalake
+   */
+  default <R> R executeWithMetalakeLock(String metalake, Executable<R, IOException> work)
+      throws IOException {
+    throw new UnsupportedOperationException("This store cannot lock a metalake");
+  }
 
   /**
    * Store the entity into the underlying storage. If the entity already exists, it will overwrite

@@ -285,6 +285,11 @@ class TestErrorHandler(unittest.TestCase):
             )
 
     def test_fileset_error_handler(self):
+
+        with self.assertRaises(InUseException):
+            FILESET_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(InUseException, "mock error")
+            )
         with self.assertRaises(NoSuchFilesetException):
             FILESET_ERROR_HANDLER.handle(
                 ErrorResponse.generate_error_response(
@@ -353,6 +358,11 @@ class TestErrorHandler(unittest.TestCase):
             )
 
     def test_catalog_error_handler(self):
+
+        with self.assertRaises(InUseException):
+            CATALOG_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(InUseException, "mock error")
+            )
         with self.assertRaises(ConnectionFailedException):
             CATALOG_ERROR_HANDLER.handle(
                 ErrorResponse.generate_error_response(
@@ -397,6 +407,11 @@ class TestErrorHandler(unittest.TestCase):
             )
 
     def test_schema_error_handler(self):
+
+        with self.assertRaises(InUseException):
+            SCHEMA_ERROR_HANDLER.handle(
+                ErrorResponse.generate_error_response(InUseException, "mock error")
+            )
         with self.assertRaises(NoSuchCatalogException):
             SCHEMA_ERROR_HANDLER.handle(
                 ErrorResponse.generate_error_response(

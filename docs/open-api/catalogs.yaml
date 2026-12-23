@@ -400,7 +400,9 @@ paths:
           description: >-
             Conflict - With force omitted or false, an active catalog raises CatalogInUseException.
             Disable it before dropping it. If the disabled catalog still contains user-created
-            schemas, a non-forced drop raises NonEmptyCatalogException.
+            schemas, a non-forced drop raises NonEmptyCatalogException. A forced drop of a fileset
+            catalog is refused with InUseException, and nothing is deleted, while a fileset outside
+            the catalog uses a storage location that overlaps one of its MANAGED filesets.
           content:
             application/json:
               schema:
@@ -414,6 +416,16 @@ paths:
                       Failed to operate catalog(s) [my_catalog] operation [DROP] under metalake
                       [my_metalake], reason [Catalog my_metalake.my_catalog is in use, please
                       disable it first or use force option]
+                InUseException:
+                  value:
+                    code: 1010
+                    type: InUseException
+                    message: >-
+                      Failed to operate catalog(s) [my_catalog] operation [DROP] under metalake
+                      [my_metalake], reason [Cannot drop: the drop would delete the data of 2 other
+                      fileset(s) with overlapping storage locations:
+                      my_catalog.my_schema.other_fileset. 1 of them are not visible to you, ask the
+                      metalake owner about them. ...]
         "5xx":
           $ref: "./openapi.yaml#/components/responses/ServerErrorResponse"
 

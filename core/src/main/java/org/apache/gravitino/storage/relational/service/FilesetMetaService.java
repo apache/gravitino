@@ -22,13 +22,18 @@ import static org.apache.gravitino.metrics.source.MetricsSource.GRAVITINO_RELATI
 
 import com.google.common.base.Preconditions;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.HasIdentifier;
@@ -37,7 +42,9 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.file.Fileset;
 import org.apache.gravitino.meta.FilesetEntity;
+import org.apache.gravitino.meta.FilesetLocation;
 import org.apache.gravitino.meta.NamespacedEntityId;
 import org.apache.gravitino.metrics.Monitored;
 import org.apache.gravitino.storage.relational.mapper.FilesetMetaMapper;
@@ -46,13 +53,16 @@ import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.SecurableObjectMapper;
 import org.apache.gravitino.storage.relational.mapper.StatisticMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper;
+import org.apache.gravitino.storage.relational.po.FilesetLocationPO;
 import org.apache.gravitino.storage.relational.po.FilesetMaxVersionPO;
 import org.apache.gravitino.storage.relational.po.FilesetPO;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.storage.relational.utils.POConverters;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
+import org.apache.gravitino.storage.relational.utils.SqlLikePattern;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
+import org.apache.gravitino.utils.StorageLocationPath;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -339,6 +349,42 @@ public class FilesetMetaService {
     return totalDeletedCount;
   }
 
+  // For the path /a/b these match what is below it or equal to it (".../a/b", ".../a/b/...") and
+  // what is above it (".../a", ".../a/"). Only the path is matched, the spellings of the scheme and
+  // authority are left to StorageLocationPath.
+  private static List<String> overlapPatterns(List<StorageLocationPath> paths) {
+    Set<String> patterns = new LinkedHashSet<>();
+    for (StorageLocationPath path : paths) {
+      List<String> segments = path.segments();
+      if (segments.isEmpty()) {
+        patterns.add("%");
+        continue;
+      }
+      StringBuilder prefix = new StringBuilder("%");
+      for (int i = 0; i < segments.size(); i++) {
+        prefix.append('/').append(SqlLikePattern.escapeLiteral(segments.get(i)));
+        patterns.add(prefix.toString());
+        patterns.add(prefix + (i == segments.size() - 1 ? "/%" : "/"));
+      }
+    }
+    return new ArrayList<>(patterns);
+  }
+
+  private List<FilesetLocation> toFilesetLocations(
+      String metalake, List<FilesetLocationPO> locationPOs) {
+    return locationPOs.stream()
+        .map(
+            po ->
+                new FilesetLocation(
+                    po.getRowId(),
+                    po.getFilesetId(),
+                    NameIdentifier.of(
+                        metalake, po.getCatalogName(), po.getSchemaName(), po.getFilesetName()),
+                    Fileset.Type.valueOf(po.getType()),
+                    po.getStorageLocation()))
+        .collect(Collectors.toList());
+  }
+
   private FilesetPO getFilesetPOByIdentifier(NameIdentifier identifier) {
     NameIdentifierUtil.checkFileset(identifier);
 
@@ -435,6 +481,69 @@ public class FilesetMetaService {
                   filesetNames);
           return POConverters.fromFilesetPOs(filesetPOs, firstIdent.namespace());
         });
+  }
+
+  /**
+   * Returns one page of the storage locations of the current fileset versions in a metalake.
+   *
+   * @param metalake the metalake name
+   * @param catalog the catalog to restrict to, or {@code null} for the whole metalake
+   * @param schema the schema of that catalog to restrict to, or {@code null}
+   * @param afterRowId only rows with a greater ID are returned
+   * @param limit the maximum number of rows
+   * @return the locations in ascending row ID order
+   */
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "listFilesetLocations")
+  public List<FilesetLocation> listFilesetLocations(
+      String metalake,
+      @Nullable String catalog,
+      @Nullable String schema,
+      long afterRowId,
+      int limit) {
+    List<FilesetLocationPO> locationPOs =
+        SessionUtils.getWithoutCommit(
+            FilesetMetaMapper.class,
+            mapper -> mapper.listFilesetLocations(metalake, catalog, schema, afterRowId, limit));
+    return toFilesetLocations(metalake, locationPOs);
+  }
+
+  /**
+   * Returns the storage locations in a metalake whose path may overlap one of the given paths. The
+   * result contains every overlapping location and possibly others.
+   *
+   * @param metalake the metalake name
+   * @param paths the paths to look for
+   * @return the candidate locations
+   */
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "listFilesetLocationsByPath")
+  public List<FilesetLocation> listFilesetLocationsByPath(
+      String metalake, List<StorageLocationPath> paths) {
+    if (paths.isEmpty()) {
+      return Collections.emptyList();
+    }
+    List<String> patterns = overlapPatterns(paths);
+    List<FilesetLocationPO> locationPOs =
+        SessionUtils.getWithoutCommit(
+            FilesetMetaMapper.class,
+            mapper -> mapper.listFilesetLocationsByPath(metalake, patterns));
+    return toFilesetLocations(metalake, locationPOs);
+  }
+
+  /**
+   * Returns the greatest row ID of any stored fileset location.
+   *
+   * @return the greatest row ID, or 0 if no location is stored
+   */
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "getMaxFilesetLocationRowId")
+  public long getMaxFilesetLocationRowId() {
+    return SessionUtils.getWithoutCommit(
+        FilesetMetaMapper.class, mapper -> mapper.selectMaxFilesetLocationRowId());
   }
 
   /**

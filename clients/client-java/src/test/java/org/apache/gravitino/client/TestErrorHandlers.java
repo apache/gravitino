@@ -26,6 +26,7 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import org.apache.gravitino.dto.responses.ErrorResponse;
 import org.apache.gravitino.exceptions.IllegalRoleException;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.junit.jupiter.api.Assertions;
@@ -52,6 +53,23 @@ public class TestErrorHandlers {
             IllegalArgumentException.class,
             () -> handler.accept(ErrorResponse.illegalArguments("bad content")));
     Assertions.assertEquals(IllegalArgumentException.class, other.getClass());
+  }
+
+  @Test
+  public void testInUseExceptionOfDrops() {
+    ErrorResponse response =
+        ErrorResponse.inUse(InUseException.class.getSimpleName(), "100% in use", null);
+
+    for (Consumer<ErrorResponse> handler :
+        Arrays.asList(
+            ErrorHandlers.filesetErrorHandler(),
+            ErrorHandlers.schemaErrorHandler(),
+            ErrorHandlers.catalogErrorHandler())) {
+      InUseException exception =
+          Assertions.assertThrows(InUseException.class, () -> handler.accept(response));
+      Assertions.assertEquals(InUseException.class, exception.getClass());
+      Assertions.assertEquals("100% in use", exception.getMessage());
+    }
   }
 
   @Test

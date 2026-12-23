@@ -9,6 +9,19 @@ This guide lists user-visible behavior changes by upgrade version and the action
 existing deployments. For database backup, schema scripts, and rollback commands, see
 [Upgrade Gravitino](./how-to-upgrade.md).
 
+## Upgrading from Gravitino 2.0.0 to 2.0.1
+
+### Drops of filesets with overlapping storage locations
+
+- Dropping a `MANAGED` fileset, cascading a schema drop, and force dropping a catalog are now refused
+  with an in-use error (HTTP 409, code 1010) if they would delete data under the storage location of
+  another fileset of the metalake. Previous releases deleted that data. Automation that drops
+  filesets has to handle this error.
+- Creating overlapping filesets is still accepted and logs a warning. To reject it, set
+  `gravitino.fileset.rejectOverlappingStorageLocations` to `true`.
+- There is no database schema change. To find the overlaps that exist already, and to resolve a
+  refused drop, see [Overlapping Storage Locations](./filesets.md#overlapping-storage-locations).
+
 ## Upgrading from Gravitino 1.3 to 2.0
 
 ### External catalog re-registration

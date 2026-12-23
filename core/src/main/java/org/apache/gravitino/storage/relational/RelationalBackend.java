@@ -38,11 +38,14 @@ import org.apache.gravitino.SupportsOntologyIdLookup;
 import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.SupportsTableIdLookup;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.meta.FilesetLocation;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SemanticModelEntity;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.utils.Executable;
+import org.apache.gravitino.utils.StorageLocationPath;
 
 /** Interface defining the operations for a Relation Backend. */
 public interface RelationalBackend
@@ -399,4 +402,65 @@ public interface RelationalBackend
    */
   int deleteOldVersionData(Entity.EntityType entityType, long versionRetentionCount)
       throws IOException;
+
+  /**
+   * Returns one page of fileset storage locations, see {@link EntityStore#listFilesetLocations}.
+   *
+   * @param metalake the metalake name
+   * @param catalog the catalog to restrict to, or {@code null}
+   * @param schema the schema to restrict to, or {@code null}
+   * @param afterRowId the exclusive lower bound of the row ID
+   * @param limit the maximum number of locations
+   * @return the locations in ascending row ID order
+   * @throws IOException if the read fails
+   */
+  default List<FilesetLocation> listFilesetLocations(
+      String metalake,
+      @Nullable String catalog,
+      @Nullable String schema,
+      long afterRowId,
+      int limit)
+      throws IOException {
+    throw new UnsupportedOperationException("This backend cannot list fileset locations");
+  }
+
+  /**
+   * Returns candidate overlapping fileset locations, see {@link
+   * EntityStore#listFilesetLocationsByPath}.
+   *
+   * @param metalake the metalake name
+   * @param paths the paths to look for
+   * @return the candidate locations
+   * @throws IOException if the read fails
+   */
+  default List<FilesetLocation> listFilesetLocationsByPath(
+      String metalake, List<StorageLocationPath> paths) throws IOException {
+    throw new UnsupportedOperationException("This backend cannot list fileset locations");
+  }
+
+  /**
+   * Returns the greatest row ID of any stored fileset location, see {@link
+   * EntityStore#getMaxFilesetLocationRowId}.
+   *
+   * @return the greatest row ID, or 0 if no location is stored
+   * @throws IOException if the read fails
+   */
+  default long getMaxFilesetLocationRowId() throws IOException {
+    throw new UnsupportedOperationException("This backend cannot list fileset locations");
+  }
+
+  /**
+   * Runs work in one transaction that holds the write lock of a metalake, see {@link
+   * EntityStore#executeWithMetalakeLock}.
+   *
+   * @param <R> the type of the result
+   * @param metalake the name of the metalake
+   * @param work the work to run
+   * @return the result of the work
+   * @throws IOException if the work or the transaction fails
+   */
+  default <R> R executeWithMetalakeLock(String metalake, Executable<R, IOException> work)
+      throws IOException {
+    throw new UnsupportedOperationException("This backend cannot lock a metalake");
+  }
 }
