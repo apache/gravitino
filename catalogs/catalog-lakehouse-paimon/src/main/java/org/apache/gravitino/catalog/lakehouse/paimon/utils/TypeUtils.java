@@ -280,12 +280,13 @@ public class TypeUtils {
         case EXTERNAL:
           Types.ExternalType externalType = (Types.ExternalType) type;
           String catalogString = externalType.catalogString();
-          if (catalogString.startsWith("MULTISET<") && catalogString.endsWith(">")) {
-            // Restore MULTISET type: extract element type SQL string and parse it
+          boolean multisetNotNull = catalogString.endsWith("> NOT NULL");
+          if (catalogString.startsWith("MULTISET<")
+              && (catalogString.endsWith(">") || multisetNotNull)) {
             String elementTypeSql =
-                catalogString.substring("MULTISET<".length(), catalogString.length() - 1);
+                catalogString.substring("MULTISET<".length(), catalogString.lastIndexOf('>'));
             DataType elementDataType = DataTypeJsonParser.parseAtomicTypeSQLString(elementTypeSql);
-            return new MultisetType(elementDataType);
+            return new MultisetType(!multisetNotNull, elementDataType);
           }
           throw new UnsupportedOperationException(
               String.format("Paimon does not support Gravitino external type: %s", catalogString));
