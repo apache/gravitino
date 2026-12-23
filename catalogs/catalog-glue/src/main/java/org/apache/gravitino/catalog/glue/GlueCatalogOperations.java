@@ -1411,9 +1411,9 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
   }
 
   /**
-   * Checks that a distribution is one Glue can store: hash bucketing on plain data columns, each of
-   * them a column of the table that is not a partition column, since the names become the table's
-   * bucket columns in Glue's storage descriptor.
+   * Checks that a distribution is one Glue can store: hash bucketing on distinct plain data
+   * columns, each of them a column of the table that is not a partition column, since the names
+   * become the table's bucket columns in Glue's storage descriptor.
    */
   private static void validateHiveDistribution(
       Set<String> columnNames,
@@ -1435,6 +1435,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         distribution.number());
     Preconditions.checkArgument(
         distribution.expressions().length > 0, "Glue bucketing needs at least one bucket column");
+    Set<String> bucketColumnNames = new HashSet<>();
     for (Expression e : distribution.expressions()) {
       Preconditions.checkArgument(
           e instanceof NamedReference.FieldReference
@@ -1451,18 +1452,22 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
           columnNames.contains(normalizedName),
           "Bucket column %s is not a column of the table",
           name);
+      Preconditions.checkArgument(
+          bucketColumnNames.add(normalizedName), "Duplicate bucket column: %s", name);
     }
   }
 
   /**
-   * Checks that sort orders are ones Glue can store: plain data columns of the table with the
-   * default nulls, since the names become the table's sort columns in Glue's storage descriptor.
+   * Checks that sort orders are ones Glue can store: distinct plain data columns of the table with
+   * the default nulls, since the names become the table's sort columns in Glue's storage
+   * descriptor.
    */
   private static void validateHiveSortOrders(
       Set<String> columnNames, Set<String> partitionColumnNames, @Nullable SortOrder[] sortOrders) {
     if (sortOrders == null) {
       return;
     }
+    Set<String> sortColumnNames = new HashSet<>();
     for (SortOrder so : sortOrders) {
       Preconditions.checkArgument(
           so.expression() instanceof NamedReference.FieldReference
@@ -1479,6 +1484,8 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
           columnNames.contains(normalizedName),
           "Sort column %s is not a column of the table",
           name);
+      Preconditions.checkArgument(
+          sortColumnNames.add(normalizedName), "Duplicate sort column: %s", name);
       // Glue stores only the sort direction; the null ordering is implied by it.
       Preconditions.checkArgument(
           so.nullOrdering() == so.direction().defaultNullOrdering(),

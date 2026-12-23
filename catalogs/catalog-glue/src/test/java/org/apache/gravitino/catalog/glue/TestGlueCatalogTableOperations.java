@@ -26,12 +26,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
@@ -1140,6 +1142,13 @@ class TestGlueCatalogTableOperations {
         partitions,
         Distributions.NONE,
         new SortOrder[] {SortOrders.ascending(NamedReference.field("p"))});
+    assertCreateRefused(
+        "Sort column P is a partition column",
+        columns,
+        Collections.emptyMap(),
+        partitions,
+        Distributions.NONE,
+        new SortOrder[] {SortOrders.ascending(NamedReference.field("P"))});
 
     // A bucket and a sort column on data columns of the same table are taken, in any case, and the
     // partition column goes to the partition keys only.
@@ -1283,6 +1292,80 @@ class TestGlueCatalogTableOperations {
     assertTrue(
         refused.getMessage().contains("Bucket column i is not a column of the table"),
         refused.getMessage());
+    verify(mockClient, times(1)).createTable(any(CreateTableRequest.class));
+  }
+
+  @Test
+  void testCreateRefusesDuplicateBucketAndSortColumns() {
+    // Glue would store the column twice in the bucket or sort columns of the storage descriptor.
+    assertCreateRefused(
+        "Duplicate bucket column: A",
+        ABC,
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.hash(4, NamedReference.field("a"), NamedReference.field("A")),
+        SortOrders.NONE);
+    assertCreateRefused(
+        "Duplicate sort column: A",
+        ABC,
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.NONE,
+        new SortOrder[] {
+          SortOrders.ascending(NamedReference.field("a")),
+          SortOrders.descending(NamedReference.field("A"))
+        });
+  }
+
+  @Test
+  void testCreateMatchesColumnNamesIndependentlyOfTheDefaultLocale() {
+    // In the Turkish locale "I" lowercases to dotless i. The column, partition, bucket and sort
+    // names all hold an "I", so a lowercasing that follows the default locale fails a refusal or
+    // the create below. The columns "I" and dotless i are distinct only under the root locale.
+    Column[] columns = {
+      col("XI", Types.StringType.get()),
+      col("I", Types.StringType.get()),
+      col("\u0131", Types.StringType.get()),
+      col("PI", Types.StringType.get())
+    };
+    Transform[] partitions = {Transforms.identity("PI")};
+    Locale defaultLocale = Locale.getDefault();
+    Locale displayLocale = Locale.getDefault(Locale.Category.DISPLAY);
+    Locale formatLocale = Locale.getDefault(Locale.Category.FORMAT);
+    Locale.setDefault(Locale.forLanguageTag("tr"));
+    try {
+      assertCreateRefused(
+          "Bucket column PI is a partition column",
+          columns,
+          Collections.emptyMap(),
+          partitions,
+          Distributions.hash(4, NamedReference.field("PI")),
+          SortOrders.NONE);
+      assertCreateRefused(
+          "Sort column PI is a partition column",
+          columns,
+          Collections.emptyMap(),
+          partitions,
+          Distributions.NONE,
+          new SortOrder[] {SortOrders.ascending(NamedReference.field("PI"))});
+      createHive(
+          columns,
+          Collections.emptyMap(),
+          partitions,
+          Distributions.hash(4, NamedReference.field("XI")),
+          new SortOrder[] {SortOrders.ascending(NamedReference.field("xi"))});
+    } finally {
+      Locale.setDefault(defaultLocale);
+      Locale.setDefault(Locale.Category.DISPLAY, displayLocale);
+      Locale.setDefault(Locale.Category.FORMAT, formatLocale);
+    }
+    ArgumentCaptor<CreateTableRequest> captor = ArgumentCaptor.forClass(CreateTableRequest.class);
+    verify(mockClient).createTable(captor.capture());
+    StorageDescriptor sd = captor.getValue().tableInput().storageDescriptor();
+    assertEquals("xi", sd.columns().get(0).name());
+    assertEquals(List.of("xi"), sd.bucketColumns());
+    assertEquals("xi", sd.sortColumns().get(0).column());
+    assertEquals("pi", captor.getValue().tableInput().partitionKeys().get(0).name());
   }
 
   @Test
