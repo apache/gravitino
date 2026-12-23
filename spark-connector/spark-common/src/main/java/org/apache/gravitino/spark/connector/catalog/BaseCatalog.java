@@ -170,7 +170,8 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
    * defaults can override this to resolve and include the effective default once so column
    * conversion, transform conversion, and the create request all use the same value.
    *
-   * @param gravitinoTableProperties the Gravitino properties converted from the Spark create request
+   * @param gravitinoTableProperties the Gravitino properties converted from the Spark create
+   *     request
    * @return the Gravitino properties to use for conversion and to send in the create request
    */
   protected Map<String, String> resolveTablePropertiesForCreate(

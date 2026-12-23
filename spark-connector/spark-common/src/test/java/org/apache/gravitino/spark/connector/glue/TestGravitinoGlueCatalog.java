@@ -288,15 +288,12 @@ public class TestGravitinoGlueCatalog {
 
   @Test
   void testTablesWithoutFormatFollowCatalogDefaultTableFormat() throws Exception {
-    Field catalogProperties = GravitinoGlueCatalog.class.getDeclaredField("catalogProperties");
-    catalogProperties.setAccessible(true);
-    catalogProperties.set(
-        gravitinoGlueCatalog, ImmutableMap.of(GlueConstants.DEFAULT_TABLE_FORMAT, "iceberg"));
+    CreatedTable created =
+        createThroughCatalog(new Transform[0], ImmutableMap.of(), "iceberg", "iceberg");
 
-    SparkTypeConverter converter = gravitinoGlueCatalog.getSparkTypeConverter(ImmutableMap.of());
-
+    Assertions.assertEquals(Types.TimestampType.withTimeZone(), created.columnType("ts"));
     Assertions.assertEquals(
-        Types.TimestampType.withTimeZone(), converter.toGravitinoType(DataTypes.TimestampType));
+        GlueConstants.TABLE_FORMAT_ICEBERG, created.properties.get(GlueConstants.TABLE_FORMAT));
   }
 
   @Test
@@ -667,7 +664,7 @@ public class TestGravitinoGlueCatalog {
   }
 
   @Test
-  void testRemovingDefaultTableFormatFallsBackToHiveInsteadOfStaleIceberg() throws Exception {
+  void testRemovingDefaultTableFormatConvertsWithHiveRulesInsteadOfStaleIceberg() throws Exception {
     CreatedTable created =
         createThroughCatalog(
             new Transform[] {Expressions.bucket(16, new String[] {"id"})},
@@ -678,8 +675,58 @@ public class TestGravitinoGlueCatalog {
     Assertions.assertEquals(1, created.refreshCount);
     assertHashBucketing(created, 16, "id");
     Assertions.assertEquals(Types.TimestampType.withoutTimeZone(), created.columnType("ts"));
-    Assertions.assertEquals(
-        GlueConstants.TABLE_FORMAT_HIVE, created.properties.get(GlueConstants.TABLE_FORMAT));
+    // The format is left to the server, which may read a default from its own configuration.
+    Assertions.assertFalse(
+        created.properties.containsKey(GlueConstants.TABLE_FORMAT), created.properties.toString());
+  }
+
+  @Test
+  void testNonIcebergDefaultTableFormatIsForwardedAsIs() throws Exception {
+    CreatedTable created =
+        createThroughCatalog(
+            new Transform[] {Expressions.bucket(16, new String[] {"id"})},
+            ImmutableMap.of(),
+            "delta");
+
+    Assertions.assertEquals(1, created.refreshCount);
+    assertHashBucketing(created, 16, "id");
+    // The connector does not validate the value; the server accepts or rejects it.
+    Assertions.assertEquals("delta", created.properties.get(GlueConstants.TABLE_FORMAT));
+  }
+
+  @Test
+  void testCreateFailsWhenTheCatalogCannotBeRefreshed() throws Exception {
+    org.apache.gravitino.rel.TableCatalog gravitinoTableCatalog =
+        mock(org.apache.gravitino.rel.TableCatalog.class);
+    Catalog client = mock(Catalog.class);
+    when(client.asTableCatalog()).thenReturn(gravitinoTableCatalog);
+    RuntimeException failure = new RuntimeException("Catalog glue is disabled");
+    TestableGlueCatalog catalog =
+        new TestableGlueCatalog(client) {
+          @Override
+          protected Catalog refreshGravitinoCatalog() {
+            throw failure;
+          }
+        };
+    setField(
+        catalog,
+        GravitinoGlueCatalog.class,
+        "catalogProperties",
+        ImmutableMap.of(GlueConstants.DEFAULT_TABLE_FORMAT, "iceberg"));
+    setField(catalog, BaseCatalog.class, "sparkTypeConverter", catalog.defaultTypeConverter());
+
+    RuntimeException thrown =
+        Assertions.assertThrows(
+            RuntimeException.class,
+            () ->
+                catalog.createTable(
+                    new Transform[] {Expressions.bucket(16, new String[] {"id"})},
+                    ImmutableMap.of()));
+
+    // The create does not go ahead with the default captured at initialization.
+    Assertions.assertSame(failure, thrown);
+    verify(gravitinoTableCatalog, never())
+        .createTable(any(), any(), any(), any(), any(), any(), any());
   }
 
   @Test
@@ -743,7 +790,8 @@ public class TestGravitinoGlueCatalog {
             "hive",
             "iceberg");
     Assertions.assertEquals(1, ntzOnIceberg.refreshCount);
-    Assertions.assertEquals(Types.TimestampType.withoutTimeZone(), ntzOnIceberg.columnType("ts_ntz"));
+    Assertions.assertEquals(
+        Types.TimestampType.withoutTimeZone(), ntzOnIceberg.columnType("ts_ntz"));
     assertBucketPartition(ntzOnIceberg, 16, "id");
     Assertions.assertEquals(
         GlueConstants.TABLE_FORMAT_ICEBERG,
@@ -764,7 +812,8 @@ public class TestGravitinoGlueCatalog {
     verify(icebergTableCatalog, never())
         .createTable(any(), any(), any(), any(), any(), any(), any());
 
-    // Iceberg -> Hive: sorted buckets stay Hive bucketing, and TIMESTAMP_NTZ is rejected before RPC.
+    // Iceberg -> Hive: sorted buckets stay Hive bucketing, and TIMESTAMP_NTZ is rejected before
+    // RPC.
     CreatedTable sortedOnHive =
         createThroughCatalog(
             new Transform[] {sortedBucket("id", "ts")}, ImmutableMap.of(), "iceberg", "hive");
@@ -778,15 +827,19 @@ public class TestGravitinoGlueCatalog {
         mock(org.apache.gravitino.rel.TableCatalog.class);
     TestableGlueCatalog switchedToHive =
         newTestableGlueCatalog(hiveTableCatalog, "iceberg", "hive");
-    Assertions.assertThrows(
-        UnsupportedOperationException.class,
-        () ->
-            switchedToHive.createTable(
-                new StructType()
-                    .add("id", DataTypes.IntegerType)
-                    .add("ts_ntz", DataTypes.TimestampNTZType),
-                new Transform[0],
-                ImmutableMap.of()));
+    UnsupportedOperationException ntzOnHive =
+        Assertions.assertThrows(
+            UnsupportedOperationException.class,
+            () ->
+                switchedToHive.createTable(
+                    new StructType()
+                        .add("id", DataTypes.IntegerType)
+                        .add("ts_ntz", DataTypes.TimestampNTZType),
+                    new Transform[0],
+                    ImmutableMap.of()));
+    Assertions.assertTrue(
+        ntzOnHive.getMessage().contains("Hive does not support 'timestamp_ntz'"),
+        ntzOnHive.getMessage());
     verify(hiveTableCatalog, never()).createTable(any(), any(), any(), any(), any(), any(), any());
   }
 
@@ -844,7 +897,8 @@ public class TestGravitinoGlueCatalog {
         .thenReturn(
             Distributions.hash(
                 16, org.apache.gravitino.rel.expressions.NamedReference.field("id")));
-    when(gravitinoTable.sortOrder()).thenReturn(new SortOrder[] {SortOrders.ascending(Transforms.day("ts"))});
+    when(gravitinoTable.sortOrder())
+        .thenReturn(new SortOrder[] {SortOrders.ascending(Transforms.day("ts"))});
 
     SparkTable mockIcebergSparkTable = mock(SparkTable.class);
     when(mockIcebergSparkTable.table()).thenReturn(mock(org.apache.iceberg.Table.class));
@@ -877,28 +931,32 @@ public class TestGravitinoGlueCatalog {
                 new Transform[] {Expressions.bucket(16, new String[] {"id"})})
             .length);
 
+    // The default captured at initialization is not consulted; the create path resolves the
+    // current one first.
     setField(
         gravitinoGlueCatalog,
         GravitinoGlueCatalog.class,
         "catalogProperties",
         ImmutableMap.of(GlueConstants.DEFAULT_TABLE_FORMAT, "iceberg"));
-    SparkTransformConverter icebergConverter =
-        gravitinoGlueCatalog.getSparkTransformConverter(null);
     Assertions.assertEquals(
-        1,
-        icebergConverter.toGravitinoPartitionings(
-                new Transform[] {Expressions.bucket(16, new String[] {"id"})})
+        0,
+        gravitinoGlueCatalog
+            .getSparkTransformConverter(null)
+            .toGravitinoPartitionings(new Transform[] {Expressions.bucket(16, new String[] {"id"})})
             .length);
-    Assertions.assertEquals(
-        Types.TimestampType.withTimeZone(),
-        gravitinoGlueCatalog.getSparkTypeConverter(null).toGravitinoType(DataTypes.TimestampType));
 
     Catalog refreshed = mock(Catalog.class);
-    when(refreshed.properties()).thenReturn(ImmutableMap.of(GlueConstants.DEFAULT_TABLE_FORMAT, "iceberg"));
+    when(refreshed.properties())
+        .thenReturn(ImmutableMap.of(GlueConstants.DEFAULT_TABLE_FORMAT, "iceberg"));
     TestableGlueCatalog catalog = new TestableGlueCatalog(refreshed);
     Map<String, String> resolved = catalog.resolveTablePropertiesForCreate(null);
     Assertions.assertEquals(
         GlueConstants.TABLE_FORMAT_ICEBERG, resolved.get(GlueConstants.TABLE_FORMAT));
+
+    Catalog withoutDefault = mock(Catalog.class);
+    when(withoutDefault.properties()).thenReturn(ImmutableMap.of());
+    Assertions.assertNull(
+        new TestableGlueCatalog(withoutDefault).resolveTablePropertiesForCreate(null));
   }
 
   @Test
@@ -971,7 +1029,8 @@ public class TestGravitinoGlueCatalog {
             hivePart.getValue(),
             hiveDist.getValue(),
             hiveSort.getValue(),
-            1);
+            // Not tracked here: this test counts refreshes through loadCatalog below.
+            -1);
     assertHashBucketing(hiveCreated, 16, "id");
     Assertions.assertEquals(Types.TimestampType.withoutTimeZone(), hiveCreated.columnType("ts"));
     Assertions.assertEquals(
@@ -1002,7 +1061,8 @@ public class TestGravitinoGlueCatalog {
             icebergPart.getValue(),
             icebergDist.getValue(),
             icebergSort.getValue(),
-            1);
+            // Not tracked here: this test counts refreshes through loadCatalog below.
+            -1);
     assertBucketPartition(icebergCreated, 16, "id");
     Assertions.assertEquals(Types.TimestampType.withTimeZone(), icebergCreated.columnType("ts"));
     Assertions.assertEquals(
@@ -1333,7 +1393,8 @@ public class TestGravitinoGlueCatalog {
     private void createTable(
         StructType schema, Transform[] transforms, Map<String, String> tableProperties)
         throws Exception {
-      createGravitinoTable(Identifier.of(new String[] {"db"}, "t"), schema, transforms, tableProperties);
+      createGravitinoTable(
+          Identifier.of(new String[] {"db"}, "t"), schema, transforms, tableProperties);
     }
   }
 

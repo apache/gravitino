@@ -23,6 +23,7 @@ import com.google.common.base.Preconditions;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.catalog.glue.GlueConstants;
 import org.apache.gravitino.credential.AwsSecretKeyCredential;
@@ -87,6 +88,7 @@ public class GravitinoGlueCatalog extends BaseCatalog {
    * Iceberg catalog. The Hive rules of {@link SparkHiveTypeConverter} apply to the other tables.
    */
   private static final SparkTypeConverter ICEBERG_TYPE_CONVERTER = new SparkTypeConverter();
+
   private static final SparkTransformConverter HIVE_TRANSFORM_CONVERTER =
       new SparkTransformConverter(false);
   private static final SparkTransformConverter ICEBERG_TRANSFORM_CONVERTER =
@@ -141,8 +143,7 @@ public class GravitinoGlueCatalog extends BaseCatalog {
    *
    * @return map of vended AWS credentials (Gravitino key names), or empty map if none vended
    */
-  static Map<String, String> applyS3Credential(
-      org.apache.gravitino.Catalog catalog, Map<String, String> props) {
+  static Map<String, String> applyS3Credential(Catalog catalog, Map<String, String> props) {
     Map<String, String> vended = new HashMap<>();
     Credential[] credentials;
     try {
@@ -259,12 +260,16 @@ public class GravitinoGlueCatalog extends BaseCatalog {
 
   /**
    * {@inheritDoc} When a table does not specify {@code table-format}, refreshes the Glue catalog
-   * metadata once to resolve the current {@code default-table-format} (defaulting to {@code HIVE}
-   * when absent) and includes the resolved {@code table-format} in the returned properties so
-   * column conversion, transform conversion, and the server create request all use the same format.
+   * metadata once and, if its properties set {@code default-table-format}, includes that format as
+   * {@code table-format} so column conversion, transform conversion, and the server create request
+   * all use the same format. Without the property, {@code table-format} is left out: the server may
+   * read the default from its own configuration, which the connector cannot see, and the table is
+   * converted with Hive rules.
    *
-   * @param gravitinoTableProperties the Gravitino properties converted from the Spark create request
-   * @return the Gravitino properties with {@code table-format} resolved when inherited
+   * @param gravitinoTableProperties the Gravitino properties converted from the Spark create
+   *     request
+   * @return the Gravitino properties with {@code table-format} resolved when the catalog sets a
+   *     default
    */
   @Override
   protected Map<String, String> resolveTablePropertiesForCreate(
@@ -273,9 +278,15 @@ public class GravitinoGlueCatalog extends BaseCatalog {
         && gravitinoTableProperties.containsKey(GlueConstants.TABLE_FORMAT)) {
       return gravitinoTableProperties;
     }
+    String currentDefault = resolveCurrentDefaultTableFormat();
+    if (currentDefault == null) {
+      return gravitinoTableProperties;
+    }
     Map<String, String> resolved =
-        gravitinoTableProperties == null ? new HashMap<>() : new HashMap<>(gravitinoTableProperties);
-    resolved.put(GlueConstants.TABLE_FORMAT, resolveCurrentDefaultTableFormat());
+        gravitinoTableProperties == null
+            ? new HashMap<>()
+            : new HashMap<>(gravitinoTableProperties);
+    resolved.put(GlueConstants.TABLE_FORMAT, currentDefault);
     return resolved;
   }
 
@@ -306,8 +317,8 @@ public class GravitinoGlueCatalog extends BaseCatalog {
   }
 
   /**
-   * {@inheritDoc} A table created without {@code table-format} gets the catalog's default table
-   * format.
+   * {@inheritDoc} The properties come from {@link #resolveTablePropertiesForCreate}, so a table
+   * without {@code table-format} is converted with Hive rules.
    */
   @Override
   protected SparkTypeConverter getSparkTypeConverter(Map<String, String> gravitinoTableProperties) {
@@ -316,6 +327,8 @@ public class GravitinoGlueCatalog extends BaseCatalog {
         : super.getSparkTypeConverter(gravitinoTableProperties);
   }
 
+  /** Returns the catalog's current default table format, or null if its properties set none. */
+  @Nullable
   private String resolveCurrentDefaultTableFormat() {
     Catalog currentCatalog = refreshGravitinoCatalog();
     Map<String, String> currentProperties =
@@ -325,7 +338,7 @@ public class GravitinoGlueCatalog extends BaseCatalog {
             ? null
             : currentProperties.get(GlueConstants.DEFAULT_TABLE_FORMAT);
     if (defaultFormat == null) {
-      return GlueConstants.TABLE_FORMAT_HIVE;
+      return null;
     }
     if (GlueConstants.TABLE_FORMAT_ICEBERG.equalsIgnoreCase(defaultFormat)) {
       return GlueConstants.TABLE_FORMAT_ICEBERG;
@@ -337,22 +350,17 @@ public class GravitinoGlueCatalog extends BaseCatalog {
   }
 
   /**
-   * Returns whether a table about to be created is in Iceberg format: its own {@code table-format}
-   * decides, and a table created without one follows the catalog's {@code default-table-format}.
+   * Returns whether a table about to be created is in Iceberg format. The properties come from
+   * {@link #resolveTablePropertiesForCreate}, which already includes the catalog's current default,
+   * so the default captured at initialization is not consulted.
    *
    * @param gravitinoTableProperties the Gravitino properties of the table being created
    * @return true if the table is in Iceberg format
    */
-  private boolean isIcebergFormat(Map<String, String> gravitinoTableProperties) {
-    String defaultFormat =
-        catalogProperties == null
-            ? null
-            : catalogProperties.get(GlueConstants.DEFAULT_TABLE_FORMAT);
-    String tableFormat =
-        gravitinoTableProperties == null
-            ? defaultFormat
-            : gravitinoTableProperties.getOrDefault(GlueConstants.TABLE_FORMAT, defaultFormat);
-    return GlueConstants.TABLE_FORMAT_ICEBERG.equalsIgnoreCase(tableFormat);
+  private static boolean isIcebergFormat(Map<String, String> gravitinoTableProperties) {
+    return gravitinoTableProperties != null
+        && GlueConstants.TABLE_FORMAT_ICEBERG.equalsIgnoreCase(
+            gravitinoTableProperties.get(GlueConstants.TABLE_FORMAT));
   }
 
   /**
