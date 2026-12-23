@@ -226,15 +226,15 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
   /** Checks the target integer range before PostgreSQL can defer a failing cast until INSERT. */
   @Override
   protected String renderDefaultValue(Type type, Expression defaultValue) {
+    // PostgreSQL validates quoted strings at DDL time using version-specific input syntax.
     if (type instanceof Type.IntegralType
-        && defaultValue instanceof Literal
-        && !Literals.NULL.equals(defaultValue)) {
-      Literal<?> literal = (Literal<?>) defaultValue;
+        && defaultValue instanceof Literal<?> literal
+        && literal.dataType() instanceof Type.NumericType) {
       try {
         BigDecimal number = new BigDecimal(literal.value().toString().trim());
         // Numeric literals are emitted unquoted. PostgreSQL rounds their assignment casts to
         // the nearest integer, with ties away from zero. Keep the original SQL literal.
-        if (literal.dataType() instanceof Type.NumericType && number.scale() > 0) {
+        if (number.scale() > 0) {
           // Values below 0.1 in magnitude round to zero without expanding a large exponent.
           number =
               number.scale() > number.precision()

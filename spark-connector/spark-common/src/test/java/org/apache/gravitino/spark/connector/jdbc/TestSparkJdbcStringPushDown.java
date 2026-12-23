@@ -136,7 +136,7 @@ public class TestSparkJdbcStringPushDown {
       try (Connection connection = DriverManager.getConnection(url, user, "test");
           Statement statement = connection.createStatement()) {
         statement.execute("CREATE TABLE fixed_strings(id int, s char(3))");
-        statement.execute("INSERT INTO fixed_strings VALUES (1, 'abc')");
+        statement.execute("INSERT INTO fixed_strings VALUES (1, 'a')");
         statement.execute(
             "CREATE TABLE strings(id int, s "
                 + (postgres
@@ -186,7 +186,8 @@ public class TestSparkJdbcStringPushDown {
                 () -> spark.sql("DELETE FROM " + fixed + " WHERE id = 1").collectAsList());
         Assertions.assertTrue(
             failure.getMessage().contains("does not support deletes"), failure.getMessage());
-        Assertions.assertEquals("abc", spark.sql("SELECT s FROM " + fixed).head().getString(0));
+        Assertions.assertEquals(
+            postgres ? "a  " : "a", spark.sql("SELECT s FROM " + fixed).head().getString(0));
         if (postgres) {
           assertCompositeNullChecksStayInSpark(spark);
           assertCaseSensitiveColumnsDoNotSharePrefilters(spark);

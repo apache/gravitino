@@ -171,9 +171,10 @@ public class TestPostgreSqlTableOperationsSqlGeneration {
     Assertions.assertEquals(
         "32767.49", ops.renderDefaultValue(type, Literals.decimalLiteral(Decimal.of("32767.49"))));
     Assertions.assertEquals("0.01", ops.renderDefaultValue(type, Literals.doubleLiteral(0.01)));
-    Assertions.assertThrows(
-        IllegalArgumentException.class,
-        () -> ops.renderDefaultValue(type, Literals.stringLiteral("1.5")));
+    Assertions.assertEquals(
+        "'0x7fff'", ops.renderDefaultValue(type, Literals.stringLiteral("0x7fff")));
+    Assertions.assertEquals(
+        "'32_767'", ops.renderDefaultValue(type, Literals.stringLiteral("32_767")));
   }
 
   @ParameterizedTest
