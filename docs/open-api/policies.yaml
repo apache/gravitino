@@ -19,6 +19,60 @@
 
 paths:
 
+  /metalakes/{metalake}/policy-previews:
+    parameters:
+      - $ref: "./openapi.yaml#/components/parameters/metalake"
+    post:
+      tags:
+        - policy
+      summary: Preview the impact of a policy or tag binding change
+      description: >-
+        Compares the row filters and column masks on the listed tables now with those that would
+        apply after one change. Nothing is saved. The caller must be allowed to make the change and
+        to load every listed table. Policies the caller cannot view are left out of the response.
+      operationId: previewPolicyImpact
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PolicyPreviewRequest"
+            examples:
+              PolicyPreviewRequest:
+                $ref: "#/components/examples/PolicyPreviewRequest"
+      responses:
+        "200":
+          description: The tables and columns that have a restriction now or after the change
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "#/components/schemas/PolicyPreviewResponse"
+              examples:
+                PolicyPreviewResponse:
+                  $ref: "#/components/examples/PolicyPreviewResponse"
+        "400":
+          $ref: "./openapi.yaml#/components/responses/BadRequestErrorResponse"
+        "403":
+          description: Forbidden - The caller cannot make the change or load a listed table
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "./openapi.yaml#/components/schemas/ErrorModel"
+        "404":
+          description: Not Found - A named metalake, policy, tag, object or table does not exist
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "./openapi.yaml#/components/schemas/ErrorModel"
+        "409":
+          description: Conflict - The change is already in place and could not be applied
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "./openapi.yaml#/components/schemas/ErrorModel"
+        "5xx":
+          $ref: "./openapi.yaml#/components/responses/ServerErrorResponse"
+
   /metalakes/{metalake}/policies:
     parameters:
       - $ref: "./openapi.yaml#/components/parameters/metalake"
@@ -359,6 +413,111 @@ components:
         default: false
 
   schemas:
+    PolicyPreviewRequest:
+      type: object
+      required:
+        - changeType
+        - tables
+      properties:
+        changeType:
+          type: string
+          enum:
+            - ADD_POLICY_TO_TAG
+            - REMOVE_POLICY_FROM_TAG
+            - ENABLE_POLICY
+            - DISABLE_POLICY
+            - ASSIGN_TAG
+            - REMOVE_TAG
+        policy:
+          type: string
+          description: A row filter or column mask policy, for the four policy changes
+        tag:
+          type: string
+          description: The tag, for association and tag assignment changes
+        value:
+          type: string
+          description: >-
+            The assignment value for ASSIGN_TAG or REMOVE_TAG. Removing without a value removes the
+            tag.
+        selector:
+          description: The selector for ADD_POLICY_TO_TAG. Defaults to all values.
+          allOf:
+            - $ref: "#/components/schemas/PolicyAssociationSelector"
+        object:
+          type: object
+          description: The object whose tag assignment changes, for ASSIGN_TAG and REMOVE_TAG
+          properties:
+            type:
+              type: string
+            fullName:
+              type: string
+        tables:
+          type: array
+          description: Tables to preview, as catalog.schema.table
+          minItems: 1
+          maxItems: 100
+          items:
+            type: string
+
+    PolicyPreviewResponse:
+      type: object
+      properties:
+        code:
+          type: integer
+          format: int32
+          enum:
+            - 0
+        impacts:
+          type: array
+          items:
+            type: object
+            properties:
+              table:
+                type: string
+              column:
+                type: string
+                description: Absent for a table's row filters
+              changed:
+                type: boolean
+              current:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PolicyPreviewMatch"
+              proposed:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PolicyPreviewMatch"
+              problems:
+                type: array
+                description: Why loading the table would fail after the change
+                items:
+                  type: object
+                  properties:
+                    type:
+                      type: string
+                      enum:
+                        - CONFLICT
+                        - MISSING_COLUMN
+                        - TYPE_MISMATCH
+                        - NULL_ON_REQUIRED_COLUMN
+                        - INVALID_EXPRESSION
+                    policies:
+                      type: array
+                      items:
+                        type: string
+                    parameter:
+                      type: string
+        hasInaccessiblePolicies:
+          type: boolean
+
+    PolicyPreviewMatch:
+      type: object
+      properties:
+        policy:
+          type: string
+        inherited:
+          type: boolean
+
 
     PolicyAssociationSelector:
       description: The selector type determines which value field is required. Other value fields must be omitted or null.
@@ -1325,6 +1484,32 @@ components:
           $ref: "#/components/schemas/Policy"
 
   examples:
+    PolicyPreviewRequest:
+      value:
+        {
+          "changeType": "ASSIGN_TAG",
+          "tag": "pii",
+          "object": { "type": "SCHEMA", "fullName": "lakehouse.sales" },
+          "tables": [ "lakehouse.sales.customers" ]
+        }
+
+    PolicyPreviewResponse:
+      value:
+        {
+          "code": 0,
+          "impacts": [
+            {
+              "table": "lakehouse.sales.customers",
+              "column": "phone",
+              "changed": true,
+              "current": [ ],
+              "proposed": [ { "policy": "mask_phone", "inherited": true } ],
+              "problems": [ ]
+            }
+          ],
+          "hasInaccessiblePolicies": false
+        }
+
     PolicyNameListResponse:
       value: {
         "code": 0,

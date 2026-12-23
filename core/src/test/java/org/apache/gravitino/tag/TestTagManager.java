@@ -152,8 +152,11 @@ import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyBindingMigration;
 import org.apache.gravitino.policy.PolicyChange;
 import org.apache.gravitino.policy.PolicyContents;
+import org.apache.gravitino.policy.PolicyImpactPreviewer;
 import org.apache.gravitino.policy.PolicyManager;
+import org.apache.gravitino.policy.ProposedChange;
 import org.apache.gravitino.policy.TagValueSelector;
+import org.apache.gravitino.policy.TagValuesSelector;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Representation;
 import org.apache.gravitino.rel.SQLRepresentation;
@@ -2580,5 +2583,251 @@ public class TestTagManager {
     Assertions.assertEquals(
         0, tagManager.associateTagValuesForMetadataObject(METALAKE, request, null, values).length);
     Assertions.assertEquals(0, tagManager.listTagsInfoForMetadataObject(METALAKE, alias).length);
+  }
+
+  @Test
+  public void testPolicyImpactPreviewMatchesApplyingTheChange() throws IOException {
+    PolicyManager policies = new PolicyManager(idGenerator, entityStore);
+    String mask = "preview_mask";
+    String otherMask = "preview_other_mask";
+    String rowFilter = "preview_row_filter";
+    policies.createPolicy(
+        METALAKE,
+        mask,
+        Policy.BuiltInType.COLUMN_MASK,
+        null,
+        true,
+        PolicyContents.columnMask("(v INTEGER) RETURNS INTEGER -> NULL"));
+    policies.createPolicy(
+        METALAKE,
+        otherMask,
+        Policy.BuiltInType.COLUMN_MASK,
+        null,
+        true,
+        PolicyContents.columnMask("(v INTEGER) RETURNS INTEGER -> 0"));
+    policies.createPolicy(
+        METALAKE,
+        rowFilter,
+        Policy.BuiltInType.ROW_FILTER,
+        null,
+        true,
+        PolicyContents.rowFilter("(region STRING) RETURNS BOOLEAN -> region = 'US'"));
+    tagManager.createTag(METALAKE, "preview_tag", null, null);
+    tagManager.createTag(METALAKE, "preview_other_tag", null, null);
+
+    NameIdentifier table = NameIdentifierUtil.ofTable(METALAKE, CATALOG, SCHEMA, TABLE);
+    Map<NameIdentifier, Column[]> tables =
+        ImmutableMap.of(table, new Column[] {Column.of(COLUMN, Types.IntegerType.get())});
+    MetadataObject schema =
+        NameIdentifierUtil.toMetadataObject(
+            NameIdentifierUtil.ofSchema(METALAKE, CATALOG, SCHEMA), Entity.EntityType.SCHEMA);
+    PolicyImpactPreviewer previewer = new PolicyImpactPreviewer(entityStore);
+
+    // Tag assignment on the schema: nothing is selected yet.
+    tagManager.addPolicyForTag(METALAKE, "preview_tag", mask, AllValuesSelector.get());
+    ProposedChange assign =
+        ProposedChange.of(ProposedChange.Type.ASSIGN_TAG, null, "preview_tag", null, null, schema);
+    List<PolicyImpactPreviewer.TargetImpact> preview = previewer.preview(METALAKE, assign, tables);
+    Assertions.assertEquals(
+        0, tagManager.listTagsForMetadataObject(METALAKE, schema).length, "preview wrote");
+    Assertions.assertEquals(1, preview.size());
+    Assertions.assertEquals(COLUMN, preview.get(0).column());
+    Assertions.assertTrue(preview.get(0).current().isEmpty());
+    Assertions.assertEquals(Arrays.asList("column/" + mask), describe(preview, false));
+    Assertions.assertTrue(preview.get(0).proposed().get(0).inherited().get());
+
+    tagManager.associateTagsForMetadataObject(METALAKE, schema, new String[] {"preview_tag"}, null);
+    Assertions.assertEquals(
+        describe(preview, false), describe(previewer.preview(METALAKE, noOp(mask), tables), true));
+
+    // A second, different mask on the same column conflicts.
+    ProposedChange addOther =
+        ProposedChange.of(
+            ProposedChange.Type.ADD_POLICY_TO_TAG, otherMask, "preview_tag", null, null, null);
+    preview = previewer.preview(METALAKE, addOther, tables);
+    Assertions.assertEquals(
+        PolicyImpactPreviewer.ProblemType.CONFLICT, preview.get(0).problems().get(0).type());
+    Assertions.assertEquals(
+        1, tagManager.listPolicyAssociationsForTag(METALAKE, "preview_tag").length);
+
+    // A row filter naming a column the table lacks.
+    ProposedChange addFilter =
+        ProposedChange.of(
+            ProposedChange.Type.ADD_POLICY_TO_TAG, rowFilter, "preview_tag", null, null, null);
+    preview = previewer.preview(METALAKE, addFilter, tables);
+    Assertions.assertNull(preview.get(0).column());
+    Assertions.assertEquals(
+        PolicyImpactPreviewer.ProblemType.MISSING_COLUMN, preview.get(0).problems().get(0).type());
+    Assertions.assertEquals("REGION", preview.get(0).problems().get(0).parameter());
+
+    // Disabling removes the mask, and so does unlinking it.
+    for (ProposedChange change :
+        Arrays.asList(
+            ProposedChange.of(ProposedChange.Type.DISABLE_POLICY, mask, null, null, null, null),
+            ProposedChange.of(
+                ProposedChange.Type.REMOVE_POLICY_FROM_TAG, mask, "preview_tag", null, null, null),
+            ProposedChange.of(
+                ProposedChange.Type.REMOVE_TAG, null, "preview_tag", null, null, schema))) {
+      preview = previewer.preview(METALAKE, change, tables);
+      Assertions.assertEquals(Arrays.asList("column/" + mask), describe(preview, true));
+      Assertions.assertTrue(preview.get(0).proposed().isEmpty(), change.type().name());
+    }
+    Assertions.assertTrue(policies.getPolicy(METALAKE, mask).enabled());
+
+    Assertions.assertThrows(
+        PolicyAlreadyAssociatedException.class,
+        () ->
+            previewer.preview(
+                METALAKE,
+                ProposedChange.of(
+                    ProposedChange.Type.ADD_POLICY_TO_TAG, mask, "preview_tag", null, null, null),
+                tables));
+  }
+
+  @Test
+  public void testPolicyImpactPreviewMirrorsWriteAndLoadRules() throws IOException {
+    PolicyManager policies = new PolicyManager(idGenerator, entityStore);
+    String nullMask = "rules_null_mask";
+    String spacedMask = "rules_spaced_mask";
+    String identityMask = "rules_identity_mask";
+    for (String[] policy :
+        new String[][] {
+          {nullMask, "(v INTEGER) RETURNS INTEGER -> NULL"},
+          {spacedMask, "(v INTEGER)  RETURNS INTEGER  ->  NULL"},
+          {identityMask, "(v INTEGER) RETURNS INTEGER -> v"}
+        }) {
+      policies.createPolicy(
+          METALAKE,
+          policy[0],
+          Policy.BuiltInType.COLUMN_MASK,
+          null,
+          true,
+          PolicyContents.columnMask(policy[1]));
+    }
+    tagManager.createTag(
+        METALAKE,
+        "rules_tag",
+        null,
+        null,
+        TagValueConstraint.ofAllowedValues(new String[] {"high"}));
+    NameIdentifier table = NameIdentifierUtil.ofTable(METALAKE, CATALOG, SCHEMA, TABLE);
+    MetadataObject schema =
+        NameIdentifierUtil.toMetadataObject(
+            NameIdentifierUtil.ofSchema(METALAKE, CATALOG, SCHEMA), Entity.EntityType.SCHEMA);
+    PolicyImpactPreviewer previewer = new PolicyImpactPreviewer(entityStore);
+
+    // A selector value the tag does not allow is refused, as the real association would be.
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            previewer.preview(
+                METALAKE,
+                ProposedChange.of(
+                    ProposedChange.Type.ADD_POLICY_TO_TAG,
+                    nullMask,
+                    "rules_tag",
+                    null,
+                    TagValueSelector.of("medium"),
+                    null),
+                ImmutableMap.of()));
+
+    for (String policy : new String[] {nullMask, spacedMask, identityMask}) {
+      tagManager.addPolicyForTag(METALAKE, "rules_tag", policy, AllValuesSelector.get());
+    }
+    ProposedChange assign =
+        ProposedChange.of(ProposedChange.Type.ASSIGN_TAG, null, "rules_tag", "high", null, schema);
+
+    // The same mask written twice and an identity mask do not conflict.
+    Column optional = Column.of(COLUMN, Types.IntegerType.get());
+    List<PolicyImpactPreviewer.TargetImpact> preview =
+        previewer.preview(METALAKE, assign, ImmutableMap.of(table, new Column[] {optional}));
+    Assertions.assertEquals(3, preview.get(0).proposed().size());
+    Assertions.assertTrue(preview.get(0).problems().isEmpty());
+
+    // A mask that can return NULL fails on a required column.
+    Column required = Column.of(COLUMN, Types.IntegerType.get(), null, false, false, null);
+    preview = previewer.preview(METALAKE, assign, ImmutableMap.of(table, new Column[] {required}));
+    Assertions.assertEquals(
+        Arrays.asList(
+            PolicyImpactPreviewer.ProblemType.NULL_ON_REQUIRED_COLUMN,
+            PolicyImpactPreviewer.ProblemType.NULL_ON_REQUIRED_COLUMN),
+        preview.get(0).problems().stream()
+            .map(PolicyImpactPreviewer.Problem::type)
+            .collect(Collectors.toList()));
+  }
+
+  @Test
+  public void testPolicyImpactPreviewFollowsTagAssignmentRules() throws IOException {
+    PolicyManager policies = new PolicyManager(idGenerator, entityStore);
+    String mask = "single_value_mask";
+    policies.createPolicy(
+        METALAKE,
+        mask,
+        Policy.BuiltInType.COLUMN_MASK,
+        null,
+        true,
+        PolicyContents.columnMask("(v INTEGER) RETURNS INTEGER -> 0"));
+    tagManager.createTag(METALAKE, "level_tag", null, null);
+    tagManager.addPolicyForTag(METALAKE, "level_tag", mask, TagValueSelector.of("high"));
+    NameIdentifier table = NameIdentifierUtil.ofTable(METALAKE, CATALOG, SCHEMA, TABLE);
+    Map<NameIdentifier, Column[]> tables =
+        ImmutableMap.of(table, new Column[] {Column.of(COLUMN, Types.IntegerType.get())});
+    MetadataObject schema =
+        NameIdentifierUtil.toMetadataObject(
+            NameIdentifierUtil.ofSchema(METALAKE, CATALOG, SCHEMA), Entity.EntityType.SCHEMA);
+    PolicyImpactPreviewer previewer = new PolicyImpactPreviewer(entityStore);
+    tagManager.associateTagValuesForMetadataObject(
+        METALAKE, schema, new TagValue[] {TagValue.of("level_tag", "high")}, null);
+
+    // A single-value tag replaces its value, so the high selector stops matching.
+    List<PolicyImpactPreviewer.TargetImpact> preview =
+        previewer.preview(
+            METALAKE,
+            ProposedChange.of(
+                ProposedChange.Type.ASSIGN_TAG, null, "level_tag", "low", null, schema),
+            tables);
+    Assertions.assertEquals(1, preview.get(0).current().size());
+    Assertions.assertTrue(preview.get(0).proposed().isEmpty());
+
+    // Adding the tag without a value leaves the valued assignment as it is.
+    preview =
+        previewer.preview(
+            METALAKE,
+            ProposedChange.of(
+                ProposedChange.Type.ASSIGN_TAG, null, "level_tag", null, null, schema),
+            tables);
+    Assertions.assertEquals(1, preview.get(0).proposed().size());
+
+    // A selector naming a value that could not be assigned is refused.
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            previewer.preview(
+                METALAKE,
+                ProposedChange.of(
+                    ProposedChange.Type.ADD_POLICY_TO_TAG,
+                    mask,
+                    "level_tag",
+                    null,
+                    TagValuesSelector.of("ok", " padded "),
+                    null),
+                tables));
+  }
+
+  private static ProposedChange noOp(String policy) {
+    return ProposedChange.of(ProposedChange.Type.ENABLE_POLICY, policy, null, null, null, null);
+  }
+
+  private static List<String> describe(
+      List<PolicyImpactPreviewer.TargetImpact> impacts, boolean current) {
+    return impacts.stream()
+        .flatMap(
+            impact ->
+                (current ? impact.current() : impact.proposed())
+                    .stream()
+                        .map(
+                            policy ->
+                                (impact.column() == null ? "table/" : "column/") + policy.name()))
+        .collect(Collectors.toList());
   }
 }

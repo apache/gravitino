@@ -42,6 +42,7 @@ import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.tag.EffectiveTagResolver;
 import org.apache.gravitino.tag.EffectiveTagResolver.ResolvedTag;
+import org.apache.gravitino.tag.RelationReader;
 import org.apache.gravitino.tag.TagAssignment;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.slf4j.Logger;
@@ -57,8 +58,8 @@ public class ObjectPolicyResolver {
 
   private static final Logger LOG = LoggerFactory.getLogger(ObjectPolicyResolver.class);
 
-  private final EntityStore entityStore;
   private final EffectiveTagResolver effectiveTagResolver;
+  private final RelationReader relationReader;
 
   /**
    * Creates an object policy resolver.
@@ -70,8 +71,17 @@ public class ObjectPolicyResolver {
   }
 
   ObjectPolicyResolver(EntityStore entityStore, EffectiveTagResolver effectiveTagResolver) {
-    this.entityStore = entityStore;
+    this(
+        effectiveTagResolver,
+        (type, identifiers, identifierType) ->
+            entityStore
+                .relationOperations()
+                .batchListEntitiesByRelation(type, identifiers, identifierType));
+  }
+
+  ObjectPolicyResolver(EffectiveTagResolver effectiveTagResolver, RelationReader relationReader) {
     this.effectiveTagResolver = effectiveTagResolver;
+    this.relationReader = relationReader;
   }
 
   /**
@@ -205,12 +215,10 @@ public class ObjectPolicyResolver {
     List<RelationalEntity<?>> relations;
     try {
       relations =
-          entityStore
-              .relationOperations()
-              .batchListEntitiesByRelation(
-                  SupportsRelationOperations.Type.POLICY_TAG_REL,
-                  tagIdentifiers,
-                  Entity.EntityType.TAG);
+          relationReader.read(
+              SupportsRelationOperations.Type.POLICY_TAG_REL,
+              tagIdentifiers,
+              Entity.EntityType.TAG);
     } catch (IOException e) {
       LOG.error("Failed to resolve policies for metadata objects {}", request, e);
       throw new RuntimeException(e);

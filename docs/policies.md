@@ -423,6 +423,45 @@ Disabling a policy preserves the policy and its tag associations, but excludes i
 policy lookup. Policy and association listings still show it. Enabling it makes matching object
 lookups include it again.
 
+### Preview a Change
+
+Before enabling a row filter or column mask, or changing which tags select it, you can ask what it
+would do to specific tables. Nothing is saved.
+
+```shell
+curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
+  -H "Content-Type: application/json" -d '{
+    "changeType": "ASSIGN_TAG",
+    "tag": "pii",
+    "object": {"type": "SCHEMA", "fullName": "lakehouse.sales"},
+    "tables": ["lakehouse.sales.customers"]
+  }' http://localhost:8090/api/metalakes/test/policy-previews
+```
+
+| `changeType`             | Other fields                             |
+|--------------------------|------------------------------------------|
+| `ADD_POLICY_TO_TAG`      | `policy`, `tag`, and optional `selector` |
+| `REMOVE_POLICY_FROM_TAG` | `policy`, `tag`                          |
+| `ENABLE_POLICY`          | `policy`                                 |
+| `DISABLE_POLICY`         | `policy`                                 |
+| `ASSIGN_TAG`             | `tag`, `object`, and optional `value`    |
+| `REMOVE_TAG`             | `tag`, `object`, and optional `value`    |
+
+Each entry of the response is a table (row filters) or a column (column masks) with the policies that
+apply now and after the change. `problems` lists why loading the table would fail: `CONFLICT`,
+`MISSING_COLUMN`, `TYPE_MISMATCH`, `NULL_ON_REQUIRED_COLUMN` or `INVALID_EXPRESSION`.
+
+`ASSIGN_TAG` with a `value` behaves like the tag values API. Without a `value`, `ASSIGN_TAG` and
+`REMOVE_TAG` behave like the tag names API, so `REMOVE_TAG` removes the tag and all its values.
+
+You need permission to make the previewed change and to load every listed table. Policies you cannot
+view are omitted and `hasInaccessiblePolicies` is `true`; entries and problems that involve only or
+partly hidden policies are computed without them. A preview covers at most 100 tables.
+
+The preview does not evaluate expressions for a particular user, so two different expressions on one
+target are reported as a conflict even if they would be equal for some users. It also does not check
+whether the Iceberg conversion supports an expression.
+
 ## Tag-Based Access Control
 
 An enabled `system_access_control` policy grants its listed privileges to callers whose active

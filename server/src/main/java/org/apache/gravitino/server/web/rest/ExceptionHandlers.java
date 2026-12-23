@@ -969,8 +969,14 @@ public class ExceptionHandlers {
       } else if (e instanceof PolicyAlreadyExistsException) {
         return Utils.alreadyExists(errorMsg, e);
 
+      } else if (e instanceof TagAlreadyAssociatedException) {
+        return Utils.alreadyExists(errorMsg, e);
+
       } else if (e instanceof PolicyAlreadyAssociatedException) {
         return Utils.alreadyExists(errorMsg, e);
+
+      } else if (e instanceof ForbiddenException) {
+        return Utils.forbidden(errorMsg, e);
 
       } else if (e instanceof NotInUseException) {
         return Utils.notInUse(errorMsg, e);
