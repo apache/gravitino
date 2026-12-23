@@ -628,20 +628,17 @@ public class IcebergCatalogOperations
       loadTableResponse.validate();
 
       LOG.info("Created Iceberg table {}", tableIdent.name());
-      // Keep the caller's columns, provider, and distribution. Copy only the spec properties from
-      // backend metadata; reloading the whole table rewrites those fields.
+      // Copy the effective format version and partition specs from Iceberg while preserving
+      // the caller's columns, provider, and distribution.
       Map<String, String> reserved =
           IcebergTablePropertiesUtil.buildReservedProperties(loadTableResponse.tableMetadata());
-      createdTable
-          .properties()
-          .put(
+      for (String key :
+          List.of(
+              IcebergTablePropertiesMetadata.FORMAT_VERSION,
               IcebergTablePropertiesMetadata.DEFAULT_SPEC_ID,
-              reserved.get(IcebergTablePropertiesMetadata.DEFAULT_SPEC_ID));
-      createdTable
-          .properties()
-          .put(
-              IcebergTablePropertiesMetadata.PARTITION_SPECS,
-              reserved.get(IcebergTablePropertiesMetadata.PARTITION_SPECS));
+              IcebergTablePropertiesMetadata.PARTITION_SPECS)) {
+        createdTable.properties().put(key, reserved.get(key));
+      }
       return createdTable;
     } catch (AlreadyExistsException e) {
       throw new TableAlreadyExistsException(e, "Table already exists: %s", tableIdent.name());

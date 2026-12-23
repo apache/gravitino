@@ -159,6 +159,17 @@ These annotations are hints for MCP clients and do not enforce authorization. Re
 | `create_semantic_model`             | Create a Semantic Model from a native REST definition.                         | `semantic_model` |
 | `alter_semantic_model`              | Apply Semantic Model updates atomically.                                       | `semantic_model` |
 | `drop_semantic_model`               | Drop a Semantic Model's metadata.                                              | `semantic_model` |
+| `list_ontologies`                   | List the names of the ontologies the caller can access.                        | `ontology`       |
+| `load_ontology`                     | Load an ontology and its definition.                                           | `ontology`       |
+| `create_ontology`                   | Create an ontology from its native definition.                                 | `ontology`       |
+| `alter_ontology`                    | Alter an ontology with an ordered batch of changes.                            | `ontology`       |
+| `drop_ontology`                     | Drop an ontology that has no live mappings.                                    | `ontology`       |
+| `list_ontology_mappings`            | List the mappings under a Semantic Model.                                      | `ontology`       |
+| `load_ontology_mapping`             | Load a mapping and its definition.                                             | `ontology`       |
+| `create_ontology_mapping`           | Create a mapping from a Semantic Model to an ontology.                         | `ontology`       |
+| `alter_ontology_mapping`            | Alter a mapping with an ordered batch of changes.                              | `ontology`       |
+| `drop_ontology_mapping`             | Drop a mapping.                                                                | `ontology`       |
+| `list_mappings_by_ontology`         | List an ontology's mappings in Semantic Models the caller can load.            | `ontology`       |
 | `list_of_domains`                   | Retrieve a list of domains the caller can access.                              | `domain`         |
 | `get_domain_by_name`                | Retrieve a complete domain snapshot by name.                                   | `domain`         |
 | `list_subdomains`                   | Retrieve immediate subdomains of a domain.                                     | `domain`         |
@@ -269,6 +280,58 @@ On a conflict, reload, reapply the edits, and retry.
 
 `drop_semantic_model` takes the model's catalog, schema, and name and returns a JSON boolean
 indicating whether it was dropped. It removes semantic metadata without deleting source tables or data.
+
+### Ontologies and Mappings
+
+Ontology tools manage shared business concepts and the mappings that connect them to Semantic Models.
+For concepts and permissions, see [Ontologies and Mappings](./ontologies-and-mappings.md). This feature is experimental.
+These tools are exposed by default and carry the `ontology` tag; include `ontology` in `--include-tool-tags` when restricting the server to a tag allowlist.
+
+An ontology belongs to a metalake and is identified by `name`. A mapping belongs to one Semantic Model,
+so the mapping tools also take `catalog_name`, `schema_name`, and `semantic_model_name`.
+To find an ontology's mappings across Semantic Models, call `list_mappings_by_ontology` with the ontology `name`.
+
+For example, call `create_ontology` with the following arguments:
+
+```json
+{
+  "metalake": "example",
+  "name": "Sales",
+  "definition": {
+    "ontology": [
+      {"concept": "CustomerId", "type": "ValueType", "extends": ["Integer"]}
+    ]
+  }
+}
+```
+
+Then call `create_ontology_mapping` to map the concept to a field in an existing Semantic Model:
+
+```json
+{
+  "metalake": "example",
+  "catalog_name": "sales",
+  "schema_name": "mart",
+  "semantic_model_name": "sales_model",
+  "name": "customer_mapping",
+  "ontology": "Sales",
+  "definition": {
+    "conceptMappings": [
+      {
+        "concept": "CustomerId",
+        "objectMappings": [{"expression": "customers.customer_id"}]
+      }
+    ]
+  }
+}
+```
+
+`definition` uses the native REST format with camelCase field names. To import or export Ossie documents,
+use REST or a client SDK as described in [Manage Ontologies and Mappings](./manage-ontologies-and-mappings-in-gravitino.md).
+
+`alter_ontology` and `alter_ontology_mapping` accept an ordered, non-empty `updates` array. Supported `@type`
+values are `rename`, `updateComment`, `setProperty`, `removeProperty`, and `replaceDefinition`.
+`replaceDefinition` requires the complete native definition. Drop an ontology's mappings before dropping the ontology.
 
 ### Business glossary (read-only)
 
@@ -397,22 +460,22 @@ binding changes are exposed. Existing tools in other groups retain their behavio
 
 You could config Gravitino MCP server by arguments, `uv run mcp_server -h` shows the detailed information.
 
-| Argument                         | Description                                                                                                                                                                                                                                                                                                    | Default value               | Required |
-|----------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------|----------|
-| `--metalake`                     | Default metalake, used by any tool call that does not name one. See Selecting a metalake.                                                                                                                                                                                                                      | none                        | No       |
-| `--gravitino-uri`                | The URI of Gravitino server.                                                                                                                                                                                                                                                                                   | `http://127.0.0.1:8090`     | No       |
-| `--gravitino-read-timeout`       | Gravitino response read timeout in seconds; or set `GRAVITINO_READ_TIMEOUT`. Must be finite and positive. Connect, write and pool timeouts remain 5 seconds.                                                                                                                                                   | `60`                        | No       |
-| `--include-tool-tags`            | Comma-separated allowlist of object-type tags from the Supported Tools table (`catalog`, `domain`, `fileset`, `job`, `metalake`, `model`, `partition`, `policy`, `schema`, `semantic_model`, `statistic`, `table`, `tag`, `topic`, `view`). Filters by object type, so it cannot produce a read-only tool set. | empty (all tools)           | No       |
-| `--transport`                    | Transport protocol: stdio (local), http / streamable-http (Streamable HTTP).                                                                                                                                                                                                                                   | `stdio`                     | No       |
-| `--mcp-url`                      | The URL of MCP server if using HTTP transport.                                                                                                                                                                                                                                                                 | `http://127.0.0.1:8000/mcp` | No       |
-| `--token`                        | Static credential for Gravitino; or set `GRAVITINO_TOKEN`. See Authentication. Wins over OAuth client-credentials.                                                                                                                                                                                             | none (anonymous)            | No       |
-| `--oauth-token-endpoint`         | OAuth2 token URL for client-credentials. Or `GRAVITINO_OAUTH_TOKEN_ENDPOINT`.                                                                                                                                                                                                                                  | none                        | No       |
-| `--oauth-client-id`              | OAuth2 client id. Or `GRAVITINO_OAUTH_CLIENT_ID`.                                                                                                                                                                                                                                                              | none                        | No       |
-| `--oauth-client-secret`          | OAuth2 client secret. Or `GRAVITINO_OAUTH_CLIENT_SECRET`.                                                                                                                                                                                                                                                      | none                        | No       |
-| `--oauth-scope`                  | Optional OAuth2 scope. Or `GRAVITINO_OAUTH_SCOPE`.                                                                                                                                                                                                                                                             | none                        | No       |
-| `--no-service-identity-fallback` | HTTP only: reject requests with no `Authorization` when OAuth or `--token` is set. Or `GRAVITINO_NO_SERVICE_IDENTITY_FALLBACK`.                                                                                                                                                                                | `false`                     | No       |
-| `--tls-cert`                     | PEM certificate to serve the endpoint over HTTPS. Requires `--tls-key`.                                                                                                                                                                                                                                        | none                        | No       |
-| `--tls-key`                      | PEM private key to serve the endpoint over HTTPS. Requires `--tls-cert`.                                                                                                                                                                                                                                       | none                        | No       |
+| Argument                         | Description                                                                                                                                                                                                                                                                                                                                          | Default value               | Required |
+|----------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------|----------|
+| `--metalake`                     | Default metalake, used by any tool call that does not name one. See Selecting a metalake.                                                                                                                                                                                                                                                            | none                        | No       |
+| `--gravitino-uri`                | The URI of Gravitino server.                                                                                                                                                                                                                                                                                                                         | `http://127.0.0.1:8090`     | No       |
+| `--gravitino-read-timeout`       | Gravitino response read timeout in seconds; or set `GRAVITINO_READ_TIMEOUT`. Must be finite and positive. Connect, write and pool timeouts remain 5 seconds.                                                                                                                                                                                         | `60`                        | No       |
+| `--include-tool-tags`            | Comma-separated allowlist of object-type tags from the Supported Tools table (`catalog`, `domain`, `fileset`, `glossary`, `job`, `kb_article`, `metalake`, `model`, `ontology`, `partition`, `policy`, `schema`, `semantic_model`, `statistic`, `table`, `tag`, `topic`, `view`). Filters by object type, so it cannot produce a read-only tool set. | empty (all tools)           | No       |
+| `--transport`                    | Transport protocol: stdio (local), http / streamable-http (Streamable HTTP).                                                                                                                                                                                                                                                                         | `stdio`                     | No       |
+| `--mcp-url`                      | The URL of MCP server if using HTTP transport.                                                                                                                                                                                                                                                                                                       | `http://127.0.0.1:8000/mcp` | No       |
+| `--token`                        | Static credential for Gravitino; or set `GRAVITINO_TOKEN`. See Authentication. Wins over OAuth client-credentials.                                                                                                                                                                                                                                   | none (anonymous)            | No       |
+| `--oauth-token-endpoint`         | OAuth2 token URL for client-credentials. Or `GRAVITINO_OAUTH_TOKEN_ENDPOINT`.                                                                                                                                                                                                                                                                        | none                        | No       |
+| `--oauth-client-id`              | OAuth2 client id. Or `GRAVITINO_OAUTH_CLIENT_ID`.                                                                                                                                                                                                                                                                                                    | none                        | No       |
+| `--oauth-client-secret`          | OAuth2 client secret. Or `GRAVITINO_OAUTH_CLIENT_SECRET`.                                                                                                                                                                                                                                                                                            | none                        | No       |
+| `--oauth-scope`                  | Optional OAuth2 scope. Or `GRAVITINO_OAUTH_SCOPE`.                                                                                                                                                                                                                                                                                                   | none                        | No       |
+| `--no-service-identity-fallback` | HTTP only: reject requests with no `Authorization` when OAuth or `--token` is set. Or `GRAVITINO_NO_SERVICE_IDENTITY_FALLBACK`.                                                                                                                                                                                                                      | `false`                     | No       |
+| `--tls-cert`                     | PEM certificate to serve the endpoint over HTTPS. Requires `--tls-key`.                                                                                                                                                                                                                                                                              | none                        | No       |
+| `--tls-key`                      | PEM private key to serve the endpoint over HTTPS. Requires `--tls-cert`.                                                                                                                                                                                                                                                                             | none                        | No       |
 
 A response read timeout means the MCP server stopped waiting for Gravitino. The operation may still complete on the server. Check the result before retrying, especially for writes. This timeout bounds waiting for response data, not the total duration of the server operation.
 

@@ -2046,6 +2046,50 @@ public class TestCatalogManager {
     Assertions.assertTrue(entityStore.exists(ident, EntityType.CATALOG));
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"false", "null", "exception"})
+  void testValidatedDropRequiresSuccessfulCleanup(String result) throws Exception {
+    NameIdentifier id = NameIdentifier.of("metalake", "cleanup_" + result);
+    catalogManager.createCatalog(
+        id,
+        Catalog.Type.RELATIONAL,
+        provider,
+        "comment",
+        ImmutableMap.of(
+            PROPERTY_KEY1,
+            "value1",
+            PROPERTY_KEY2,
+            "value2",
+            PROPERTY_KEY5_PREFIX + "1",
+            "value3"));
+    AuthorizationPlugin plugin = Mockito.mock(AuthorizationPlugin.class);
+    FieldUtils.writeField(
+        catalogManager.loadCatalogAndWrap(id).catalog(), "authorizationPlugin", plugin, true);
+    Assertions.assertThrows(
+        CatalogInUseException.class, () -> catalogManager.dropCatalog(id, false));
+    Mockito.verify(plugin, Mockito.never()).onMetadataUpdated(any(MetadataObjectChange[].class));
+    FieldUtils.writeField(
+        catalogManager.loadCatalogAndWrap(id).catalog(), "authorizationPlugin", plugin, true);
+    RuntimeException cause = new IllegalStateException("plugin unavailable");
+    Mockito.when(plugin.onMetadataUpdated(any(MetadataObjectChange[].class)))
+        .thenAnswer(
+            call -> {
+              if ("exception".equals(result)) {
+                throw cause;
+              }
+              return "null".equals(result) ? null : Boolean.FALSE;
+            });
+    AuthorizationPluginException failure =
+        Assertions.assertThrows(
+            AuthorizationPluginException.class, () -> catalogManager.dropCatalog(id, true));
+    Assertions.assertTrue(failure.getMessage().contains(id.name()));
+    if ("exception".equals(result)) {
+      Assertions.assertSame(cause, failure.getCause());
+    }
+    Assertions.assertTrue(entityStore.exists(id, EntityType.CATALOG));
+    Assertions.assertTrue(catalogManager.dropCatalog(id, true));
+  }
+
   @Test
   void testDisabledPeerWarehouseReaderDoesNotEnableOrCachePeer() throws Exception {
     CatalogEntity peer =
@@ -2161,50 +2205,6 @@ public class TestCatalogManager {
         .withAuditInfo(
             AuditInfo.builder().withCreator("user").withCreateTime(Instant.now()).build())
         .build();
-  }
-
-  @ParameterizedTest
-  @ValueSource(strings = {"false", "null", "exception"})
-  void testValidatedDropRequiresSuccessfulCleanup(String result) throws Exception {
-    NameIdentifier id = NameIdentifier.of("metalake", "cleanup_" + result);
-    catalogManager.createCatalog(
-        id,
-        Catalog.Type.RELATIONAL,
-        provider,
-        "comment",
-        ImmutableMap.of(
-            PROPERTY_KEY1,
-            "value1",
-            PROPERTY_KEY2,
-            "value2",
-            PROPERTY_KEY5_PREFIX + "1",
-            "value3"));
-    AuthorizationPlugin plugin = Mockito.mock(AuthorizationPlugin.class);
-    FieldUtils.writeField(
-        catalogManager.loadCatalogAndWrap(id).catalog(), "authorizationPlugin", plugin, true);
-    Assertions.assertThrows(
-        CatalogInUseException.class, () -> catalogManager.dropCatalog(id, false));
-    Mockito.verify(plugin, Mockito.never()).onMetadataUpdated(any(MetadataObjectChange[].class));
-    FieldUtils.writeField(
-        catalogManager.loadCatalogAndWrap(id).catalog(), "authorizationPlugin", plugin, true);
-    RuntimeException cause = new IllegalStateException("plugin unavailable");
-    Mockito.when(plugin.onMetadataUpdated(any(MetadataObjectChange[].class)))
-        .thenAnswer(
-            call -> {
-              if ("exception".equals(result)) {
-                throw cause;
-              }
-              return "null".equals(result) ? null : Boolean.FALSE;
-            });
-    AuthorizationPluginException failure =
-        Assertions.assertThrows(
-            AuthorizationPluginException.class, () -> catalogManager.dropCatalog(id, true));
-    Assertions.assertTrue(failure.getMessage().contains(id.name()));
-    if ("exception".equals(result)) {
-      Assertions.assertSame(cause, failure.getCause());
-    }
-    Assertions.assertTrue(entityStore.exists(id, EntityType.CATALOG));
-    Assertions.assertTrue(catalogManager.dropCatalog(id, true));
   }
 
   @Test
