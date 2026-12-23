@@ -89,6 +89,7 @@ public class PaimonCatalogOperations
 
   @VisibleForTesting public PaimonCatalogOps paimonCatalogOps;
   @VisibleForTesting PaimonViewCatalogOps paimonViewCatalogOps;
+  @VisibleForTesting boolean hiveBackend;
 
   private static final String NO_SUCH_SCHEMA_EXCEPTION =
       "Paimon schema (database) %s does not exist.";
@@ -114,11 +115,14 @@ public class PaimonCatalogOperations
   public void initialize(
       Map<String, String> conf, CatalogInfo info, HasPropertyMetadata propertiesMetadata)
       throws RuntimeException {
-    this.paimonCatalogOps =
-        new PaimonCatalogOps(
-            toPaimonConfig(
-                conf,
-                (PaimonCatalogPropertiesMetadata) propertiesMetadata.catalogPropertiesMetadata()));
+    PaimonConfig paimonConfig =
+        toPaimonConfig(
+            conf, (PaimonCatalogPropertiesMetadata) propertiesMetadata.catalogPropertiesMetadata());
+    this.hiveBackend =
+        PaimonCatalogBackend.HIVE
+            .name()
+            .equalsIgnoreCase(paimonConfig.get(PaimonConfig.CATALOG_BACKEND));
+    this.paimonCatalogOps = new PaimonCatalogOps(paimonConfig);
     this.paimonViewCatalogOps =
         new PaimonViewCatalogOps(
             paimonCatalogOps, this::buildPaimonNameIdentifier, this::schemaExists);
@@ -501,8 +505,10 @@ public class PaimonCatalogOperations
     } catch (RuntimeException e) {
       // TODO: Remove after upgrading to a Paimon release that fixes apache/paimon#11408.
       // Since Paimon 2.0, the Hive catalog throws a RuntimeException instead of
-      // TableNotExistException when the table's database no longer exists.
-      if (!databaseExists(tableIdentifier.namespace().level(0), e)) {
+      // TableNotExistException when the table's database no longer exists. Only that case on the
+      // Hive backend means the table is missing; failures from other backends, or for any other
+      // reason, are rethrown.
+      if (hiveBackend && !databaseExists(tableIdentifier.namespace().level(0), e)) {
         LOG.warn("Paimon table {} does not exist because its schema does not exist.", identifier);
         return false;
       }

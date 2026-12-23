@@ -28,12 +28,14 @@ import java.sql.Statement;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.catalog.lakehouse.paimon.PaimonCatalogPropertiesMetadata;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.integration.test.container.HiveContainer;
+import org.apache.gravitino.integration.test.container.MySQLContainer;
 import org.apache.gravitino.integration.test.util.GravitinoITUtils;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Representation;
@@ -80,6 +82,67 @@ public class CatalogPaimonJdbcIT extends CatalogPaimonBaseIT {
         PaimonCatalogPropertiesMetadata.GRAVITINO_JDBC_DRIVER, "com.mysql.cj.jdbc.Driver");
 
     return catalogProperties;
+  }
+
+  @Test
+  void testStartUpWithSyncDisabledOnEmptyMySqlDatabase() throws Exception {
+    // A dedicated MySQL server: Paimon 2.1.0 checks whether paimon_tables exists through
+    // DatabaseMetaData.getTables(catalog, null, "paimon_tables", null), which on MySQL also
+    // matches tables of other databases on the server. The shared IT MySQL server already has
+    // Paimon metadata tables, so a fresh database there cannot start for reasons unrelated to
+    // this change.
+    MySQLContainer emptyServer =
+        MySQLContainer.builder()
+            .withHostName("gravitino-ci-mysql-empty")
+            .withNetwork(containerSuite.getNetwork())
+            .build();
+    try (emptyServer) {
+      emptyServer.start();
+      String database = GravitinoITUtils.genRandomName("paimon_sync_off").toLowerCase(Locale.ROOT);
+      String catalogName = GravitinoITUtils.genRandomName("paimon_sync_off_catalog");
+      Map<String, String> properties = new HashMap<>();
+      properties.put(PaimonCatalogPropertiesMetadata.GRAVITINO_CATALOG_BACKEND, "jdbc");
+      properties.put(PaimonCatalogPropertiesMetadata.WAREHOUSE, WAREHOUSE + "sync-off/");
+      properties.put(
+          PaimonCatalogPropertiesMetadata.URI, emptyServer.getJdbcUrl() + "/" + database);
+      properties.put(
+          PaimonCatalogPropertiesMetadata.GRAVITINO_JDBC_USER, emptyServer.getUsername());
+      properties.put(
+          PaimonCatalogPropertiesMetadata.GRAVITINO_JDBC_PASSWORD, emptyServer.getPassword());
+      properties.put(
+          PaimonCatalogPropertiesMetadata.GRAVITINO_JDBC_DRIVER, "com.mysql.cj.jdbc.Driver");
+      properties.put("gravitino.bypass.sync-all-properties", "false");
+
+      try (Connection connection =
+              DriverManager.getConnection(
+                  emptyServer.getJdbcUrl(), emptyServer.getUsername(), emptyServer.getPassword());
+          Statement statement = connection.createStatement()) {
+        statement.execute(String.format("CREATE DATABASE `%s` CHARACTER SET utf8mb4", database));
+        // Paimon 2.1.0 creates paimon_table_properties at startup even with
+        // sync-all-properties disabled, so the catalog has to start on a fresh utf8mb4 database.
+        metalake.createCatalog(
+            catalogName, Catalog.Type.RELATIONAL, provider, "sync disabled", properties);
+        // Paimon catalog operations are initialized lazily, on first use.
+        metalake.loadCatalog(catalogName).asSchemas().listSchemas();
+
+        try (ResultSet rs =
+            statement.executeQuery(
+                "SELECT c.CHARACTER_MAXIMUM_LENGTH"
+                    + " FROM information_schema.KEY_COLUMN_USAGE k"
+                    + " JOIN information_schema.COLUMNS c ON c.TABLE_SCHEMA = k.TABLE_SCHEMA"
+                    + " AND c.TABLE_NAME = k.TABLE_NAME AND c.COLUMN_NAME = k.COLUMN_NAME"
+                    + " WHERE k.TABLE_SCHEMA = '"
+                    + database
+                    + "' AND k.TABLE_NAME = 'paimon_table_properties'"
+                    + " AND k.CONSTRAINT_NAME = 'PRIMARY'"
+                    + " AND k.COLUMN_NAME = 'catalog_key'")) {
+          Assertions.assertTrue(rs.next());
+          Assertions.assertEquals(64, rs.getInt(1));
+        }
+      } finally {
+        metalake.dropCatalog(catalogName, true);
+      }
+    }
   }
 
   @Test

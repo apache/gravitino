@@ -72,8 +72,8 @@ public class PaimonJdbcTablePropertiesWorkaround {
   private PaimonJdbcTablePropertiesWorkaround() {}
 
   /**
-   * Creates the table if the catalog uses the JDBC backend on MySQL, syncs table properties and the
-   * table does not exist yet. Otherwise, it does nothing and leaves the table to Paimon.
+   * Creates the table if the catalog uses the JDBC backend on MySQL and the table does not exist
+   * yet. Otherwise, it does nothing and leaves the table to Paimon.
    *
    * @param paimonConfig The Paimon configuration of the catalog.
    */
@@ -112,10 +112,9 @@ public class PaimonJdbcTablePropertiesWorkaround {
     if (StringUtils.isBlank(uri) || !uri.toLowerCase(Locale.ROOT).startsWith("jdbc:mysql:")) {
       return false;
     }
-    String sync = config.get(CatalogOptions.SYNC_ALL_PROPERTIES.key());
-    return sync == null
-        ? CatalogOptions.SYNC_ALL_PROPERTIES.defaultValue()
-        : Boolean.parseBoolean(sync);
+    // Paimon 2.x creates the table at startup even when sync-all-properties is disabled, so the
+    // option cannot be used to decide whether the table is needed.
+    return true;
   }
 
   @VisibleForTesting

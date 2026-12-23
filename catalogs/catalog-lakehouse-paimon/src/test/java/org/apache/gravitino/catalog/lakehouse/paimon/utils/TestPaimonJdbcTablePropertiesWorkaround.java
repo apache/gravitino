@@ -28,7 +28,7 @@ public class TestPaimonJdbcTablePropertiesWorkaround {
   private static final String MYSQL_URI = "jdbc:mysql://127.0.0.1:3306/paimon_meta";
 
   @Test
-  void testNeededOnlyForMySqlJdbcBackendWithSync() {
+  void testNeededOnlyForMySqlJdbcBackend() {
     Assertions.assertTrue(
         PaimonJdbcTablePropertiesWorkaround.isNeeded(
             ImmutableMap.of("metastore", "jdbc", "uri", MYSQL_URI)));
@@ -36,9 +36,8 @@ public class TestPaimonJdbcTablePropertiesWorkaround {
         PaimonJdbcTablePropertiesWorkaround.isNeeded(
             ImmutableMap.of(
                 "metastore", "JDBC", "uri", "JDBC:MYSQL://h/db", "sync-all-properties", "true")));
-
-    // Sync disabled: Paimon does not use the table.
-    Assertions.assertFalse(
+    // Paimon 2.x creates the table at startup even with sync-all-properties disabled.
+    Assertions.assertTrue(
         PaimonJdbcTablePropertiesWorkaround.isNeeded(
             ImmutableMap.of(
                 "metastore", "jdbc", "uri", MYSQL_URI, "sync-all-properties", "false")));

@@ -450,17 +450,27 @@ public class TestGravitinoPaimonTable {
   @Test
   void testPurgeTableWhenBackendFailsWithRuntimeException() throws Exception {
     PaimonCatalogOps originalOps = paimonCatalogOperations.paimonCatalogOps;
+    boolean originalHiveBackend = paimonCatalogOperations.hiveBackend;
     RuntimeException failure = new RuntimeException("Can not get table from metastore.");
     try (FailingPurgePaimonCatalogOps failingOps = new FailingPurgePaimonCatalogOps(failure)) {
       paimonCatalogOperations.paimonCatalogOps = failingOps;
-
-      // The schema no longer exists, so the table does not exist either.
       NameIdentifier tableInDroppedSchema = NameIdentifier.of("dropped_schema", genRandomName());
+      NameIdentifier tableInExistingSchema =
+          NameIdentifier.of(paimonSchema.name(), genRandomName());
+
+      // Other backends rethrow any RuntimeException, even when the schema is missing.
+      paimonCatalogOperations.hiveBackend = false;
+      RuntimeException thrownOnFilesystem =
+          Assertions.assertThrows(
+              RuntimeException.class,
+              () -> paimonCatalogOperations.purgeTable(tableInDroppedSchema));
+      Assertions.assertSame(failure, thrownOnFilesystem);
+
+      // On the Hive backend a missing schema means the table does not exist either.
+      paimonCatalogOperations.hiveBackend = true;
       Assertions.assertFalse(paimonCatalogOperations.purgeTable(tableInDroppedSchema));
 
       // The schema still exists, so the failure is not about a missing table.
-      NameIdentifier tableInExistingSchema =
-          NameIdentifier.of(paimonSchema.name(), genRandomName());
       RuntimeException thrown =
           Assertions.assertThrows(
               RuntimeException.class,
@@ -468,6 +478,7 @@ public class TestGravitinoPaimonTable {
       Assertions.assertSame(failure, thrown);
     } finally {
       paimonCatalogOperations.paimonCatalogOps = originalOps;
+      paimonCatalogOperations.hiveBackend = originalHiveBackend;
     }
   }
 
