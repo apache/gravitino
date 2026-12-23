@@ -135,7 +135,10 @@ gravitino.maintenance.gravitinoAuth.oauthScope = openid profile email
 
 Open prefix for Spark jobs that talk to Iceberg REST: any non-empty suffix under the prefix is
 stripped and overlaid onto `jobOptions`. Prefer Iceberg catalog properties (`rest.auth.*`, and
-related OAuth keys such as `credential` / `oauth2-server-uri` / `scope`).
+related OAuth keys such as `credential` / `oauth2-server-uri` / `scope`). Catalog connection
+settings (`type`, `uri`, `warehouse`) also belong here or in policy `jobOptions`. TMS does not
+infer them from the Gravitino catalog, and submit fails closed when any of the three is missing.
+For Gravitino IRC, set `warehouse` to the catalog name.
 
 Gravitino Iceberg REST (IRC) shares `gravitino.authenticators` with the Gravitino server
 (`simple`, `basic`, `oauth`, `kerberos`), but **IRC does not support Kerberos** (see
@@ -451,14 +454,15 @@ scheduler. See [Expire Snapshots](./optimizer-cli-reference.md#expire-snapshots)
 
 Submit `builtin-iceberg-remove-orphan-files` with the shared Spark and catalog keys plus:
 
-| Key                | Meaning                                                                               | Default                          |
-| ------------------ | ------------------------------------------------------------------------------------- | -------------------------------- |
-| `catalog_name`     | Iceberg catalog registered in Spark                                                   | Required                         |
-| `table_identifier` | Table identifier within the catalog, such as `db.sample`                              | Required                         |
-| `older_than`       | Timestamp; explicit values must be at least 24 hours old                              | Three days ago (Iceberg default) |
-| `location`         | Scan only this directory within the table's storage location                          | Table location                   |
-| `dry_run`          | `true` logs candidate paths without deleting; `false` deletes                         | `false`                          |
-| `spark_conf`       | JSON string containing custom Spark settings, including the Iceberg runtime if needed | None                             |
+| Key                | Meaning                                                                               | Default                                        |
+| ------------------ | ------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `catalog_name`     | Iceberg catalog registered in Spark                                                   | Required                                       |
+| `table_identifier` | Table identifier within the catalog, such as `db.sample`                              | Required                                       |
+| `older_than`       | Timestamp; explicit values must be at least 24 hours old                              | Three days ago (Iceberg default)               |
+| `location`         | Scan only this directory within the table's storage location                          | Table location                                 |
+| `dry_run`          | `true` logs candidate paths without deleting; `false` deletes                         | `false`                                        |
+| `prefix_listing`   | Force Iceberg `prefix_listing`; omit to auto-enable when `table.io()` supports it     | Omitted (auto when FileIO supports prefix ops) |
+| `spark_conf`       | JSON string containing custom Spark settings, including the Iceberg runtime if needed | None                                           |
 
 For direct template submission, supply `older_than: ""` and `location: ""` to use the defaults,
 `dry_run: "false"` (or `"true"` to preview), and `spark_conf: "{}"` when no overrides are needed.
@@ -471,7 +475,8 @@ Register the handler (optional; the Recommender defaults this class when unset):
 gravitino.optimizer.strategyHandler.iceberg-orphan-file-removal.className = org.apache.gravitino.maintenance.optimizer.recommender.handler.orphan.OrphanFileRemovalStrategyHandler
 ```
 
-The adapter supplies `table_identifier`, `older_than`, `location`, and `dry_run`. Create a policy:
+The adapter supplies `table_identifier`, `older_than`, `location`, and `dry_run`, and
+`prefix_listing` when the policy sets `prefixListing`. Create a policy:
 
 ```json
 {
@@ -481,15 +486,16 @@ The adapter supplies `table_identifier`, `older_than`, `location`, and `dry_run`
   "content": {
     "olderThanDays": 3,
     "dryRun": true,
-    "timeTrigger": "0 0 3 * * ?",
-    "minIntervalMs": 86400000
+    "timeTrigger": "0 0 3 * * ?"
   }
 }
 ```
 
 Optional TMS peer fields on content (`timeTrigger`, `commitTrigger`, `minIntervalMs`, `jobOptions`,
-`updaterOptions`) are shared with other maintenance policy types. `commitTrigger` is not allowed for
-orphan cleanup. See [Iceberg compaction policy](../iceberg-compaction-policy.md),
+`updaterOptions`) are shared with other maintenance policy types. A policy may set at most one of
+`timeTrigger` or `commitTrigger=true`. `minIntervalMs` is allowed only with `commitTrigger=true`.
+Orphan cleanup is timeTrigger-only (`commitTrigger=true` and therefore `minIntervalMs` are
+rejected). See [Iceberg compaction policy](../iceberg-compaction-policy.md),
 [Iceberg snapshot expiration policy](../iceberg-snapshot-expiration-policy.md), and
 [Iceberg orphan file removal policy](../iceberg-orphan-file-removal-policy.md) for peer-field
 semantics. `olderThanDays` defaults to 3 (1–36500). The adapter always emits `older_than` as an

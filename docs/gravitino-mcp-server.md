@@ -69,9 +69,21 @@ You could start Gravitino MCP server by Docker image, `docker run -p 8000:8000 -
 
 Gravitino MCP server supports the following tools, and you could export tool by tag.
 
+Every tool declares MCP tool annotations so that clients can decide which calls need the user's confirmation:
+
+- Read tools set `readOnlyHint: true`.
+- Tools that only add something, such as `create_*`, `register_model`, `link_model_version` and `associate_*`, set `readOnlyHint: false` and `destructiveHint: false`.
+- Tools that delete, replace, disable or undo something, such as `drop_*`, `delete_*`, `alter_*`, `disassociate_*`, `set_catalog_in_use` and `cancel_job`, set `readOnlyHint: false` and `destructiveHint: true`. So does `run_job`, because the job it starts can change data outside Gravitino.
+
+These annotations are hints for MCP clients and do not enforce authorization. Requests to Gravitino remain subject to the server's configured authorization policies.
+
 | Tool name                           | Description                                                                    | Tag              |
 |-------------------------------------|--------------------------------------------------------------------------------|------------------|
 | `list_metalakes`                    | Retrieve the metalakes the caller can access.                                  | `metalake`       |
+| `search_kb_articles`                | Browse or search published Article summaries.                                  | `kb_article`     |
+| `get_kb_article`                    | Read published Article content and visible bindings.                           | `kb_article`     |
+| `list_kb_articles_for_term`         | List published Articles directly bound to a Term.                              | `kb_article`     |
+| `list_kb_articles_for_object`       | List published Articles directly bound to an asset.                            | `kb_article`     |
 | `get_list_of_catalogs`              | Retrieve a list of all catalogs in the system.                                 | `catalog`        |
 | `create_catalog`                    | Create a new catalog.                                                          | `catalog`        |
 | `alter_catalog`                     | Alter an existing catalog.                                                     | `catalog`        |
@@ -152,6 +164,12 @@ Gravitino MCP server supports the following tools, and you could export tool by 
 | `list_subdomains`                   | Retrieve immediate subdomains of a domain.                                     | `domain`         |
 | `list_domain_members`               | List directly tagged or expanded effective members of a domain.                | `domain`         |
 | `list_domains_for_metadata`         | List domains associated with a metadata leaf object.                           | `domain`         |
+| `resolve_business_term`             | Find approved terms by exact name or synonym for each input phrase.            | `glossary`       |
+| `get_term`                          | Read an approved term and its visible domains and relations.                   | `glossary`       |
+| `list_terms`                        | Browse approved terms by domain or name fragment.                              | `glossary`       |
+| `get_term_hierarchy`                | List the approved ancestors or descendants of a term.                          | `glossary`       |
+| `list_metadata_by_term`             | List the visible metadata and metric bindings of an approved term.             | `glossary`       |
+| `list_terms_for_metadata`           | List the approved terms for a metadata object.                                 | `glossary`       |
 
 ### Semantic Models
 
@@ -251,6 +269,77 @@ On a conflict, reload, reapply the edits, and retry.
 
 `drop_semantic_model` takes the model's catalog, schema, and name and returns a JSON boolean
 indicating whether it was dropped. It removes semantic metadata without deleting source tables or data.
+
+### Business glossary (read-only)
+
+Use `--include-tool-tags glossary` to expose the six glossary tools. Include
+`table` and `semantic_model` in the comma-separated list to follow column and
+metric bindings. Each glossary request uses the selected metalake and the
+effective Gravitino identity. Gravitino filters roots and relations to readable
+`APPROVED` terms and returns only visible domains and binding targets.
+
+For “net revenue from VIP active users last month”, call `resolve_business_term`
+with whole, singular business phrases. Supply `domain` when the question names one.
+
+```json
+{"words": ["net revenue", "VIP", "active user"], "domain": "Sales"}
+```
+
+The tool groups exact name and synonym matches by input phrase. Use the returned
+domains to disambiguate multiple matches, or ask the user. Ask what an unmatched
+phrase means. Verify terms discovered through generic metadata tools with
+`get_term` before using their definitions.
+
+For a table column binding, pass its `catalog`, `schema` and `name` to
+`get_table_metadata_details` as `catalog_name`, `schema_name` and `table_name`.
+The `column` field identifies the column in that table. For a `VIEW` binding,
+pass the same coordinates to `load_view` as `catalog_name`, `schema_name` and
+`view_name`. A direct view binding omits `column`. An output binding includes
+the exact `column` name, even when it contains dots. For a metric, use
+`load_semantic_model` with `catalog_name`, `schema_name` and `semantic_model_name`,
+then find `metric` in the model definition. Pass the same `metalake` to each
+tool. Follow-up reads enforce their own privileges.
+
+A match contains up to 20 visible bindings by default. When `bindings_truncated`
+is true, `list_metadata_by_term` returns all visible bindings for that term and
+accepts optional `kind` and `types` filters. If the lookup exceeds its work limit,
+retry with the same domain and `include_bindings=false` to get definitions,
+then request bindings for a selected term. If the definition-only lookup also
+exceeds the limit, narrow the query.
+
+Use `list_terms` to browse definitions by domain or name fragment,
+`get_term_hierarchy` to walk ancestors or descendants, and `list_terms_for_metadata`
+to look up definitions for an object. Tables and views include column terms.
+Semantic models include metric terms.
+
+### Knowledge Base Articles (read-only)
+
+Use the `kb_article` tag to read `PUBLISHED` Articles in the selected metalake.
+When you know the Term or asset, start with `list_kb_articles_for_term` or
+`list_kb_articles_for_object`. Otherwise, choose a relevant Domain with
+`list_of_domains` and browse its summaries with `search_kb_articles`. Omit `q`
+when browsing. To narrow the results, add `q` to search titles, synonyms and
+bodies within that Domain. Keep the same scope when a page is empty.
+
+When a summary page returns `hasMore: true`, advance `offset` by the number of
+Articles returned.
+Call `get_kb_article` for a selected Article. It returns stored source text and
+its `MARKDOWN` or `HTML` format, plus visible binding previews. To continue a
+preview, advance the same paging arguments if `termsHasMore` or `objectsHasMore`
+is true.
+
+Each bound target requires its own read permission. For example, a table binding
+with `namespace=["warehouse", "sales"]` and `name="orders"` supplies the following
+arguments to `get_table_metadata_details` within the same metalake.
+
+```json
+{"catalog_name": "warehouse", "schema_name": "sales", "table_name": "orders"}
+```
+
+For a Semantic Model, pass its leaf name as `semantic_model_name` to
+`load_semantic_model` with the catalog and schema from its namespace. Preserve
+each component, including literal dots. For a bound Term, use its name with the
+Glossary tool `get_term` when available.
 
 ### Domains (read-only)
 

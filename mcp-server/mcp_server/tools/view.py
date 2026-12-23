@@ -17,9 +17,11 @@
 
 from fastmcp import Context, FastMCP
 
+from mcp_server.tools.annotations import READ_ONLY
+
 
 def load_view_tools(mcp: FastMCP):
-    @mcp.tool(tags={"view"})
+    @mcp.tool(tags={"view"}, annotations=READ_ONLY)
     async def list_of_views(
         ctx: Context,
         catalog_name: str,
@@ -57,7 +59,7 @@ def load_view_tools(mcp: FastMCP):
             catalog_name, schema_name
         )
 
-    @mcp.tool(tags={"view"})
+    @mcp.tool(tags={"view"}, annotations=READ_ONLY)
     async def load_view(
         ctx: Context,
         catalog_name: str,

@@ -72,8 +72,10 @@ import org.apache.gravitino.storage.relational.mapper.ViewMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.ViewVersionInfoMapper;
 import org.apache.gravitino.storage.relational.po.CatalogPO;
 import org.apache.gravitino.storage.relational.po.FunctionPO;
+import org.apache.gravitino.storage.relational.po.GlossaryTermBindingPO;
 import org.apache.gravitino.storage.relational.po.SchemaPO;
 import org.apache.gravitino.storage.relational.po.cache.OperateType;
+import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.storage.relational.utils.POConverters;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
@@ -201,7 +203,8 @@ public class SchemaMetaService {
       // That lock is what stops a catalog drop from running at the same time as this insert. A
       // plain insert can use a shared lock; nested ancestors or an overwrite need an exclusive
       // lock to serialize the name/identity checks with other registrations and schema drops.
-      SessionUtils.doMultipleWithCommit(
+      runSchemaInsert(
+          overwrite,
           () -> lockCatalogForSchemaCreate(catalogPO, rowsToInsert.size() > 1 || overwrite),
           () ->
               SessionUtils.doWithoutCommit(
@@ -329,6 +332,8 @@ public class SchemaMetaService {
 
     if (cascade) {
       AtomicReference<List<Long>> schemaIds = new AtomicReference<>();
+      AtomicReference<List<GlossaryTermBindingPO>> cascadeBindings =
+          new AtomicReference<>(List.of());
       SessionUtils.doMultipleWithCommit(
           () -> {
             // Take the parent catalog lock first, then delete this schema, and only then look at
@@ -344,6 +349,14 @@ public class SchemaMetaService {
             descendants.stream().map(SchemaPO::getSchemaId).forEach(ids::add);
             schemaIds.set(ids);
           },
+          () ->
+              // Collect live bindings before child entity rows are soft-deleted, without locking
+              // glossary terms yet. Term locks are acquired only at the end of the transaction
+              // after all child endpoint locks are held, preserving endpoint -> term lock order.
+              cascadeBindings.set(
+                  GlossaryTermBindingService.getInstance()
+                      .collectSchemaCascadeBindings(
+                          schemaPO.getMetalakeId(), schemaIds.get(), "DROP_SCHEMA")),
           () ->
               SessionUtils.doWithoutCommit(
                   TableMetaMapper.class,
@@ -379,7 +392,9 @@ public class SchemaMetaService {
           () ->
               SessionUtils.doWithoutCommit(
                   OwnerMetaMapper.class,
-                  mapper -> mapper.softDeleteOwnerRelBySchemaIds(schemaIds.get())),
+                  mapper ->
+                      mapper.softDeleteOwnerRelBySchemaIds(
+                          schemaPO.getMetalakeId(), schemaIds.get())),
           () ->
               SessionUtils.doWithoutCommit(
                   SecurableObjectMapper.class,
@@ -420,6 +435,7 @@ public class SchemaMetaService {
               SessionUtils.doWithoutCommit(
                   SemanticModelVersionInfoMapper.class,
                   mapper -> mapper.softDeleteSemanticModelVersionsBySchemaIds(schemaIds.get())),
+          () -> OntologyMetaService.getInstance().cascadeSchemas(schemaIds.get()),
           () ->
               SessionUtils.doWithoutCommit(
                   SemanticModelMetricMapper.class,
@@ -427,7 +443,11 @@ public class SchemaMetaService {
           () ->
               SessionUtils.doWithoutCommit(
                   SemanticModelSourceMapper.class,
-                  mapper -> mapper.softDeleteBySchemaIds(schemaIds.get())));
+                  mapper -> mapper.softDeleteBySchemaIds(schemaIds.get())),
+          () ->
+              GlossaryTermBindingService.getInstance()
+                  .retireCollectedBindings(
+                      schemaPO.getMetalakeId(), cascadeBindings.get(), "DROP_SCHEMA"));
     } else {
       SessionUtils.doMultipleWithCommit(
           () -> {
@@ -466,7 +486,15 @@ public class SchemaMetaService {
           () ->
               SessionUtils.doWithoutCommit(
                   StatisticMetaMapper.class,
-                  mapper -> mapper.softDeleteStatisticsByEntityId(schemaId)));
+                  mapper -> mapper.softDeleteStatisticsByEntityId(schemaId)),
+          () ->
+              GlossaryTermBindingService.getInstance()
+                  .cleanupObjectBindings(
+                      schemaPO.getMetalakeId(),
+                      GlossaryTermBindingService.TargetType.SCHEMA,
+                      schemaId,
+                      schemaPO.getSchemaName(),
+                      "DROP_SCHEMA"));
     }
     return deletedSchema;
   }
@@ -553,6 +581,22 @@ public class SchemaMetaService {
       throw new EntityAlreadyExistsException(
           "Schema %s has an identifier already registered in another catalog", identifier);
     }
+  }
+
+  private static void runSchemaInsert(boolean overwrite, Runnable... operations) {
+    if (overwrite || !SessionUtils.isInTransaction()) {
+      SessionUtils.doMultipleWithCommit(operations);
+      return;
+    }
+
+    // A caller may reload the winning schema after a create-only conflict. Roll back the
+    // entire insert (including ancestors) so PostgreSQL can serve that read in the same
+    // transaction.
+    SqlSessions.withSavepoint(
+        () -> {
+          SessionUtils.doMultipleWithCommit(operations);
+          return null;
+        });
   }
 
   /**

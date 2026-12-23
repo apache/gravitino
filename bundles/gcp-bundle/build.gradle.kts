@@ -25,16 +25,21 @@ plugins {
 }
 
 dependencies {
+  // gcs-connector 1.9.4 brings in jackson-core 2.9.2 through google-http-client-jackson2. Newer
+  // gcs-connector releases need Java 11 or later, which the bundle cannot use, so use the Jackson
+  // of the project instead. google-http-client-jackson2 only uses the stable JsonFactory API.
+  implementation(platform(libs.jackson.bom))
   implementation(project(":bundles:gcp")) {
     // There is already a dependency on commons-logging v1.2 in hadoop-gcs, so exclude the one.
     exclude(group = "commons-logging", module = "commons-logging")
   }
-  implementation(libs.google.auth.credentials)
-  implementation(libs.google.auth.http)
+  implementation(libs.google.auth.cab)
   implementation(libs.hadoop3.client.api)
   implementation(libs.hadoop3.client.runtime)
   implementation(libs.hadoop3.gcs)
   testImplementation(libs.junit.jupiter.api)
+  testImplementation(libs.junit.jupiter.params)
+  testImplementation(libs.slf4j.api)
   testRuntimeOnly(libs.junit.jupiter.engine)
 }
 
@@ -42,6 +47,11 @@ tasks.withType(ShadowJar::class.java) {
   isZip64 = true
   configurations = listOf(project.configurations.runtimeClasspath.get())
   archiveClassifier.set("")
+
+  // Exclude multi-release classes (such as jackson-core's Java 9 module-info and Java 11
+  // helpers). The shaded jar manifest does not set Multi-Release: true, so nothing under
+  // META-INF/versions/ is ever loaded.
+  exclude("META-INF/versions/**")
 
   dependencies {
     exclude(dependency("org.slf4j:slf4j-api"))
@@ -61,18 +71,23 @@ tasks.withType(ShadowJar::class.java) {
   relocate("com.fasterxml", "org.apache.gravitino.gcp.shaded.com.fasterxml")
   relocate("com.google.auto", "org.apache.gravitino.gcp.shaded.com.google.auto")
   relocate("com.google.common", "org.apache.gravitino.gcp.shaded.com.google.common")
+  relocate("com.google.crypto.tink", "org.apache.gravitino.gcp.shaded.com.google.crypto.tink")
   relocate("com.google.errorprone", "org.apache.gravitino.gcp.shaded.com.google.errorprone")
   relocate("com.google.gson", "org.apache.gravitino.gcp.shaded.com.google.gson")
   relocate("com.google.j2objc", "org.apache.gravitino.gcp.shaded.com.google.j2objc")
   relocate("com.google.protobuf", "org.apache.gravitino.gcp.shaded.com.google.protobuf")
+  relocate("com.google.re2j", "org.apache.gravitino.gcp.shaded.com.google.re2j")
   relocate("com.google.thirdparty", "org.apache.gravitino.gcp.shaded.com.google.thirdparty")
+  relocate("dev.cel", "org.apache.gravitino.gcp.shaded.dev.cel")
   relocate("io.grpc", "org.apache.gravitino.gcp.shaded.io.grpc")
   relocate("io.opencensus", "org.apache.gravitino.gcp.shaded.io.opencensus")
+  relocate("org.antlr", "org.apache.gravitino.gcp.shaded.org.antlr")
   relocate("org.apache.commons", "org.apache.gravitino.gcp.shaded.org.apache.commons")
   relocate("org.apache.http", "org.apache.gravitino.gcp.shaded.org.apache.http")
   relocate("org.apache.httpcomponents", "org.apache.gravitino.gcp.shaded.org.apache.httpcomponents")
   relocate("org.checkerframework", "org.apache.gravitino.gcp.shaded.org.checkerframework")
   relocate("org.eclipse.jetty", "org.apache.gravitino.gcp.shaded.org.eclipse.jetty")
+  relocate("org.threeten.extra", "org.apache.gravitino.gcp.shaded.org.threeten.extra")
 
   mergeServiceFiles()
 }

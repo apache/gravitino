@@ -19,6 +19,7 @@
 package org.apache.gravitino;
 
 import com.google.common.base.Preconditions;
+import javax.annotation.Nullable;
 import org.apache.gravitino.audit.AuditLogManager;
 import org.apache.gravitino.authorization.AccessControlDispatcher;
 import org.apache.gravitino.authorization.AccessControlManager;
@@ -66,6 +67,8 @@ import org.apache.gravitino.domain.DomainDispatcher;
 import org.apache.gravitino.domain.DomainManager;
 import org.apache.gravitino.domain.DomainNormalizeDispatcher;
 import org.apache.gravitino.encryption.kms.KmsClientRegistry;
+import org.apache.gravitino.glossary.GlossaryManager;
+import org.apache.gravitino.glossary.TermPublicationPolicy;
 import org.apache.gravitino.hook.AccessControlHookDispatcher;
 import org.apache.gravitino.hook.CatalogHookDispatcher;
 import org.apache.gravitino.hook.DomainHookDispatcher;
@@ -85,6 +88,7 @@ import org.apache.gravitino.job.BuiltInJobTemplateEventListener;
 import org.apache.gravitino.job.JobManager;
 import org.apache.gravitino.job.JobOperationDispatcher;
 import org.apache.gravitino.job.JobTemplateValidationDispatcher;
+import org.apache.gravitino.kb.ArticleManager;
 import org.apache.gravitino.listener.AccessControlEventDispatcher;
 import org.apache.gravitino.listener.CatalogEventDispatcher;
 import org.apache.gravitino.listener.DomainEventDispatcher;
@@ -112,6 +116,7 @@ import org.apache.gravitino.metrics.MetricsSystem;
 import org.apache.gravitino.metrics.source.JVMMetricsSource;
 import org.apache.gravitino.policy.PolicyDispatcher;
 import org.apache.gravitino.policy.PolicyManager;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.apache.gravitino.secret.SecretManager;
 import org.apache.gravitino.secret.SecretPropertyOperationDispatcher;
 import org.apache.gravitino.secret.SecretPropertyUtils;
@@ -147,6 +152,8 @@ public class GravitinoEnv {
   private MetalakeManager metalakeManager;
 
   private DomainManager domainManager;
+  private GlossaryManager glossaryManager;
+  private ArticleManager articleManager;
 
   private SchemaDispatcher schemaDispatcher;
   private SchemaDispatcher internalSchemaDispatcher;
@@ -193,6 +200,7 @@ public class GravitinoEnv {
 
   private PolicyDispatcher policyDispatcher;
   private PolicyDispatcher internalPolicyDispatcher;
+  private PolicyAttributeAllowlists policyAttributeAllowlists = PolicyAttributeAllowlists.EMPTY;
 
   private DomainDispatcher domainDispatcher;
   private DomainDispatcher internalDomainDispatcher;
@@ -271,7 +279,7 @@ public class GravitinoEnv {
     initializeConfig(config);
     this.manageFullComponents = false;
     initCommonComponents();
-    initMetadataComponents();
+    initMetadataComponents(null);
     LOG.info("Gravitino metadata environment is initialized.");
   }
 
@@ -610,6 +618,16 @@ public class GravitinoEnv {
     return idGenerator;
   }
 
+  /** Returns the core glossary definition manager. */
+  public GlossaryManager glossaryManager() {
+    return glossaryManager;
+  }
+
+  /** Returns the core Knowledge Base Article manager. */
+  public ArticleManager articleManager() {
+    return articleManager;
+  }
+
   /**
    * Get the CatalogManager associated with the Gravitino environment.
    *
@@ -711,6 +729,11 @@ public class GravitinoEnv {
    */
   public PolicyDispatcher internalPolicyDispatcher() {
     return internalPolicyDispatcher;
+  }
+
+  /** Returns the attribute allowlists shared by policy writes and read restriction binding. */
+  public PolicyAttributeAllowlists policyAttributeAllowlists() {
+    return policyAttributeAllowlists;
   }
 
   /**
@@ -936,7 +959,7 @@ public class GravitinoEnv {
     metricsSystem.register(new JVMMetricsSource());
   }
 
-  private MetadataOperations initMetadataComponents() {
+  private MetadataOperations initMetadataComponents(@Nullable EventBus articleEventBus) {
     initEntityStoreAndCatalogManager();
 
     this.metalakeManager = new MetalakeManager(entityStore, idGenerator, catalogManager);
@@ -965,7 +988,18 @@ public class GravitinoEnv {
     initInternalAuthorizationComponents();
 
     this.internalTagDispatcher = new TagManager(idGenerator, entityStore);
-    this.internalPolicyDispatcher = new PolicyManager(idGenerator, entityStore);
+    this.policyAttributeAllowlists = new PolicyAttributeAllowlists(config);
+    this.internalPolicyDispatcher =
+        new PolicyManager(idGenerator, entityStore, policyAttributeAllowlists);
+    this.glossaryManager =
+        new GlossaryManager(
+            idGenerator, config.get(Configs.ENABLE_AUTHORIZATION), TermPublicationPolicy.load());
+    this.articleManager =
+        ArticleManager.withEventBus(
+            idGenerator,
+            config.get(Configs.KB_ARTICLE_MAX_BODY_BYTES),
+            config.get(Configs.ENABLE_AUTHORIZATION),
+            articleEventBus);
     this.domainManager = new DomainManager(idGenerator, entityStore);
     this.internalDomainDispatcher = new DomainNormalizeDispatcher(domainManager);
 
@@ -1090,7 +1124,7 @@ public class GravitinoEnv {
   }
 
   private void initGravitinoServerComponents() {
-    MetadataOperations metadataOperations = initMetadataComponents();
+    MetadataOperations metadataOperations = initMetadataComponents(eventBus);
     initPublicMetadataDispatchers(metadataOperations);
 
     this.auxServiceManager = new AuxiliaryServiceManager();

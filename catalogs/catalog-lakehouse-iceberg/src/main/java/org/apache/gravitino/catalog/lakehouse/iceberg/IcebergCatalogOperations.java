@@ -38,6 +38,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.SchemaChange;
 import org.apache.gravitino.catalog.lakehouse.iceberg.ops.IcebergCatalogWrapperHelper;
+import org.apache.gravitino.catalog.lakehouse.iceberg.utils.IcebergTablePropertiesUtil;
 import org.apache.gravitino.connector.CatalogDropAware;
 import org.apache.gravitino.connector.CatalogInfo;
 import org.apache.gravitino.connector.CatalogOperations;
@@ -627,6 +628,17 @@ public class IcebergCatalogOperations
       loadTableResponse.validate();
 
       LOG.info("Created Iceberg table {}", tableIdent.name());
+      // Copy the effective format version and partition specs from Iceberg while preserving
+      // the caller's columns, provider, and distribution.
+      Map<String, String> reserved =
+          IcebergTablePropertiesUtil.buildReservedProperties(loadTableResponse.tableMetadata());
+      for (String key :
+          List.of(
+              IcebergTablePropertiesMetadata.FORMAT_VERSION,
+              IcebergTablePropertiesMetadata.DEFAULT_SPEC_ID,
+              IcebergTablePropertiesMetadata.PARTITION_SPECS)) {
+        createdTable.properties().put(key, reserved.get(key));
+      }
       return createdTable;
     } catch (AlreadyExistsException e) {
       throw new TableAlreadyExistsException(e, "Table already exists: %s", tableIdent.name());

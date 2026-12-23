@@ -104,6 +104,9 @@ public class AuthorizationUtils {
           MetadataObject.Type.JOB_TEMPLATE,
           MetadataObject.Type.TAG,
           MetadataObject.Type.DOMAIN,
+          MetadataObject.Type.ONTOLOGY,
+          MetadataObject.Type.GLOSSARY_TERM,
+          MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE,
           MetadataObject.Type.POLICY,
           MetadataObject.Type.VIEW,
           // Semantic models live only in Gravitino, underlying connectors know nothing about
@@ -141,7 +144,13 @@ public class AuthorizationUtils {
           Privilege.Name.USE_SEMANTIC_MODEL,
           Privilege.Name.MODIFY_SEMANTIC_MODEL,
           Privilege.Name.MANAGE_DOMAIN,
-          Privilege.Name.USE_DOMAIN);
+          Privilege.Name.USE_DOMAIN,
+          Privilege.Name.CREATE_ONTOLOGY,
+          Privilege.Name.USE_ONTOLOGY,
+          Privilege.Name.MODIFY_ONTOLOGY,
+          Privilege.Name.VIEW_DEFINITION,
+          Privilege.Name.CREATE_DEFINITION,
+          Privilege.Name.MANAGE_DEFINITIONS);
 
   private AuthorizationUtils() {}
 
@@ -515,8 +524,8 @@ public class AuthorizationUtils {
         .build();
   }
 
-  // Compare the connector-visible states before choosing the callback and its payload. A
-  // Semantic Model-only change must neither contact a connector nor leak into its role snapshot.
+  // Compare connector-visible states so Gravitino-only changes stay out of callbacks and role
+  // snapshots.
   static void notifyRolePrivilegesUpdated(
       String metalake,
       RoleEntity role,

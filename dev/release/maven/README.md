@@ -57,7 +57,10 @@ inventory. A dependency's POM license declaration may omit embedded third-party 
   BSD-2-Clause header in `com/aliyun/oss/common/utils/IniEditor.java`.
 - Google API Client 1.24.1: its exact Maven Central source JAR contains a separate
   BSD-3-Clause header in `com/google/api/client/googleapis/auth/oauth2/CloudShellCredential.java`.
-- Google Auth credentials and OAuth2 HTTP 1.28.0: [BSD-3-Clause LICENSE](https://github.com/googleapis/google-auth-library-java/blob/v1.28.0/LICENSE).
+- Google Auth credentials, OAuth2 HTTP and CAB token generator 1.52.0: BSD-3-Clause headers in the
+  Maven Central source JARs and the [Google Auth license](https://github.com/googleapis/google-auth-library-java/blob/main/LICENSE).
+- Protocol Buffers [BSD-3-Clause license](https://github.com/protocolbuffers/protobuf/blob/v33.6/LICENSE)
+  and RE2/J [BSD-3-Clause license](https://github.com/google/re2j/blob/re2j-1.7/LICENSE) for the CAB generator dependencies.
 - gRPC 1.66.0: [NOTICE](https://github.com/grpc/grpc-java/blob/v1.66.0/NOTICE.txt).
   Only the gRPC attribution applies to `grpc-api`; the okhttp/xds portions are
   not bundled. `grpc-context` is an empty compatibility JAR.
@@ -74,6 +77,9 @@ inventory. A dependency's POM license declaration may omit embedded third-party 
 - Kotlin 1.9.10: [NOTICE](https://github.com/JetBrains/kotlin/blob/v1.9.10/license/NOTICE.txt),
   limited to the standard library attribution.
 - JAXB 2.3.0: [LICENSE](https://github.com/javaee/jaxb-v2/blob/2.3.0/LICENSE).
+- JAXB API 2.2.12 (pulled in by `jackson-module-jaxb-annotations` 2.22): the binary JAR
+  carries no license text. Its POM declares CDDL 1.1 (dual-licensed with GPL2 w/ CPE),
+  so the CDDL 1.1 text shared with the JAXB entry above is supplemented.
 - H2 2.2.224: [LICENSE](https://github.com/h2database/h2database/blob/version-2.2.224/LICENSE.txt).
 - Jakarta Transactions 1.3.3: [LICENSE](https://github.com/jakartaee/transactions/blob/1.3.3/LICENSE.md)
   and [NOTICE](https://github.com/jakartaee/transactions/blob/1.3.3/NOTICE.md).
@@ -86,8 +92,8 @@ inventory. A dependency's POM license declaration may omit embedded third-party 
   and [1.0.90 MIT text](https://github.com/wrandelshofer/FastDoubleParser/blob/v1.0.90/LICENSE)
   respectively. Jackson 2.18.3 also needs the Boost text identified by its parser
   NOTICE. Existing fast_float and bigint texts are preserved.
-  Versions 2.9.2/2.13.5 contain neither parser; 2.18.12, 2.21.3 and 2.21.8 already
-  include their full license texts (identical in all three). These audited versions
+  Version 2.13.5 contains neither parser; 2.18.12, 2.21.3, 2.21.8 and 2.22.4 already
+  include their full license texts (identical in all four). These audited versions
   require no supplements.
 - Reactive Streams 1.0.4: [MIT-0 LICENSE](https://github.com/reactive-streams/reactive-streams-jvm/blob/v1.0.4/LICENSE).
 - JaCoCo runtime 0.8.8: its binary `about.html` identifies EPL-2.0 and the
@@ -97,9 +103,9 @@ inventory. A dependency's POM license declaration may omit embedded third-party 
   Its native libraries include [Snappy 1.1.10](https://github.com/google/snappy/blob/1.1.10/COPYING)
   and [Bitshuffle 0.3.4](https://github.com/kiyo-masui/bitshuffle/blob/0.3.4/LICENSE),
   as recorded by the tagged Makefile and VERSION file.
-- Netty 4.1.109/110/118/140: [NOTICE](https://github.com/netty/netty/blob/netty-4.1.118.Final/NOTICE.txt)
+- Netty 4.1.109/110/118/142: [NOTICE](https://github.com/netty/netty/blob/netty-4.1.118.Final/NOTICE.txt)
   and [companion license texts](https://github.com/netty/netty/tree/netty-4.1.118.Final/license).
-  The NOTICE and companion texts are identical in 4.1.118 and 4.1.140 (compared file by file),
+  The NOTICE and companion texts are identical in 4.1.118, 4.1.140 and 4.1.142 (compared file by file),
   and the selected companions match across these versions. They cover embedded
   SLF4J/Harmony/JCTools in common, Webbit and Hoehrmann UTF-8 validation in HTTP,
   Bzip2/FastLZ/libdivsufsort/Protobuf in codec, HPACK implementations in HTTP/2,

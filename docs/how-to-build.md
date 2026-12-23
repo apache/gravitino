@@ -12,15 +12,16 @@ Gravitino builds from source on Linux and macOS natively, and on Windows through
 
 + Linux or macOS operating system
 + Git
-+ A Java Development Kit, version 17, installed in your environment to launch Gradle
++ A Java Development Kit, version 17 or 21, installed in your environment to launch Gradle
 + Python 3.10, 3.11, or 3.12 to build the Gravitino Python client. 
 + Optionally, Docker to run integration tests
 
 :::info Please read the following notes before trying to build Gravitino.
 
-+ Gravitino requires a minimum of JDK17 to run Gradle, so you need to install a JDK17 to launch the build environment.
-+ Gravitino itself supports using JDK 17 to build. The Gravitino Trino connector uses JDK17 to build (to avoid vendor-related issues on some platforms, It's recommended to use Amazon Corretto OpenJDK 17 to build Gravitino on macOS).
++ Gravitino requires JDK 17 or JDK 21 to run Gradle, so you need to install one of them to launch the build environment.
++ Gravitino itself is compiled with JDK 17, even when Gradle runs on JDK 21. The Gravitino Trino connector modules are compiled with JDK 24 or 25, depending on the Trino version (to avoid vendor-related issues on some platforms, it's recommended to use Amazon Corretto OpenJDK 17 to build Gravitino on macOS).
  You don't have to preinstall the specified JDK environment, as Gradle detects the JDK version needed and downloads it automatically.
+ If Gradle cannot download JDKs (offline, behind a proxy, or with automatic download turned off), install the JDKs the build needs yourself: JDK 17, plus JDK 24 and JDK 25 for the Trino connector.
 + Gravitino uses the Gradle Java Toolchain to detect and manage JDK versions, and it checks the installed JDK by running the `./gradlew javaToolchains` command. See [Gradle Java Toolchain](https://docs.gradle.org/current/userguide/toolchains.html#sec:java_toolchain).
 + Gravitino excludes all Docker-related tests by default. To run Docker-related tests, make sure you have installed Docker in your environment and either (1) set `skipDockerTests=false` in the `gradle.properties` file (or use `-PskipDockerTests=false` in the command) or (2) `export SKIP_DOCKER_TESTS=false` in the shell. Otherwise, all tests requiring Docker will be skipped.
 + macOS uses `docker-connector` to make the Gravitino Trino connector work with Docker for macOS. See [docker-connector](https://github.com/wenjunxiao/mac-docker-connector), `$GRAVITINO_HOME/dev/docker/tools/mac-docker-connector.sh`, and `$GRAVITINO_HOME/dev/docker/tools/README.md` for more details.
@@ -84,7 +85,7 @@ Gravitino builds from source on Linux and macOS natively, and on Windows through
   :::note
   The first time you build the project, downloading the dependencies may take a while.
  
-  You can add `-x test` to skip the tests using `./gradlew build -x test`.
+  To build artifacts without running the Gradle test and check tasks, use `./gradlew build -x test -x check`. The `check` task also runs the server's H2 tag assignment tests.
 
   The built Gravitino libraries are Java 17 compatible and verified under 17 environments. Use Java 17 runtimes to run the Gravitino server, no matter which JDK version was used to build the project.
 
@@ -100,7 +101,7 @@ Gravitino builds from source on Linux and macOS natively, and on Windows through
    To skip compiling and packaging the Web UI artifacts, use:
 
    ```shell
-   ./gradlew compileDistribution -PskipWebBuild=true
+   ./gradlew compileDistribution -PskipWeb=true
    ```
 
   The `compileDistribution` command creates a `distribution` directory in the Gravitino root directory. It contains two subdirectories: `package` and `package-all`. The difference between these two subdirectories is that `package` is the **Gravitino server distribution package**, while `package-all` contains extra catalogs in `catalogs-contrib` and all contents in `package`.
@@ -116,9 +117,9 @@ Gravitino builds from source on Linux and macOS natively, and on Windows through
    ./gradlew assembleDistribution
    ```
 
-  The `assembleDistribution` command creates `gravitino-{version}-bin.tar.gz`, `gravitino-{version}-bin.tar.gz.sha256`, `gravitino-{version}-bin-all.tar.gz`, `gravitino-{version}-bin-all.tar.gz.sha256` under the `distribution` directory.
-  
-  `gravitino-{version}-bin.tar.gz` and `gravitino-{version}-bin-all.tar.gz` follow the same distinction as `package` and `package-all` from the previous step.  
+  `assembleDistribution` creates `gravitino-{version}-bin.tar.gz` under `distribution/`.
+  To include the extra catalogs from `package-all`, run `./gradlew assembleDistributionAll` to create
+  `gravitino-{version}-bin-all.tar.gz`. Each task writes a `.sha256` file alongside its archive.
 
   Deploy these to your production environment.
 
@@ -237,7 +238,7 @@ These commands add a repository that provides the latest Python versions and ins
 ```shell
 git clone https://github.com/apache/gravitino.git
 cd gravitino
-./gradlew compileDistribution -x test
+./gradlew compileDistribution -x test -x check
 cd distribution/package/
 ./bin/gravitino.sh start
 ```

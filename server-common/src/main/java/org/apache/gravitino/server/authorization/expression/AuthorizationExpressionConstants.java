@@ -392,16 +392,38 @@ public class AuthorizationExpressionConstants {
           ((CAN_ACCESS_METADATA) && (TAG::OWNER || ANY_APPLY_TAG))
           """;
 
-  /** Authority required to assign or remove a tag carrying an access policy. */
-  public static final String APPLY_ACCESS_TAG_AUTHORIZATION_EXPRESSION =
-      "METALAKE::OWNER || (TAG::APPLY_TAG && !(ANY(DENY_APPLY_TAG, METALAKE, TAG))"
-          + " && CAN_OPERATE_METADATA_PRIVILEGE)";
+  /** Authority required to bind an access-control policy to a tag. */
+  public static final String BIND_ACCESS_POLICY_AUTHORIZATION_EXPRESSION =
+      """
+          METALAKE::OWNER || ((TAG::OWNER || ANY_VIEW_TAG || ANY_APPLY_TAG)
+          && (POLICY::OWNER || ANY_APPLY_POLICY) && METALAKE::MANAGE_GRANTS)
+          """;
+
+  /** Grant authority required for access-policy operations. */
+  public static final String ACCESS_POLICY_GRANT_AUTHORIZATION_EXPRESSION =
+      "METALAKE::OWNER || METALAKE::MANAGE_GRANTS";
 
   public static final String LOAD_USER_AUTHORIZATION_EXPRESSION =
       "METALAKE::OWNER || METALAKE::MANAGE_USERS || USER::SELF";
 
   public static final String LOAD_GROUP_AUTHORIZATION_EXPRESSION =
       "METALAKE::OWNER || METALAKE::MANAGE_GROUPS || GROUP::SELF";
+
+  /** Permits the metalake owner or a principal granted ontology creation. */
+  public static final String CREATE_ONTOLOGY_AUTHORIZATION_EXPRESSION =
+      "METALAKE::OWNER || (METALAKE::CREATE_ONTOLOGY && !METALAKE::DENY_CREATE_ONTOLOGY)";
+
+  /** Permits ontology owners and principals with use or modify privileges. */
+  public static final String LOAD_ONTOLOGY_AUTHORIZATION_EXPRESSION =
+      "METALAKE::OWNER || ONTOLOGY::OWNER || ANY_USE_ONTOLOGY || ANY_MODIFY_ONTOLOGY";
+
+  /** Permits ontology owners and principals with modify privileges. */
+  public static final String MODIFY_ONTOLOGY_AUTHORIZATION_EXPRESSION =
+      "METALAKE::OWNER || ONTOLOGY::OWNER || ANY_MODIFY_ONTOLOGY";
+
+  /** Permits owners to drop an ontology. */
+  public static final String DROP_ONTOLOGY_AUTHORIZATION_EXPRESSION =
+      "METALAKE::OWNER || ONTOLOGY::OWNER";
 
   public static final String LOAD_TAG_AUTHORIZATION_EXPRESSION =
       "METALAKE::OWNER || TAG::OWNER || ANY_VIEW_TAG || ANY_APPLY_TAG";
@@ -425,6 +447,25 @@ public class AuthorizationExpressionConstants {
 
   public static final String LOAD_JOB_AUTHORIZATION_EXPRESSION = "METALAKE::OWNER || JOB::OWNER";
 
+  /**
+   * Authorization token that is true when the job template being checked is a built-in job
+   * template, i.e. its name starts with {@link
+   * org.apache.gravitino.job.JobTemplateProvider#BUILTIN_NAME_PREFIX}. Built-in job templates are
+   * managed by the system and have no owner, so this token lets metalake users see them.
+   *
+   * <p>The token checks only the name prefix, not where the template came from. It is safe only
+   * because {@link org.apache.gravitino.job.JobTemplateValidationDispatcher} stops users from
+   * registering a job template with that prefix or renaming one to it. If that rule is ever
+   * relaxed, this token must check the template's provenance instead.
+   */
+  public static final String BUILT_IN_JOB_TEMPLATE = "BUILT_IN_JOB_TEMPLATE";
+
+  /**
+   * Built-in job templates are visible to every metalake user unless USE_JOB_TEMPLATE is denied to
+   * that user. Running a job template still requires the run-job authorization.
+   */
   public static final String LOAD_JOB_TEMPLATE_AUTHORIZATION_EXPRESSION =
-      "METALAKE::OWNER || JOB_TEMPLATE::OWNER || ANY_USE_JOB_TEMPLATE";
+      "METALAKE::OWNER || JOB_TEMPLATE::OWNER || ANY_USE_JOB_TEMPLATE"
+          + " || (BUILT_IN_JOB_TEMPLATE && METALAKE_USER"
+          + " && !(ANY(DENY_USE_JOB_TEMPLATE, METALAKE, JOB_TEMPLATE)))";
 }

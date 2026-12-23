@@ -96,8 +96,12 @@ class GravitinoLakehouseRESTDiscoveryDriverPlugin implements DriverPlugin {
     validatePluginOrder(sparkConf);
     SparkConf userConf = sparkConf.clone();
     Map<String, String> activeFormats = findActiveFormats(userConf);
+    boolean explicitCatalogMatched =
+        configureExplicitCatalogAuthentication(sparkConf, userConf, providerClassNames, sparkUser);
     if (activeFormats.isEmpty()) {
-      warnNoActiveFormat(userConf);
+      if (!explicitCatalogMatched || !similarUriKeys(userConf).isEmpty()) {
+        warnNoActiveFormat(userConf);
+      }
       return;
     }
 
@@ -144,6 +148,96 @@ class GravitinoLakehouseRESTDiscoveryDriverPlugin implements DriverPlugin {
 
     applyRegistrations(sparkConf, registrations);
     registerSqlExtensions(sparkConf, extensions);
+  }
+
+  private static boolean configureExplicitCatalogAuthentication(
+      SparkConf sparkConf,
+      SparkConf userConf,
+      Map<String, String> providerClassNames,
+      @Nullable String sparkUser) {
+    String authType =
+        userConf.get(GravitinoSparkConfig.GRAVITINO_AUTH_TYPE, AuthProperties.SIMPLE_AUTH_TYPE);
+    if (!AuthProperties.isSimple(authType)) {
+      return false;
+    }
+    Map<String, Map<String, String>> catalogOptions =
+        explicitCatalogOptions(userConf, providerClassNames.keySet());
+    boolean explicitCatalogMatched = false;
+    boolean failFast = userConf.getBoolean(GravitinoSparkConfig.GRAVITINO_FAIL_FAST, false);
+    for (String format : providerClassNames.keySet()) {
+      String optInKey = "gravitino." + format + ".useSparkUser";
+      LakehouseRESTCatalogProvider provider = null;
+      for (Map.Entry<String, Map<String, String>> entry : catalogOptions.entrySet()) {
+        if (!entry.getValue().containsKey(optInKey)) {
+          continue;
+        }
+        String catalogKey = SPARK_CATALOG_PREFIX + entry.getKey();
+        try {
+          if (!userConf.getBoolean(catalogKey + "." + optInKey, false)) {
+            continue;
+          }
+          if (provider == null) {
+            provider = loadProvider(format, providerClassNames, contextClassLoader());
+          }
+          Map<String, String> options = new LinkedHashMap<>(entry.getValue());
+          if (!provider.supportsExplicitCatalog(userConf.get(catalogKey, ""), options)) {
+            continue;
+          }
+          explicitCatalogMatched = true;
+          provider.normalizeCatalogProperties(options);
+          Set<String> configuredProperties = new LinkedHashSet<>(options.keySet());
+          provider.applyCatalogDefaults(options, authType, sparkUser);
+          // Keep explicit header keys unchanged: Spark may merge the original builder options
+          // into SQLConf after plugin initialization. Renaming a key here creates duplicate options
+          // that can retain stale credentials when the original key is updated before first use.
+          options.forEach(
+              (name, value) -> {
+                if (isHeaderProperty(name) && !configuredProperties.contains(name)) {
+                  sparkConf.set(catalogKey + "." + name, value);
+                }
+              });
+        } catch (RuntimeException e) {
+          if (failFast) {
+            throw e;
+          }
+          LOG.warn("Skipping explicit REST authentication for catalog {}", catalogKey, e);
+        }
+      }
+    }
+    return explicitCatalogMatched;
+  }
+
+  private static Map<String, Map<String, String>> explicitCatalogOptions(
+      SparkConf userConf, Set<String> formats) {
+    Tuple2<String, String>[] entries = userConf.getAllWithPrefix(SPARK_CATALOG_PREFIX);
+    Map<String, Map<String, String>> optionsByCatalog = new LinkedHashMap<>();
+    for (Tuple2<String, String> entry : entries) {
+      for (String format : formats) {
+        String suffix = ".gravitino." + format + ".useSparkUser";
+        if (entry._1().endsWith(suffix)) {
+          String name = entry._1().substring(0, entry._1().length() - suffix.length());
+          optionsByCatalog.computeIfAbsent(name, ignored -> new LinkedHashMap<>());
+        }
+      }
+    }
+    for (Tuple2<String, String> entry : entries) {
+      String key = entry._1();
+      // Match all catalog-name boundaries, including names containing dots, without rescanning
+      // SparkConf for each opted-in catalog.
+      for (int separator = key.indexOf('.');
+          separator >= 0;
+          separator = key.indexOf('.', separator + 1)) {
+        Map<String, String> options = optionsByCatalog.get(key.substring(0, separator));
+        if (options != null) {
+          options.put(key.substring(separator + 1), entry._2());
+        }
+      }
+    }
+    return optionsByCatalog;
+  }
+
+  private static boolean isHeaderProperty(String key) {
+    return key.regionMatches(true, 0, "headers.", 0, "headers.".length());
   }
 
   private static void validatePluginOrder(SparkConf sparkConf) {

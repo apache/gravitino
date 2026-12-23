@@ -163,23 +163,34 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
       Map<String, String> config, CatalogInfo info, HasPropertyMetadata propertiesMetadata)
       throws RuntimeException {
     this.glueClient = GlueClientProvider.buildClient(config);
-    String rawCatalogId = config.get(GlueConstants.AWS_GLUE_CATALOG_ID);
-    this.catalogId = StringUtils.isNotBlank(rawCatalogId) ? rawCatalogId : null;
-    this.defaultTableFormat =
-        config.getOrDefault(
-            GlueConstants.DEFAULT_TABLE_FORMAT, GlueConstants.DEFAULT_TABLE_FORMAT_VALUE);
-    String filterProp =
-        config.getOrDefault(
-            GlueConstants.TABLE_FORMAT_FILTER, GlueConstants.DEFAULT_TABLE_FORMAT_FILTER);
-    if (!GlueConstants.DEFAULT_TABLE_FORMAT_FILTER.equalsIgnoreCase(filterProp)) {
-      tableFormatFilter =
-          Arrays.stream(filterProp.split(","))
-              .map(String::trim)
-              .map(s -> s.toLowerCase(Locale.ROOT))
-              .collect(Collectors.toSet());
+    try {
+      String rawCatalogId = config.get(GlueConstants.AWS_GLUE_CATALOG_ID);
+      this.catalogId = StringUtils.isNotBlank(rawCatalogId) ? rawCatalogId : null;
+      this.defaultTableFormat =
+          config.getOrDefault(
+              GlueConstants.DEFAULT_TABLE_FORMAT, GlueConstants.DEFAULT_TABLE_FORMAT_VALUE);
+      String filterProp =
+          config.getOrDefault(
+              GlueConstants.TABLE_FORMAT_FILTER, GlueConstants.DEFAULT_TABLE_FORMAT_FILTER);
+      if (!GlueConstants.DEFAULT_TABLE_FORMAT_FILTER.equalsIgnoreCase(filterProp)) {
+        tableFormatFilter =
+            Arrays.stream(filterProp.split(","))
+                .map(String::trim)
+                .map(s -> s.toLowerCase(Locale.ROOT))
+                .collect(Collectors.toSet());
+      }
+      this.warehouseLocation = config.get(GlueConstants.WAREHOUSE);
+      this.icebergGlueCatalog = GlueIcebergTableHelper.createGlueCatalog(config);
+    } catch (RuntimeException e) {
+      // The framework does not close an operations object whose initialize failed, so the clients
+      // it holds are closed here.
+      try {
+        close();
+      } catch (RuntimeException | IOException closeFailure) {
+        e.addSuppressed(closeFailure);
+      }
+      throw e;
     }
-    this.warehouseLocation = config.get(GlueConstants.WAREHOUSE);
-    this.icebergGlueCatalog = GlueIcebergTableHelper.createGlueCatalog(config);
   }
 
   @Override
@@ -195,9 +206,11 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
 
   @Override
   public void close() throws IOException {
-    if (glueClient != null) {
-      glueClient.close();
+    // Each client owns a connection pool, so both are closed even when one of them fails.
+    try (GlueClient client = glueClient;
+        GravitinoGlueCatalog icebergCatalog = icebergGlueCatalog) {
       glueClient = null;
+      icebergGlueCatalog = null;
     }
   }
 

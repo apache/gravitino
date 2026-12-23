@@ -87,6 +87,7 @@ table.catalog-store.gravitino.gravitino.enableSessionCatalogSupport: true
 table.catalog-store.gravitino.gravitino.client.socketTimeoutMs: 60000
 table.catalog-store.gravitino.gravitino.client.connectionTimeoutMs: 60000
 ```
+
 Or you can set the flink configuration in the `TableEnvironment`.
 ```java
 final Configuration configuration = new Configuration();
@@ -99,6 +100,21 @@ configuration.setString("table.catalog-store.gravitino.gravitino.client.connecti
 EnvironmentSettings.Builder builder = EnvironmentSettings.newInstance().withConfiguration(configuration);
 TableEnvironment tableEnv = TableEnvironment.create(builder.inBatchMode().build());
 ```
+
+To send custom HTTP headers to the Gravitino server, configure
+`table.catalog-store.gravitino.gravitino.client.request.header.<header-name>`:
+
+```yaml
+table.catalog-store.gravitino.gravitino.client.request.header.X-Job-Id: job-123
+table.catalog-store.gravitino.gravitino.client.request.header.X-Execution-Id: run-456
+```
+
+These entries are extracted as request headers rather than Java client configuration properties.
+Headers are fixed when the catalog store's client is created and are reused for its requests;
+they do not provide per-statement context in a shared session. They are not forwarded to
+underlying catalog services. Use the connector's authentication settings for authentication headers.
+Configured headers cannot override the client-managed `Authorization`, `Content-Type`, `Accept`,
+or client version headers.
 
 3. Add necessary jar files to Flink's classpath.
 
@@ -163,6 +179,47 @@ A Gravitino catalog is *accessed* by a session once the session loads it, for ex
 
 Shadowing only affects the current Flink session. The Gravitino catalog and its metadata are not modified, and other sessions still see it. Names are case-sensitive. Names in `excludedCatalogs` are never resolved against Gravitino, regardless of shadowing. When a session catalog shadows a Gravitino catalog, the connector logs a warning.
 
+## Runtime catalog visibility
+
+The Gravitino catalog store advertises enabled relational catalogs and returns no runtime descriptor
+for catalogs with `in-use=false`. Their metadata remains available through Gravitino's management
+APIs.
+
+Flink also caches initialized catalogs outside its catalog store. For a local TableEnvironment,
+enable reconciliation after creating each environment, before sharing it with other threads:
+
+```java
+import org.apache.gravitino.flink.connector.store.GravitinoCatalogVisibility;
+
+GravitinoCatalogVisibility.enable(tableEnv);
+```
+
+The environment must use the Gravitino catalog store, optionally with session catalog support.
+Use a separate catalog store instance for each `TableEnvironment`. Enabling visibility on a
+second environment with the same store throws `IllegalStateException`.
+After installation, both `SHOW CATALOGS` and `tableEnv.listCatalogs()` hide disabled or deleted
+Gravitino catalogs even after they have been used. Discovery checks current Gravitino state on each
+listing. Disabled initialized catalogs are detached locally and closed, without deleting their
+remote metadata. Re-enabling makes them discoverable again and the next access initializes a fresh
+connector in the same environment. Native and session catalogs are preserved.
+
+The selected catalog name is retained when it is disabled; accessing it fails until it is enabled
+again. Metadata request failures fail discovery and leave initialized catalogs intact for retry.
+For SQL Client sessions connected to SQL Gateway, configure the gateway to use the Gravitino REST
+endpoint and install the matching Gravitino connector in the gateway's library directory:
+
+```yaml
+sql-gateway.endpoint.type: gravitino-rest
+sql-gateway.endpoint.gravitino-rest.address: localhost
+sql-gateway.endpoint.gravitino-rest.port: 8083
+table.catalog-store.kind: gravitino
+```
+
+Use the same metalake and URI settings as for the catalog store above. Connect with
+`sql-client.sh gateway --endpoint http://localhost:8083`. The endpoint uses Flink's REST protocol
+and installs reconciliation on the session catalog manager before returning the session handle.
+Flink's stock REST endpoint and embedded SQL Client using only catalog-store settings can retain
+already initialized catalogs. The adapter uses Flink's internal catalog cache.
 
 ## Catalog Naming Restrictions
 

@@ -116,11 +116,16 @@ import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.meta.ViewEntity;
 import org.apache.gravitino.metalake.MetalakeDispatcher;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Representation;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.RandomIdGenerator;
+import org.apache.gravitino.storage.relational.mapper.EntityChangeLogMapper;
+import org.apache.gravitino.storage.relational.po.cache.EntityChangeRecord;
+import org.apache.gravitino.storage.relational.po.cache.OperateType;
+import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.tag.TagManager;
 import org.apache.gravitino.tag.TagValue;
 import org.apache.gravitino.utils.MetadataObjectUtil;
@@ -646,6 +651,58 @@ public class TestPolicyManager {
     Assertions.assertFalse(
         removeEx.getMessage().contains("%s"),
         "format args were not substituted: " + removeEx.getMessage());
+  }
+
+  @Test
+  void testAttributeAllowlistsApplyOnlyToPolicyContentWrites() {
+    Config config = new Config(false) {};
+    config.set(Configs.OAUTH_USER_ATTRIBUTES, List.of("country"));
+    config.set(Configs.OAUTH_REQUEST_ATTRIBUTES, List.of("client_id"));
+    PolicyManager configured =
+        new PolicyManager(idGenerator, entityStore, new PolicyAttributeAllowlists(config));
+    String name = "attributes_" + UUID.randomUUID().toString().replace("-", "");
+    PolicyContent row =
+        PolicyContents.rowFilter(
+            "(country STRING) RETURNS BOOLEAN -> country = user_attribute('country')");
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            policyManager.createPolicy(
+                METALAKE, name, Policy.BuiltInType.ROW_FILTER, null, true, row));
+    configured.createPolicy(METALAKE, name, Policy.BuiltInType.ROW_FILTER, null, true, row);
+    Assertions.assertEquals(
+        row,
+        policyManager
+            .alterPolicy(METALAKE, name, PolicyChange.updateComment("still readable"))
+            .content());
+    for (String call :
+        new String[] {
+          "user_attribute('Country')",
+          "user_attribute('country_code')",
+          "user_attribute('client_id')",
+          "request_attribute('azp')",
+          "request_attribute('country')"
+        }) {
+      PolicyContent invalid =
+          PolicyContents.rowFilter(
+              "() RETURNS BOOLEAN -> CASE WHEN TRUE THEN TRUE ELSE " + call + " = 'x' END");
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              configured.alterPolicy(
+                  METALAKE, name, PolicyChange.updateContent("system_row_filter", invalid)));
+    }
+    Assertions.assertEquals(row, configured.getPolicy(METALAKE, name).content());
+    PolicyContent mask =
+        PolicyContents.columnMask(
+            "(value STRING) RETURNS STRING -> CASE WHEN request_attribute('client_id') = 'portal' THEN value ELSE NULL END");
+    configured.createPolicy(
+        METALAKE, name + "_mask", Policy.BuiltInType.COLUMN_MASK, null, true, mask);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            policyManager.alterPolicy(
+                METALAKE, name + "_mask", PolicyChange.updateContent("system_column_mask", mask)));
   }
 
   @Test
@@ -1195,6 +1252,56 @@ public class TestPolicyManager {
   }
 
   @Test
+  void testOnlyPolicyStateTransitionsAppendChangeLogs() {
+    String name = "policy_" + UUID.randomUUID().toString().replace("-", "");
+    PolicyEntity policy =
+        createCustomPolicy(
+            METALAKE,
+            name,
+            PolicyContents.custom(ImmutableMap.of("rule", "value"), SUPPORTS_OBJECT_TYPES, null));
+    long before =
+        SessionUtils.doWithCommitAndFetchResult(
+            EntityChangeLogMapper.class, EntityChangeLogMapper::selectMaxChangeId);
+
+    policyManager.disablePolicy(METALAKE, name);
+    long disabled = assertSinglePolicyAlter(before, policy.nameIdentifier());
+    policyManager.disablePolicy(METALAKE, name);
+    Assertions.assertTrue(policyChangesSince(disabled).isEmpty());
+
+    policyManager.enablePolicy(METALAKE, name);
+    long enabled = assertSinglePolicyAlter(disabled, policy.nameIdentifier());
+    policyManager.enablePolicy(METALAKE, name);
+    Assertions.assertTrue(policyChangesSince(enabled).isEmpty());
+  }
+
+  @Test
+  void testEnableAndDisableIgnoreStalePolicyCache() throws IOException {
+    String name = "policy_" + UUID.randomUUID().toString().replace("-", "");
+    PolicyEntity enabled =
+        createCustomPolicy(
+            METALAKE,
+            name,
+            PolicyContents.custom(ImmutableMap.of("rule", "value"), SUPPORTS_OBJECT_TYPES, null));
+    policyManager.disablePolicy(METALAKE, name);
+    PolicyEntity disabled = policyManager.getPolicy(METALAKE, name);
+    EntityStore peer = Mockito.spy(entityStore);
+    NameIdentifier ident = NameIdentifierUtil.ofPolicy(METALAKE, name);
+    PolicyManager peerManager = new PolicyManager(new RandomIdGenerator(), peer);
+
+    Mockito.doReturn(enabled).when(peer).get(ident, Entity.EntityType.POLICY, PolicyEntity.class);
+    peerManager.enablePolicy(METALAKE, name);
+    Assertions.assertTrue(policyManager.getPolicy(METALAKE, name).enabled());
+
+    Mockito.doReturn(disabled).when(peer).get(ident, Entity.EntityType.POLICY, PolicyEntity.class);
+    peerManager.disablePolicy(METALAKE, name);
+    PolicyEntity stored = policyManager.getPolicy(METALAKE, name);
+    Assertions.assertFalse(stored.enabled());
+    peerManager.disablePolicy(METALAKE, name);
+    Assertions.assertEquals(
+        stored.auditInfo(), policyManager.getPolicy(METALAKE, name).auditInfo());
+  }
+
+  @Test
   public void testChangePolicyEnabledStateReportsPolicyDroppedBeforeUpdate() throws IOException {
     String policyName = "policy_" + UUID.randomUUID().toString().replace("-", "");
     createCustomPolicy(
@@ -1204,7 +1311,6 @@ public class TestPolicyManager {
     EntityStore racingStore = Mockito.spy(entityStore);
     NoSuchEntityException dropped =
         new NoSuchEntityException("policy %s was dropped concurrently", policyName);
-    // The policy is still enabled when its state is checked, then dropped before the update.
     Mockito.doThrow(dropped)
         .when(racingStore)
         .update(
@@ -1312,5 +1418,20 @@ public class TestPolicyManager {
     tagManager.addPolicyForTag(METALAKE, tagName, policy.name(), AllValuesSelector.get());
     tagManager.associateTagsForMetadataObject(
         METALAKE, metadataObject, new String[] {tagName}, null);
+  }
+
+  private static long assertSinglePolicyAlter(long before, NameIdentifier ident) {
+    List<EntityChangeRecord> changes = policyChangesSince(before);
+    Assertions.assertEquals(1, changes.size());
+    EntityChangeRecord change = changes.get(0);
+    Assertions.assertEquals(Entity.EntityType.POLICY.name(), change.getEntityType());
+    Assertions.assertEquals(ident.toString(), change.getFullName());
+    Assertions.assertEquals(OperateType.ALTER, change.getOperateType());
+    return change.getId();
+  }
+
+  private static List<EntityChangeRecord> policyChangesSince(long id) {
+    return SessionUtils.doWithCommitAndFetchResult(
+        EntityChangeLogMapper.class, mapper -> mapper.selectEntityChanges(id, 2));
   }
 }

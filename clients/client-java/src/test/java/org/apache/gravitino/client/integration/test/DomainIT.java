@@ -84,6 +84,7 @@ import org.junit.jupiter.api.io.TempDir;
  */
 public class DomainIT extends BaseIT {
   private String metalakeName;
+
   /** The test metalake, owned by the explicitly authenticated service admin. */
   protected GravitinoMetalake metalake;
 
@@ -174,8 +175,11 @@ public class DomainIT extends BaseIT {
     String name = "Finance_US_East";
     Domain draft = create(name);
     assertEquals(name, metalake.getDomain(name).name());
-    assertEquals(Set.of(name), Set.of(metalake.listDomains()));
-    assertEquals(name, metalake.listDomainsInfo()[0].name());
+    Set<String> expectedNames = Set.of(Domain.GENERAL, name);
+    assertEquals(expectedNames, Set.of(metalake.listDomains()));
+    assertEquals(
+        expectedNames,
+        Arrays.stream(metalake.listDomainsInfo()).map(Domain::name).collect(Collectors.toSet()));
     assertEquals(Domain.Status.DRAFT, draft.status());
 
     // Mutations return a fresh snapshot and leave previously loaded state unchanged.
@@ -216,6 +220,55 @@ public class DomainIT extends BaseIT {
     assertTrue(metalake.deleteDomain(name));
     assertFalse(metalake.deleteDomain(name));
     assertTrue(metalake.deleteDomain(changed.name()));
+  }
+
+  @Test
+  void testGeneralDomainRules() {
+    // Every metalake has a published General domain without a backing tag.
+    Domain general = metalake.getDomain(Domain.GENERAL);
+    assertEquals(Domain.Status.PUBLISHED, general.status());
+    assertTrue(general.parent().isEmpty());
+    assertTrue(general.backingTag().isEmpty());
+    assertTrue(Arrays.asList(metalake.listDomains()).contains(Domain.GENERAL));
+
+    // It cannot be unpublished; publishing it again changes nothing.
+    assertEquals(Domain.Status.PUBLISHED, general.publish().status());
+    assertThrows(IllegalArgumentException.class, general::unpublish);
+    assertEquals(Domain.Status.PUBLISHED, metalake.getDomain(Domain.GENERAL).status());
+
+    // It cannot be renamed or deleted.
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> metalake.alterDomain(Domain.GENERAL, DomainChange.rename("Renamed_General")));
+    assertThrows(IllegalArgumentException.class, () -> metalake.deleteDomain(Domain.GENERAL));
+
+    // It stays top-level and has no sub-domains.
+    Domain finance = create("Finance_General_Rules");
+    assertThrows(IllegalArgumentException.class, () -> general.attachToParent(finance.name()));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> general.createSubdomain("Desk_Under_General", null, null, "desk tag", true));
+    assertThrows(NoSuchDomainException.class, () -> metalake.getDomain("Desk_Under_General"));
+    assertThrows(IllegalArgumentException.class, () -> finance.attachToParent(Domain.GENERAL));
+    assertTrue(metalake.getDomain(finance.name()).parent().isEmpty());
+    finance.publish();
+    assertThrows(IllegalArgumentException.class, () -> finance.attachToParent(Domain.GENERAL));
+    assertEquals(0, general.listSubdomains().length);
+    assertEquals(0, general.listSubdomainsInfo().length);
+
+    // Its comment and properties can be changed, and a backing tag can be set and removed.
+    Domain altered =
+        metalake.alterDomain(
+            Domain.GENERAL,
+            DomainChange.updateComment("Shared definitions"),
+            DomainChange.setProperty("team", "governance"));
+    assertEquals("Shared definitions", altered.comment());
+    assertEquals(Map.of("team", "governance"), altered.properties());
+    assertEquals(Domain.Status.PUBLISHED, altered.status());
+    metalake.createTag("general backing", null, Collections.emptyMap());
+    assertEquals(
+        "general backing", general.updateBackingTag("general backing").backingTag().orElseThrow());
+    assertTrue(general.updateBackingTag(null).backingTag().isEmpty());
   }
 
   @Test
@@ -355,13 +408,9 @@ public class DomainIT extends BaseIT {
             .asModelCatalog()
             .registerModel(NameIdentifier.of("schema", "model"), "", Collections.emptyMap());
 
-    // The schema supplies Finance membership; values on the assignments are ignored. Different tags
-    // accumulate, so the hidden table is in both Finance and Risk.
-    metalake.createTag(
-        "department",
-        null,
-        Collections.emptyMap(),
-        TagValueConstraint.ofAllowedValues("finance", "risk"));
+    // The schema supplies Finance membership. Different tags accumulate, so the hidden table is in
+    // both Finance and Risk.
+    metalake.createTag("department", null, Collections.emptyMap());
     metalake.createTag("risk", null, Collections.emptyMap());
     Domain finance = metalake.createDomain("Finance_US_East", null, null, "department", false);
     Domain risk = metalake.createDomain("Risk_EU", null, null, "risk", false);
@@ -370,15 +419,11 @@ public class DomainIT extends BaseIT {
         .asSchemas()
         .loadSchema("schema")
         .supportsTags()
-        .associateTags(new TagValue[] {TagValue.of("department", "risk")}, new TagValue[0]);
+        .associateTags(new String[] {"department"}, new String[0]);
     table.supportsTags().associateTags(new String[] {"trading"}, new String[0]);
     hidden.supportsTags().associateTags(new String[] {"risk"}, new String[0]);
-    fileset
-        .supportsTags()
-        .associateTags(new TagValue[] {TagValue.of("department", "finance")}, new TagValue[0]);
-    model
-        .supportsTags()
-        .associateTags(new TagValue[] {TagValue.of("department", "risk")}, new TagValue[0]);
+    fileset.supportsTags().associateTags(new String[] {"department"}, new String[0]);
+    model.supportsTags().associateTags(new String[] {"department"}, new String[0]);
 
     // An object can be inherited from Finance and reached through Trading at the same time.
     Map<String, DomainMember> members =
@@ -485,15 +530,22 @@ public class DomainIT extends BaseIT {
   }
 
   @Test
-  void testMembershipIgnoresAssignmentValues() {
+  void testMembershipMatchesOnlyAssignmentsWithoutValue() {
     Catalog catalog = createRelationalCatalog();
     Table table = createTable(catalog);
-    // An existing tag with an allowed-values list backs a domain without a value.
+    // An existing tag with an allowed-values list cannot back a domain.
     metalake.createTag(
-        "department",
+        "allowed-values-tag",
         null,
         Collections.emptyMap(),
         TagValueConstraint.ofAllowedValues("finance", "risk"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> metalake.createDomain("Finance", null, null, "allowed-values-tag", false));
+    assertThrows(NoSuchDomainException.class, () -> metalake.getDomain("Finance"));
+
+    // An existing tag that accepts an assignment without a value can.
+    metalake.createTag("department", null, Collections.emptyMap());
     Domain finance = metalake.createDomain("Finance", null, null, "department", false);
     assertEquals("department", metalake.getDomain(finance.name()).backingTag().orElseThrow());
 
@@ -503,31 +555,39 @@ public class DomainIT extends BaseIT {
         () -> metalake.createDomain("Risk", null, null, "department", false));
     Domain risk = create("Risk");
     assertThrows(BackingTagAlreadyBoundException.class, () -> risk.updateBackingTag("department"));
+    assertThrows(IllegalArgumentException.class, () -> risk.updateBackingTag("allowed-values-tag"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> risk.createSubdomain("Valued", null, null, "allowed-values-tag", false));
+    assertThrows(NoSuchDomainException.class, () -> metalake.getDomain("Valued"));
 
-    // Any value on an inherited or direct assignment matches.
+    // An assignment with a value does not make the object a member.
     catalog
         .supportsTags()
         .associateTags(new TagValue[] {TagValue.of("department", "risk")}, new TagValue[0]);
-    assertTableRelations(
-        finance,
-        table,
-        DomainRelation.inherited(MetadataObjects.parse("ice", MetadataObject.Type.CATALOG)));
+    assertTableRelations(finance, table);
+
+    // An inherited assignment without a value does.
+    catalog
+        .supportsTags()
+        .associateTags(
+            new TagValue[] {TagValue.noValue("department")},
+            new TagValue[] {TagValue.of("department", "risk")});
+    MetadataObject catalogObject = MetadataObjects.parse("ice", MetadataObject.Type.CATALOG);
+    assertTableRelations(finance, table, DomainRelation.inherited(catalogObject));
+
+    // A nearer assignment with a value overrides it, so the table is no longer a member.
     table
         .supportsTags()
         .associateTags(new TagValue[] {TagValue.of("department", "finance")}, new TagValue[0]);
-    assertTableRelations(finance, table, DomainRelation.direct());
+    assertTableRelations(finance, table);
 
     // Removing the direct assignment reveals the inherited one, then no membership.
     table
         .supportsTags()
         .associateTags(new TagValue[0], new TagValue[] {TagValue.of("department", "finance")});
-    assertTableRelations(
-        finance,
-        table,
-        DomainRelation.inherited(MetadataObjects.parse("ice", MetadataObject.Type.CATALOG)));
-    catalog
-        .supportsTags()
-        .associateTags(new TagValue[0], new TagValue[] {TagValue.of("department", "risk")});
+    assertTableRelations(finance, table, DomainRelation.inherited(catalogObject));
+    catalog.supportsTags().associateTags(new String[0], new String[] {"department"});
     assertTableRelations(finance, table);
   }
 
@@ -633,15 +693,12 @@ public class DomainIT extends BaseIT {
     Domain child = parent.createSubdomain("Child", null, null, "child-tag", true);
 
     metalake.createTag(
-        "existing-valued-tag",
-        null,
-        Collections.emptyMap(),
-        TagValueConstraint.ofAllowedValues("finance"));
+        "existing-valueless-tag", null, Collections.emptyMap(), TagValueConstraint.noValue());
     Domain bound =
         parent.createSubdomain(
-            "Bound", "existing tag", Map.of("key", "value"), "existing-valued-tag", false);
+            "Bound", "existing tag", Map.of("key", "value"), "existing-valueless-tag", false);
     assertEquals(parent.name(), bound.parent().orElseThrow());
-    assertEquals("existing-valued-tag", bound.backingTag().orElseThrow());
+    assertEquals("existing-valueless-tag", bound.backingTag().orElseThrow());
     assertEquals(Map.of("key", "value"), bound.properties());
     assertThrows(
         DomainAlreadyExistsException.class,
@@ -722,7 +779,7 @@ public class DomainIT extends BaseIT {
   }
 
   @Test
-  void testUnicodeAssignmentValuesAreIgnored() {
+  void testUnicodeAssignmentValuesDoNotMatch() {
     Table table = createTable(createRelationalCatalog());
     String[] values = {"x".repeat(256), "😀".repeat(128)};
     for (int index = 0; index < values.length; index++) {
@@ -736,10 +793,14 @@ public class DomainIT extends BaseIT {
       assertEquals(tagName, metalake.getDomain(name).backingTag().orElseThrow());
       assertEquals("亚洲😀", metalake.getDomain(name).properties().get("region"));
 
-      // A boundary value on the assignment does not affect membership.
+      // A boundary value on the assignment does not make the table a member; the assignment
+      // without a value does.
+      TagValue valued = TagValue.of(tagName, values[index]);
+      table.supportsTags().associateTags(new TagValue[] {valued}, new TagValue[0]);
+      assertTableRelations(domain, table);
       table
           .supportsTags()
-          .associateTags(new TagValue[] {TagValue.of(tagName, values[index])}, new TagValue[0]);
+          .associateTags(new TagValue[] {TagValue.noValue(tagName)}, new TagValue[] {valued});
       assertTableRelations(domain, table, DomainRelation.direct());
       String renamed = "Tax-" + index;
       Domain changed = metalake.alterDomain(name, DomainChange.rename(renamed));
@@ -757,7 +818,11 @@ public class DomainIT extends BaseIT {
         metalake.createDomain(
             "value-contract", "original", Map.of("key", "value"), "value-contract-tag", true);
     Domain loaded = metalake.getDomain(created.name());
-    Domain listed = metalake.listDomainsInfo()[0];
+    Domain listed =
+        Arrays.stream(metalake.listDomainsInfo())
+            .filter(domain -> domain.name().equals(created.name()))
+            .findFirst()
+            .orElseThrow();
     assertEquals(created, loaded);
     assertEquals(loaded, listed);
     assertEquals(created.hashCode(), loaded.hashCode());

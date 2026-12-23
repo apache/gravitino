@@ -82,6 +82,8 @@ dependencies {
   // The RustFS fixture uses the S3 SDK v2; Hadoop's AWS bundle supplies the S3 SDK v1.
   testRuntimeOnly(libs.aws.s3)
   testRuntimeOnly(libs.junit.jupiter.engine)
+
+  "sharedLibGroup"(project(":catalogs:hadoop3-client-libs"))
 }
 
 tasks {

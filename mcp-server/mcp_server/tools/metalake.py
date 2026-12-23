@@ -18,10 +18,11 @@
 from fastmcp import Context, FastMCP
 
 from mcp_server.core.setting import METALAKE_TOOL_TAG
+from mcp_server.tools.annotations import READ_ONLY
 
 
 def load_metalake_tools(mcp: FastMCP):
-    @mcp.tool(tags={METALAKE_TOOL_TAG})
+    @mcp.tool(tags={METALAKE_TOOL_TAG}, annotations=READ_ONLY)
     async def list_metalakes(ctx: Context) -> str:
         """
         Retrieve the list of metalakes the caller is allowed to access.

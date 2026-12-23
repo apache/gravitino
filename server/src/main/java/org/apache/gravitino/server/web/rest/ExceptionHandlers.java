@@ -768,9 +768,11 @@ public class ExceptionHandlers {
     @Override
     protected String getPermissionErrorMsg(
         String object, String operation, String parent, String reason) {
+      // Overriding privileges targets no single object, and bulk operations target no single role.
+      String target = StringUtil.isBlank(object) ? "privileges" : "object" + object;
+      String role = StringUtil.isBlank(parent) ? "" : " under role [" + parent + "]";
       return String.format(
-          "Failed to operate object(%s) operation [%s] under role [%s], reason [%s]",
-          object, operation, parent, reason);
+          "Failed to operate %s operation [%s]%s, reason [%s]", target, operation, role, reason);
     }
   }
 
@@ -1001,6 +1003,9 @@ public class ExceptionHandlers {
 
       } else if (e instanceof NotFoundException) {
         return Utils.notFound(errorMsg, e);
+
+      } else if (e instanceof ForbiddenException) {
+        return Utils.forbidden(errorMsg, e);
 
       } else if (e instanceof NotInUseException) {
         return Utils.notInUse(errorMsg, e);

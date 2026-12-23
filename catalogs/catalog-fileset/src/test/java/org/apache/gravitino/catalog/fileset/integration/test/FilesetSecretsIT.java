@@ -23,7 +23,9 @@ import com.google.common.collect.Maps;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
@@ -36,11 +38,15 @@ import org.apache.gravitino.integration.test.util.GravitinoITUtils;
 import org.apache.gravitino.integration.test.util.ITUtils;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.secret.SecretBinding;
+import org.apache.gravitino.secret.SecretConstants;
+import org.apache.gravitino.secret.SecretProvider;
 import org.apache.gravitino.secret.SecretProviderRegistry;
+import org.apache.gravitino.secret.SecretReference;
 import org.apache.gravitino.secret.SecretUrn;
 import org.apache.gravitino.secret.memory.InMemorySecretsProvider;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -50,23 +56,83 @@ import org.junit.jupiter.api.Test;
  */
 public class FilesetSecretsIT extends BaseIT {
 
-  private String metalakeName = GravitinoITUtils.genRandomName("fileset_secrets_ml");
+  /** Paths of the external references the test provider has been asked to read, in order. */
+  private static final List<String> READ_PATHS = new CopyOnWriteArrayList<>();
+
+  /** Test-only external-reference provider: reads resolve to {@code resolved-<path>}. */
+  public static class ReferenceSecretsProvider implements SecretProvider {
+
+    private String providerName;
+
+    @Override
+    public void initialize(String name, Map<String, String> providerConfig) {
+      this.providerName = name;
+    }
+
+    @Override
+    public String type() {
+      return "test-reference";
+    }
+
+    @Override
+    public SecretUrn writeSecret(String plaintext, Map<String, String> attributes) {
+      throw new UnsupportedOperationException("write-through is not supported");
+    }
+
+    @Override
+    public String readSecret(SecretUrn urn) {
+      String path = urn.identifierSegments().get(0);
+      READ_PATHS.add(path);
+      return "resolved-" + path;
+    }
+
+    @Override
+    public void deleteSecret(SecretUrn urn) {}
+
+    @Override
+    public SecretUrn buildReferenceUrn(String propertyKey, Map<String, String> attributes) {
+      return SecretUrn.parse(
+          String.format(
+              "%s%s:%s:%s",
+              SecretConstants.URN_PREFIX, providerName, attributes.get("path"), propertyKey));
+    }
+
+    @Override
+    public void close() {}
+  }
+
+  private final String metalakeName = GravitinoITUtils.genRandomName("fileset_secrets_ml");
   private String catalogName = GravitinoITUtils.genRandomName("fileset_secrets_cat");
   private String schemaName = GravitinoITUtils.genRandomName("fileset_secrets_schema");
   private GravitinoMetalake metalake;
   private Catalog catalog;
   private String baseLocation;
+  private boolean embeddedMode;
 
   @BeforeAll
   @Override
   public void startIntegrationTest() throws Exception {
+    // The reference provider class lives in this test, so it is only registered when the server
+    // runs embedded in this JVM.
+    String mode = System.getProperty(ITUtils.TEST_MODE);
+    embeddedMode = mode == null || ITUtils.EMBEDDED_TEST_MODE.equals(mode);
+
     Map<String, String> configs = Maps.newHashMap();
-    configs.put(SecretProviderRegistry.GRAVITINO_SECRET_PROVIDERS, "memory");
+    configs.put(
+        SecretProviderRegistry.GRAVITINO_SECRET_PROVIDERS,
+        embeddedMode ? "memory,reference" : "memory");
     configs.put(
         SecretProviderRegistry.GRAVITINO_SECRET_PROVIDER_PREFIX
             + "memory."
             + SecretProviderRegistry.CLASS_NAME,
         InMemorySecretsProvider.class.getName());
+    if (embeddedMode) {
+      configs.put(
+          SecretProviderRegistry.GRAVITINO_SECRET_PROVIDER_PREFIX
+              + "reference."
+              + SecretProviderRegistry.CLASS_NAME,
+          ReferenceSecretsProvider.class.getName());
+    }
     registerCustomConfigs(configs);
     super.startIntegrationTest();
 
@@ -119,6 +185,54 @@ public class FilesetSecretsIT extends BaseIT {
     Map<String, String> secrets = fileset.supportsSecrets().getSecrets();
     Assertions.assertEquals("mem-plaintext", secrets.get("custom-secret"));
     Assertions.assertFalse(secrets.containsKey("visible-key"));
+  }
+
+  @Test
+  public void testPreCreateTestConnectionWithSecretBindings() {
+    String name = GravitinoITUtils.genRandomName("secret_probe_cat");
+
+    // Goes through client -> REST -> dispatchers -> CatalogManager with the in-memory provider.
+    Assertions.assertDoesNotThrow(
+        () ->
+            metalake.testConnection(
+                name,
+                Catalog.Type.FILESET,
+                "hadoop",
+                "comment",
+                ImmutableMap.of(),
+                // location is required by the fileset probe. Supplying it only as a binding makes
+                // this fail when a dispatcher drops the binding.
+                ImmutableMap.of("location", new SecretBinding("memory", baseLocation)),
+                ImmutableMap.of()));
+
+    // The test must not create the catalog or leave anything behind.
+    Assertions.assertFalse(metalake.catalogExists(name));
+  }
+
+  @Test
+  public void testPreCreateTestConnectionResolvesSecretReferences() {
+    Assumptions.assumeTrue(
+        embeddedMode, "The test-only reference provider needs an embedded server");
+    String name = GravitinoITUtils.genRandomName("secret_ref_probe_cat");
+    READ_PATHS.clear();
+
+    Assertions.assertDoesNotThrow(
+        () ->
+            metalake.testConnection(
+                name,
+                Catalog.Type.FILESET,
+                "hadoop",
+                "comment",
+                ImmutableMap.of("location", baseLocation),
+                ImmutableMap.of(),
+                ImmutableMap.of(
+                    "custom-secret",
+                    new SecretReference("reference", ImmutableMap.of("path", "external-secret")))));
+
+    // The server resolves the reference exactly once for the probe.
+    Assertions.assertEquals(List.of("external-secret"), READ_PATHS);
+    // ...and the test must not create the catalog.
+    Assertions.assertFalse(metalake.catalogExists(name));
   }
 
   @Test

@@ -45,7 +45,7 @@ class PolicyTagAddRequest(RESTRequest):
         Precondition.check_argument(
             self._selector is not None, "selector must not be null"
         )
-        self._selector.validate()
+        self._selector.validate_for_write()
 
     def selector(self) -> PolicyAssociationSelector:
         """Returns the selector as an API selector."""

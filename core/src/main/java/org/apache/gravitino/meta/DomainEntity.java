@@ -104,6 +104,9 @@ public class DomainEntity implements Entity, Auditable, HasIdentifier {
   @Nullable
   private final String parent;
 
+  /** The parent ID when the read also resolved its name from the live parent row. */
+  @EqualsAndHashCode.Exclude @Nullable private final Long parentId;
+
   /** The ID of the backing tag, or null if the domain has none. */
   @Nullable private final Long backingTagId;
 
@@ -131,6 +134,7 @@ public class DomainEntity implements Entity, Auditable, HasIdentifier {
       Map<String, String> properties,
       Domain.Status status,
       @Nullable String parent,
+      @Nullable Long parentId,
       @Nullable Long backingTagId,
       @Nullable String backingTagName,
       @Nullable String backingTagValue,
@@ -144,6 +148,7 @@ public class DomainEntity implements Entity, Auditable, HasIdentifier {
     this.properties = properties;
     this.status = status;
     this.parent = parent;
+    this.parentId = parent == null ? null : parentId;
     this.backingTagId = backingTagId;
     // The name is read from the bound tag, so it follows the ID: clearing the ID unbinds the tag.
     this.backingTagName = backingTagId == null ? null : backingTagName;

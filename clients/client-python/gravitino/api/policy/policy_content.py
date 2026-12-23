@@ -51,8 +51,19 @@ class PolicyExecutionSpec:
         )
         normalized_job_options = dict(job_options) if job_options else {}
         normalized_updater_options = dict(updater_options) if updater_options else {}
-        if min_interval_ms is not None and min_interval_ms < 0:
-            raise IllegalArgumentException("minIntervalMs must be >= 0")
+        commit_triggered = commit_trigger is True
+        if normalized_time_trigger is not None and commit_triggered:
+            raise IllegalArgumentException(
+                "timeTrigger and commitTrigger=true are mutually exclusive; "
+                "set exactly one trigger mode"
+            )
+        if min_interval_ms is not None:
+            if min_interval_ms < 0:
+                raise IllegalArgumentException("minIntervalMs must be >= 0")
+            if not commit_triggered:
+                raise IllegalArgumentException(
+                    "minIntervalMs is only allowed when commitTrigger is true"
+                )
         self._validate_option_map(normalized_job_options, "jobOptions")
         self._validate_option_map(normalized_updater_options, "updaterOptions")
         self._time_trigger = normalized_time_trigger
@@ -75,7 +86,8 @@ class PolicyExecutionSpec:
             time_trigger: Optional cron expression.
             commit_trigger: Optional commit-trigger flag; any non-None value
                 (including False) is retained.
-            min_interval_ms: Optional cooldown in milliseconds.
+            min_interval_ms: Optional cooldown in milliseconds; only valid with
+                commit_trigger=True.
             job_options: Optional job options.
             updater_options: Optional updater options.
 
@@ -84,7 +96,9 @@ class PolicyExecutionSpec:
                 every peer is unset.
 
         Raises:
-            IllegalArgumentException: If min_interval_ms is negative or an
+            IllegalArgumentException: If time_trigger and commit_trigger=True
+                are both set, if min_interval_ms is set without
+                commit_trigger=True, if min_interval_ms is negative, or if an
                 option map has a blank key or value.
         """
         spec = PolicyExecutionSpec(
@@ -357,6 +371,7 @@ class AccessControlContent(PolicyContent):
             Privilege.Name.USE_MODEL,
             Privilege.Name.EXECUTE_FUNCTION,
             Privilege.Name.USE_SEMANTIC_MODEL,
+            Privilege.Name.USE_ONTOLOGY,
         }
     )
 
@@ -370,6 +385,7 @@ class AccessControlContent(PolicyContent):
         MetadataObject.Type.MODEL,
         MetadataObject.Type.FUNCTION,
         MetadataObject.Type.SEMANTIC_MODEL,
+        MetadataObject.Type.ONTOLOGY,
     }
 
     def __init__(
@@ -470,7 +486,13 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     DEFAULT_MAX_PARTITION_NUM: ClassVar[int] = 50
     DEFAULT_REWRITE_STRATEGY: ClassVar[str] = REWRITE_STRATEGY_BINPACK
     DEFAULT_SORT_ORDER: ClassVar[str] = ""
-    DEFAULT_REWRITE_OPTIONS: ClassVar[dict] = {}
+    DELETE_FILE_THRESHOLD_OPTION: ClassVar[str] = "delete-file-threshold"
+    DEFAULT_DELETE_FILE_THRESHOLD: ClassVar[str] = "1"
+    # Align with Java: rewrite deletes that triggered the policy instead of
+    # falling through to Iceberg's procedure default.
+    DEFAULT_REWRITE_OPTIONS: ClassVar[dict] = {
+        DELETE_FILE_THRESHOLD_OPTION: DEFAULT_DELETE_FILE_THRESHOLD
+    }
 
     STRATEGY_TYPE_VALUE: ClassVar[str] = "iceberg-data-compaction"
     JOB_TEMPLATE_NAME_VALUE: ClassVar[str] = "builtin-iceberg-rewrite-data-files"
@@ -579,11 +601,26 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
         self._sort_order = (
             sort_order.strip() if sort_order is not None else self.DEFAULT_SORT_ORDER
         )
-        self._rewrite_options = (
-            dict(rewrite_options)
-            if rewrite_options is not None
-            else dict(self.DEFAULT_REWRITE_OPTIONS)
+        self._rewrite_options = self._normalize_rewrite_options(rewrite_options)
+
+    @classmethod
+    def _normalize_rewrite_options(
+        cls, rewrite_options: dict[str, str] | None
+    ) -> dict[str, str]:
+        """Merge caller options with built-in defaults.
+
+        Caller entries win. ``delete-file-threshold`` defaults to ``1`` when
+        absent (including empty maps) so rewrite jobs clear sparse deletes.
+        """
+        options = (
+            dict(cls.DEFAULT_REWRITE_OPTIONS)
+            if rewrite_options is None
+            else dict(rewrite_options)
         )
+        options.setdefault(
+            cls.DELETE_FILE_THRESHOLD_OPTION, cls.DEFAULT_DELETE_FILE_THRESHOLD
+        )
+        return options
 
     def min_data_file_mse(self) -> int:
         return self._min_data_file_mse
@@ -794,6 +831,7 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
     OLDER_THAN_DAYS_KEY: ClassVar[str] = "olderThanDays"
     LOCATION_KEY: ClassVar[str] = "location"
     DRY_RUN_KEY: ClassVar[str] = "dryRun"
+    PREFIX_LISTING_KEY: ClassVar[str] = "prefixListing"
 
     DEFAULT_OLDER_THAN_DAYS: ClassVar[int] = 3
     DEFAULT_DRY_RUN: ClassVar[bool] = False
@@ -813,6 +851,7 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
         older_than_days: int | None = None,
         location: str | None = None,
         dry_run: bool | None = None,
+        prefix_listing: bool | None = None,
         execution_spec: PolicyExecutionSpec | None = None,
     ):
         super().__init__(execution_spec)
@@ -823,6 +862,7 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
         )
         self._location = location
         self._dry_run = dry_run if dry_run is not None else self.DEFAULT_DRY_RUN
+        self._prefix_listing = prefix_listing
 
     def older_than_days(self) -> int:
         return self._older_than_days
@@ -832,6 +872,9 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
 
     def dry_run(self) -> bool:
         return self._dry_run
+
+    def prefix_listing(self) -> bool | None:
+        return self._prefix_listing
 
     def supported_object_types(self) -> set[MetadataObject.Type]:
         return set(self._SUPPORTED_OBJECT_TYPES)
@@ -851,6 +894,8 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
         }
         if self._location is not None:
             rules[self.JOB_OPTIONS_PREFIX + self.LOCATION_KEY] = self._location
+        if self._prefix_listing is not None:
+            rules[self.JOB_OPTIONS_PREFIX + self.PREFIX_LISTING_KEY] = self._prefix_listing
         return rules
 
     @staticmethod
@@ -900,6 +945,7 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
             and self._older_than_days == other._older_than_days
             and self._location == other._location
             and self._dry_run == other._dry_run
+            and self._prefix_listing == other._prefix_listing
         )
 
     def __hash__(self) -> int:
@@ -909,6 +955,7 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
                 self._older_than_days,
                 self._location,
                 self._dry_run,
+                self._prefix_listing,
             )
         )
 

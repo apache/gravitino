@@ -43,15 +43,19 @@ import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 public abstract class Command {
   /** The table output format */
   public static final String OUTPUT_FORMAT_TABLE = "table";
+
   /** The plain output format */
   public static final String OUTPUT_FORMAT_PLAIN = "plain";
+
   /** The joiner for comma-separated values */
   public static final Joiner COMMA_JOINER = Joiner.on(", ").skipNulls();
 
   /** The authentication mode to be used (e.g. "simple") */
   protected static String authentication = null;
+
   /** The username associated with the authentication mode */
   protected static String userName = null;
+
   /** The command context */
   protected final CommandContext context;
 

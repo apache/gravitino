@@ -58,6 +58,7 @@ import org.apache.gravitino.dto.responses.ErrorResponse;
 import org.apache.gravitino.dto.responses.MetricInfoListResponse;
 import org.apache.gravitino.dto.responses.SemanticModelResponse;
 import org.apache.gravitino.dto.responses.SemanticModelRevisionListResponse;
+import org.apache.gravitino.dto.responses.TagNameListResponse;
 import org.apache.gravitino.dto.semantic.MetricDTO;
 import org.apache.gravitino.dto.semantic.SemanticModelDTO;
 import org.apache.gravitino.dto.semantic.SemanticModelDefinitionDTO;
@@ -74,6 +75,7 @@ import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchSemanticModelException;
 import org.apache.gravitino.exceptions.NoSuchSemanticModelRevisionException;
+import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.NotInUseException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
@@ -516,6 +518,45 @@ public class TestSemanticModelCatalog extends TestBase {
   }
 
   @Test
+  public void testRenameWithTargetSchemaReturnsModelUnderTargetSchema()
+      throws JsonProcessingException {
+    SemanticModelUpdatesRequest request =
+        new SemanticModelUpdatesRequest(
+            List.of(
+                new SemanticModelUpdateRequest.RenameSemanticModelRequest(
+                    "renamed_model", "curated")),
+            null);
+    SemanticModelDTO responseDTO = semanticModelDTO("renamed_model");
+    String path = withSlash(semanticModelPath() + "/" + RESTUtils.encodeString(MODEL_NAME));
+    buildMockResource(Method.PUT, path, request, new SemanticModelResponse(responseDTO), SC_OK);
+    String movedTagsPath =
+        "/api/metalakes/"
+            + METALAKE_NAME
+            + "/objects/semantic_model/"
+            + CATALOG_NAME
+            + ".curated.renamed_model/tags";
+    buildMockResource(
+        Method.GET,
+        movedTagsPath,
+        null,
+        new TagNameListResponse(new String[] {"certified"}, false),
+        SC_OK);
+
+    SemanticModel moved =
+        catalog
+            .asSemanticModelCatalog()
+            .alterSemanticModel(
+                NameIdentifier.of(SCHEMA_NAME, MODEL_NAME),
+                SemanticModelChange.rename("renamed_model", "curated"));
+
+    assertEquals(
+        "curated",
+        MAPPER.valueToTree(request).path("updates").get(0).path("newSchemaName").asText());
+    assertSemanticModel(responseDTO, moved);
+    assertArrayEquals(new String[] {"certified"}, moved.supportsTags().listTags());
+  }
+
+  @Test
   public void testDropSemanticModel() throws JsonProcessingException {
     String path = withSlash(semanticModelPath() + "/" + RESTUtils.encodeString(MODEL_NAME));
     buildMockResource(Method.DELETE, path, null, new DropResponse(true), SC_OK);
@@ -559,6 +600,20 @@ public class TestSemanticModelCatalog extends TestBase {
             null,
             SemanticModelDefinitionDTO.fromDefinition(definition),
             Collections.emptyMap());
+    ErrorResponse missingTerm =
+        ErrorResponse.notFound(
+            NoSuchTermException.class.getSimpleName(), "Term Sales does not exist");
+    buildMockResource(
+        Method.POST, withSlash(semanticModelPath()), createRequest, missingTerm, SC_NOT_FOUND);
+    NoSuchTermException termError =
+        assertThrows(
+            NoSuchTermException.class,
+            () ->
+                catalog
+                    .asSemanticModelCatalog()
+                    .createSemanticModel(ident, null, definition, Collections.emptyMap()));
+    assertTrue(termError.getMessage().contains("Sales"));
+
     ErrorResponse exists =
         ErrorResponse.alreadyExists(
             SemanticModelAlreadyExistsException.class.getSimpleName(),
@@ -858,6 +913,7 @@ public class TestSemanticModelCatalog extends TestBase {
     Metric revenue =
         Metric.builder()
             .withName("revenue")
+            .withGlossaryTerms(new String[] {"Sales"})
             .withExpression(expression(Dialects.ANSI_SQL, "SUM(orders.order_amount)"))
             .withDescription("Certified revenue")
             .withDatatype(DataType.DECIMAL)

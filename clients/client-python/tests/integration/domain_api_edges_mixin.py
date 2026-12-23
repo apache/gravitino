@@ -182,7 +182,7 @@ class DomainApiEdgesMixin:
         with self.assertRaises(NoSuchDomainException):
             self.lake.get_domain(child.name())
 
-    def test_unicode_assignment_values_are_ignored(self):
+    def test_unicode_assignment_values_do_not_match(self):
         _, table = self._relational_table()
         for index, value in enumerate(("x" * 256, "😀" * 128)):
             with self.subTest(index=index):
@@ -201,8 +201,12 @@ class DomainApiEdgesMixin:
                 self.assertEqual(tag_name, loaded.backing_tag())
                 self.assertEqual({"region": "亚洲😀"}, loaded.properties())
 
-                # A boundary value on the assignment does not affect membership.
-                table.supports_tags().assign_tags([{"name": tag_name, "value": value}])
+                # A boundary value on the assignment does not make the table a member;
+                # the assignment without a value does.
+                valued = {"name": tag_name, "value": value}
+                table.supports_tags().assign_tags([valued])
+                self._assert_table_relations(domain, table, set())
+                table.supports_tags().assign_tags([tag_name], [valued])
                 direct = {(DomainRelation.Type.DIRECT, None, None)}
                 self._assert_table_relations(domain, table, direct)
                 renamed = f"Tax-{index}"
@@ -223,7 +227,11 @@ class DomainApiEdgesMixin:
             True,
         )
         loaded = self.lake.get_domain(created.name())
-        listed = self.lake.list_domains_info()[0]
+        listed = next(
+            domain
+            for domain in self.lake.list_domains_info()
+            if domain.name() == created.name()
+        )
         self.assertEqual(created, loaded)
         self.assertEqual(loaded, listed)
         self.assertEqual(hash(created), hash(loaded))

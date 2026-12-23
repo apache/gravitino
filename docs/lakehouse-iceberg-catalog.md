@@ -18,7 +18,7 @@ Apache Gravitino provides the ability to manage Apache Iceberg metadata.
 ### Requirements and Limitations
 
 :::info
-Builds with Apache Iceberg `1.11.0`. The Apache Iceberg table format version is `2` by default.
+Builds with Apache Iceberg `1.12.0`. The Apache Iceberg table format version is `2` by default.
 :::
 
 Flink and Spark clients may use a different Iceberg version than the server.
@@ -251,6 +251,8 @@ Supports using google credential file to access GCS data.
 |----------------------------|------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------|----------|
 | `io-impl`                  | The IO implementation for `FileIO` in Iceberg. Set it to `org.apache.iceberg.gcp.gcs.GCSFileIO` to explicitly use GCSFileIO. | `org.apache.iceberg.io.ResolvingFileIO` | No       |
 | `gcs-service-account-file` | Path of the GCS service account JSON file. Used for server-side FileIO and for `gcs-token` credential vending.               | GCS Application default credential.     | No       |
+
+GCS service account impersonation for token vending is available only in [static Iceberg REST server configuration](./iceberg-rest-service.md#gcs). Gravitino rejects `gcs-impersonate-service-account` in catalog properties.
 
 For other Iceberg GCS properties not managed by Gravitino like `gcs.project-id`, you could config it directly by `gravitino.bypass.gcs.project-id`.
 
@@ -558,6 +560,7 @@ Pass [Iceberg table properties](https://iceberg.apache.org/docs/1.5.2/configurat
 | `creator`                 | The table creator.                                                                                                                                                                                                                                                                  | (none)        | No       | Yes      | No        |
 | `current-snapshot-id`     | The snapshot represents the current state of the table.                                                                                                                                                                                                                             | (none)        | No       | Yes      | No        |
 | `default-spec-id`         | The current default partition spec ID projected from Iceberg metadata. Read-only; cannot be set or removed.                                                                                                                                                                         | (none)        | No       | Yes      | No        |
+| `partition-specs`         | Every Iceberg partition spec, including historical specs, as a JSON array of Iceberg partition-spec objects. Read-only; cannot be set or removed.                                                                                                                                   | (none)        | No       | Yes      | No        |
 | `cherry-pick-snapshot-id` | Selecting a specific snapshot in a merge operation.                                                                                                                                                                                                                                 | (none)        | No       | Yes      | No        |
 | `sort-order`              | Iceberg table sort order; use `SortOrder` in table meta instead.                                                                                                                                                                                                                    | (none)        | No       | Yes      | No        |
 | `identifier-fields`       | The identifier fields for defining the table.                                                                                                                                                                                                                                       | (none)        | No       | Yes      | No        |

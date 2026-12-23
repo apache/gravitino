@@ -63,6 +63,22 @@ To configure the Gravitino client, use properties prefixed with `spark.sql.gravi
 during initialization. Please see [Gravitino Java client configurations](../how-to-use-gravitino-client.md#java-client-configuration)
 for supported client configuration.
 
+### Custom HTTP request headers
+
+Set `spark.sql.gravitino.client.request.header.<header-name>` to send custom headers on requests
+from the connector to the Gravitino server. For example:
+
+```properties
+spark.sql.gravitino.client.request.header.X-Job-Id=job-123
+spark.sql.gravitino.client.request.header.X-Execution-Id=run-456
+```
+
+Headers are read from the application configuration when a client is created and are reused for
+that client's requests. They do not provide per-statement context in a shared Spark application.
+They are not forwarded to underlying catalog services or GVFS clients. Use the connector's
+authentication settings for authentication headers. Configured headers cannot override the
+client-managed `Authorization`, `Content-Type`, `Accept`, or client version headers.
+
 ### Per-user identity in `token` mode
 
 When `spark.sql.gravitino.authType` is `token`, the connector presents a bearer token and resolves it
@@ -125,9 +141,34 @@ INSERT INTO iceberg_scores VALUES (1, 95), (2, 88);
 SELECT hs.name, is.score FROM hive.db.hive_students hs JOIN iceberg_scores is ON hs.id = is.id;
 ```
 
-:::info
-The command `SHOW CATALOGS` will only display the Spark default catalog, named spark_catalog, due to limitations within the Spark catalog manager. It does not list the catalogs present in the metalake. However, after explicitly using the `USE` command with a specific catalog name, that catalog name then becomes visible in the output of `SHOW CATALOGS`.
-:::
+## Runtime catalog visibility
+
+The Gravitino Spark plugin enables catalog visibility reconciliation when each session first
+analyzes SQL. `SHOW CATALOGS` lists the enabled Gravitino catalogs configured for that session,
+including catalogs that have not been initialized yet. Each listing reads the current catalog
+state from Gravitino. In `token` mode it uses the owning session's token, including token changes
+and privilege revocations.
+
+Applications that use the Catalog API before running SQL must enable reconciliation after creating
+each session:
+
+```java
+import org.apache.gravitino.spark.connector.catalog.GravitinoCatalogVisibility;
+
+GravitinoCatalogVisibility.enable(spark);
+```
+
+Both `SHOW CATALOGS` and `spark.catalog().listCatalogs()` then hide catalogs with `in-use=false`.
+Re-enabling restores discovery, and the next access initializes a fresh connector in the same
+session. Native Spark catalogs retain their usual behavior. A disabled current catalog keeps its
+session selection, but namespace and table operations fail until it is enabled again; the connector
+does not switch queries to another catalog. A failed metadata request fails discovery and preserves
+the initialized cache for retry.
+
+The adapter accesses Spark's internal catalog cache and is tested against the connector's supported
+Spark versions. Install it before sharing a session with other threads. Discovery covers the catalog
+registrations configured when reconciliation is installed. Start a new session to pick up additional
+managed catalog registrations.
 
 ## Datatype Mapping
 
@@ -166,6 +207,20 @@ these columns are rejected before JDBC execution, including writes of NULL value
 INSERT OVERWRITE. The error identifies the unsupported column. Spark binds these columns
 as VARCHAR, which does not preserve the PostgreSQL target type. Use a native PostgreSQL
 writer for these tables. Other PostgreSQL column types retain their existing write behavior.
+
+### JDBC identifiers with embedded double quotes
+
+On dialects that leave embedded double quotes unescaped, such as PostgreSQL on Spark 3.5,
+the connector escapes schema, table, and column names for reads. If a column name contains
+a double quote, use a different `partitionColumn` or set `numPartitions` to 1.
+The connector rejects writes to tables with such columns before Spark can truncate the
+table during `INSERT OVERWRITE`. Use a native JDBC writer for these tables.
+
+### Reading JDBC TIME columns
+
+The connector follows the Spark JDBC reader's representation of SQL `TIME`. Spark 3.5
+can return a timestamp with a synthetic date. The date is not part of the source value.
+Time zone handling and fractional precision follow the JDBC driver and Spark version.
 
 ### JDBC query consistency
 

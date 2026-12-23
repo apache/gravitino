@@ -27,6 +27,7 @@ import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.maintenance.model.TableCandidate;
 import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfigUtils;
 import org.apache.gravitino.maintenance.policy.MaintenanceAuthConfigs;
+import org.apache.gravitino.maintenance.policy.MaintenanceMinIntervalConfigs;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpecFactory;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobTemplates;
@@ -58,7 +59,13 @@ class TestCommitJobSpecFactory {
     Assertions.assertEquals(202L, spec.getTasks().get(0).getPolicyId());
     Assertions.assertEquals("system_iceberg_compaction", spec.getTasks().get(0).getPolicyType());
     Assertions.assertEquals(
+        MaintenanceMinIntervalConfigs.DEFAULT_HOURLY_MIN_INTERVAL_MS,
+        spec.getTasks().get(0).getMinIntervalMs());
+    Assertions.assertEquals(
         "system_iceberg_snapshot_expiration", spec.getTasks().get(1).getPolicyType());
+    Assertions.assertEquals(
+        MaintenanceMinIntervalConfigs.DEFAULT_HOURLY_MIN_INTERVAL_MS,
+        spec.getTasks().get(1).getMinIntervalMs());
     String olderThan = spec.getTasks().get(1).getParameters().get("older_than");
     Assertions.assertEquals("7", olderThan);
     Assertions.assertEquals("10", spec.getTasks().get(1).getParameters().get("retain_last"));
@@ -73,6 +80,11 @@ class TestCommitJobSpecFactory {
     Assertions.assertNotNull(tasksJson);
     Assertions.assertTrue(tasksJson.contains("system_iceberg_compaction"));
     Assertions.assertTrue(tasksJson.contains("system_iceberg_snapshot_expiration"));
+    Assertions.assertTrue(tasksJson.contains("\"options\""));
+    String compactionOptions = spec.getTasks().get(0).getParameters().get("options");
+    Assertions.assertNotNull(compactionOptions);
+    Assertions.assertFalse(compactionOptions.isBlank());
+    Assertions.assertFalse(spec.getTasks().get(1).getParameters().containsKey("options"));
     Assertions.assertTrue(tasksJson.contains("\"policy_id\":202"));
     Assertions.assertTrue(tasksJson.contains("\"policy_id\":303"));
     Assertions.assertTrue(tasksJson.contains("\"older_than\":\"" + olderThan + "\""));
@@ -133,7 +145,15 @@ class TestCommitJobSpecFactory {
                 null,
                 true,
                 null,
-                Map.of("spark_executor_memory", "4g"),
+                Map.of(
+                    "spark_executor_memory",
+                    "4g",
+                    "catalog_type",
+                    "rest",
+                    "catalog_uri",
+                    "http://localhost:9001/iceberg",
+                    "warehouse_location",
+                    "iceberg"),
                 Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
@@ -149,7 +169,22 @@ class TestCommitJobSpecFactory {
         .withEnabled(true)
         .withContent(
             PolicyContents.icebergSnapshotExpiration(
-                7L, 10L, true, null, true, null, Map.of("spark_executor_memory", "2g"), Map.of()))
+                7L,
+                10L,
+                true,
+                null,
+                true,
+                null,
+                Map.of(
+                    "spark_executor_memory",
+                    "2g",
+                    "catalog_type",
+                    "rest",
+                    "catalog_uri",
+                    "http://localhost:9001/iceberg",
+                    "warehouse_location",
+                    "iceberg"),
+                Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
         .build();

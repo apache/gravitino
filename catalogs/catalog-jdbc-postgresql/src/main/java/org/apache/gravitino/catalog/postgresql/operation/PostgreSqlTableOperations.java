@@ -901,7 +901,7 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
         connection.getCatalog(),
         metadataPattern(metadata, connection.getSchema()),
         null,
-        JdbcConnectorUtils.getTableTypes());
+        new String[] {"TABLE", "PARTITIONED TABLE"});
   }
 
   @Override

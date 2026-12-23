@@ -31,8 +31,10 @@ public class UpdateCatalogName extends Command {
 
   /** The name of the metalake. */
   protected final String metalake;
+
   /** The name of the catalog. */
   protected final String catalog;
+
   /** The new catalog name. */
   protected final String name;
 

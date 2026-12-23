@@ -69,11 +69,14 @@ class TestPolicyDTOConverters(unittest.TestCase):
                 rewrite_strategy="sort",
                 sort_order="id",
                 rewrite_options={"a": "b"},
-                time_trigger="0 0 * * *",
+                commit_trigger=True,
                 min_interval_ms=5,
             ),
             PolicyContents.iceberg_orphan_file_removal(
-                older_than_days=7, location="s3://b/t", dry_run=True
+                older_than_days=7,
+                location="s3://b/t",
+                dry_run=True,
+                prefix_listing=True,
             ),
             PolicyContents.iceberg_rewrite_manifests(
                 manifest_count_threshold=900, spec_id=1, use_caching=False
@@ -95,6 +98,25 @@ class TestPolicyDTOConverters(unittest.TestCase):
                 DTOConverters.from_policy_content_dto(dto),
                 f"round trip failed for {type(content).__name__}",
             )
+
+    def test_orphan_file_removal_prefix_listing_preserved(self) -> None:
+        for prefix_listing in (True, False, None):
+            with self.subTest(prefix_listing=prefix_listing):
+                content = PolicyContents.iceberg_orphan_file_removal(
+                    prefix_listing=prefix_listing
+                )
+                dto = DTOConverters.to_policy_content_dto(content)
+                self.assertEqual(prefix_listing, dto.prefix_listing())
+                self.assertEqual(
+                    content, DTOConverters.from_policy_content_dto(dto)
+                )
+                if prefix_listing is None:
+                    self.assertNotIn("prefixListing", dto.to_json())
+                else:
+                    self.assertIn(
+                        f'"prefixListing": {str(prefix_listing).lower()}',
+                        dto.to_json(),
+                    )
 
     def test_to_policy_content_dto_types(self) -> None:
         dto = DTOConverters.to_policy_content_dto(

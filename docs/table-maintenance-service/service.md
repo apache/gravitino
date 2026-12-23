@@ -14,7 +14,9 @@ The table maintenance service runs inside the Gravitino server. Associate a poli
 
 `timeTrigger` is a six-field Quartz cron (`second minute hour day-of-month month day-of-week`) on the policy. When it is due, the expand pool lists matching tables and inserts one cron-job per table. The cron pool then submits Spark. Operators do not create cron-job rows.
 
-`commitTrigger` is the other switch on the same policy. A successful Iceberg REST table update enqueues one chained job and does not pass through the expand pool. See [Commit Trigger](#commit-trigger).
+`commitTrigger=true` enables commit-triggered maintenance. A successful Iceberg REST table update enqueues one chained job and does not pass through the expand pool. See [Commit Trigger](#commit-trigger).
+
+A policy may set **at most one** of a non-blank `timeTrigger` or `commitTrigger=true`. Create and alter reject both together. `minIntervalMs` is allowed only with `commitTrigger=true`.
 
 Passwords, OAuth secrets, and keytab paths belong in `gravitino.conf`, not in policy content.
 
@@ -40,8 +42,11 @@ curl -s -X POST -H "Accept: application/vnd.gravitino.v1+json" \
     "enabled": true,
     "content": {
       "timeTrigger": "0 */5 * * * ?",
-      "commitTrigger": false,
-      "minIntervalMs": 3600000
+      "jobOptions": {
+        "catalog_type": "rest",
+        "catalog_uri": "http://localhost:9001/iceberg",
+        "warehouse_location": "rest_catalog"
+      }
     }
   }' \
   http://localhost:8090/api/metalakes/test/policies
@@ -109,11 +114,11 @@ Three objects decide which tables run:
 
 | Object          | What to set                                                                                              |
 | --------------- | -------------------------------------------------------------------------------------------------------- |
-| Policy          | `policyType`, `enabled`, and content fields `timeTrigger`, `commitTrigger`, and `minIntervalMs`.         |
+| Policy          | `policyType`, `enabled`, and exactly one trigger: `timeTrigger` **or** `commitTrigger=true` (optional `minIntervalMs` only with commitTrigger=true). |
 | Tag association | `POST /api/metalakes/{metalake}/tags/{tag}/policies/{policy}` with selector `ALL_VALUES` or `TAG_VALUE`. |
 | Tag assignment  | Assign the tag to the table, or to a catalog or schema ancestor.                                         |
 
-`minIntervalMs` is the cooldown after a finished run of that policy on that table. When the policy omits it, the server uses the per-type default in [Table maintenance cooldowns](../gravitino-server-config.md#table-maintenance-cooldowns).
+`minIntervalMs` is the cooldown after a finished run of that policy on that table. It is valid only when `commitTrigger` is `true`. When a `commitTrigger=true` policy omits it, the server uses the per-type default in [Table maintenance cooldowns](../gravitino-server-config.md#table-maintenance-cooldowns). Scheduled (`timeTrigger`) runs do not use `minIntervalMs`; overlap is blocked only by the in-flight check.
 
 Built-in content types:
 
@@ -136,7 +141,7 @@ The cron path is what `timeTrigger` does after it is due.
 
 1. The expand pool wakes on the policy cron.
 2. It lists schemas and tables from the catalog. A missing Gravitino schema or table is imported by `loadSchema` or `loadTable`.
-3. It drops tables that lost the nearest-policy check, that are already in flight, or that are still inside `minIntervalMs`.
+3. It drops tables that lost the nearest-policy check or that are already in flight.
 4. It inserts one cron-job per remaining table. The cron pool submits one `builtin-iceberg-maintenance-task` Spark job for that row.
 5. The job calls the maintenance REST callbacks below.
 
@@ -146,6 +151,8 @@ The job reads two bags that were snapshotted at enqueue time:
 
 - `gravitinoAuth` becomes `updater_options`, including `gravitino_uri` and `metalake`. `metalake` always comes from the policy namespace.
 - `ircAuth` becomes Iceberg REST catalog properties under `spark.sql.catalog.<catalog>.*`.
+
+Spark catalog `type`, `uri`, and `warehouse` must be set in policy `jobOptions` (`catalog_type` / `type`, `catalog_uri` / `uri`, `warehouse_location` / `warehouse`) or in `gravitino.maintenance.ircAuth.*`. TMS does not derive these three values from Gravitino catalog metadata. Cron and commit enqueue, and later submit, fail closed when any of them is missing.
 
 On Kubernetes, leave `spark_master` empty. See [Built-in jobs](../k8s-job-executor.md#built-in-jobs).
 
@@ -219,7 +226,7 @@ resolved partition spec, not from Spark SQL.
 
 ## Commit Trigger
 
-Set `commitTrigger` to `true` on a policy that should run after a successful Iceberg REST table update. Orphan file removal cannot set `commitTrigger`. The same `minIntervalMs` cooldown applies.
+Set `commitTrigger` to `true` on a policy that should run after a successful Iceberg REST table update (and omit `timeTrigger`). Orphan file removal cannot set `commitTrigger`. Optional `minIntervalMs` applies only on the commitTrigger path.
 
 Commit-triggered maintenance needs the Iceberg REST auxiliary service and the listener:
 
@@ -235,7 +242,7 @@ Without the listener, time triggers still run. Commit-triggered maintenance does
 2. TMS loads the nearest policies with `commitTrigger` set to `true`, in order: compaction, manifest rewrite, then snapshot expiry.
 3. A policy still inside `minIntervalMs` is dropped from the chain.
 4. If the effective `gravitinoAuth` or `ircAuth` bags disagree across the remaining policies, the chain is not submitted.
-5. Otherwise one chained `builtin-iceberg-maintenance-task` job runs every remaining policy.
+5. Otherwise one chained `builtin-iceberg-maintenance-task` job runs every remaining policy. The job needs the same Spark catalog `type`, `uri`, and `warehouse` settings as the cron path.
 
 ## Related
 

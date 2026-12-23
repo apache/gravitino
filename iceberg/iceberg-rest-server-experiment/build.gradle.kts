@@ -28,6 +28,7 @@ plugins {
 val datastratoIcebergVersion: String = libs.versions.datastrato.iceberg.get()
 val caffeineVersion: String = libs.versions.caffeine.get()
 val jacksonVersion: String = libs.versions.jackson.get()
+val jacksonAnnotationsVersion: String = libs.versions.jacksonAnnotations.get()
 val experimentalScalaVersion = "2.13"
 val experimentalSparkVersion: String = libs.versions.spark41.get()
 val experimentalSparkMajorVersion: String = experimentalSparkVersion.substringBeforeLast(".")
@@ -41,7 +42,7 @@ configurations.configureEach {
   resolutionStrategy {
     force("com.github.ben-manes.caffeine:caffeine:$caffeineVersion")
     force(
-      "com.fasterxml.jackson.core:jackson-annotations:$jacksonVersion",
+      "com.fasterxml.jackson.core:jackson-annotations:$jacksonAnnotationsVersion",
       "com.fasterxml.jackson.core:jackson-core:$jacksonVersion",
       "com.fasterxml.jackson.core:jackson-databind:$jacksonVersion",
       "com.fasterxml.jackson.datatype:jackson-datatype-jdk8:$jacksonVersion",
@@ -52,7 +53,7 @@ configurations.configureEach {
         requested.name.startsWith("iceberg-") &&
         (requested.group == "org.apache.iceberg" || requested.group == "com.datastrato")
       ) {
-        useTarget("com.datastrato:experimental-${requested.name}:$datastratoIcebergVersion")
+        useTarget("com.datastrato:${requested.name}:$datastratoIcebergVersion")
         because("Run experimental Iceberg integration tests with the Datastrato distribution")
       }
     }
@@ -156,7 +157,7 @@ dependencies {
     exclude(group = "io.dropwizard.metrics")
     exclude(group = "org.rocksdb")
   }
-  add(experimentalImplementation, "com.datastrato:experimental-iceberg-spark-runtime-${experimentalSparkMajorVersion}_$experimentalScalaVersion:$datastratoIcebergVersion")
+  add(experimentalImplementation, "com.datastrato:iceberg-spark-runtime-${experimentalSparkMajorVersion}_$experimentalScalaVersion:$datastratoIcebergVersion")
   add(experimentalImplementation, "org.scala-lang.modules:scala-collection-compat_$experimentalScalaVersion:${libs.versions.scala.collection.compat.get()}")
   add(experimentalImplementation, libs.hadoop3.client.api)
   add(experimentalImplementation, libs.hadoop3.client.runtime)

@@ -99,7 +99,7 @@ class TestOrphanFileRemovalPolicyDTO {
             true,
             "0 0 3 * * ?",
             null,
-            1_800_000L,
+            null,
             ImmutableMap.of("spark.executor.cores", "2"),
             ImmutableMap.of("metalake", "ml"));
     PolicyDTO dto =
@@ -118,6 +118,37 @@ class TestOrphanFileRemovalPolicyDTO {
     Assertions.assertEquals(domain, DTOConverters.fromDTO(restored.content()));
   }
 
+  @Test
+  void toDtoPreservesPrefixListingOverride() throws Exception {
+    PolicyContent forcedTrue =
+        PolicyContents.icebergOrphanFileRemoval(
+            7L, "s3://bucket/table/data", true, Boolean.TRUE, null, null, null, null, null);
+    PolicyContentDTO trueDto = DTOConverters.toDTO(forcedTrue);
+    Assertions.assertInstanceOf(PolicyContentDTO.IcebergOrphanFileRemovalContentDTO.class, trueDto);
+    Assertions.assertEquals(
+        Boolean.TRUE,
+        ((PolicyContentDTO.IcebergOrphanFileRemovalContentDTO) trueDto).prefixListing());
+    Assertions.assertEquals(forcedTrue, DTOConverters.fromDTO(trueDto));
+    Assertions.assertTrue(
+        JsonUtils.objectMapper().writeValueAsString(trueDto).contains("\"prefixListing\":true"));
+
+    PolicyContent forcedFalse =
+        PolicyContents.icebergOrphanFileRemoval(
+            7L, null, false, Boolean.FALSE, null, null, null, null, null);
+    PolicyContentDTO falseDto = DTOConverters.toDTO(forcedFalse);
+    Assertions.assertEquals(
+        Boolean.FALSE,
+        ((PolicyContentDTO.IcebergOrphanFileRemovalContentDTO) falseDto).prefixListing());
+    Assertions.assertEquals(forcedFalse, DTOConverters.fromDTO(falseDto));
+
+    PolicyContent omitted =
+        PolicyContents.icebergOrphanFileRemoval(7L, "s3://bucket/table/data", true);
+    PolicyContentDTO omittedDto = DTOConverters.toDTO(omitted);
+    Assertions.assertNull(
+        ((PolicyContentDTO.IcebergOrphanFileRemovalContentDTO) omittedDto).prefixListing());
+    Assertions.assertEquals(omitted, DTOConverters.fromDTO(omittedDto));
+  }
+
   @ParameterizedTest
   @CsvSource({
     "olderThanDays,3.7",
@@ -126,6 +157,8 @@ class TestOrphanFileRemovalPolicyDTO {
     "dryRun,1",
     "dryRun,0",
     "dryRun,\"true\"",
+    "prefixListing,1",
+    "prefixListing,\"true\"",
     "minIntervalMs,1.9",
     "minIntervalMs,\"100\"",
     "commitTrigger,1",

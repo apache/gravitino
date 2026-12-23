@@ -112,7 +112,10 @@ public interface SemanticModelDispatcher {
    * Publishes the latest revision using the supplied principal.
    *
    * <p>The extension entry point must verify that the authenticated principal can modify the target
-   * model before calling this method. It must pass that same principal for auditing.
+   * model before calling this method. Run the publication under that principal's authenticated
+   * subject and pass the same name for auditing. Metric term authorization and binding audits use
+   * the current subject, so asynchronous callers must propagate it to the publishing thread. A
+   * failed binding change rolls back the publication.
    */
   SemanticModel publishSemanticModelRevision(NameIdentifier ident, int revision, String principal);
 
@@ -150,7 +153,8 @@ public interface SemanticModelDispatcher {
       SemanticModelDefinition definition,
       Map<String, String> properties,
       SemanticModelSourceUpdate sourceUpdate)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException;
 
   /**
