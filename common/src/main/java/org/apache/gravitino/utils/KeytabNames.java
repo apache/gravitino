@@ -44,6 +44,7 @@ import java.time.Instant;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -72,11 +73,11 @@ import org.slf4j.LoggerFactory;
  * user's, and when {@code keytabs} is a link or others may write to it. Where the file system has
  * no POSIX permissions, as on Windows, the permissions are not checked.
  *
- * <p>Versions from 1.2 on wrote their keytab files into {@code keytabs} itself and did not lock
- * them. The same cleanup deletes the files there with the names they wrote, even those that a JVM
- * of such a version sharing the working directory still uses, and skips those it cannot delete.
- * Files named after a catalog id and entity name by 1.1 and earlier, and the keytab files of other
- * catalogs there, named {@code gravitino-<name>-keytab}, are kept.
+ * <p>Earlier versions, from 1.2 on, wrote their keytab files into {@code keytabs} itself and did
+ * not lock them. The same cleanup deletes the files there with the names they wrote, even those
+ * that a JVM of such a version sharing the working directory still uses, and skips those it cannot
+ * delete. Files named after a catalog id and entity name by 1.1 and earlier, and the keytab files
+ * of other catalogs there, named {@code gravitino-<name>-keytab}, are kept.
  */
 public final class KeytabNames {
 
@@ -112,7 +113,7 @@ public final class KeytabNames {
   // Tells apart the JVMs that share a working directory. The copies of this class in one JVM share
   // it through a system property, so that none opens the lock file of another, unless the property
   // holds something else: closing a channel on a file releases every lock the JVM holds on it.
-  private static final String JVM = jvmId();
+  private static final String JVM = systemJvmId();
   // Tells apart the copies of this class in a JVM.
   private static final String TOKEN = randomId();
   // A failed login reports the keytab path, so a name holds a keyed hash of the keytab URI and
@@ -266,7 +267,7 @@ public final class KeytabNames {
 
   /**
    * Locks the directory. Its lock file is locked under another name first, so that a lock file that
-   * exists is always locked while the JVM that made it runs.
+   * exists is always locked while the copy of this class that made it is loaded.
    *
    * @param dir the directory
    * @param host the host name, which the lock file is named after
@@ -310,25 +311,29 @@ public final class KeytabNames {
    * @param host the host name of this JVM
    * @param held the channels on the lock files that this JVM holds, by path, which are not opened
    *     again; receives those found, which must stay open
+   * @return the number of directories of exited JVMs whose keytab files it deleted, plus the number
+   *     of files of earlier versions it deleted
    * @throws IOException if the root, the attributes of an entry, or the files of a directory, could
    *     not be read, locked or deleted, which a later call may; the others are deleted all the same
    */
   @VisibleForTesting
-  static void sweep(File root, String jvm, String host, Map<Path, FileChannel> held)
+  static int sweep(File root, String jvm, String host, Map<Path, FileChannel> held)
       throws IOException {
     BasicFileAttributes rootAttributes;
     try {
       rootAttributes =
           Files.readAttributes(root.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
     } catch (NoSuchFileException e) {
-      return;
+      return 0;
     }
     if (!rootAttributes.isDirectory() || othersMayWrite(root)) {
       LOG.warn(
-          "Not cleaning up the keytab files under {}: not a directory, or writable by others",
+          "Not cleaning up the keytab files under {}: a link or not a directory, or writable by others",
           root);
-      return;
+      return 0;
     }
+    int directories = 0;
+    int files = 0;
     IOException failure = null;
     try (DirectoryStream<Path> dirs = Files.newDirectoryStream(root.toPath())) {
       for (Path dir : dirs) {
@@ -343,11 +348,13 @@ public final class KeytabNames {
           BasicFileAttributes attributes =
               Files.readAttributes(dir, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
           if (earlier) {
-            if (!attributes.isDirectory()) {
-              deleteEarlierFile(dir);
+            if (!attributes.isDirectory() && deleteEarlierFile(dir)) {
+              files++;
             }
-          } else if (attributes.isDirectory() && isLockFile(lock)) {
-            deleteIfUnlocked(dir, lock, held);
+          } else if (attributes.isDirectory()
+              && isLockFile(lock)
+              && deleteIfUnlocked(dir, lock, held)) {
+            directories++;
           }
         } catch (NoSuchFileException e) {
           // Without a lock file for this host, or deleted by another JVM.
@@ -362,15 +369,45 @@ public final class KeytabNames {
           }
         }
       }
+    } finally {
+      if (directories > 0 || files > 0) {
+        // A JVM of an earlier version that still used a deleted file fails to log in again from
+        // the keytab once its ticket expires.
+        LOG.info(
+            "Deleted the keytab files in {} directories of exited JVMs and {} keytab files of"
+                + " earlier versions under {}",
+            directories,
+            files,
+            root);
+      }
     }
     if (failure != null) {
       throw failure;
     }
+    return directories + files;
   }
 
   @VisibleForTesting
   static String host() throws IOException {
     return InetAddress.getLocalHost().getHostName().replaceAll("[^A-Za-z0-9._-]", "_");
+  }
+
+  /**
+   * Returns the id that the copies of this class in a JVM share through its system properties.
+   *
+   * @param properties the system properties
+   * @return the id that the first copy put there, or a new one if the value there is not 16
+   *     lowercase hex digits
+   */
+  @VisibleForTesting
+  static String jvmId(Properties properties) {
+    String id = randomId();
+    Object shared = properties.putIfAbsent(KeytabNames.class.getName() + ".jvm", id);
+    // A value that is not 16 lowercase hex digits is not used, so that the directory name matches
+    // DIRECTORY. The copies then do not share an id.
+    return shared instanceof String && ((String) shared).matches("[0-9a-f]{16}")
+        ? (String) shared
+        : id;
   }
 
   private static boolean isLockFile(Path lock) throws IOException {
@@ -433,12 +470,13 @@ public final class KeytabNames {
   // A file that cannot be deleted is skipped, not retried: no JVM of this version writes it again,
   // and the same failure would recur, as for the directory of another user. That includes the
   // EPERM of another user's file in a sticky directory, which is not an AccessDeniedException.
-  private static void deleteEarlierFile(Path file) {
+  private static boolean deleteEarlierFile(Path file) {
     try {
       // A link is deleted, not its target.
-      Files.deleteIfExists(file);
+      return Files.deleteIfExists(file);
     } catch (IOException | RuntimeException e) {
       LOG.debug("Failed to delete the keytab file {} of an earlier version", file, e);
+      return false;
     }
   }
 
@@ -451,19 +489,13 @@ public final class KeytabNames {
     }
   }
 
-  private static String jvmId() {
-    String id = randomId();
-    Object shared;
+  private static String systemJvmId() {
     try {
-      shared = System.getProperties().putIfAbsent(KeytabNames.class.getName() + ".jvm", id);
+      return jvmId(System.getProperties());
     } catch (SecurityException e) {
-      return id;
+      // The copies then do not share an id.
+      return randomId();
     }
-    // A value that is not 16 hex digits is not used, so that the directory name matches DIRECTORY.
-    // The copies then do not share an id, as when the properties cannot be read and written.
-    return shared instanceof String && ((String) shared).matches("[0-9a-f]{16}")
-        ? (String) shared
-        : id;
   }
 
   private static String randomId() {
@@ -484,7 +516,9 @@ public final class KeytabNames {
     }
   }
 
-  private static void deleteIfUnlocked(Path dir, Path lock, Map<Path, FileChannel> held)
+  // Returns whether the lock was free and the directory held keytab files, which were deleted. A
+  // JVM that exited normally leaves only the lock file.
+  private static boolean deleteIfUnlocked(Path dir, Path lock, Map<Path, FileChannel> held)
       throws IOException {
     FileChannel channel;
     try {
@@ -494,7 +528,7 @@ public final class KeytabNames {
     } catch (AccessDeniedException e) {
       // This user cannot open the lock file, such as one of another user.
       LOG.debug("Skipped the keytab directory {}", dir, e);
-      return;
+      return false;
     }
     FileLock acquired;
     try {
@@ -503,20 +537,21 @@ public final class KeytabNames {
       // Another copy of this class in this JVM holds it: one that is deleting the same directory,
       // or one whose id the system property did not give.
       held.put(lock, channel);
-      return;
+      return false;
     } catch (IOException | RuntimeException e) {
       closeQuietly(channel, e);
       throw e;
     }
+    boolean deletedFiles = false;
     try {
       if (acquired == null) {
         // Another process holds it.
-        return;
+        return false;
       }
       try (DirectoryStream<Path> files = Files.newDirectoryStream(dir)) {
         for (Path file : files) {
           if (!file.equals(lock) && !Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) {
-            Files.deleteIfExists(file);
+            deletedFiles |= Files.deleteIfExists(file);
           }
         }
       }
@@ -532,5 +567,6 @@ public final class KeytabNames {
       // Without a lock file, it is not deleted again.
       LOG.debug("Kept the keytab directory {}", dir, e);
     }
+    return deletedFiles;
   }
 }

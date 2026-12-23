@@ -31,6 +31,7 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Assertions;
@@ -137,11 +138,19 @@ public class TestKeytabNames {
     Files.write(new File(exited, "gravitino-id-hash-0").toPath(), new byte[] {2});
     Files.createSymbolicLink(new File(exited, "gravitino-id-hash-1").toPath(), target.toPath());
     Files.createSymbolicLink(new File(exited, "gravitino-id-hash-2").toPath(), outside.toPath());
+    // Left by a JVM that exited normally, which deleted its keytab files: deleted, not counted.
+    File empty = directory(root, OTHER_JVM);
+    Files.write(new File(empty, ".lock-host").toPath(), new byte[0]);
+    if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+      // The group, unlike others, may write to it.
+      Files.setPosixFilePermissions(root.toPath(), PosixFilePermissions.fromString("rwxrwx---"));
+    }
 
     Map<Path, FileChannel> held = new HashMap<>();
-    KeytabNames.sweep(root, JVM, "host", held);
+    Assertions.assertEquals(1, KeytabNames.sweep(root, JVM, "host", held));
 
     Assertions.assertFalse(exited.exists());
+    Assertions.assertFalse(empty.exists());
     // A link is deleted, not the file or directory it links to.
     Assertions.assertTrue(target.exists());
     Assertions.assertTrue(held.isEmpty());
@@ -176,7 +185,7 @@ public class TestKeytabNames {
     }
 
     Map<Path, FileChannel> held = new HashMap<>();
-    KeytabNames.sweep(root, JVM, "host", held);
+    Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", held));
 
     for (File file :
         new File[] {own, otherHost, locking, otherName, link, linkedTarget, hive, plain}) {
@@ -238,7 +247,9 @@ public class TestKeytabNames {
     File directory = new File(root, "gravitino-gravitino.v1.uid3");
     Files.createDirectory(directory.toPath());
 
-    KeytabNames.sweep(root, JVM, "host", new HashMap<>());
+    // Each file of an earlier version, and the link.
+    Assertions.assertEquals(
+        earlier.length + 1, KeytabNames.sweep(root, JVM, "host", new HashMap<>()));
 
     for (String name : earlier) {
       Assertions.assertFalse(new File(root, name).exists(), name);
@@ -264,8 +275,9 @@ public class TestKeytabNames {
     Files.setPosixFilePermissions(root.toPath(), PosixFilePermissions.fromString("r-x------"));
     try {
       Assumptions.assumeFalse(Files.isWritable(root.toPath()), "the user ignores permissions");
-      // Not a failure: a later sweep could not delete it either.
-      KeytabNames.sweep(root, JVM, "host", new HashMap<>());
+      // Not a failure: a later sweep could not delete it either. The directory, which holds only
+      // its lock file as after a normal exit, does not count.
+      Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", new HashMap<>()));
       Assertions.assertTrue(earlier.exists());
       Assertions.assertFalse(new File(exited, ".lock-host").exists());
     } finally {
@@ -283,10 +295,19 @@ public class TestKeytabNames {
     File link = new File(root, "keytabs");
     Files.createSymbolicLink(link.toPath(), outside.toPath());
 
-    KeytabNames.sweep(link, JVM, "host", new HashMap<>());
+    Assertions.assertEquals(0, KeytabNames.sweep(link, JVM, "host", new HashMap<>()));
 
     Assertions.assertTrue(new File(exited, ".lock-host").exists());
     Assertions.assertTrue(earlier.exists());
+  }
+
+  @Test
+  public void testSweepSkipsARootThatIsAFile(@TempDir File root) throws Exception {
+    File file = new File(root, "keytabs");
+    Files.write(file.toPath(), new byte[] {1});
+
+    // Not a failure: a later sweep would find the same file.
+    Assertions.assertEquals(0, KeytabNames.sweep(file, JVM, "host", new HashMap<>()));
   }
 
   @Test
@@ -300,7 +321,7 @@ public class TestKeytabNames {
     Files.write(keytab.toPath(), new byte[] {1});
 
     Map<Path, FileChannel> held = new HashMap<>();
-    KeytabNames.sweep(root, JVM, "host", held);
+    Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", held));
 
     Assertions.assertTrue(keytab.exists());
     Assertions.assertTrue(target.exists());
@@ -338,7 +359,7 @@ public class TestKeytabNames {
         Thread.sleep(10);
       }
       Map<Path, FileChannel> held = new HashMap<>();
-      KeytabNames.sweep(root, JVM, "host", held);
+      Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", held));
       Assertions.assertTrue(keytab.exists());
       Assertions.assertTrue(held.isEmpty());
     } finally {
@@ -346,7 +367,7 @@ public class TestKeytabNames {
     }
     Assertions.assertTrue(process.waitFor(30, TimeUnit.SECONDS), "the lock holder did not exit");
     // Killing the process frees its lock, and the next sweep deletes what it left.
-    KeytabNames.sweep(root, JVM, "host", new HashMap<>());
+    Assertions.assertEquals(1, KeytabNames.sweep(root, JVM, "host", new HashMap<>()));
     Assertions.assertFalse(other.exists());
   }
 
@@ -361,7 +382,7 @@ public class TestKeytabNames {
       Files.write(keytab.toPath(), new byte[] {1});
 
       Map<Path, FileChannel> held = new HashMap<>();
-      KeytabNames.sweep(root, JVM, "host", held);
+      Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", held));
 
       Assertions.assertTrue(keytab.exists());
       // Closing the channel would release the lock of the other copy.
@@ -369,7 +390,7 @@ public class TestKeytabNames {
       FileChannel probe = held.values().iterator().next();
       Assertions.assertTrue(probe.isOpen());
       // A later sweep does not open the lock file again.
-      KeytabNames.sweep(root, JVM, "host", held);
+      Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", held));
       Assertions.assertEquals(1, held.size());
       Assertions.assertSame(probe, held.values().iterator().next());
       for (FileChannel channel : held.values()) {
@@ -388,7 +409,7 @@ public class TestKeytabNames {
     Files.write(new File(exited, ".lock-host").toPath(), new byte[0]);
     Files.setPosixFilePermissions(root.toPath(), PosixFilePermissions.fromString("rwxrwxrwx"));
 
-    KeytabNames.sweep(root, JVM, "host", new HashMap<>());
+    Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", new HashMap<>()));
 
     Assertions.assertTrue(exited.exists());
   }
@@ -427,7 +448,7 @@ public class TestKeytabNames {
     try {
       Assumptions.assumeFalse(Files.isWritable(lock), "the user ignores permissions");
       // Not a failure: a later sweep could not delete it either.
-      KeytabNames.sweep(root, JVM, "host", new HashMap<>());
+      Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", new HashMap<>()));
       Assertions.assertTrue(other.exists());
     } finally {
       Files.setPosixFilePermissions(lock, PosixFilePermissions.fromString("rw-------"));
@@ -444,10 +465,25 @@ public class TestKeytabNames {
     Files.setPosixFilePermissions(other.toPath(), PosixFilePermissions.fromString("---------"));
     try {
       Assumptions.assumeFalse(Files.isReadable(other.toPath()), "the user ignores permissions");
-      KeytabNames.sweep(root, JVM, "host", new HashMap<>());
+      Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", new HashMap<>()));
       Assertions.assertTrue(other.exists());
     } finally {
       Files.setPosixFilePermissions(other.toPath(), PosixFilePermissions.fromString("rwx------"));
+    }
+  }
+
+  @Test
+  public void testCopiesShareTheJvmIdThroughTheProperties() {
+    Properties properties = new Properties();
+    String id = KeytabNames.jvmId(properties);
+    Assertions.assertTrue(id.matches("[0-9a-f]{16}"), id);
+    Assertions.assertEquals(id, KeytabNames.jvmId(properties));
+    // A value that would not name a directory is not shared.
+    for (String value : new String[] {"not-an-id", "0123456789abcde", "0123456789ABCDEF"}) {
+      properties.put(KeytabNames.class.getName() + ".jvm", value);
+      String own = KeytabNames.jvmId(properties);
+      Assertions.assertTrue(own.matches("[0-9a-f]{16}"), own);
+      Assertions.assertNotEquals(own, KeytabNames.jvmId(properties), value);
     }
   }
 
@@ -517,6 +553,10 @@ public class TestKeytabNames {
       try {
         check("keytabs".equals(dir.getParent()), "directory " + dir);
         check(dir.getName().matches("gravitino-[0-9a-f]{16}-[0-9a-f]{16}"), "directory " + dir);
+        // Named after the id that the copies of the class share through the system properties.
+        String jvm = System.getProperty(KeytabNames.class.getName() + ".jvm");
+        check(
+            dir.getName().startsWith("gravitino-" + jvm + "-"), "directory " + dir + ", id " + jvm);
         check(dir.equals(KeytabNames.directory()), "another directory on the second call");
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         awaitClaimed(deadline);
