@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.job.JobTemplateProvider;
 import org.apache.gravitino.job.SparkJobTemplate;
@@ -547,13 +548,18 @@ public class TestIcebergRewriteDataFilesJob {
   public void testCompactionMetricsSchemaForTms() {
     Map<String, Object> metrics =
         IcebergRewriteDataFilesJob.aggregatePartitionCompactionMetrics(new Row[0]);
-    assertEquals(6, metrics.size());
+    assertEquals(8, metrics.size());
     assertEquals(
         0D,
         ((Number) metrics.get(IcebergDataCompactionContent.DATA_FILE_MSE_METRIC)).doubleValue());
     assertEquals(
         0L,
         ((Number) metrics.get(IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC)).longValue());
+    assertEquals(
+        0L,
+        ((Number) metrics.get(IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC)).longValue());
+    assertEquals(
+        0L, ((Number) metrics.get(IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC)).longValue());
     assertEquals(
         0D,
         ((Number) metrics.get(IcebergDataCompactionContent.AVG_FILE_SIZE_METRIC)).doubleValue());
@@ -574,14 +580,17 @@ public class TestIcebergRewriteDataFilesJob {
         new StructType()
             .add("data-file-mse", DataTypes.DoubleType)
             .add("delete-file-number", DataTypes.LongType)
+            .add("data-file-number", DataTypes.LongType)
+            .add("data-file-size", DataTypes.LongType)
             .add("avg-file-size", DataTypes.DoubleType)
             .add("total-file-size", DataTypes.LongType)
             .add("file-number", DataTypes.LongType)
             .add("small-file-number", DataTypes.LongType);
     Row[] partitions =
         new Row[] {
-          new GenericRowWithSchema(new Object[] {10.0D, 1L, 100.0D, 200L, 2L, 2L}, schema),
-          new GenericRowWithSchema(new Object[] {30.0D, 3L, 50.0D, 150L, 3L, 1L}, schema)
+          new GenericRowWithSchema(
+              new Object[] {10.0D, 1L, 2L, 180L, 100.0D, 200L, 2L, 2L}, schema),
+          new GenericRowWithSchema(new Object[] {30.0D, 3L, 2L, 120L, 50.0D, 150L, 3L, 1L}, schema)
         };
 
     Map<String, Object> metrics =
@@ -594,6 +603,12 @@ public class TestIcebergRewriteDataFilesJob {
         4L,
         ((Number) metrics.get(IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC)).longValue());
     assertEquals(
+        4L,
+        ((Number) metrics.get(IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC)).longValue());
+    assertEquals(
+        300L,
+        ((Number) metrics.get(IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC)).longValue());
+    assertEquals(
         70.0D,
         ((Number) metrics.get(IcebergDataCompactionContent.AVG_FILE_SIZE_METRIC)).doubleValue());
     assertEquals(
@@ -605,5 +620,47 @@ public class TestIcebergRewriteDataFilesJob {
         3L,
         ((Number) metrics.get(IcebergDataCompactionContent.SMALL_FILE_NUMBER_METRIC)).longValue());
     assertFalse(metrics.containsKey(IcebergDataCompactionContent.DATA_MSE_RATIO_METRIC));
+  }
+
+  @Test
+  public void testPartitionCompactionMetricsKeepsPerPartitionCounts() {
+    StructType schema =
+        new StructType()
+            .add("data-file-mse", DataTypes.DoubleType)
+            .add("delete-file-number", DataTypes.LongType)
+            .add("data-file-number", DataTypes.LongType)
+            .add("data-file-size", DataTypes.LongType)
+            .add("avg-file-size", DataTypes.DoubleType)
+            .add("total-file-size", DataTypes.LongType)
+            .add("file-number", DataTypes.LongType)
+            .add("small-file-number", DataTypes.LongType);
+    Row[] partitions =
+        new Row[] {
+          new GenericRowWithSchema(
+              new Object[] {10.0D, 0L, 1L, 1024L, 1024.0D, 1024L, 1L, 1L}, schema),
+          new GenericRowWithSchema(
+              new Object[] {20.0D, 0L, 1L, 2048L, 2048.0D, 2048L, 1L, 1L}, schema)
+        };
+
+    List<Map<String, Object>> metrics =
+        IcebergRewriteDataFilesJob.partitionCompactionMetrics(partitions);
+
+    assertEquals(2, metrics.size());
+    assertEquals(
+        1L,
+        ((Number) metrics.get(0).get(IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC))
+            .longValue());
+    assertEquals(
+        1024L,
+        ((Number) metrics.get(0).get(IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC))
+            .longValue());
+    assertEquals(
+        1L,
+        ((Number) metrics.get(1).get(IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC))
+            .longValue());
+    assertEquals(
+        2048L,
+        ((Number) metrics.get(1).get(IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC))
+            .longValue());
   }
 }

@@ -128,7 +128,7 @@ public class TestPolicyDTO {
             .withRewriteStrategy("sort")
             .withSortOrder("zorder(c1,c2)")
             .withRewriteOptions(
-                ImmutableMap.of("target-file-size-bytes", "1048576", "min-input-files", "1"))
+                ImmutableMap.of("target-file-size-bytes", "1048576", "min-input-files", "2"))
             .build();
 
     PolicyDTO policyDTO =

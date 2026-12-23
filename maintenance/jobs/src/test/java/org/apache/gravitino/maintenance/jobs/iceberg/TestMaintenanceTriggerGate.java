@@ -23,10 +23,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.IcebergRewriteManifestsContent;
 import org.apache.gravitino.policy.Policy;
+import org.apache.gravitino.policy.PolicyContents;
 import org.junit.jupiter.api.Test;
 
 /** Unit tests for {@link MaintenanceTriggerGate}. */
@@ -51,35 +53,77 @@ public class TestMaintenanceTriggerGate {
     rules.put("minDataFileMse", 10);
     String mse = IcebergDataCompactionContent.DATA_FILE_MSE_METRIC;
     String dels = IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC;
-    String files = IcebergDataCompactionContent.FILE_NUMBER_METRIC;
+    String dataFiles = IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC;
+    String dataSize = IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC;
     assertFalse(
         MaintenanceTriggerGate.shouldMaintain(
             Policy.BuiltInType.ICEBERG_COMPACTION,
             rules,
-            "{\"" + mse + "\":5,\"" + dels + "\":0,\"" + files + "\":5}"));
+            compactionMetricsJson(mse, 5, dels, 0, dataFiles, 5, dataSize, 0)));
     assertTrue(
         MaintenanceTriggerGate.shouldMaintain(
             Policy.BuiltInType.ICEBERG_COMPACTION,
             rules,
-            "{\"" + mse + "\":11,\"" + dels + "\":0,\"" + files + "\":5}"));
+            compactionMetricsJson(mse, 11, dels, 0, dataFiles, 5, dataSize, 0)));
   }
 
   @Test
   public void testDefaultCompactionRequiresMinInputFiles() {
-    String mse = IcebergDataCompactionContent.DATA_FILE_MSE_METRIC;
-    String dels = IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC;
-    String files = IcebergDataCompactionContent.FILE_NUMBER_METRIC;
     String highMse = String.valueOf(IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE);
+    long target = IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES;
     assertFalse(
         MaintenanceTriggerGate.shouldMaintain(
             Policy.BuiltInType.ICEBERG_COMPACTION,
             new HashMap<>(),
-            "{\"" + mse + "\":" + highMse + ",\"" + dels + "\":0,\"" + files + "\":1}"));
+            defaultCompactionMetricsJson(highMse, 0, 1, target)));
     assertTrue(
         MaintenanceTriggerGate.shouldMaintain(
             Policy.BuiltInType.ICEBERG_COMPACTION,
             new HashMap<>(),
-            "{\"" + mse + "\":" + highMse + ",\"" + dels + "\":0,\"" + files + "\":5}"));
+            defaultCompactionMetricsJson(highMse, 0, 5, target)));
+  }
+
+  @Test
+  public void testPartitionedCompactionRequiresOneDuePartition() {
+    Map<String, Object> oneSmallFile = compactionMetricsMap(highMse(), 0L, 1L, targetSize());
+    Map<String, Object> anotherSmallFile = compactionMetricsMap(highMse(), 0L, 1L, targetSize());
+    assertFalse(
+        MaintenanceTriggerGate.shouldMaintainAnyPartition(
+            new HashMap<>(), List.of(oneSmallFile, anotherSmallFile)));
+
+    Map<String, Object> duePartition = compactionMetricsMap(highMse(), 0L, 5L, targetSize());
+    assertTrue(
+        MaintenanceTriggerGate.shouldMaintainAnyPartition(
+            new HashMap<>(), List.of(oneSmallFile, duePartition)));
+    assertFalse(MaintenanceTriggerGate.shouldMaintainAnyPartition(new HashMap<>(), List.of()));
+    assertFalse(MaintenanceTriggerGate.shouldMaintainAnyPartition(new HashMap<>(), null));
+  }
+
+  @Test
+  public void testRewriteAllForcesCompaction() {
+    Map<String, Object> rules =
+        PolicyContents.icebergDataCompaction(
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
+                Map.of(IcebergDataCompactionContent.REWRITE_ALL_OPTION, "true"))
+            .rules();
+    assertTrue(
+        MaintenanceTriggerGate.shouldMaintain(
+            Policy.BuiltInType.ICEBERG_COMPACTION,
+            rules,
+            defaultCompactionMetricsJson("0", 0, 1, 0)));
+  }
+
+  @Test
+  public void testDefaultCompactionTriggersWhenDataFileSizeExceedsTarget() {
+    String highMse = String.valueOf(IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE);
+    long target = IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES;
+    assertTrue(
+        MaintenanceTriggerGate.shouldMaintain(
+            Policy.BuiltInType.ICEBERG_COMPACTION,
+            new HashMap<>(),
+            defaultCompactionMetricsJson(highMse, 0, 3, target + 1)));
   }
 
   @Test
@@ -127,15 +171,69 @@ public class TestMaintenanceTriggerGate {
     Map<String, Object> rules = new HashMap<>();
     rules.put("trigger-expr", "(((( broken");
     String metrics =
-        "{\""
-            + IcebergDataCompactionContent.DATA_FILE_MSE_METRIC
-            + "\":15,\""
-            + IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC
-            + "\":2,\""
-            + IcebergDataCompactionContent.FILE_NUMBER_METRIC
-            + "\":5}";
+        defaultCompactionMetricsJson(
+            "15", 2, 5, IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES);
     assertFalse(
         MaintenanceTriggerGate.shouldMaintain(
             Policy.BuiltInType.ICEBERG_COMPACTION, rules, metrics));
+  }
+
+  private static String highMse() {
+    return String.valueOf(IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE);
+  }
+
+  private static long targetSize() {
+    return IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES;
+  }
+
+  private static Map<String, Object> compactionMetricsMap(
+      String mse, long deleteFiles, long dataFiles, long dataFileSize) {
+    Map<String, Object> metrics = new HashMap<>();
+    metrics.put(IcebergDataCompactionContent.DATA_FILE_MSE_METRIC, Double.parseDouble(mse));
+    metrics.put(IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC, deleteFiles);
+    metrics.put(IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC, dataFiles);
+    metrics.put(IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC, dataFileSize);
+    return metrics;
+  }
+
+  private static String defaultCompactionMetricsJson(
+      String mse, long deleteFiles, long dataFiles, long dataFileSize) {
+    return compactionMetricsJson(
+        IcebergDataCompactionContent.DATA_FILE_MSE_METRIC,
+        mse,
+        IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC,
+        deleteFiles,
+        IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC,
+        dataFiles,
+        IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC,
+        dataFileSize);
+  }
+
+  private static String compactionMetricsJson(
+      String mseKey,
+      Object mse,
+      String deleteKey,
+      long deleteFiles,
+      String dataFileKey,
+      long dataFiles,
+      String dataSizeKey,
+      long dataFileSize) {
+    return "{\""
+        + mseKey
+        + "\":"
+        + mse
+        + ",\""
+        + deleteKey
+        + "\":"
+        + deleteFiles
+        + ",\""
+        + dataFileKey
+        + "\":"
+        + dataFiles
+        + ",\""
+        + dataSizeKey
+        + "\":"
+        + dataFileSize
+        + "}";
   }
 }

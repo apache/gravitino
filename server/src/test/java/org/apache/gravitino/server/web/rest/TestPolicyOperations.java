@@ -459,7 +459,7 @@ public class TestPolicyOperations extends BaseOperationsTest {
             1048576L,
             IcebergDataCompactionContent.DEFAULT_TOLERANCE,
             1L,
-            ImmutableMap.of("target-file-size-bytes", "1048576", "min-input-files", "1"));
+            ImmutableMap.of("target-file-size-bytes", "1048576", "min-input-files", "2"));
     PolicyEntity policy1 =
         PolicyEntity.builder()
             .withId(1L)

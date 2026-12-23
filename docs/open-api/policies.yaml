@@ -516,7 +516,8 @@ components:
             job.options. prefix. When delete-file-threshold is omitted, Gravitino defaults it to
             "1" so delete-based compaction triggers rewrite data files that have matching deletes.
             rewriteOptions.target-file-size-bytes is filled from targetFileSizeBytes and must
-            match it when both are set.
+            match it when both are set. rewriteOptions.min-input-files must be at least 2.
+            When rewriteOptions.rewrite-all is true, the generated trigger-expr is true.
           additionalProperties:
             type: string
             minLength: 1

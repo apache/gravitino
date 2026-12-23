@@ -44,7 +44,7 @@ directory. Use `--conf-path` only when you need a custom config file.
 | `--update-mode`        | Controls what built-in update job updates: `stats`, `metrics`, or `all` (default).                                                                   | `submit-update-stats-job`                         |
 | `--updater-options`    | Flat JSON for updater logic; see [submit-update-stats-job](#submit-built-in-update-stats-jobs).                                                      | `submit-update-stats-job`                         |
 | `--spark-conf`         | Flat JSON map of Spark and Iceberg catalog configs used by the job.                                                                                  | `submit-update-stats-job`                         |
-| `--options`            | Same Iceberg rewrite `options` JSON as `builtin-iceberg-rewrite-data-files`. When omitted, submit uses the table compaction policy `rewriteOptions`. | `submit-update-stats-job`                         |
+| `--options`            | Same Iceberg rewrite `options` JSON as `builtin-iceberg-rewrite-data-files`. When omitted, submit and dry-run use the table compaction policy `rewriteOptions`. | `submit-update-stats-job`                         |
 
 Global option:
 
@@ -190,7 +190,9 @@ Notes:
 - `--update-mode` supports `stats|metrics|all` (default `all`).
 - `--updater-options` must always include `gravitino_uri`. The CLI and the Spark job both load
   `gravitino.schema.separator` from that server's unauthenticated `GET /configs` endpoint (including
-  `--dry-run`, which does not submit a job but still needs a reachable URI). For `stats` or `all`,
+  `--dry-run`, which does not submit a job but still needs a reachable URI). When `--options` is
+  omitted, `--dry-run` also loads the table compaction policy `rewriteOptions` from Gravitino. For
+  `stats` or `all`,
   also include `metalake`. For `metrics` or `all`, also include non-blank
   `gravitino.optimizer.jdbcMetrics.jdbcUrl`, `gravitino.optimizer.jdbcMetrics.jdbcUser`, and
   `gravitino.optimizer.jdbcMetrics.jdbcDriver` (`jdbcPassword` may be empty). There is no embedded
@@ -310,7 +312,7 @@ such as the namespace, the image, the service account, Secrets, and volumes: who
 
 ## Update Statistics
 
-`builtin-iceberg-update-stats` reads a table and writes back the statistics and metrics that policies evaluate. Compaction policies read `custom-data-file-mse`, `custom-file-number`, and `custom-delete-file-number`, so nothing else will fire until this job has run at least once.
+`builtin-iceberg-update-stats` reads a table and writes back the statistics and metrics that policies evaluate. Compaction policies read `custom-data-file-mse`, `custom-data-file-number`, `custom-data-file-size`, and `custom-delete-file-number`, so nothing else will fire until this job has run at least once.
 
 `updater_options` must include `gravitino_uri` for every `update_mode` (including `metrics`): the job
 loads `gravitino.schema.separator` from that server's `GET /configs` and maps Spark

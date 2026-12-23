@@ -178,9 +178,11 @@ threshold from `targetFileSizeBytes` and `tolerance`. It is stored as a JSON num
 | ---------------- | --------------------------- | ------------------------------------------- |
 | Before and After | `custom-data-file-mse`      | File inventory (also drives `trigger-expr`) |
 | Before and After | `custom-delete-file-number` | File inventory (also drives `trigger-expr`) |
+| Before and After | `custom-data-file-number`   | File inventory (also drives `trigger-expr`) |
+| Before and After | `custom-data-file-size`     | File inventory (also drives `trigger-expr`) |
 | Before and After | `custom-avg-file-size`      | File inventory                              |
 | Before and After | `custom-total-file-size`    | File inventory                              |
-| Before and After | `custom-file-number`        | File inventory (also drives `trigger-expr`) |
+| Before and After | `custom-file-number`        | File inventory                              |
 | Before and After | `custom-small-file-number`  | File inventory (files smaller than 32 MiB)  |
 | Before and After | `custom-data-mse-ratio`     | `custom-data-file-mse / minDataFileMse`     |
 

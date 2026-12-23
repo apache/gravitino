@@ -116,7 +116,7 @@ public class TestPolicyContents {
                 IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
                 IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                 1L,
-                mapOf("min-input-files", "1"));
+                mapOf("min-input-files", "2"));
 
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
@@ -149,7 +149,7 @@ public class TestPolicyContents {
                 1048576L,
                 IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                 1L,
-                mapOf("target-file-size-bytes", "1048576", "min-input-files", "1"));
+                mapOf("target-file-size-bytes", "1048576", "min-input-files", "2"));
 
     Assertions.assertEquals("iceberg-data-compaction", content.properties().get("strategy.type"));
     Assertions.assertEquals(
@@ -159,12 +159,13 @@ public class TestPolicyContents {
             1048576L, IcebergDataCompactionContent.DEFAULT_TOLERANCE),
         content.rules().get("minDataFileMse"));
     Assertions.assertEquals(1L, content.rules().get("minDeleteFileNumber"));
-    Assertions.assertEquals(1L, content.rules().get("minInputFiles"));
+    Assertions.assertEquals(2L, content.rules().get("minInputFiles"));
     Assertions.assertEquals(1L, content.rules().get("dataFileMseWeight"));
     Assertions.assertEquals(100L, content.rules().get("deleteFileNumberWeight"));
     Assertions.assertEquals(50L, content.rules().get("max-partition-num"));
     Assertions.assertEquals(
-        "(custom-data-file-mse >= minDataFileMse && custom-file-number >= minInputFiles)"
+        "(custom-data-file-mse >= minDataFileMse && (custom-data-file-number >= minInputFiles"
+            + " || custom-data-file-size > targetFileSizeBytes))"
             + " || custom-delete-file-number >= minDeleteFileNumber",
         content.rules().get("trigger-expr"));
     Assertions.assertEquals(
@@ -172,7 +173,7 @@ public class TestPolicyContents {
             + " + custom-delete-file-number * deleteFileNumberWeight",
         content.rules().get("score-expr"));
     Assertions.assertEquals("1048576", content.rules().get("job.options.target-file-size-bytes"));
-    Assertions.assertEquals("1", content.rules().get("job.options.min-input-files"));
+    Assertions.assertEquals("2", content.rules().get("job.options.min-input-files"));
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
         content.rules().get("job.options.delete-file-threshold"));
@@ -195,7 +196,7 @@ public class TestPolicyContents {
                 3L,
                 200L,
                 88L,
-                mapOf("target-file-size-bytes", "1048576", "min-input-files", "1"));
+                mapOf("target-file-size-bytes", "1048576", "min-input-files", "2"));
 
     Assertions.assertEquals(3L, content.rules().get("dataFileMseWeight"));
     Assertions.assertEquals(200L, content.rules().get("deleteFileNumberWeight"));
@@ -357,6 +358,33 @@ public class TestPolicyContents {
                         mapOf("rewrite-all", "yes"))
                     .validate());
     Assertions.assertTrue(notBool.getMessage().contains("rewrite-all"));
+
+    IllegalArgumentException minInputFiles =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                        IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                        1L,
+                        mapOf("min-input-files", "1"))
+                    .validate());
+    Assertions.assertTrue(minInputFiles.getMessage().contains("minInputFiles"));
+  }
+
+  @Test
+  void testIcebergCompactionContentRewriteAllForcesTrigger() {
+    IcebergDataCompactionContent content =
+        (IcebergDataCompactionContent)
+            PolicyContents.icebergDataCompaction(
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                1L,
+                mapOf(IcebergDataCompactionContent.REWRITE_ALL_OPTION, "true"));
+
+    Assertions.assertEquals("true", content.rules().get("trigger-expr"));
+    Assertions.assertEquals("true", content.rules().get("job.options.rewrite-all"));
+    Assertions.assertDoesNotThrow(content::validate);
   }
 
   @Test

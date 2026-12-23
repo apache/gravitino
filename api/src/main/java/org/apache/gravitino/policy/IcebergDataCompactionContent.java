@@ -107,17 +107,22 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   /** Metric name for delete file number. */
   public static final String DELETE_FILE_NUMBER_METRIC = "custom-delete-file-number";
 
+  /** Metric name for data file count. Used by the default compaction {@code trigger-expr}. */
+  public static final String DATA_FILE_NUMBER_METRIC = "custom-data-file-number";
+
+  /**
+   * Metric name for total data file size in bytes. Used by the default compaction {@code
+   * trigger-expr}.
+   */
+  public static final String DATA_FILE_SIZE_METRIC = "custom-data-file-size";
+
   /** TMS S0/S1 metric: average data file size in bytes. */
   public static final String AVG_FILE_SIZE_METRIC = "custom-avg-file-size";
 
   /** TMS S0/S1 metric: total data+delete file size in bytes. */
   public static final String TOTAL_FILE_SIZE_METRIC = "custom-total-file-size";
 
-  /**
-   * TMS S0/S1 metric: total file count.
-   *
-   * <p>Also used by the default compaction {@code trigger-expr} MSE branch.
-   */
+  /** TMS S0/S1 metric: total file count. */
   public static final String FILE_NUMBER_METRIC = "custom-file-number";
 
   /** TMS S0/S1 metric: count of files smaller than 32 MiB. */
@@ -150,6 +155,12 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
    */
   public static final long DEFAULT_MIN_INPUT_FILES = 5L;
 
+  /**
+   * Minimum allowed {@value #MIN_INPUT_FILES_OPTION}. Iceberg still requires more than one file in
+   * a rewrite group, so {@code 1} cannot produce a compaction rewrite.
+   */
+  public static final long MIN_ALLOWED_MIN_INPUT_FILES = 2L;
+
   /** Default score weight for data file MSE. */
   public static final long DEFAULT_DATA_FILE_MSE_WEIGHT = 1L;
 
@@ -170,9 +181,12 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
 
   /**
    * Iceberg {@code rewrite_data_files} option that requires a minimum number of input files before
-   * a file group is rewritten.
+   * a file group is rewritten. Must be at least {@link #MIN_ALLOWED_MIN_INPUT_FILES}.
    */
   public static final String MIN_INPUT_FILES_OPTION = "min-input-files";
+
+  /** Iceberg {@code rewrite_data_files} option that forces rewriting the selected files. */
+  public static final String REWRITE_ALL_OPTION = "rewrite-all";
 
   /**
    * Default {@value DELETE_FILE_THRESHOLD_OPTION}. Rewrite any data file that has at least one
@@ -228,7 +242,6 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   private static final String PARTIAL_PROGRESS_MAX_FAILED_COMMITS_OPTION =
       "partial-progress.max-failed-commits";
   private static final String OUTPUT_SPEC_ID_OPTION = "output-spec-id";
-  private static final String REWRITE_ALL_OPTION = "rewrite-all";
   private static final String PARTIAL_PROGRESS_ENABLED_OPTION = "partial-progress.enabled";
   private static final String USE_STARTING_SEQUENCE_NUMBER_OPTION = "use-starting-sequence-number";
   private static final String REMOVE_DANGLING_DELETES_OPTION = "remove-dangling-deletes";
@@ -261,11 +274,15 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
           + DATA_FILE_MSE_METRIC
           + " >= "
           + MIN_DATA_FILE_MSE_KEY
-          + " && "
-          + FILE_NUMBER_METRIC
+          + " && ("
+          + DATA_FILE_NUMBER_METRIC
           + " >= "
           + MIN_INPUT_FILES_KEY
-          + ") || "
+          + " || "
+          + DATA_FILE_SIZE_METRIC
+          + " > "
+          + TARGET_FILE_SIZE_BYTES_KEY
+          + ")) || "
           + DELETE_FILE_NUMBER_METRIC
           + " >= "
           + MIN_DELETE_FILE_NUMBER_KEY;
@@ -434,7 +451,7 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   }
 
   /**
-   * Returns the minimum {@value FILE_NUMBER_METRIC} required by the MSE trigger branch.
+   * Returns the minimum {@value DATA_FILE_NUMBER_METRIC} required by the MSE trigger branch.
    *
    * @return minimum input file count
    */
@@ -520,7 +537,7 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
     rules.put(DATA_FILE_MSE_WEIGHT_KEY, dataFileMseWeight);
     rules.put(DELETE_FILE_NUMBER_WEIGHT_KEY, deleteFileNumberWeight);
     rules.put(MAX_PARTITION_NUM_KEY, maxPartitionNum);
-    rules.put(TRIGGER_EXPR_KEY, TRIGGER_EXPR);
+    rules.put(TRIGGER_EXPR_KEY, rewriteAll() ? "true" : TRIGGER_EXPR);
     rules.put(SCORE_EXPR_KEY, SCORE_EXPR);
     rules.put(REWRITE_STRATEGY_KEY, rewriteStrategy);
     rules.put(SORT_ORDER_KEY, sortOrder);
@@ -537,7 +554,10 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
     // All fields are defaulted in the constructor, so only range checks are needed here.
     Preconditions.checkArgument(minDataFileMse >= 0, "minDataFileMse must be >= 0");
     Preconditions.checkArgument(minDeleteFileNumber >= 0, "minDeleteFileNumber must be >= 0");
-    Preconditions.checkArgument(minInputFiles > 0, "minInputFiles must be > 0");
+    Preconditions.checkArgument(
+        minInputFiles >= MIN_ALLOWED_MIN_INPUT_FILES,
+        "minInputFiles must be >= %s",
+        MIN_ALLOWED_MIN_INPUT_FILES);
     Preconditions.checkArgument(dataFileMseWeight >= 0, "dataFileMseWeight must be >= 0");
     Preconditions.checkArgument(deleteFileNumberWeight >= 0, "deleteFileNumberWeight must be >= 0");
     Preconditions.checkArgument(maxPartitionNum > 0, "maxPartitionNum must be > 0");
@@ -673,7 +693,15 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
         parseRewriteOptionInt(
             key,
             value,
-            v -> Preconditions.checkArgument(v > 0, rewriteOptionMessage(key, "a positive int")));
+            v -> {
+              if (MIN_INPUT_FILES_OPTION.equals(key)) {
+                Preconditions.checkArgument(
+                    v >= MIN_ALLOWED_MIN_INPUT_FILES,
+                    rewriteOptionMessage(key, "an int >= " + MIN_ALLOWED_MIN_INPUT_FILES));
+              } else {
+                Preconditions.checkArgument(v > 0, rewriteOptionMessage(key, "a positive int"));
+              }
+            });
         break;
       case NON_NEGATIVE_INT:
         parseRewriteOptionInt(
@@ -730,6 +758,11 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
 
   private static String rewriteOptionMessage(String key, String expected) {
     return String.format("rewrite option '%s' must be %s", key, expected);
+  }
+
+  private boolean rewriteAll() {
+    String value = rewriteOptions.get(REWRITE_ALL_OPTION);
+    return value != null && "true".equalsIgnoreCase(value.trim());
   }
 
   private static long resolveMinInputFiles(Map<String, String> rewriteOptions) {

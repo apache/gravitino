@@ -22,6 +22,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.base.Preconditions;
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
 import javax.annotation.Nullable;
@@ -39,7 +40,8 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Only the four Iceberg maintenance {@link Policy.BuiltInType}s are accepted. Snapshot expiry
  * and orphan cleanup always maintain. Compaction / rewrite-manifests evaluate enqueue-time {@code
- * trigger-expr} via {@link TriggerExprEvaluator} after required S0 fields are present.
+ * trigger-expr} via {@link TriggerExprEvaluator} after required S0 fields are present. Partitioned
+ * compaction evaluates each partition separately and maintains when any partition matches.
  */
 final class MaintenanceTriggerGate {
 
@@ -71,7 +73,8 @@ final class MaintenanceTriggerGate {
             "Compaction recommend skip: metrics JSON missing compaction fields",
             IcebergDataCompactionContent.DATA_FILE_MSE_METRIC,
             IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC,
-            IcebergDataCompactionContent.FILE_NUMBER_METRIC);
+            IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC,
+            IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC);
       case ICEBERG_REWRITE_MANIFESTS:
         return evaluateTrigger(
             policyType,
@@ -83,6 +86,48 @@ final class MaintenanceTriggerGate {
         throw new IllegalArgumentException(
             "Unsupported maintenance policy type: " + policyType.policyType());
     }
+  }
+
+  /**
+   * Evaluates the compaction trigger against each partition. Maintains when any partition matches.
+   *
+   * @param rules per-task policy {@code rules()} object (may be empty → type defaults)
+   * @param partitionMetrics one metric map per partition
+   * @return whether the procedure should run
+   */
+  static boolean shouldMaintainAnyPartition(
+      @Nullable Map<String, Object> rules, @Nullable List<Map<String, Object>> partitionMetrics) {
+    if (partitionMetrics == null || partitionMetrics.isEmpty()) {
+      LOG.warn("Compaction recommend skip: partitioned table has no partition metrics");
+      return false;
+    }
+
+    Map<String, Object> effectiveRules =
+        effectiveRules(rules, PolicyContents.icebergDataCompaction().rules());
+    for (Map<String, Object> metrics : partitionMetrics) {
+      if (metrics == null
+          || !containsAll(
+              metrics,
+              IcebergDataCompactionContent.DATA_FILE_MSE_METRIC,
+              IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC,
+              IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC,
+              IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC)) {
+        continue;
+      }
+      if (TriggerExprEvaluator.evaluate(effectiveRules, metrics)) {
+        LOG.info(
+            "In-Spark recommend type={} expr={} -> MAINTAIN",
+            Policy.BuiltInType.ICEBERG_COMPACTION.policyType(),
+            effectiveRules.get(TriggerExprEvaluator.TRIGGER_EXPR_KEY));
+        return true;
+      }
+    }
+
+    LOG.info(
+        "In-Spark recommend type={} expr={} -> SKIP",
+        Policy.BuiltInType.ICEBERG_COMPACTION.policyType(),
+        effectiveRules.get(TriggerExprEvaluator.TRIGGER_EXPR_KEY));
+    return false;
   }
 
   private static boolean evaluateTrigger(

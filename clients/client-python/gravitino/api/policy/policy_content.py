@@ -481,6 +481,8 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     REWRITE_STRATEGY_SORT: ClassVar[str] = "sort"
     DATA_FILE_MSE_METRIC: ClassVar[str] = "custom-data-file-mse"
     DELETE_FILE_NUMBER_METRIC: ClassVar[str] = "custom-delete-file-number"
+    DATA_FILE_NUMBER_METRIC: ClassVar[str] = "custom-data-file-number"
+    DATA_FILE_SIZE_METRIC: ClassVar[str] = "custom-data-file-size"
     FILE_NUMBER_METRIC: ClassVar[str] = "custom-file-number"
 
     DEFAULT_TARGET_FILE_SIZE_BYTES: ClassVar[int] = 134217728
@@ -488,6 +490,7 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     DEFAULT_MIN_DATA_FILE_MSE: ClassVar[int] = 405323966463344
     DEFAULT_MIN_DELETE_FILE_NUMBER: ClassVar[int] = 1
     DEFAULT_MIN_INPUT_FILES: ClassVar[int] = 5
+    MIN_ALLOWED_MIN_INPUT_FILES: ClassVar[int] = 2
     DEFAULT_DATA_FILE_MSE_WEIGHT: ClassVar[int] = 1
     DEFAULT_DELETE_FILE_NUMBER_WEIGHT: ClassVar[int] = 100
     DEFAULT_MAX_PARTITION_NUM: ClassVar[int] = 50
@@ -496,6 +499,7 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     DELETE_FILE_THRESHOLD_OPTION: ClassVar[str] = "delete-file-threshold"
     TARGET_FILE_SIZE_OPTION: ClassVar[str] = "target-file-size-bytes"
     MIN_INPUT_FILES_OPTION: ClassVar[str] = "min-input-files"
+    REWRITE_ALL_OPTION: ClassVar[str] = "rewrite-all"
     DEFAULT_DELETE_FILE_THRESHOLD: ClassVar[str] = "1"
     # Align with Java: rewrite deletes that triggered the policy instead of
     # falling through to Iceberg's procedure default.
@@ -550,11 +554,15 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
         + DATA_FILE_MSE_METRIC
         + " >= "
         + MIN_DATA_FILE_MSE_KEY
-        + " && "
-        + FILE_NUMBER_METRIC
+        + " && ("
+        + DATA_FILE_NUMBER_METRIC
         + " >= "
         + MIN_INPUT_FILES_KEY
-        + ") || "
+        + " || "
+        + DATA_FILE_SIZE_METRIC
+        + " > "
+        + TARGET_FILE_SIZE_BYTES_KEY
+        + ")) || "
         + DELETE_FILE_NUMBER_METRIC
         + " >= "
         + MIN_DELETE_FILE_NUMBER_KEY
@@ -716,7 +724,7 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
             self.DATA_FILE_MSE_WEIGHT_KEY: self._data_file_mse_weight,
             self.DELETE_FILE_NUMBER_WEIGHT_KEY: self._delete_file_number_weight,
             self.MAX_PARTITION_NUM_KEY: self._max_partition_num,
-            self.TRIGGER_EXPR_KEY: self.TRIGGER_EXPR,
+            self.TRIGGER_EXPR_KEY: "true" if self._rewrite_all() else self.TRIGGER_EXPR,
             self.SCORE_EXPR_KEY: self.SCORE_EXPR,
             self.REWRITE_STRATEGY_KEY: self._rewrite_strategy,
             self.SORT_ORDER_KEY: self._sort_order,
@@ -737,8 +745,11 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
             raise IllegalArgumentException("minDataFileMse must be >= 0")
         if self._min_delete_file_number < 0:
             raise IllegalArgumentException("minDeleteFileNumber must be >= 0")
-        if self._min_input_files <= 0:
-            raise IllegalArgumentException("minInputFiles must be > 0")
+        if self._min_input_files < self.MIN_ALLOWED_MIN_INPUT_FILES:
+            raise IllegalArgumentException(
+                "minInputFiles must be >= "
+                f"{self.MIN_ALLOWED_MIN_INPUT_FILES}"
+            )
         if self._data_file_mse_weight < 0:
             raise IllegalArgumentException("dataFileMseWeight must be >= 0")
         if self._delete_file_number_weight < 0:
@@ -773,6 +784,10 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
                 "rewriteOptions.target-file-size-bytes must equal "
                 f"targetFileSizeBytes ({self._target_file_size_bytes})"
             )
+
+    def _rewrite_all(self) -> bool:
+        value = self._rewrite_options.get(self.REWRITE_ALL_OPTION)
+        return value is not None and value.strip().lower() == "true"
 
     @staticmethod
     def _validate_rewrite_option(key: str, value: str) -> None:
@@ -842,6 +857,14 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
         elif parsed <= 0:
             label = "a positive long" if kind == "positive_long" else "a positive int"
             raise IllegalArgumentException(f"rewrite option '{key}' must be {label}")
+        if (
+            key == IcebergDataCompactionContent.MIN_INPUT_FILES_OPTION
+            and parsed < IcebergDataCompactionContent.MIN_ALLOWED_MIN_INPUT_FILES
+        ):
+            raise IllegalArgumentException(
+                f"rewrite option '{key}' must be an int >= "
+                f"{IcebergDataCompactionContent.MIN_ALLOWED_MIN_INPUT_FILES}"
+            )
 
     @staticmethod
     def _check_ratio_option(key: str, value: str) -> None:

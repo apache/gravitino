@@ -111,26 +111,17 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
               OptimizerConfig.JOB_SUBMITTER_CONFIG_PREFIX);
     }
 
-    if (context.dryRun()) {
-      for (TableTarget tableTarget : tableTargets) {
-        Map<String, String> jobConfig =
-            buildJobConfig(
-                tableTarget,
-                updateMode,
-                updaterOptions,
-                sparkConfigs,
-                submitterConfigs,
-                schemaSeparator,
-                explicitOptions);
-        context
-            .output()
-            .printf(
-                "DRY-RUN: identifier=%s jobTemplate=%s jobConfig=%s%n",
-                tableTarget.fullIdentifier, JOB_TEMPLATE_NAME, redactJobConfigForLog(jobConfig));
-      }
-      context
-          .output()
-          .printf("SUMMARY: submit-update-stats-job total=%d dryRun=true%n", tableTargets.size());
+    boolean dryRun = context.dryRun();
+    if (dryRun && explicitOptions != null) {
+      printDryRunJobs(
+          context,
+          tableTargets,
+          updateMode,
+          updaterOptions,
+          sparkConfigs,
+          submitterConfigs,
+          schemaSeparator,
+          explicitOptions);
       return;
     }
 
@@ -151,6 +142,14 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
                 submitterConfigs,
                 schemaSeparator,
                 options);
+        if (dryRun) {
+          context
+              .output()
+              .printf(
+                  "DRY-RUN: identifier=%s jobTemplate=%s jobConfig=%s%n",
+                  tableTarget.fullIdentifier, JOB_TEMPLATE_NAME, redactJobConfigForLog(jobConfig));
+          continue;
+        }
         JobHandle jobHandle = client.runJob(JOB_TEMPLATE_NAME, jobConfig);
         submitted++;
         context
@@ -162,12 +161,48 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
                 jobHandle.jobId(),
                 redactJobConfigForLog(jobConfig));
       }
+      if (dryRun) {
+        context
+            .output()
+            .printf("SUMMARY: submit-update-stats-job total=%d dryRun=true%n", tableTargets.size());
+      } else {
+        context
+            .output()
+            .printf(
+                "SUMMARY: submit-update-stats-job total=%d submitted=%d dryRun=false%n",
+                tableTargets.size(), submitted);
+      }
+    }
+  }
+
+  private static void printDryRunJobs(
+      OptimizerCommandContext context,
+      List<TableTarget> tableTargets,
+      String updateMode,
+      Map<String, String> updaterOptions,
+      Map<String, String> sparkConfigs,
+      Map<String, String> submitterConfigs,
+      String schemaSeparator,
+      Map<String, String> options) {
+    for (TableTarget tableTarget : tableTargets) {
+      Map<String, String> jobConfig =
+          buildJobConfig(
+              tableTarget,
+              updateMode,
+              updaterOptions,
+              sparkConfigs,
+              submitterConfigs,
+              schemaSeparator,
+              options);
       context
           .output()
           .printf(
-              "SUMMARY: submit-update-stats-job total=%d submitted=%d dryRun=false%n",
-              tableTargets.size(), submitted);
+              "DRY-RUN: identifier=%s jobTemplate=%s jobConfig=%s%n",
+              tableTarget.fullIdentifier, JOB_TEMPLATE_NAME, redactJobConfigForLog(jobConfig));
     }
+    context
+        .output()
+        .printf("SUMMARY: submit-update-stats-job total=%d dryRun=true%n", tableTargets.size());
   }
 
   private static Map<String, String> buildJobConfig(

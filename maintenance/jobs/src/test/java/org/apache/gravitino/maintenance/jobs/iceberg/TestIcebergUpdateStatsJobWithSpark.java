@@ -86,12 +86,13 @@ public class TestIcebergUpdateStatsJobWithSpark {
   private static final String JOB_TEMPLATE_NAME = "builtin-iceberg-update-stats";
   private static final String SPARK_CATALOG_NAME = "rest_catalog";
   private static final String METALAKE_NAME = "test";
-  private static final int EXPECTED_METRIC_COUNT_PER_SCOPE = 9;
+  private static final int EXPECTED_METRIC_COUNT_PER_SCOPE = 10;
   private static final Set<String> EXPECTED_METRIC_NAMES =
       new HashSet<>(
           Arrays.asList(
               "custom-file-number",
               "custom-data-file-number",
+              "custom-data-file-size",
               "custom-position-delete-file-number",
               "custom-equality-delete-file-number",
               "custom-delete-file-number",

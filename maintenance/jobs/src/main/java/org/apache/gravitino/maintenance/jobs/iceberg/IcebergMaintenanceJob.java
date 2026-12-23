@@ -218,6 +218,20 @@ public class IcebergMaintenanceJob implements BuiltInJob {
     }
   }
 
+  private static boolean shouldMaintainTask(
+      SparkSession spark, MaintenanceTask task, @Nullable TableSnapshotMetrics before) {
+    if (task.policyType == Policy.BuiltInType.ICEBERG_COMPACTION
+        && IcebergUpdateStatsAndMetricsJob.isPartitionedTable(
+            spark, task.catalogName, task.tableIdentifier)) {
+      return MaintenanceTriggerGate.shouldMaintainAnyPartition(
+          task.rules,
+          IcebergRewriteDataFilesJob.collectPartitionCompactionMetrics(
+              spark, task.catalogName, task.tableIdentifier, task.procedureArgs));
+    }
+    String metricsJson = before == null ? null : before.metricsJson();
+    return MaintenanceTriggerGate.shouldMaintain(task.policyType, task.rules, metricsJson);
+  }
+
   /**
    * Shared S0 → gate → procedure → S1 pipeline. Types without S0 (orphan cleanup) skip the before
    * half; expiry / orphan always pass the in-job gate, then report after-metrics when the procedure
@@ -307,8 +321,7 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         }
       }
 
-      String metricsJson = before == null ? null : before.metricsJson();
-      if (!MaintenanceTriggerGate.shouldMaintain(task.policyType, task.rules, metricsJson)) {
+      if (!shouldMaintainTask(spark, task, before)) {
         LOG.info(
             "TMS type {} skipped for action_id {} table {} policy {}: trigger-expr skip",
             task.policyType.policyType(),

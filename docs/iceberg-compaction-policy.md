@@ -65,7 +65,8 @@ Derived properties:
 
 Derived rules:
 
-- `trigger-expr=(custom-data-file-mse >= minDataFileMse && custom-file-number >= minInputFiles) || custom-delete-file-number >= minDeleteFileNumber`
+- `trigger-expr=(custom-data-file-mse >= minDataFileMse && (custom-data-file-number >= minInputFiles || custom-data-file-size > targetFileSizeBytes)) || custom-delete-file-number >= minDeleteFileNumber`
+- `trigger-expr=true` when `rewriteOptions.rewrite-all` is `true`
 - `minInputFiles=<min-input-files or 5>`
 - `score-expr=custom-data-file-mse * dataFileMseWeight + custom-delete-file-number * deleteFileNumberWeight`
 - `max-partition-num=<maxPartitionNum>`
@@ -95,12 +96,24 @@ Default values use:
 
 ### Trigger Behavior
 
-The trigger expression uses `>=`.
+The trigger expression uses `>=` for the MSE, file-count, and delete-file thresholds.
+The data-file-size check uses `>`.
 
-The MSE branch also requires `custom-file-number >= minInputFiles`.
+The MSE branch uses data files only. It fires when `custom-data-file-number >= minInputFiles`,
+or when `custom-data-file-size > targetFileSizeBytes` so a small group can still compact once
+the combined data size already exceeds the target.
 `minInputFiles` defaults to 5, matching Iceberg `rewrite_data_files`.
 When `rewriteOptions` sets `min-input-files`, that value is used instead.
-Tables that already compacted below this file count stay out of the MSE trigger, so later cycles skip a no-op rewrite.
+`min-input-files` must be at least `2`. Iceberg still requires more than one file in a rewrite
+group, so `1` cannot produce a compaction rewrite.
+Tables that already compacted below this file count and target size stay out of the MSE trigger, so later cycles skip a no-op rewrite.
+
+When `rewriteOptions.rewrite-all` is `true`, the generated `trigger-expr` is `true`, so compaction
+runs even if the table is below the MSE, file-count, size, and delete-file thresholds.
+
+The default trigger needs `custom-data-file-number` and `custom-data-file-size`. After upgrading,
+re-run `builtin-iceberg-update-stats` so those statistics are present. If they are missing, the
+compaction trigger skips, including the delete-file branch.
 
 - Set `minDeleteFileNumber = 1` to trigger when at least one delete file exists.
 - Set `minDeleteFileNumber > 1` to reduce compaction frequency for delete files.

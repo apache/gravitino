@@ -117,6 +117,8 @@ public class TestIcebergUpdateStatsJob {
 
     assertTrue(tableSql.contains("FROM `cat`.`db`.`tbl`.`files`"));
     assertTrue(tableSql.contains("AS `data-file-mse`"));
+    assertTrue(tableSql.contains("AS `data-file-number`"));
+    assertTrue(tableSql.contains("AS `data-file-size`"));
     assertTrue(tableSql.contains("AS `delete-file-number`"));
     assertTrue(tableSql.contains("CASE WHEN content = 0 THEN POWER("));
     assertTrue(tableSql.contains("file_size_in_bytes < 33554432"));

@@ -292,12 +292,21 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
             },
         ).validate()
 
+    def test_rewrite_all_forces_trigger(self) -> None:
+        content = PolicyContents.iceberg_data_compaction(
+            rewrite_options={"rewrite-all": "true"}
+        )
+        self.assertEqual("true", content.rules()["trigger-expr"])
+        self.assertEqual("true", content.rules()["job.options.rewrite-all"])
+        content.validate()
+
     def test_invalid_rewrite_options(self) -> None:
         invalid_options = [
             {"target-file-size-bytes": "-1"},
             {"target-file-size-bytes": "0"},
             {"target-file-size-bytes": "1.5"},
             {"min-input-files": "0"},
+            {"min-input-files": "1"},
             {"partial-progress.max-failed-commits": "-1"},
             {"rewrite-all": "yes"},
             {"rewrite-job-order": "random"},
