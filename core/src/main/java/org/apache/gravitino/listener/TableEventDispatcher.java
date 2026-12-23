@@ -86,10 +86,8 @@ public class TableEventDispatcher implements TableDispatcher {
 
   /** {@inheritDoc} */
   @Override
-  public Table importTable(
-      NameIdentifier ident, AuditInfo auditInfo, Map<Long, Integer> columnIdChanges)
-      throws NoSuchTableException {
-    return dispatcher.importTable(ident, auditInfo, columnIdChanges);
+  public Table importTable(NameIdentifier ident, AuditInfo auditInfo) throws NoSuchTableException {
+    return dispatcher.importTable(ident, auditInfo);
   }
 
   @Override

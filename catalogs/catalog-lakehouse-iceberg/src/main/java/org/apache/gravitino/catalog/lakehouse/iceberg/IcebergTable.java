@@ -38,7 +38,7 @@ import org.apache.gravitino.catalog.lakehouse.iceberg.converter.ToIcebergPartiti
 import org.apache.gravitino.catalog.lakehouse.iceberg.converter.ToIcebergSortOrder;
 import org.apache.gravitino.catalog.lakehouse.iceberg.utils.IcebergTablePropertiesUtil;
 import org.apache.gravitino.connector.BaseTable;
-import org.apache.gravitino.connector.SupportsColumnIds;
+import org.apache.gravitino.connector.SupportsExternalId;
 import org.apache.gravitino.connector.TableOperations;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.rel.expressions.distributions.Distribution;
@@ -51,11 +51,10 @@ import org.apache.iceberg.Schema;
 import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.rest.requests.CreateTableRequest;
 import org.apache.iceberg.types.Types.NestedField;
-import org.apache.iceberg.types.Types.StructType;
 
 /** Represents an Apache Iceberg Table entity in the Iceberg table. */
 @ToString
-public class IcebergTable extends BaseTable implements SupportsColumnIds {
+public class IcebergTable extends BaseTable implements SupportsExternalId {
 
   /**
    * A reserved property to specify the location of the table. The files of the table should be
@@ -82,7 +81,7 @@ public class IcebergTable extends BaseTable implements SupportsColumnIds {
 
   @Getter private String location;
 
-  @ToString.Exclude @Nullable private StructType sourceColumns;
+  @ToString.Exclude @Nullable private String uuid;
 
   private IcebergTable() {}
 
@@ -193,7 +192,7 @@ public class IcebergTable extends BaseTable implements SupportsColumnIds {
     IcebergColumn[] icebergColumns =
         schema.columns().stream().map(ConvertUtil::fromNestedField).toArray(IcebergColumn[]::new);
     return IcebergTable.builder()
-        .withSourceColumns(schema.asStruct())
+        .withUuid(table.uuid())
         .withComment(table.property(IcebergTablePropertiesMetadata.COMMENT, null))
         .withLocation(table.location())
         .withProperties(properties)
@@ -209,9 +208,20 @@ public class IcebergTable extends BaseTable implements SupportsColumnIds {
   /** {@inheritDoc} */
   @Override
   @Nullable
-  public String columnNameById(int id) {
-    NestedField field = sourceColumns == null ? null : sourceColumns.field(id);
-    return field == null ? null : field.name();
+  public String externalId() {
+    return uuid;
+  }
+
+  // The create response contains the IDs assigned by Iceberg. Retain the caller's column types
+  // and defaults, which can differ from their representation in the Iceberg schema.
+  void bindCreatedTable(TableMetadata metadata, IcebergColumn[] createdColumns) {
+    uuid = metadata.uuid();
+    for (IcebergColumn column : createdColumns) {
+      NestedField field = metadata.schema().asStruct().field(column.name());
+      if (field != null) {
+        column.setFieldId(field.fieldId());
+      }
+    }
   }
 
   @Override
@@ -227,7 +237,7 @@ public class IcebergTable extends BaseTable implements SupportsColumnIds {
 
     private String location;
 
-    @Nullable private StructType sourceColumns;
+    @Nullable private String uuid;
 
     public Builder withLocation(String location) {
       this.location = location;
@@ -248,7 +258,7 @@ public class IcebergTable extends BaseTable implements SupportsColumnIds {
           properties != null ? Maps.newHashMap(properties) : Maps.newHashMap();
       icebergTable.auditInfo = auditInfo;
       icebergTable.columns = columns;
-      icebergTable.sourceColumns = sourceColumns;
+      icebergTable.uuid = uuid;
       if (null != location) {
         icebergTable.location = location;
       } else {
@@ -266,8 +276,8 @@ public class IcebergTable extends BaseTable implements SupportsColumnIds {
       return icebergTable;
     }
 
-    private Builder withSourceColumns(StructType sourceColumns) {
-      this.sourceColumns = sourceColumns;
+    private Builder withUuid(@Nullable String uuid) {
+      this.uuid = uuid;
       return this;
     }
   }

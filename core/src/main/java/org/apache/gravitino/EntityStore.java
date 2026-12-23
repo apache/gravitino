@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.Entity.EntityType;
@@ -328,29 +329,29 @@ public interface EntityStore extends Closeable {
   boolean delete(NameIdentifier ident, EntityType entityType, boolean cascade) throws IOException;
 
   /**
-   * Reads the persisted table ID before an external drop. Caching stores must bypass their local
-   * cache so that cleanup targets the registration present at the start of the operation.
+   * Reads the current registration and column bindings, bypassing any local entity cache.
    *
    * @param ident the table identifier
-   * @return the current registration ID
+   * @return the current registration
    * @throws NoSuchEntityException if the table is not registered
    * @throws IOException if the read fails
    */
-  default long getTableIdForDrop(NameIdentifier ident) throws IOException {
-    return get(ident, EntityType.TABLE, TableEntity.class).id();
+  default TableEntity getTableForReconciliation(NameIdentifier ident) throws IOException {
+    return get(ident, EntityType.TABLE, TableEntity.class);
   }
 
   /**
-   * Deletes a table and its dependents only if the name still refers to the expected ID. The ID
-   * check must be atomic with the delete, including when another server reuses the name.
+   * Deletes a table and its dependents only if the current registration matches. The check must be
+   * atomic with the delete, including when another server reuses the name.
    *
    * @param ident the table identifier
-   * @param expectedId the registration ID observed before the external drop
+   * @param matches condition checked against the registration being deleted
    * @return true if the expected registration was deleted
    * @throws IOException if the delete fails
    * @throws UnsupportedOperationException if conditional deletion is unavailable
    */
-  default boolean deleteTableIfIdMatches(NameIdentifier ident, long expectedId) throws IOException {
+  default boolean deleteTableIfMatches(NameIdentifier ident, Predicate<TableEntity> matches)
+      throws IOException {
     throw new UnsupportedOperationException("Conditional table deletion is not supported");
   }
 

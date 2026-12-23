@@ -21,10 +21,6 @@ package org.apache.gravitino.iceberg.service.dispatcher;
 import com.google.common.annotations.VisibleForTesting;
 import java.io.IOException;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
@@ -32,6 +28,7 @@ import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.catalog.CapabilityHelpers;
+import org.apache.gravitino.catalog.ExternalTableIdentity;
 import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.connector.capability.Capability;
@@ -42,13 +39,10 @@ import org.apache.gravitino.listener.api.event.IcebergRequestContext;
 import org.apache.gravitino.lock.LockType;
 import org.apache.gravitino.lock.TreeLockUtils;
 import org.apache.gravitino.meta.AuditInfo;
-import org.apache.gravitino.meta.ColumnEntity;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.utils.HierarchicalSchemaUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.iceberg.MetadataUpdate;
-import org.apache.iceberg.Schema;
-import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.UpdateRequirement;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
@@ -63,8 +57,6 @@ import org.apache.iceberg.rest.responses.ListTablesResponse;
 import org.apache.iceberg.rest.responses.LoadCredentialsResponse;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
 import org.apache.iceberg.rest.responses.PlanTableScanResponse;
-import org.apache.iceberg.types.Types.NestedField;
-import org.apache.iceberg.types.Types.StructType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -88,8 +80,8 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
    *
    * @param dispatcher underlying Iceberg operations
    * @param namespaceDispatcher namespace operations for orphan cleanup
-   * @param registeredTablesOnly when authorization is disabled, synchronize schema changes and
-   *     drops for existing registrations without importing new tables or assigning ownership
+   * @param registeredTablesOnly when authorization is disabled, synchronize schema changes, renames
+   *     and drops for existing registrations without importing new tables or assigning ownership
    */
   public IcebergTableHookDispatcher(
       IcebergTableOperationDispatcher dispatcher,
@@ -193,39 +185,51 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
 
   @Override
   public void renameTable(IcebergRequestContext context, RenameTableRequest renameTableRequest) {
+    NameIdentifier tableSource =
+        normalizedTable(requestedTable(context, renameTableRequest.source()));
+    NameIdentifier tableDest =
+        normalizedTable(requestedTable(context, renameTableRequest.destination()));
+    EntityStore store = GravitinoEnv.getInstance().entityStore();
+    TableEntity before = registeredTablesOnly ? registration(store, tableSource) : null;
+    String uuid =
+        before == null ? null : dispatcher.tableUuid(context, renameTableRequest.source());
     dispatcher.renameTable(context, renameTableRequest);
-    if (registeredTablesOnly) {
+    if (registeredTablesOnly && before == null) {
       return;
     }
-    String separator = HierarchicalSchemaUtil.schemaSeparator();
-    NameIdentifier tableSource =
-        IcebergIdentifierUtils.toGravitinoTableIdentifier(
-            metalake, context.catalogName(), renameTableRequest.source(), separator);
-    NameIdentifier tableDest =
-        IcebergIdentifierUtils.toGravitinoTableIdentifier(
-            metalake, context.catalogName(), renameTableRequest.destination(), separator);
-    EntityStore store = GravitinoEnv.getInstance().entityStore();
     try {
       if (store != null) {
+        if (registeredTablesOnly && !tableSource.namespace().equals(tableDest.namespace())) {
+          GravitinoEnv.getInstance()
+              .internalSchemaDispatcher()
+              .loadSchema(NameIdentifier.of(tableDest.namespace().levels()));
+        }
         // Update the entity for the destination table.
         store.update(
             tableSource,
             TableEntity.class,
             Entity.EntityType.TABLE,
-            tableEntity ->
-                TableEntity.builder()
-                    .withId(tableEntity.id())
-                    .withName(tableDest.name())
-                    .withNamespace(tableDest.namespace())
-                    .withColumns(tableEntity.columns())
-                    .withAuditInfo(
-                        AuditInfo.builder()
-                            .withCreator(tableEntity.auditInfo().creator())
-                            .withCreateTime(tableEntity.auditInfo().createTime())
-                            .withLastModifier(PrincipalUtils.getCurrentPrincipal().getName())
-                            .withLastModifiedTime(Instant.now())
-                            .build())
-                    .build());
+            tableEntity -> {
+              if (registeredTablesOnly
+                  && (!tableEntity.id().equals(before.id())
+                      || !matches(tableEntity, before, uuid))) {
+                throw new NoSuchEntityException("Registration changed for %s", tableSource);
+              }
+              return TableEntity.builder()
+                  .withId(tableEntity.id())
+                  .withName(tableDest.name())
+                  .withNamespace(tableDest.namespace())
+                  .withColumns(tableEntity.columns())
+                  .withProperties(tableEntity.properties())
+                  .withAuditInfo(
+                      AuditInfo.builder()
+                          .withCreator(tableEntity.auditInfo().creator())
+                          .withCreateTime(tableEntity.auditInfo().createTime())
+                          .withLastModifier(PrincipalUtils.getCurrentPrincipal().getName())
+                          .withLastModifiedTime(Instant.now())
+                          .build())
+                  .build();
+            });
       }
     } catch (NoSuchEntityException ignore) {
       // Ignore if the source table entity does not exist.
@@ -233,6 +237,9 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
       throw new RuntimeException("io exception when renaming table entity", ioe);
     }
 
+    if (registeredTablesOnly) {
+      return;
+    }
     // IRC rename can race with another node's drop/create on either name.
     // Reconcile both ends against the Iceberg backend so we don't leave a
     // stale entity on the source or miss importing a re-created destination.
@@ -338,88 +345,56 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
 
     NameIdentifier requested = requestedTable(context, table);
     NameIdentifier ident = normalizedTable(requested);
-    // Capture the registered column IDs under the same local lock as the commit and import.
-    LoadTableResponse result =
-        TreeLockUtils.doWithTreeLock(
-            ident,
-            LockType.WRITE,
-            () -> {
-              TableEntity stored;
-              try {
-                stored = env.entityStore().get(ident, Entity.EntityType.TABLE, TableEntity.class);
-              } catch (NoSuchEntityException e) {
-                return null;
-              } catch (IOException e) {
-                throw new RuntimeException("Failed to check table registration for " + ident, e);
-              }
-              CommitSchema base = new CommitSchema(stored.columns());
-              List<UpdateRequirement> requirements = new ArrayList<>(request.requirements());
-              requirements.add(base);
-              UpdateTableRequest tracked =
-                  request.identifier() == null
-                      ? new UpdateTableRequest(requirements, request.updates())
-                      : UpdateTableRequest.create(
-                          request.identifier(), requirements, request.updates());
-              LoadTableResponse response = dispatcher.updateTable(context, table, tracked);
-              // Import as the committing user, only once Iceberg has accepted the new schema.
-              tables.importTable(
-                  requested, AuditInfo.EMPTY, base.columnIdChanges(response.tableMetadata()));
-              return response;
-            });
-    if (result != null) {
-      return result;
+    // A legacy registration needs its first binding while the old names are still available.
+    // Do this outside the table lock because a cold load can take the parent schema write lock.
+    TableEntity stored = registration(env.entityStore(), ident);
+    if (stored != null && ExternalTableIdentity.storedId(stored) == null) {
+      tables.loadTable(requested);
+      // A load can return the connector snapshot after a failed store update. Do not commit
+      // a rename until the first binding has actually been persisted.
+      TableEntity bound = registration(env.entityStore(), ident);
+      if ((bound == null || ExternalTableIdentity.storedId(bound) == null)
+          && dispatcher.tableUuid(context, table) != null) {
+        throw new IllegalStateException("Failed to bind the existing registration for " + ident);
+      }
     }
-
-    // A cold import may acquire its parent schema's write lock. Do it outside the table lock.
-    LoadTableResponse response = dispatcher.updateTable(context, table, request);
-    if (!registeredTablesOnly) {
-      tables.importTable(requested, AuditInfo.EMPTY);
+    if (stored == null) {
+      LoadTableResponse response = dispatcher.updateTable(context, table, request);
+      if (!registeredTablesOnly) {
+        tables.importTable(requested, AuditInfo.EMPTY);
+      }
+      return response;
     }
-    return response;
+    return TreeLockUtils.doWithTreeLock(
+        ident,
+        LockType.WRITE,
+        () -> {
+          LoadTableResponse response = dispatcher.updateTable(context, table, request);
+          // Reconcile from the latest source snapshot, including commits from other replicas.
+          tables.importTable(requested, AuditInfo.EMPTY);
+          return response;
+        });
   }
 
-  // Iceberg evaluates requirements against the actual base on every commit attempt. A separate
-  // load before the commit could observe a stale schema, especially after a retry.
-  private static final class CommitSchema implements UpdateRequirement {
-    private final List<ColumnEntity> storedColumns;
-    @Nullable private Schema schema;
-
-    private CommitSchema(List<ColumnEntity> storedColumns) {
-      this.storedColumns = storedColumns;
+  @Nullable
+  private static TableEntity registration(EntityStore store, NameIdentifier ident) {
+    try {
+      return store.getTableForReconciliation(ident);
+    } catch (NoSuchEntityException missing) {
+      return null;
+    } catch (IOException e) {
+      throw new RuntimeException("Failed to check table registration for " + ident, e);
     }
+  }
 
-    /** {@inheritDoc} */
-    @Override
-    public void validate(TableMetadata base) {
-      schema = base.schema();
+  private static boolean matches(
+      TableEntity current, @Nullable TableEntity before, @Nullable String uuid) {
+    String stored = ExternalTableIdentity.storedId(current);
+    if (stored != null) {
+      return stored.equals(uuid);
     }
-
-    private Map<Long, Integer> columnIdChanges(TableMetadata committed) {
-      if (schema == null
-          || schema.schemaId() == committed.currentSchemaId()
-          || storedColumns.size() != schema.columns().size()) {
-        return Map.of();
-      }
-      StructType current = committed.schema().asStruct();
-      Map<Long, Integer> changes = new HashMap<>();
-      for (ColumnEntity column : storedColumns) {
-        // Only bind a field to a Gravitino ID when the stored layout matches the commit base.
-        if (column.position() < 0 || column.position() >= storedColumns.size()) {
-          return Map.of();
-        }
-        NestedField field = schema.columns().get(column.position());
-        if (!field.name().equals(column.name())) {
-          return Map.of();
-        }
-        NestedField updated = current.field(field.fieldId());
-        if (updated == null || !field.name().equals(updated.name())) {
-          // Resolve renames by field ID when the catalog is loaded for import. The name in
-          // this response may already belong to another field by then.
-          changes.put(column.id(), updated == null ? null : field.fieldId());
-        }
-      }
-      return changes;
-    }
+    // Unbound legacy registrations can only be identified by the ID observed before the DDL.
+    return before != null && before.id().equals(current.id());
   }
 
   private void importTableAndSetOwner(
@@ -463,29 +438,21 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
       TableIdentifier table,
       boolean purgeRequested,
       NameIdentifier ident) {
-    // Another replica can recreate the table at any point after the drop. Capture the registration
-    // before calling Iceberg, since checking tableExists afterwards cannot identify the old table.
     EntityStore store = GravitinoEnv.getInstance().entityStore();
-    Long expectedId;
-    try {
-      expectedId = store.getTableIdForDrop(ident);
-    } catch (NoSuchEntityException missing) {
-      expectedId = null;
-    } catch (IOException e) {
-      throw new RuntimeException("Failed to check table registration for " + ident, e);
-    }
-
+    TableEntity before = registration(store, ident);
+    String uuid = dispatcher.tableUuid(context, table);
     dispatcher.dropTable(context, table, purgeRequested);
-    if (expectedId == null) {
-      // No registration to retire. A later import may already belong to a replacement.
+    if (before == null && uuid == null) {
       return;
     }
     try {
-      store.deleteTableIfIdMatches(ident, expectedId);
+      // Even on a lookup miss, a peer may have registered the original before Iceberg dropped it.
+      store.deleteTableIfMatches(ident, current -> matches(current, before, uuid));
+    } catch (NoSuchEntityException missing) {
+      // No registration to retire.
     } catch (IOException | RuntimeException e) {
       // The backend drop succeeded. Retrying it by name could drop a replacement.
-      LOG.warn(
-          "Failed to retire registration {} for dropped Iceberg table {}", expectedId, ident, e);
+      LOG.warn("Failed to retire registration for dropped Iceberg table {}", ident, e);
     }
   }
 

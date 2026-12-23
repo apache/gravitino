@@ -671,8 +671,7 @@ public class TestTableNormalizeDispatcher extends TestOperationDispatcher {
 
     AuditInfo audit = AuditInfo.builder().withCreator("creator").build();
     dispatcher.importTable(requested, audit);
-    Mockito.verify(mockDispatcher)
-        .importTable(Mockito.eq(resolved), Mockito.same(audit), Mockito.eq(Map.of()));
+    Mockito.verify(mockDispatcher).importTable(Mockito.eq(resolved), Mockito.same(audit));
 
     dispatcher.loadTable(requested);
     dispatcher.alterTable(requested, TableChange.rename("x"));

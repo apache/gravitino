@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.Config;
@@ -540,8 +541,8 @@ public class RelationalEntityStore
 
   /** {@inheritDoc} */
   @Override
-  public long getTableIdForDrop(NameIdentifier ident) throws IOException {
-    return backend.getTableId(ident);
+  public TableEntity getTableForReconciliation(NameIdentifier ident) throws IOException {
+    return backend.get(ident, Entity.EntityType.TABLE);
   }
 
   @Override
@@ -615,9 +616,10 @@ public class RelationalEntityStore
 
   /** {@inheritDoc} */
   @Override
-  public boolean deleteTableIfIdMatches(NameIdentifier ident, long expectedId) throws IOException {
+  public boolean deleteTableIfMatches(NameIdentifier ident, Predicate<TableEntity> matches)
+      throws IOException {
     return deleteWithCacheInvalidation(
-        ident, Entity.EntityType.TABLE, () -> backend.deleteTableIfIdMatches(ident, expectedId));
+        ident, Entity.EntityType.TABLE, () -> backend.deleteTableIfMatches(ident, matches));
   }
 
   @Override

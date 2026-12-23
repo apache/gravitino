@@ -22,6 +22,7 @@ package org.apache.gravitino.iceberg.service.dispatcher;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.auth.AuthConstants;
@@ -130,6 +131,16 @@ public class IcebergTableOperationExecutor implements IcebergTableOperationDispa
         .updateTable(
             tableIdentifier,
             IcebergOwnerPropertyGuard.protect(updateTableRequest, context.userName()));
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  @Nullable
+  public String tableUuid(IcebergRequestContext context, TableIdentifier table) {
+    return icebergCatalogWrapperManager
+        .getCatalogWrapper(context.catalogName())
+        .loadTableMetadata(table)
+        .uuid();
   }
 
   @Override

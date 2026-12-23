@@ -311,9 +311,13 @@ public class TestEntityChangeLogService extends TestJDBCBackend {
     backend.insert(table, false);
     long beforeDrop = maxEntityChangeId();
 
-    Assertions.assertFalse(backend.deleteTableIfIdMatches(table.nameIdentifier(), table.id() + 1));
+    Assertions.assertFalse(
+        backend.deleteTableIfMatches(
+            table.nameIdentifier(), current -> current.id() == table.id() + 1));
     Assertions.assertEquals(beforeDrop, maxEntityChangeId());
-    Assertions.assertTrue(backend.deleteTableIfIdMatches(table.nameIdentifier(), table.id()));
+    Assertions.assertTrue(
+        backend.deleteTableIfMatches(
+            table.nameIdentifier(), current -> current.id().equals(table.id())));
     assertEntityChange(
         beforeDrop,
         METALAKE_NAME,

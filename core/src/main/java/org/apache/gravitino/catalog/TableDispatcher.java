@@ -19,7 +19,6 @@
 
 package org.apache.gravitino.catalog;
 
-import java.util.Map;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.meta.AuditInfo;
@@ -45,20 +44,5 @@ public interface TableDispatcher extends TableCatalog {
    * @return the imported table
    * @throws NoSuchTableException if the external table does not exist
    */
-  default Table importTable(NameIdentifier ident, AuditInfo auditInfo) throws NoSuchTableException {
-    return importTable(ident, auditInfo, Map.of());
-  }
-
-  /**
-   * Imports a table after an external commit that identified renamed or dropped columns.
-   *
-   * @param ident the identifier of the existing external table
-   * @param auditInfo fallback creation audit
-   * @param columnIdChanges stored top-level column IDs mapped to their stable source IDs for
-   *     renames, or {@code null} for dropped columns, even when a new column reuses the name
-   * @return the imported table
-   * @throws NoSuchTableException if the external table does not exist
-   */
-  Table importTable(NameIdentifier ident, AuditInfo auditInfo, Map<Long, Integer> columnIdChanges)
-      throws NoSuchTableException;
+  Table importTable(NameIdentifier ident, AuditInfo auditInfo) throws NoSuchTableException;
 }

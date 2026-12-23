@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.HasIdentifier;
@@ -416,13 +417,16 @@ public class TableMetaService {
    * Deletes a registration using the same ID and version for the row check and dependent cleanup.
    *
    * @param identifier the table identifier
-   * @param expectedId the table ID observed before the external drop, or null for a normal delete
+   * @param matches registration check, or null for an unconditional delete
    * @return false if the name now belongs to another table
    * @throws NoSuchEntityException if the registration no longer exists
    */
-  public boolean deleteTable(NameIdentifier identifier, @Nullable Long expectedId) {
-    TablePO tablePO = getTablePOByIdentifier(identifier);
-    if (expectedId != null && !expectedId.equals(tablePO.getTableId())) {
+  public boolean deleteTable(NameIdentifier identifier, @Nullable Predicate<TableEntity> matches) {
+    TablePO tablePO = getTablePOByIdentifier(identifier, matches == null ? ops : snapshotOps);
+    if (matches != null
+        && !matches.test(
+            POConverters.fromTableAndColumnPOs(
+                tablePO, tablePO.requireColumnPOs(), identifier.namespace()))) {
       return false;
     }
 

@@ -24,7 +24,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import java.util.Map;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.authorization.OwnerDispatcher;
@@ -55,14 +54,13 @@ public class TestImportDispatcherDelegation {
     Table imported = mock(Table.class);
     EventBus events = mock(EventBus.class);
     OwnerDispatcher owner = mock(OwnerDispatcher.class);
-    Map<Long, Integer> changes = Map.of(1L, 2);
-    when(delegate.importTable(IDENTIFIER, AUDIT, changes)).thenReturn(imported);
+    when(delegate.importTable(IDENTIFIER, AUDIT)).thenReturn(imported);
     TableDispatcher dispatcher =
         new TableHookDispatcher(new TableEventDispatcher(events, delegate), () -> owner);
 
-    Assertions.assertSame(imported, dispatcher.importTable(IDENTIFIER, AUDIT, changes));
+    Assertions.assertSame(imported, dispatcher.importTable(IDENTIFIER, AUDIT));
 
-    verify(delegate).importTable(IDENTIFIER, AUDIT, changes);
+    verify(delegate).importTable(IDENTIFIER, AUDIT);
     verifyNoInteractions(events, owner);
   }
 

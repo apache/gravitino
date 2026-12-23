@@ -2529,33 +2529,6 @@ public class TestTableOperationDispatcher extends TestOperationDispatcher {
   }
 
   @Test
-  void testImportReplacesColumnEvenWhenItsDefinitionIsUnchanged() throws IOException {
-    Namespace ns = Namespace.of(metalake, catalog, "schema_import_replacement");
-    Map<String, String> props = ImmutableMap.of("k1", "v1", "k2", "v2");
-    schemaOperationDispatcher.createSchema(NameIdentifier.of(ns.levels()), "comment", props);
-    NameIdentifier table = NameIdentifier.of(ns, "t");
-    Column[] columns = {
-      Column.of("kept", Types.IntegerType.get()), Column.of("replaced", Types.IntegerType.get())
-    };
-    tableOperationDispatcher.createTable(table, columns, "comment", props, new Transform[0]);
-    Map<String, Long> before = columnIds(table);
-
-    tableOperationDispatcher.importTable(
-        table, AuditInfo.EMPTY, Collections.singletonMap(before.get("replaced"), null));
-
-    Map<String, Long> after = columnIds(table);
-    Assertions.assertEquals(before.get("kept"), after.get("kept"));
-    Assertions.assertNotEquals(before.get("replaced"), after.get("replaced"));
-    // A delayed import must not drop the replacement that now owns the same name.
-    tableOperationDispatcher.importTable(
-        table, AuditInfo.EMPTY, Collections.singletonMap(before.get("replaced"), null));
-    // A catalog without source IDs cannot verify a rename. Preserve the ordinary name match.
-    tableOperationDispatcher.importTable(table, AuditInfo.EMPTY, Map.of(after.get("kept"), 17));
-    tableOperationDispatcher.loadTable(table);
-    Assertions.assertEquals(after, columnIds(table));
-  }
-
-  @Test
   public void testLoadDoesNotUndoConcurrentColumnRename() throws IOException {
     Namespace tableNs = Namespace.of(metalake, catalog, "schema_load_race");
     Map<String, String> props = ImmutableMap.of("k1", "v1", "k2", "v2");

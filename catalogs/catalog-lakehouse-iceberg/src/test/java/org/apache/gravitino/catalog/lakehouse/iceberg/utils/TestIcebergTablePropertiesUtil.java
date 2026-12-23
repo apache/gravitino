@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.util.Map;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergColumn;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergTable;
+import org.apache.gravitino.connector.SupportsExternalId;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.expressions.transforms.Transforms;
@@ -53,9 +54,10 @@ class TestIcebergTablePropertiesUtil {
     Schema replacement = new Schema(Types.NestedField.required(2, "b", Types.LongType.get()));
     TableMetadata second = TableMetadata.buildFrom(first).setCurrentSchema(replacement, 2).build();
     IcebergTable latest = IcebergTable.fromIcebergTable(second, "events");
-    Assertions.assertEquals("b", original.columnNameById(1));
-    Assertions.assertNull(latest.columnNameById(1));
-    Assertions.assertEquals("b", latest.columnNameById(2));
+    Assertions.assertEquals(metadata.uuid(), original.externalId());
+    Assertions.assertEquals(original.externalId(), latest.externalId());
+    Assertions.assertEquals("1", ((SupportsExternalId) original.columns()[0]).externalId());
+    Assertions.assertEquals("2", ((SupportsExternalId) latest.columns()[0]).externalId());
   }
 
   @Test

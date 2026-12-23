@@ -41,7 +41,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -57,7 +56,7 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.connector.MaskAndOmitKeys;
-import org.apache.gravitino.connector.SupportsColumnIds;
+import org.apache.gravitino.connector.SupportsExternalId;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.dto.rel.expressions.FunctionArg;
 import org.apache.gravitino.dto.util.DTOConverters;
@@ -198,16 +197,14 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     if (!supportsTables(ident)) {
       throw new NoSuchTableException("Catalog for table %s does not support tables", ident);
     }
-    return loadAndImportTable(ident, AuditInfo.EMPTY, Map.of());
+    return loadAndImportTable(ident, AuditInfo.EMPTY);
   }
 
   /** {@inheritDoc} */
   @Override
-  public Table importTable(
-      NameIdentifier ident, AuditInfo auditInfo, Map<Long, Integer> columnIdChanges)
-      throws NoSuchTableException {
+  public Table importTable(NameIdentifier ident, AuditInfo auditInfo) throws NoSuchTableException {
     Preconditions.checkArgument(auditInfo != null, "auditInfo must not be null");
-    return loadAndImportTable(ident, auditInfo, columnIdChanges);
+    return loadAndImportTable(ident, auditInfo);
   }
 
   /**
@@ -395,15 +392,21 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
                                 updateColumnsIfNecessary(
                                     alteredTable,
                                     tableEntity,
-                                    alignNameChangesWithCatalogColumns(
-                                        alignNameChangesWithStoredColumns(
-                                            catalogResult.columnNameChanges, tableEntity.columns()),
-                                        alteredTable.columns()));
+                                    catalogResult.identity.changes(
+                                        tableEntity,
+                                        alignNameChangesWithCatalogColumns(
+                                            alignNameChangesWithStoredColumns(
+                                                catalogResult.columnNameChanges,
+                                                tableEntity.columns()),
+                                            alteredTable.columns())));
 
                             return TableEntity.builder()
                                 .withId(tableEntity.id())
                                 .withName(alteredTable.name())
                                 .withNamespace(newNamespace)
+                                .withProperties(
+                                    catalogResult.identity.properties(
+                                        tableEntity.properties(), columnsUpdateResult.getRight()))
                                 .withColumns(columnsUpdateResult.getRight())
                                 .withAuditInfo(
                                     AuditInfo.builder()
@@ -630,10 +633,8 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
         NoSuchSchemaException.class);
   }
 
-  private Table loadAndImportTable(
-      NameIdentifier ident, AuditInfo importAudit, Map<Long, Integer> columnIdChanges)
+  private Table loadAndImportTable(NameIdentifier ident, AuditInfo importAudit)
       throws NoSuchTableException {
-    Map<Long, String> resolvedNames = columnIdChanges.isEmpty() ? Map.of() : new HashMap<>();
     EntityCombinedTable entityCombinedTable =
         TreeLockUtils.doWithTreeLock(
             ident,
@@ -646,16 +647,10 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
                   && !isManagedEntity(getCatalogIdentifier(ident), Capability.Scope.TABLE)) {
                 return null;
               }
-              return internalLoadTable(
-                  ident, table -> resolveColumnNames(table, columnIdChanges, resolvedNames));
+              return internalLoadTable(ident);
             });
 
     if (entityCombinedTable == null || !entityCombinedTable.imported()) {
-      // A first import already uses the committed schema. Replaying a swap or a drop on it
-      // would assign the new columns the wrong identities.
-      if (!resolvedNames.isEmpty()) {
-        resolvedNames.clear();
-      }
       // Load the schema to make sure the schema is imported.
       SchemaDispatcher schemaDispatcher = getSchemaDispatcher();
       NameIdentifier schemaIdent = NameIdentifier.of(ident.namespace().levels());
@@ -686,8 +681,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
 
     // Update the column entities in Gravitino store if the columns are different from the ones
     // fetching from the underlying source.
-    TableEntity updatedEntity =
-        updateColumnsIfNecessaryWhenLoad(ident, entityCombinedTable, resolvedNames);
+    TableEntity updatedEntity = updateColumnsIfNecessaryWhenLoad(ident, entityCombinedTable);
     updatedEntity =
         fillMissingCreationAudit(
             updatedEntity,
@@ -757,6 +751,32 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
       return table;
     }
 
+    TableEntity previous = table.tableFromGravitino();
+    if (previous != null && table.identity().replaces(previous)) {
+      // Read the source again after observing the registration. A peer may already have
+      // published the replacement while the first source load was in progress.
+      table = internalLoadTable(identifier);
+      if (table.imported()) {
+        return table;
+      }
+      if (table.identity().replaces(previous)) {
+        try {
+          if (!store.deleteTableIfMatches(
+              identifier,
+              current ->
+                  current.id().equals(previous.id())
+                      && ExternalTableIdentity.storedId(previous)
+                          .equals(ExternalTableIdentity.storedId(current)))) {
+            throw new OptimisticLockException("Registration changed for %s", identifier);
+          }
+        } catch (NoSuchEntityException ignored) {
+          // Another node already retired this registration. The import below is create-only.
+        } catch (IOException e) {
+          throw new GravitinoRuntimeException(e, "Failed to retire replaced table %s", identifier);
+        }
+      }
+    }
+
     StringIdentifier stringId = null;
     try {
       stringId = table.stringIdentifier();
@@ -783,12 +803,14 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
       uid = idGenerator.nextId();
     }
 
+    // A registration retired above belongs to a different table, including its creation audit.
+    Table source = table.tableFromCatalog();
     AuditInfo audit =
         AuditInfo.builder()
-            .withCreator(table.auditInfo().creator())
-            .withCreateTime(table.auditInfo().createTime())
-            .withLastModifier(table.auditInfo().lastModifier())
-            .withLastModifiedTime(table.auditInfo().lastModifiedTime())
+            .withCreator(source.auditInfo().creator())
+            .withCreateTime(source.auditInfo().createTime())
+            .withLastModifier(source.auditInfo().lastModifier())
+            .withLastModifiedTime(source.auditInfo().lastModifiedTime())
             .build();
     if (audit.creator() == null) {
       audit = audit.merge(importAudit, false /* overwrite */);
@@ -800,6 +822,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
             .withId(uid)
             .withName(identifier.name())
             .withNamespace(identifier.namespace())
+            .withProperties(table.identity().properties(Map.of(), columnEntityList))
             .withColumns(columnEntityList)
             .withAuditInfo(audit)
             .build();
@@ -819,6 +842,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     }
 
     return EntityCombinedTable.of(table.tableFromCatalog(), tableEntity)
+        .withIdentity(table.identity())
         .withHiddenProperties(table.hiddenProperties());
   }
 
@@ -831,37 +855,13 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     return schemaDispatcher;
   }
 
-  // Resolve IDs before detaching the connector snapshot. A later commit may already have
-  // replaced the rename target under the same name. A missing field is a drop in this snapshot.
-  private static void resolveColumnNames(
-      Table table, Map<Long, Integer> columnIdChanges, Map<Long, String> resolvedNames) {
-    columnIdChanges.forEach(
-        (storedId, sourceId) -> {
-          if (sourceId == null) {
-            resolvedNames.put(storedId, null);
-          } else if (table instanceof SupportsColumnIds source) {
-            resolvedNames.put(storedId, source.columnNameById(sourceId));
-          }
-        });
-  }
-
   private EntityCombinedTable internalLoadTable(NameIdentifier ident) {
-    return internalLoadTable(ident, table -> {});
-  }
-
-  private EntityCombinedTable internalLoadTable(NameIdentifier ident, Consumer<Table> onLoad) {
     NameIdentifier catalogIdentifier = getCatalogIdentifier(ident);
     TableCatalogResult catalogResult =
         doWithCatalog(
             catalogIdentifier,
             catalog -> {
-              Table table =
-                  catalog.doWithTableOps(
-                      tableOps -> {
-                        Table loaded = tableOps.loadTable(ident);
-                        onLoad.accept(loaded);
-                        return loaded;
-                      });
+              Table table = catalog.doWithTableOps(tableOps -> tableOps.loadTable(ident));
               return snapshotTable(catalog, table);
             },
             NoSuchTableException.class);
@@ -877,6 +877,24 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     }
 
     StringIdentifier stringId = getStringIdFromProperties(table.properties());
+    if (catalogResult.identity != ExternalTableIdentity.NONE) {
+      TableEntity registered;
+      try {
+        registered = store.getTableForReconciliation(ident);
+      } catch (NoSuchEntityException missing) {
+        registered = null;
+      } catch (IOException e) {
+        throw new GravitinoRuntimeException(e, "Failed to read registration for %s", ident);
+      }
+      boolean imported =
+          registered != null
+              && !catalogResult.identity.replaces(registered)
+              && (stringId == null || stringId.id() == registered.id().longValue());
+      return EntityCombinedTable.of(table, registered)
+          .withIdentity(catalogResult.identity)
+          .withHiddenProperties(catalogResult.hiddenProperties)
+          .withImported(imported);
+    }
     // Case 1: The table is not created by Gravitino or the external system does not support storing
     // string identifier.
     if (stringId == null) {
@@ -1005,6 +1023,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
             .withId(catalogResult.id)
             .withName(ident.name())
             .withNamespace(ident.namespace())
+            .withProperties(catalogResult.identity.properties(Map.of(), columnEntityList))
             .withColumns(columnEntityList)
             .withAuditInfo(audit)
             .build();
@@ -1073,7 +1092,11 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     MaskAndOmitKeys hiddenProperties =
         getMaskAndOmitKeys(
             catalog, HasPropertyMetadata::tablePropertiesMetadata, snapshot.properties());
-    return new TableCatalogResult(snapshot, managed, hiddenProperties);
+    ExternalTableIdentity identity =
+        !managed && table instanceof SupportsExternalId
+            ? catalog.doWithCatalog(ignored -> ExternalTableIdentity.from(table))
+            : ExternalTableIdentity.NONE;
+    return new TableCatalogResult(snapshot, managed, hiddenProperties, identity);
   }
 
   private TableCatalogResult snapshotTable(CatalogManager.CatalogWrapper catalog, Table table)
@@ -1476,32 +1499,23 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     return Pair.of(columnsNeedsUpdate, columnsToInsert);
   }
 
-  private Pair<Boolean, List<ColumnEntity>> reconcileImportedColumns(
-      Table table, @Nullable TableEntity entity, Map<Long, String> columnIdChanges) {
-    // Resolve IDs again inside the store update. An overlapping import may have renamed a
-    // dropped column or put a different column under its old name.
-    if (columnIdChanges.isEmpty() || entity == null) {
-      return updateColumnsIfNecessary(table, entity, Map.of());
-    }
-    Map<String, String> changes = new HashMap<>();
-    for (ColumnEntity column : entity.columns()) {
-      if (columnIdChanges.containsKey(column.id())) {
-        changes.put(column.name(), columnIdChanges.get(column.id()));
-      }
-    }
-    return updateColumnsIfNecessary(table, entity, changes);
-  }
-
+  @Nullable
   private TableEntity updateColumnsIfNecessaryWhenLoad(
-      NameIdentifier tableIdent,
-      EntityCombinedTable combinedTable,
-      Map<Long, String> columnIdChanges) {
+      NameIdentifier tableIdent, EntityCombinedTable combinedTable) {
+    ExternalTableIdentity identity = combinedTable.identity();
+    TableEntity registered = combinedTable.tableFromGravitino();
+    if (registered == null) {
+      return null;
+    }
     Pair<Boolean, List<ColumnEntity>> columnsUpdateResult =
-        reconcileImportedColumns(
-            combinedTable.tableFromCatalog(), combinedTable.tableFromGravitino(), columnIdChanges);
+        updateColumnsIfNecessary(
+            combinedTable.tableFromCatalog(),
+            registered,
+            identity.changes(registered, Collections.emptyMap()));
 
-    // No need to update the columns
-    if (!columnsUpdateResult.getLeft()) {
+    if (!columnsUpdateResult.getLeft()
+        && (identity == ExternalTableIdentity.NONE
+            || ExternalTableIdentity.storedId(registered) != null)) {
       return combinedTable.tableFromGravitino();
     }
 
@@ -1531,30 +1545,38 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
                         id,
                         TableEntity.class,
                         TABLE,
-                        entity ->
-                            TableEntity.builder()
-                                .withId(entity.id())
-                                .withName(entity.name())
-                                .withNamespace(entity.namespace())
-                                .withComment(entity.comment())
-                                .withProperties(entity.properties())
-                                .withColumns(
-                                    reconcileImportedColumns(
-                                            tableFromCatalog, entity, columnIdChanges)
-                                        .getRight())
-                                .withPartitioning(entity.partitioning())
-                                .withDistribution(entity.distribution())
-                                .withSortOrders(entity.sortOrders())
-                                .withIndexes(entity.indexes())
-                                .withAuditInfo(
-                                    AuditInfo.builder()
-                                        .withCreator(entity.auditInfo().creator())
-                                        .withCreateTime(entity.auditInfo().createTime())
-                                        .withLastModifier(
-                                            PrincipalUtils.getCurrentPrincipal().getName())
-                                        .withLastModifiedTime(Instant.now())
-                                        .build())
-                                .build()),
+                        entity -> {
+                          if (!entity.id().equals(registered.id())) {
+                            throw new OptimisticLockException(
+                                "Registration changed for %s", tableIdent);
+                          }
+                          List<ColumnEntity> columns =
+                              updateColumnsIfNecessary(
+                                      tableFromCatalog,
+                                      entity,
+                                      identity.changes(entity, Collections.emptyMap()))
+                                  .getRight();
+                          return TableEntity.builder()
+                              .withId(entity.id())
+                              .withName(entity.name())
+                              .withNamespace(entity.namespace())
+                              .withComment(entity.comment())
+                              .withProperties(identity.properties(entity.properties(), columns))
+                              .withColumns(columns)
+                              .withPartitioning(entity.partitioning())
+                              .withDistribution(entity.distribution())
+                              .withSortOrders(entity.sortOrders())
+                              .withIndexes(entity.indexes())
+                              .withAuditInfo(
+                                  AuditInfo.builder()
+                                      .withCreator(entity.auditInfo().creator())
+                                      .withCreateTime(entity.auditInfo().createTime())
+                                      .withLastModifier(
+                                          PrincipalUtils.getCurrentPrincipal().getName())
+                                      .withLastModifiedTime(Instant.now())
+                                      .build())
+                              .build();
+                        }),
                 "UPDATE",
                 combinedTable.tableFromGravitino().id()));
   }
@@ -1620,9 +1642,15 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
 
     final Table table;
     final boolean managed;
+    final ExternalTableIdentity identity;
     final MaskAndOmitKeys hiddenProperties;
 
-    private TableCatalogResult(Table table, boolean managed, MaskAndOmitKeys hiddenProperties) {
+    private TableCatalogResult(
+        Table table,
+        boolean managed,
+        MaskAndOmitKeys hiddenProperties,
+        ExternalTableIdentity identity) {
+      this.identity = identity;
       this.table = table;
       this.managed = managed;
       this.hiddenProperties = hiddenProperties;
@@ -1638,7 +1666,11 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
         TableCatalogResult tableResult,
         Optional<TableEntity> tableEntityBeforeRename,
         Map<String, String> columnNameChanges) {
-      super(tableResult.table, tableResult.managed, tableResult.hiddenProperties);
+      super(
+          tableResult.table,
+          tableResult.managed,
+          tableResult.hiddenProperties,
+          tableResult.identity);
       this.tableEntityBeforeRename = tableEntityBeforeRename;
       this.columnNameChanges = columnNameChanges;
     }
@@ -1649,7 +1681,11 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     private final long id;
 
     private CreateTableCatalogResult(TableCatalogResult tableResult, long id) {
-      super(tableResult.table, tableResult.managed, tableResult.hiddenProperties);
+      super(
+          tableResult.table,
+          tableResult.managed,
+          tableResult.hiddenProperties,
+          tableResult.identity);
       this.id = id;
     }
   }

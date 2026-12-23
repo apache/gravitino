@@ -33,6 +33,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
@@ -509,11 +510,12 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
 
   /** {@inheritDoc} */
   @Override
-  public boolean deleteTableIfIdMatches(NameIdentifier ident, long expectedId) throws IOException {
+  public boolean deleteTableIfMatches(NameIdentifier ident, Predicate<TableEntity> matches)
+      throws IOException {
     return deleteWithChangeLog(
         ident,
         Entity.EntityType.TABLE,
-        () -> TableMetaService.getInstance().deleteTable(ident, expectedId));
+        () -> TableMetaService.getInstance().deleteTable(ident, matches));
   }
 
   @Override

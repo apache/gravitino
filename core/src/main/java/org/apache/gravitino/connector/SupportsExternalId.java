@@ -21,16 +21,14 @@ package org.apache.gravitino.connector;
 import javax.annotation.Nullable;
 import org.apache.gravitino.annotation.Evolving;
 
-/** A connector table snapshot that can resolve stable source IDs for its top-level columns. */
+/** Optional stable identity supplied by a connector for a table or one of its columns. */
 @Evolving
-public interface SupportsColumnIds {
-
+public interface SupportsExternalId {
   /**
-   * Resolves an ID in the same snapshot that supplied the table's columns, without reloading it.
+   * Returns the identity in this snapshot. Column IDs are scoped to the external table ID.
    *
-   * @param id the source column ID
-   * @return the current top-level name, or null if the column no longer exists
+   * @return the stable ID across renames, or null if unavailable
    */
   @Nullable
-  String columnNameById(int id);
+  String externalId();
 }
