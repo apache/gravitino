@@ -73,11 +73,11 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
@@ -226,15 +226,24 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
     }
     ConnectorTableHandle reader = GravitinoHandle.unWrap(tableHandle);
     Map<String, ColumnHandle> handles = internalMetadata.getColumnHandles(session, reader);
-    Set<ColumnHandle> resolved = new HashSet<>();
+    List<ColumnMetadata> candidates = metadata.getColumns();
+    if (occurrences.values().stream().anyMatch(count -> count > 1)) {
+      // DefaultJdbcMetadata returns handles in reader order. A skipped quoted name can
+      // precede the surviving column by several positions, so do not keep its ordinal.
+      Map<String, ColumnMetadata> byName = new HashMap<>();
+      for (ColumnMetadata column : candidates) {
+        byName.put(column.getName(), column);
+      }
+      candidates = handles.keySet().stream().map(byName::get).filter(Objects::nonNull).toList();
+    }
     List<ColumnMetadata> columns = new ArrayList<>();
-    for (ColumnMetadata column : metadata.getColumns()) {
+    for (ColumnMetadata column : candidates) {
       if (!external.contains(column.getName())) {
         columns.add(column);
         continue;
       }
       ColumnHandle handle = handles.get(column.getName());
-      if (handle != null && resolved.add(handle)) {
+      if (handle != null) {
         // JDBC reads the type locally from the handle. A table lookup would also load properties.
         ColumnMetadata nativeColumn = internalMetadata.getColumnMetadata(session, reader, handle);
         columns.add(

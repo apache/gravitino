@@ -31,6 +31,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import io.trino.spi.TrinoException;
 import io.trino.spi.connector.ColumnHandle;
 import io.trino.spi.connector.ColumnMetadata;
@@ -220,7 +221,8 @@ public class TestGravitinoMetadataColumnCheck {
 
   private void assertCollision(Column first, Column second, Type type, String comment) {
     ConnectorMetadata reader = mock(ConnectorMetadata.class);
-    GravitinoMetadata jdbc = jdbcMetadata(reader, first, second);
+    GravitinoMetadata jdbc =
+        jdbcMetadata(reader, first, Column.of("id", Types.IntegerType.get()), second);
     ConnectorTableHandle internal = GravitinoHandle.unWrap(tableHandle);
     ColumnHandle handle = mock(ColumnHandle.class);
     ColumnMetadata survivor =
@@ -230,12 +232,22 @@ public class TestGravitinoMetadataColumnCheck {
             .setComment(Optional.of(comment))
             .setNullable(false)
             .build();
-    when(reader.getColumnHandles(session, internal)).thenReturn(Map.of("amount", handle));
+    ColumnHandle id = mock(ColumnHandle.class);
+    boolean skippedFirst = first.name().equals("Amount");
+    when(reader.getColumnHandles(session, internal))
+        .thenReturn(
+            skippedFirst
+                ? ImmutableMap.of("id", id, "amount", handle)
+                : ImmutableMap.of("amount", handle, "id", id));
     when(reader.getColumnMetadata(session, internal, handle)).thenReturn(survivor);
 
     List<ColumnMetadata> visible = jdbc.getTableMetadata(session, tableHandle).getColumns();
-    assertEquals(List.of(survivor), visible);
-    assertEquals(comment, ColumnComments.read(visible.get(0)));
+    assertEquals(
+        skippedFirst ? List.of("id", "amount") : List.of("amount", "id"),
+        visible.stream().map(ColumnMetadata::getName).toList());
+    ColumnMetadata amount = visible.get(skippedFirst ? 1 : 0);
+    assertEquals(survivor, amount);
+    assertEquals(comment, ColumnComments.read(amount));
     verify(reader).getColumnMetadata(session, internal, handle);
   }
 
