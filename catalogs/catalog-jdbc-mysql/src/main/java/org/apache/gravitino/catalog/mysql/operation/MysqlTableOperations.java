@@ -39,7 +39,6 @@ import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import javax.annotation.Nullable;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.lang3.ArrayUtils;
@@ -48,7 +47,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
-import org.apache.gravitino.catalog.jdbc.operation.JdbcTableOperations;
+import org.apache.gravitino.catalog.jdbc.operation.MysqlCompatibleTableOperations;
 import org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils;
 import org.apache.gravitino.catalog.mysql.MysqlTablePropertiesMetadata;
 import org.apache.gravitino.exceptions.NoSuchColumnException;
@@ -65,7 +64,7 @@ import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 
 /** Table operations for MySQL. */
-public class MysqlTableOperations extends JdbcTableOperations {
+public class MysqlTableOperations extends MysqlCompatibleTableOperations {
 
   private static final MysqlTablePropertiesMetadata TABLE_PROPERTIES_METADATA =
       new MysqlTablePropertiesMetadata();
@@ -196,12 +195,6 @@ public class MysqlTableOperations extends JdbcTableOperations {
             "Table %s does not exist in %s.", tableName, connection.getCatalog());
       }
     }
-  }
-
-  @Override
-  protected boolean isGeneratedColumn(@Nullable String columnDef) {
-    // Connector/J also marks DEFAULT_GENERATED expressions. Only those have a COLUMN_DEF.
-    return columnDef == null;
   }
 
   @Override

@@ -175,6 +175,33 @@ public class TestPostgreSqlTableOperationsSqlGeneration {
   }
 
   @Test
+  void testAutoIncrementValidationPrecedesByteConversion() {
+    TestablePostgreSqlTableOperations operations = new TestablePostgreSqlTableOperations();
+    JdbcColumn column =
+        JdbcColumn.builder()
+            .withName("bad")
+            .withType(Types.ByteType.get())
+            .withNullable(false)
+            .withAutoIncrement(true)
+            .build();
+    IllegalArgumentException create =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> operations.createTableSql("t", new JdbcColumn[] {column}));
+    IllegalArgumentException add =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                operations.alterTableSql(
+                    "t",
+                    TableChange.addColumn(
+                        new String[] {"bad"}, Types.ByteType.get(), null, null, false, true)));
+    Assertions.assertTrue(create.getMessage().contains("column bad of type byte"));
+    Assertions.assertTrue(create.getMessage().contains("short, integer, long"));
+    Assertions.assertEquals(create.getMessage(), add.getMessage());
+  }
+
+  @Test
   void testUnsupportedPropertyChanges() {
     TestablePostgreSqlTableOperations ops = new TestablePostgreSqlTableOperations();
     Assertions.assertThrows(
