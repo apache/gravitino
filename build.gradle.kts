@@ -374,6 +374,27 @@ licenseReport {
 }
 repositories { mavenCentral() }
 
+// Keep server drivers out of the test JVM classpath. The CI warm-up resolves this configuration too.
+val deployJdbcDrivers by configurations.creating {
+  isCanBeConsumed = false
+  isTransitive = false
+}
+
+dependencies {
+  deployJdbcDrivers("mysql:mysql-connector-java:8.0.26")
+  deployJdbcDrivers(libs.postgresql.driver)
+  deployJdbcDrivers(libs.clickhouse.driver) {
+    artifact { classifier = "all" }
+  }
+  deployJdbcDrivers(libs.sqlite.jdbc)
+}
+
+val deployJdbcDriverDir = layout.buildDirectory.dir("deploy-jdbc-drivers")
+val stageDeployJdbcDrivers by tasks.registering(Sync::class) {
+  from(deployJdbcDrivers)
+  into(deployJdbcDriverDir)
+}
+
 allprojects {
   // Gravitino Python client project didn't need to apply the Spotless plugin
   if (project.name == "client-python") {
@@ -463,6 +484,10 @@ allprojects {
   }
 
   val setTestEnvironment: (Test) -> Unit = { param ->
+    if (project.findProperty("testMode") == "deploy" && !project.hasProperty("skipITs")) {
+      param.dependsOn(stageDeployJdbcDrivers)
+      param.systemProperty("gravitino.test.jdbcDriverDir", deployJdbcDriverDir.get().asFile.absolutePath)
+    }
     param.doFirst {
       param.jvmArgs(project.property("extraJvmArgs") as List<*>)
 
