@@ -50,7 +50,7 @@ For detailed information on available operations, see [Manage Relational Metadat
 | `location`                                | Root storage path for all schemas and tables                                                                                                                                                                                                                                                                              | `s3://bucket/lakehouse` | No       |
 | `table-location-provider`                 | Name of the [table location provider](#pluggable-table-location-provider) that provisions and unprovisions the locations of this catalog's tables. Defaults to `default`, which resolves the location from the table, schema and catalog `location` properties as described below. Immutable once the catalog is created. | `default`               | No       |
 | `lance.schema-refresh-mode`               | Lance table schema refresh mode. `DECLARED_AND_EMPTY` (default) refreshes declared tables and tables with empty stored columns. `VERSION_CHECK` additionally refreshes when the Lance dataset version changes.                                                                                                            | `DECLARED_AND_EMPTY`    | No       |
-| `lance.allow-external-table-purge`        | Allow physical deletion of external or registered Lance tables, including Lance REST `DropTable` and create `OVERWRITE`. Catalog-only; table properties cannot enable it. Does not validate ownership of storage locations.                                                                                               | `false`                 | No       |
+| `lance.allow-external-table-purge`        | Allow physical deletion of external or registered Lance tables, including Lance REST `DropTable`. Catalog-only; table properties cannot enable it. Does not verify storage ownership. Does not apply to `OVERWRITE`, which retains the original dataset.                                                                  | `false`                 | No       |
 | `lance.session.metadata-cache-size-bytes` | The metadata cache size in bytes for the shared Lance session. Defaults to 1 GiB (`1073741824`). Set to `0` to disable.                                                                                                                                                                                                   | `1073741824`            | No       |
 | `lance.session.index-cache-size-bytes`    | The index cache size in bytes for the shared Lance session. Defaults to 128 MiB (`134217728`). Set to `0` to disable.                                                                                                                                                                                                     | `134217728`             | No       |
 
@@ -266,14 +266,12 @@ complete record of the locations it handed out.
 - A provider deriving a deterministic path from a table's identity hands out the same path again
   when a table of the same name is created after the old one is gone, and the built-in provider is
   one such provider. If anything survived under that path -- a drop whose data deletion failed, or a
-  format-internal drop as below -- the next creation of that name fails inside the table format
-  rather than in the provider, and keeps failing, because every retry derives the same path.
+  location retained after an overwrite -- the next creation can fail inside the table format.
   Clearing what was left behind is outside what this interface can see or do.
-- A table format that drops a table through its own internals rather than through the catalog does
-  not trigger the unprovision callback. Lance's `OVERWRITE` creation mode does this: it drops the
-  existing table and creates a new one, so the old location is never handed back. This is the same
-  shape as the cascading schema drop, which the catalog does route through its own `dropTable`, but
-  a format-internal drop is not visible to the catalog at all.
+- Lance `OVERWRITE` replaces the existing table metadata without dropping the table or
+  unprovisioning the old location. The original dataset is retained. Creating a replacement
+  dataset requires a fresh location, so a deterministic provider must allocate a different
+  path even for a declaration. Registration points to an existing dataset.
 - `alterTable(rename(...))` changes a table's identity without telling the provider, and without
   moving any data. A provider deriving the path from the table name is left with a path that no
   longer matches the name, which is cosmetic. A provider that books allocations against

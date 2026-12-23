@@ -28,6 +28,7 @@ dependencies {
   compileOnly(project(":api"))
   compileOnly(project(":common"))
   compileOnly(project(":core"))
+  compileOnly(project(":server-common"))
 
   compileOnly(libs.lance) // This will be provided by core module at runtime
   compileOnly(libs.lombok)
