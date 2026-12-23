@@ -70,7 +70,11 @@ import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.utils.PrincipalUtils;
+import org.apache.iceberg.Schema;
+import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.RuntimeIOException;
+import org.apache.iceberg.exceptions.ValidationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.core.exception.SdkException;
@@ -106,6 +110,9 @@ import software.amazon.awssdk.services.glue.model.UpdateTableRequest;
 public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas, TableCatalog {
 
   private static final Logger LOG = LoggerFactory.getLogger(GlueCatalogOperations.class);
+
+  // Iceberg reads a file as table metadata only if its location contains this.
+  private static final String ICEBERG_METADATA_FILE_SUFFIX = ".metadata.json";
 
   // The Glue Column structure has no nullable field, so a Hive-format column cannot be NOT NULL.
   // See https://docs.aws.amazon.com/glue/latest/webapi/API_Column.html
@@ -1015,12 +1022,13 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
   }
 
   /**
-   * Registers an existing Iceberg table from its metadata file. The request is checked against the
-   * file before anything is created in Glue, so that a request that does not match the file, or
-   * whose file cannot be read, is refused before anything is written. Iceberg takes the Glue
-   * columns and location from the file. The Glue table is then marked as registered, so that later
-   * changes through Gravitino touch only its Glue parameters and never write into the files it
-   * shares with the table it was registered from.
+   * Registers an existing Iceberg table from its metadata file. The file is read once, and the
+   * request is checked against it before anything is created in Glue, so that a request that does
+   * not match the file, or whose file cannot be read, is refused before anything is written. The
+   * Glue entry is created from the metadata that was checked, and takes its columns and location
+   * from it. The Glue table is then marked as registered, so that later changes through Gravitino
+   * touch only its Glue parameters and never write into the files it shares with the table it was
+   * registered from.
    */
   private GlueTable registerIcebergTable(
       NameIdentifier ident,
@@ -1036,6 +1044,14 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         StringUtils.isNotBlank(metadataLocation),
         "Property %s cannot be blank",
         GlueConstants.METADATA_LOCATION);
+    // Iceberg's parser refuses any other location before reading the file; checked here so the
+    // request is told why, rather than that the file is not valid metadata.
+    Preconditions.checkArgument(
+        metadataLocation.contains(ICEBERG_METADATA_FILE_SUFFIX),
+        "Property %s must be an Iceberg metadata file location, which must contain %s: %s",
+        GlueConstants.METADATA_LOCATION,
+        ICEBERG_METADATA_FILE_SUFFIX,
+        metadataLocation);
     Preconditions.checkArgument(
         !props.containsKey(GlueConstants.LOCATION),
         "A registered Iceberg table takes its location from %s; do not set %s",
@@ -1050,54 +1066,36 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         GlueConstants.METADATA_LOCATION);
 
     TableIdentifier tableId = TableIdentifier.of(dbName, ident.name());
+    String readContext =
+        String.format("reading the metadata of table %s from %s", ident.name(), metadataLocation);
 
-    // Check the request against the metadata file before anything is created in Glue, as the
-    // documentation promises: a request that does not match leaves no entry to drop again.
-    org.apache.iceberg.Schema registeredSchema;
-    Map<String, String> registeredProperties;
+    // Read the metadata file once, check the request against it before anything is created in
+    // Glue, and register exactly the metadata that was checked.
+    GravitinoGlueCatalog.Registration registration;
     try {
-      org.apache.iceberg.Table registered =
-          icebergGlueCatalog.loadStaticTable(tableId, metadataLocation);
-      // The static table reads the metadata file on first access, so read it here.
-      registeredSchema = registered.schema();
-      registeredProperties = registered.properties();
-    } catch (IllegalArgumentException e) {
-      // Log the parser failure on the server, but omit the cause because ErrorResponse serializes
-      // stack traces (including cause messages) into HTTP responses and the parser can quote the
-      // file content.
-      LOG.warn(
-          "Failed to parse Iceberg metadata of table {}.{} from {}",
-          dbName,
-          ident.name(),
-          metadataLocation,
-          e);
-      throw new IllegalArgumentException(
-          String.format(
-              "reading the metadata of table %s from %s: the file is not valid Iceberg metadata",
-              ident.name(), metadataLocation));
+      registration = icebergGlueCatalog.openRegistration(tableId, metadataLocation);
     } catch (RuntimeException e) {
-      if (isJsonParseFailure(e)) {
-        LOG.warn(
-            "Failed to parse Iceberg metadata of table {}.{} from {}",
-            dbName,
-            ident.name(),
-            metadataLocation,
-            e);
-        throw new IllegalArgumentException(
-            String.format(
-                "reading the metadata of table %s from %s: the file is not valid Iceberg metadata",
-                ident.name(), metadataLocation));
-      }
-      throw GlueExceptionConverter.toIcebergException(
-          e,
-          String.format(
-              "reading the metadata of table %s from %s", ident.name(), metadataLocation));
+      throw GlueExceptionConverter.toIcebergException(e, readContext);
     }
-    checkRegisteredColumns(columns, registeredSchema, metadataLocation);
-    checkRegisteredProperties(props, registeredProperties, metadataLocation);
+    TableMetadata metadata;
+    try {
+      metadata = registration.readMetadata();
+    } catch (IllegalArgumentException | ValidationException e) {
+      // Both come from the parser; a ValidationException names schema fields of the file.
+      throw notIcebergMetadata(e, readContext);
+    } catch (RuntimeIOException e) {
+      if (e.getCause() instanceof JsonProcessingException) {
+        throw notIcebergMetadata(e, readContext);
+      }
+      throw GlueExceptionConverter.toIcebergException(e, readContext);
+    } catch (RuntimeException e) {
+      throw GlueExceptionConverter.toIcebergException(e, readContext);
+    }
+    checkRegisteredColumns(columns, metadata.schema(), metadataLocation);
+    checkRegisteredProperties(props, metadata.properties(), metadataLocation);
 
     try {
-      icebergGlueCatalog.registerTable(tableId, metadataLocation);
+      icebergGlueCatalog.register(registration, metadata);
     } catch (RuntimeException e) {
       throw GlueExceptionConverter.toIcebergException(
           e, String.format("registering table %s from %s", ident.name(), metadataLocation));
@@ -1136,18 +1134,21 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     return loadTable(ident);
   }
 
-  private static boolean isJsonParseFailure(Throwable throwable) {
-    for (Throwable t = throwable; t != null; t = t.getCause() == t ? null : t.getCause()) {
-      if (t instanceof JsonProcessingException) {
-        return true;
-      }
-    }
-    return false;
+  /**
+   * Reports a metadata file that the parser rejected. The parser can quote the file content, so
+   * neither the returned exception, whose stack trace ErrorResponse sends to the client, nor the
+   * server log carries the parser's message.
+   */
+  private static IllegalArgumentException notIcebergMetadata(
+      RuntimeException parseFailure, String readContext) {
+    LOG.warn(
+        "{}: the parser rejected the file ({})", readContext, parseFailure.getClass().getName());
+    return new IllegalArgumentException(readContext + ": the file is not valid Iceberg metadata");
   }
 
   /** Request columns of a registration are optional, and must match the metadata file if given. */
   private static void checkRegisteredColumns(
-      Column[] columns, org.apache.iceberg.Schema schema, String metadataLocation) {
+      Column[] columns, Schema schema, String metadataLocation) {
     if (columns == null || columns.length == 0) {
       return;
     }
@@ -1176,7 +1177,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         (key, value) ->
             Preconditions.checkArgument(
                 !metadataProps.containsKey(key) || metadataProps.get(key).equals(value),
-                "Property %s is set to another value in %s and cannot be given another value",
+                "Property %s has a different value in %s, which a registration cannot change",
                 key,
                 metadataLocation));
   }
