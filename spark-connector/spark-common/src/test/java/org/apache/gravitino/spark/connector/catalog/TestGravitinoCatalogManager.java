@@ -186,6 +186,25 @@ public class TestGravitinoCatalogManager {
   }
 
   @Test
+  void testRuntimeDiscoveryUsesEnabledRelationalDescriptors() {
+    GravitinoCatalogManager manager = createManager(new SparkConf(false));
+    Catalog enabled = catalogInfo("enabled", Catalog.Type.RELATIONAL, Map.of());
+    Catalog disabled =
+        catalogInfo("disabled", Catalog.Type.RELATIONAL, Map.of(Catalog.PROPERTY_IN_USE, "false"));
+    Catalog fileset = catalogInfo("fileset", Catalog.Type.FILESET, Map.of());
+    clientFactory.catalogDescriptors = new Catalog[] {enabled, disabled, fileset};
+    manager.loadRelationalCatalogs();
+    assertEquals(Map.of("enabled", enabled), manager.listEnabledCatalogs());
+    manager.getGravitinoCatalogInfo("enabled");
+    clientFactory.catalogDescriptors = new Catalog[] {disabled};
+    assertTrue(manager.listEnabledCatalogs().isEmpty());
+    clientFactory.catalogDescriptors = new Catalog[] {enabled};
+    assertEquals(Map.of("enabled", enabled), manager.listEnabledCatalogs());
+    manager.getGravitinoCatalogInfo("enabled");
+    assertEquals(2, clientFactory.loadCount());
+  }
+
+  @Test
   void testCloseClosesEveryCachedClient() {
     SparkConf sparkConf = tokenConf();
     // With the removal listener run inline, the drain and the listener both try to close every
@@ -311,6 +330,15 @@ public class TestGravitinoCatalogManager {
 
     assertEquals(Optional.of("http://irc:9001/iceberg"), second);
     assertEquals(2, discoveryCalls.get(), "A failed discovery must be retried on the next call");
+  }
+
+  private static Catalog catalogInfo(
+      String name, Catalog.Type type, Map<String, String> properties) {
+    Catalog catalog = mock(Catalog.class);
+    when(catalog.name()).thenReturn(name);
+    when(catalog.type()).thenReturn(type);
+    when(catalog.properties()).thenReturn(properties);
+    return catalog;
   }
 
   private GravitinoCatalogManager createManagerWithIcebergRestUri(Answer<Optional<String>> answer) {

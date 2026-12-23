@@ -22,6 +22,7 @@ import static java.lang.String.format;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.Mockito.when;
 
 import com.google.common.base.Preconditions;
 import io.trino.testing.DistributedQueryRunner;
@@ -29,10 +30,13 @@ import io.trino.testing.MaterializedResult;
 import io.trino.testing.MaterializedRow;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.apache.gravitino.Catalog;
 import org.apache.gravitino.client.GravitinoAdminClient;
+import org.apache.gravitino.client.GravitinoMetalake;
 import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 
@@ -52,6 +56,37 @@ public abstract class TestGravitinoConnector extends AbstractGravitinoConnectorT
     properties.put("catalog.config-dir", queryRunner.getCoordinator().getBaseDataDir().toString());
     properties.put("discovery.uri", queryRunner.getCoordinator().getBaseUrl().toString());
     queryRunner.createCatalog("gravitino", "gravitino", properties);
+  }
+
+  @Test
+  void testCatalogDisableAndReenableInTheSameSession() throws Exception {
+    String name = "visibility_toggle";
+    GravitinoMetalake metalake = server.createGravitinoClient().loadMetalake("test");
+    Catalog catalog = metalake.createCatalog(name, Catalog.Type.RELATIONAL, "memory", "", Map.of());
+    String query = "SELECT schema_name FROM " + name + ".information_schema.schemata";
+    try {
+      when(catalog.properties()).thenReturn(Map.of(Catalog.PROPERTY_IN_USE, "true"));
+      server.catalogConnectorManager.loadMetalakeSync();
+      assertThat(computeActual("SHOW CATALOGS").getOnlyColumnAsSet()).contains(name);
+      assertThat(computeActual(query).getOnlyColumnAsSet()).contains("information_schema");
+
+      when(catalog.properties()).thenReturn(Map.of(Catalog.PROPERTY_IN_USE, "false"));
+      server.catalogConnectorManager.loadMetalakeSync();
+      assertThat(metalake.listCatalogs()).contains(name);
+      assertThat(computeActual("SHOW CATALOGS").getOnlyColumnAsSet()).doesNotContain(name);
+      assertThat(
+              computeActual("SELECT catalog_name FROM system.metadata.catalogs")
+                  .getOnlyColumnAsSet())
+          .doesNotContain(name);
+
+      when(catalog.properties()).thenReturn(Map.of(Catalog.PROPERTY_IN_USE, "true"));
+      server.catalogConnectorManager.loadMetalakeSync();
+      assertThat(computeActual("SHOW CATALOGS").getOnlyColumnAsSet()).contains(name);
+      assertThat(computeActual(query).getOnlyColumnAsSet()).contains("information_schema");
+    } finally {
+      metalake.dropCatalog(name, false);
+      server.catalogConnectorManager.loadMetalakeSync();
+    }
   }
 
   @Test
