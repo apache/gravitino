@@ -614,13 +614,29 @@ public class RelationalEntityStore
   }
 
   @Override
+  public boolean deleteCatalogIfUnchanged(NameIdentifier ident, List<CatalogEntity> local)
+      throws IOException {
+    return deleteLockedCatalog(
+        ident, () -> CatalogMetaService.getInstance().lockLocalCatalogSnapshot(ident, local));
+  }
+
+  @Override
   public boolean deleteCatalogWithCleanup(
       NameIdentifier ident, List<CatalogEntity> snapshot, Runnable cleanup) throws IOException {
+    return deleteLockedCatalog(
+        ident,
+        () -> {
+          CatalogMetaService.getInstance().lockCatalogSnapshot(ident, snapshot);
+          cleanup.run();
+        });
+  }
+
+  private boolean deleteLockedCatalog(NameIdentifier ident, Runnable beforeDelete)
+      throws IOException {
     SessionUtils.beginTransaction();
     boolean committed = false;
     try {
-      CatalogMetaService.getInstance().lockCatalogSnapshot(ident, snapshot);
-      cleanup.run();
+      beforeDelete.run();
       if (!delete(ident, Entity.EntityType.CATALOG, true)) {
         throw new OptimisticLockException("Catalog %s changed during cleanup", ident);
       }

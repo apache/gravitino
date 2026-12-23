@@ -564,6 +564,38 @@ public class CatalogMetaService {
       throw new OptimisticLockException(
           "Metalakes changed before cleanup for %s. Retry the drop", ident);
     }
+    validateCatalogSnapshot(ident, snapshot, current);
+  }
+
+  /**
+   * Locks the parent against catalog creation and its children against publisher configuration
+   * changes when the preflight found no warehouse publisher.
+   *
+   * @param ident catalog to delete
+   * @param snapshot catalogs observed in its metalake
+   */
+  public void lockLocalCatalogSnapshot(NameIdentifier ident, List<CatalogEntity> snapshot) {
+    String name = ident.namespace().level(0);
+    Long id =
+        SessionUtils.getWithoutCommitFresh(
+            MetalakeMetaMapper.class, mapper -> mapper.selectMetalakeIdMetaByName(name));
+    MetalakePO parent =
+        id == null
+            ? null
+            : SessionUtils.getWithoutCommitFresh(
+                MetalakeMetaMapper.class, mapper -> mapper.selectMetalakeMetaByIdForUpdate(id));
+    if (parent == null || !name.equals(parent.getMetalakeName())) {
+      throw new OptimisticLockException(
+          "Metalake changed before dropping %s. Retry the drop", ident);
+    }
+    List<CatalogPO> rows =
+        SessionUtils.getWithoutCommitFresh(
+            CatalogMetaMapper.class, mapper -> mapper.listCatalogPOsByMetalakeIdForUpdate(id));
+    validateCatalogSnapshot(ident, snapshot, POConverters.fromCatalogPOs(rows, ident.namespace()));
+  }
+
+  private static void validateCatalogSnapshot(
+      NameIdentifier ident, List<CatalogEntity> snapshot, List<CatalogEntity> current) {
     if (current.stream().noneMatch(c -> c.nameIdentifier().equals(ident))
         || !new HashSet<>(current).equals(new HashSet<>(snapshot))) {
       throw new OptimisticLockException(

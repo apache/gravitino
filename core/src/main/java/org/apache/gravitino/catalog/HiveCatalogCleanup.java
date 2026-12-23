@@ -112,7 +112,11 @@ final class HiveCatalogCleanup {
         }
       }
       if (publishers.isEmpty()) {
-        return store.delete(ident, EntityType.CATALOG, true);
+        if (!local.contains(target.catalog().entity())) {
+          throw new OptimisticLockException(
+              "Catalog %s changed before deletion. Retry the drop", ident);
+        }
+        return store.deleteCatalogIfUnchanged(ident, local);
       }
       List<CatalogEntity> snapshot = listAllCatalogs(store, ident.namespace(), local);
       return dropWithPublishers(manager, store, ident, target, publishers, snapshot);

@@ -360,6 +360,20 @@ public interface EntityStore extends Closeable {
   }
 
   /**
+   * Drops a catalog after checking that no publisher appeared in its metalake. Stores supporting
+   * concurrent warehouse publication must validate the snapshot atomically with deletion.
+   *
+   * @param ident catalog to delete
+   * @param local catalogs observed in the target metalake
+   * @return true when the catalog was deleted
+   * @throws IOException on a storage failure
+   */
+  default boolean deleteCatalogIfUnchanged(NameIdentifier ident, List<CatalogEntity> local)
+      throws IOException {
+    return delete(ident, EntityType.CATALOG, true);
+  }
+
+  /**
    * Validates and locks the catalog snapshot before cleaning up a shared resource. An exception
    * from cleanup must abort deletion. External changes may need to be retried.
    *

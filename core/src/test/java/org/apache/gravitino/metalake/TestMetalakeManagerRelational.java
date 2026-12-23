@@ -93,6 +93,24 @@ public class TestMetalakeManagerRelational extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testPublisherCreatedAfterLocalEnumerationBlocksPlainDrop() throws Exception {
+    createAndInsertMakeLake(METALAKE);
+    CatalogEntity target =
+        createCatalog(
+            RandomIdGenerator.INSTANCE.nextId(), Namespace.of(METALAKE), "target", AUDIT_INFO);
+    backend.insert(target, false);
+    List<CatalogEntity> local =
+        store.list(target.namespace(), CatalogEntity.class, EntityType.CATALOG);
+    CatalogEntity publisher = hiveCatalog(METALAKE, "publisher");
+    assertThrows(
+        OptimisticLockException.class,
+        () -> store.deleteCatalogIfUnchanged(target.nameIdentifier(), local));
+    assertTrue(backend.exists(target.nameIdentifier(), EntityType.CATALOG));
+    backend.delete(publisher.nameIdentifier(), EntityType.CATALOG, true);
+    assertTrue(store.deleteCatalogIfUnchanged(target.nameIdentifier(), local));
+  }
+
+  @TestTemplate
   void testNewMetalakeWinsAfterEnumeration() throws Exception {
     createAndInsertMakeLake(METALAKE);
     CatalogEntity target = hiveCatalog(METALAKE, "target");
