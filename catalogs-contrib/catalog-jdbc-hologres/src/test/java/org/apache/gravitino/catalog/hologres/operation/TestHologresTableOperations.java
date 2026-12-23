@@ -928,14 +928,14 @@ public class TestHologresTableOperations {
   @Test
   void testAlterTableSetPropertyThrows() {
     assertThrows(
-        IllegalArgumentException.class,
+        UnsupportedOperationException.class,
         () -> ops.alterTableSql("public", "test_table", TableChange.setProperty("key", "value")));
   }
 
   @Test
   void testAlterTableRemovePropertyThrows() {
     assertThrows(
-        IllegalArgumentException.class,
+        UnsupportedOperationException.class,
         () -> ops.alterTableSql("public", "test_table", TableChange.removeProperty("key")));
   }
 
