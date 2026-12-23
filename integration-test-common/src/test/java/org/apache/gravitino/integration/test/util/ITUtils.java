@@ -29,6 +29,7 @@ import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -87,9 +88,11 @@ public class ITUtils {
     }
     Files.createDirectories(destination);
     for (String name : drivers) {
+      Path source = driverDir.resolve(name);
       Path target = destination.resolve(name);
-      if (!Files.exists(target)) {
-        Files.copy(driverDir.resolve(name), target);
+      // A previous run may have stopped mid-copy, leaving a partial JAR.
+      if (!Files.exists(target) || Files.mismatch(source, target) != -1) {
+        Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
       }
     }
     return Arrays.asList(drivers);

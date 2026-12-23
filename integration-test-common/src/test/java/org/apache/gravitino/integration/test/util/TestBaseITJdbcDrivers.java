@@ -29,7 +29,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 class TestBaseITJdbcDrivers {
   @Test
-  @EnabledIfSystemProperty(named = "testMode", matches = "deploy")
+  @EnabledIfSystemProperty(named = "gravitino.test.jdbcDriverDir", matches = ".+")
   void testGradleStagesOnlyDeployDrivers(@TempDir Path home) throws IOException {
     BaseIT.setupJdbcDrivers(ITUtils.getJdbcDriverDir(), home);
     String[] jars = home.resolve("libs").toFile().list();
@@ -45,7 +45,7 @@ class TestBaseITJdbcDrivers {
   @Test
   void testInstallAndCleanDrivers(@TempDir Path home) throws IOException {
     Path staged = Files.createDirectory(home.resolve("staged"));
-    Path mysql = Files.write(staged.resolve("mysql-connector-java-8.0.26.jar"), new byte[] {1});
+    Path mysql = Files.write(staged.resolve("mysql-connector-java-8.0.26.jar"), new byte[] {1, 2});
     Path clickhouse = Files.write(staged.resolve("clickhouse-jdbc-0.7.1-all.jar"), new byte[] {2});
     Path libs = Files.createDirectory(home.resolve("libs"));
     Path iceberg = home.resolve("catalogs/lakehouse-iceberg/libs");
@@ -53,6 +53,8 @@ class TestBaseITJdbcDrivers {
     Path unrelated = Files.createFile(libs.resolve("other.jar"));
 
     BaseIT.setupJdbcDrivers(staged, home);
+    Files.write(iceberg.resolve(mysql.getFileName()), new byte[] {1});
+    Files.write(libs.resolve(clickhouse.getFileName()), new byte[] {0});
     BaseIT.setupJdbcDrivers(staged, home);
 
     Assertions.assertFalse(Files.exists(old));
