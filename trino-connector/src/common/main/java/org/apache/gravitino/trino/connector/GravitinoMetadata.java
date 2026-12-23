@@ -73,6 +73,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -207,15 +208,25 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
     // same name, even when Gravitino preserves the spelling of a quoted identifier.
     Set<String> external =
         table.getColumns().stream()
-            .filter(column -> column.getType() instanceof Types.ExternalType)
+            .filter(GravitinoMetadata::hasExternalElement)
             .map(column -> column.getName().toLowerCase(Locale.ENGLISH))
             .collect(Collectors.toSet());
     if (external.isEmpty()) {
       return metadata;
     }
 
+    // Quoted names can collapse to the same Trino name. Only the reader knows which
+    // physical column survived, including its comment and nullability.
+    Map<String, Integer> occurrences = new HashMap<>();
+    for (GravitinoColumn source : table.getColumns()) {
+      String name = source.getName().toLowerCase(Locale.ENGLISH);
+      if (external.contains(name)) {
+        occurrences.merge(name, 1, Integer::sum);
+      }
+    }
     ConnectorTableHandle reader = GravitinoHandle.unWrap(tableHandle);
     Map<String, ColumnHandle> handles = internalMetadata.getColumnHandles(session, reader);
+    Set<ColumnHandle> resolved = new HashSet<>();
     List<ColumnMetadata> columns = new ArrayList<>();
     for (ColumnMetadata column : metadata.getColumns()) {
       if (!external.contains(column.getName())) {
@@ -223,10 +234,13 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
         continue;
       }
       ColumnHandle handle = handles.get(column.getName());
-      if (handle != null) {
+      if (handle != null && resolved.add(handle)) {
         // JDBC reads the type locally from the handle. A table lookup would also load properties.
         ColumnMetadata nativeColumn = internalMetadata.getColumnMetadata(session, reader, handle);
-        columns.add(ColumnMetadata.builderFrom(column).setType(nativeColumn.getType()).build());
+        columns.add(
+            occurrences.get(column.getName()) > 1
+                ? nativeColumn
+                : ColumnMetadata.builderFrom(column).setType(nativeColumn.getType()).build());
       }
     }
     if (columns.isEmpty()) {
@@ -238,6 +252,15 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
         metadata.getProperties(),
         metadata.getComment(),
         metadata.getCheckConstraints());
+  }
+
+  private static boolean hasExternalElement(GravitinoColumn column) {
+    // PostgreSQL may represent a JDBC array as a list of external values.
+    var type = column.getType();
+    while (type instanceof Types.ListType list) {
+      type = list.elementType();
+    }
+    return type instanceof Types.ExternalType;
   }
 
   @Override

@@ -34,15 +34,23 @@ import com.google.common.collect.ImmutableList;
 import io.trino.spi.TrinoException;
 import io.trino.spi.connector.ColumnHandle;
 import io.trino.spi.connector.ColumnMetadata;
+import io.trino.spi.connector.ConnectorInsertTableHandle;
 import io.trino.spi.connector.ConnectorMetadata;
 import io.trino.spi.connector.ConnectorSession;
 import io.trino.spi.connector.ConnectorTableHandle;
+import io.trino.spi.connector.ConnectorTableMetadata;
+import io.trino.spi.connector.RetryMode;
 import io.trino.spi.connector.SchemaTableName;
 import io.trino.spi.connector.TableNotFoundException;
+import io.trino.spi.type.ArrayType;
 import io.trino.spi.type.BigintType;
+import io.trino.spi.type.IntegerType;
 import io.trino.spi.type.TimestampType;
+import io.trino.spi.type.Type;
+import io.trino.spi.type.VarcharType;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
@@ -52,9 +60,12 @@ import org.apache.gravitino.rel.indexes.Indexes;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.trino.connector.catalog.CatalogConnectorMetadata;
 import org.apache.gravitino.trino.connector.catalog.glue.GlueMetadataAdapter;
+import org.apache.gravitino.trino.connector.catalog.jdbc.mysql.MySQLMetadataAdapter;
 import org.apache.gravitino.trino.connector.catalog.jdbc.postgresql.PostgreSQLMetadataAdapter;
 import org.apache.gravitino.trino.connector.metadata.GravitinoTable;
+import org.apache.gravitino.trino.connector.util.ColumnComments;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 public class TestGravitinoMetadataColumnCheck {
 
@@ -161,6 +172,149 @@ public class TestGravitinoMetadataColumnCheck {
         failure,
         assertThrows(
             TableNotFoundException.class, () -> jdbc.getColumnHandles(session, tableHandle)));
+  }
+
+  @Test
+  void testJdbcArrayWithExternalElementTypeFollowsReaderHandles() {
+    ConnectorMetadata reader = mock(ConnectorMetadata.class);
+    GravitinoMetadata jdbc =
+        jdbcMetadata(
+            reader,
+            Column.of("id", Types.IntegerType.get()),
+            Column.of(
+                "skipped_arr", Types.ListType.nullable(Types.ExternalType.of("numeric(39,0)"))),
+            Column.of(
+                "native_arr",
+                Types.ListType.nullable(Types.ListType.nullable(Types.ExternalType.of("money")))));
+    ConnectorTableHandle internal = GravitinoHandle.unWrap(tableHandle);
+    ColumnHandle id = mock(ColumnHandle.class);
+    ColumnHandle nativeArr = mock(ColumnHandle.class);
+    ArrayType nativeArrayType = new ArrayType(new ArrayType(BigintType.BIGINT));
+    ColumnMetadata nativeArrMeta =
+        ColumnMetadata.builder().setName("native_arr").setType(nativeArrayType).build();
+    when(reader.getColumnHandles(session, internal))
+        .thenReturn(Map.of("id", id, "native_arr", nativeArr));
+    when(reader.getColumnMetadata(session, internal, nativeArr)).thenReturn(nativeArrMeta);
+
+    List<ColumnMetadata> visible = jdbc.getTableMetadata(session, tableHandle).getColumns();
+    assertEquals(
+        List.of("id", "native_arr"), visible.stream().map(ColumnMetadata::getName).toList());
+    assertEquals(nativeArrayType, visible.get(1).getType());
+    verify(reader).getColumnHandles(session, internal);
+    verify(reader).getColumnMetadata(session, internal, nativeArr);
+    verifyNoMoreInteractions(reader);
+    assertEquals(
+        Map.of("id", id, "native_arr", nativeArr),
+        GravitinoHandle.unWrap(jdbc.getColumnHandles(session, tableHandle)));
+  }
+
+  @Test
+  void testJdbcCaseCollisionUsesOnlySurvivingReaderMetadata() {
+    Column skipped = Column.of("Amount", Types.ExternalType.of("numeric(39,0)"), "skipped");
+    Column readable = Column.of("amount", Types.IntegerType.get(), "integer");
+    Column external = Column.of("amount", Types.ExternalType.of("money"), "money");
+    assertCollision(skipped, readable, IntegerType.INTEGER, "integer");
+    assertCollision(readable, skipped, IntegerType.INTEGER, "integer");
+    assertCollision(skipped, external, BigintType.BIGINT, "money");
+  }
+
+  private void assertCollision(Column first, Column second, Type type, String comment) {
+    ConnectorMetadata reader = mock(ConnectorMetadata.class);
+    GravitinoMetadata jdbc = jdbcMetadata(reader, first, second);
+    ConnectorTableHandle internal = GravitinoHandle.unWrap(tableHandle);
+    ColumnHandle handle = mock(ColumnHandle.class);
+    ColumnMetadata survivor =
+        ColumnMetadata.builder()
+            .setName("amount")
+            .setType(type)
+            .setComment(Optional.of(comment))
+            .setNullable(false)
+            .build();
+    when(reader.getColumnHandles(session, internal)).thenReturn(Map.of("amount", handle));
+    when(reader.getColumnMetadata(session, internal, handle)).thenReturn(survivor);
+
+    List<ColumnMetadata> visible = jdbc.getTableMetadata(session, tableHandle).getColumns();
+    assertEquals(List.of(survivor), visible);
+    assertEquals(comment, ColumnComments.read(visible.get(0)));
+    verify(reader).getColumnMetadata(session, internal, handle);
+  }
+
+  @Test
+  void testMysqlMediumTextCtasNegotiatesSupportedVarcharType() {
+    ConnectorMetadata reader = mock(ConnectorMetadata.class);
+    MySQLMetadataAdapter mysqlAdapter = new MySQLMetadataAdapter(List.of(), List.of(), List.of());
+    when(catalogMetadata.isJdbcCatalog()).thenReturn(true);
+    when(catalogMetadata.getTable("db", "tbl"))
+        .thenReturn(
+            new GravitinoTable(
+                "db",
+                "tbl",
+                new Column[] {Column.of("mediumtext_col", Types.ExternalType.of("mediumtext"))},
+                "comment",
+                Map.of()));
+    GravitinoMetadata mysql = new GravitinoMetadata(catalogMetadata, mysqlAdapter, reader) {};
+    ConnectorTableHandle internal = GravitinoHandle.unWrap(tableHandle);
+    ColumnHandle mediumTextHandle = mock(ColumnHandle.class);
+    VarcharType nativeMediumText = VarcharType.createVarcharType(16_777_215);
+    when(reader.getColumnHandles(session, internal))
+        .thenReturn(Map.of("mediumtext_col", mediumTextHandle));
+    when(reader.getColumnMetadata(session, internal, mediumTextHandle))
+        .thenReturn(
+            ColumnMetadata.builder().setName("mediumtext_col").setType(nativeMediumText).build());
+
+    List<ColumnMetadata> sourceColumns = mysql.getTableMetadata(session, tableHandle).getColumns();
+    assertEquals(nativeMediumText, sourceColumns.get(0).getType());
+
+    Type targetType =
+        mysql
+            .getSupportedType(session, Map.of(), sourceColumns.get(0).getType())
+            .orElse(sourceColumns.get(0).getType());
+    SchemaTableName copy = new SchemaTableName("db", "copy");
+    ConnectorTableHandle target = mock(ConnectorTableHandle.class);
+    ColumnHandle dest = mock(ColumnHandle.class);
+    when(reader.getTableHandle(session, copy, Optional.empty(), Optional.empty()))
+        .thenReturn(target);
+    when(reader.getColumnHandles(session, target)).thenReturn(Map.of("mediumtext_col", dest));
+    when(reader.beginInsert(session, target, List.of(dest), RetryMode.NO_RETRIES))
+        .thenReturn(mock(ConnectorInsertTableHandle.class));
+    ConnectorTableMetadata output =
+        new ConnectorTableMetadata(
+            copy,
+            List.of(
+                ColumnMetadata.builder().setName("mediumtext_col").setType(targetType).build()));
+    mysql.beginCreateTable(session, output, Optional.empty(), RetryMode.NO_RETRIES, false);
+    ArgumentCaptor<GravitinoTable> created = ArgumentCaptor.forClass(GravitinoTable.class);
+    verify(catalogMetadata).createTable(created.capture(), eq(false));
+    assertEquals(
+        Types.ExternalType.of("mediumtext"), created.getValue().getColumns().get(0).getType());
+    verify(reader).beginInsert(session, target, List.of(dest), RetryMode.NO_RETRIES);
+  }
+
+  @Test
+  void testJdbcDroppedUnsupportedColumnDoesNotMisalignExternalResolution() {
+    ConnectorMetadata reader = mock(ConnectorMetadata.class);
+    GravitinoMetadata jdbc =
+        jdbcMetadata(
+            reader,
+            Column.of("dropped", Types.UnparsedType.of("unsupported_raw")),
+            Column.of("amount", Types.ExternalType.of("numeric")),
+            Column.of("id", Types.IntegerType.get()));
+    ConnectorTableHandle internal = GravitinoHandle.unWrap(tableHandle);
+    ColumnHandle amountHandle = mock(ColumnHandle.class);
+    ColumnHandle idHandle = mock(ColumnHandle.class);
+    ColumnMetadata nativeAmount =
+        ColumnMetadata.builder().setName("amount").setType(BigintType.BIGINT).build();
+    when(reader.getColumnHandles(session, internal))
+        .thenReturn(Map.of("amount", amountHandle, "id", idHandle));
+    when(reader.getColumnMetadata(session, internal, amountHandle)).thenReturn(nativeAmount);
+
+    List<ColumnMetadata> visible = jdbc.getTableMetadata(session, tableHandle).getColumns();
+    assertEquals(List.of("amount", "id"), visible.stream().map(ColumnMetadata::getName).toList());
+    assertEquals(BigintType.BIGINT, visible.get(0).getType());
+    assertEquals(IntegerType.INTEGER, visible.get(1).getType());
+    verify(reader).getColumnHandles(session, internal);
+    verify(reader).getColumnMetadata(session, internal, amountHandle);
+    verifyNoMoreInteractions(reader);
   }
 
   private GravitinoMetadata jdbcMetadata(ConnectorMetadata reader, Column... columns) {

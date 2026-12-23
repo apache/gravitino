@@ -116,6 +116,11 @@ public class MySQLDataTypeTransformer extends GeneralDataTypeTransformer {
         return Types.StringType.get();
       }
 
+      // CTAS can keep the reader's exact MEDIUMTEXT type. Coercing to unbounded varchar
+      // would create a MySQL TEXT column, which can store only 65,535 bytes.
+      if (varcharType.equals(MySQLExternalDataType.MEDIUMTEXT.getTrinoType())) {
+        return Types.ExternalType.of(MySQLExternalDataType.MEDIUMTEXT.getMysqlTypeName());
+      }
       int length = varcharType.getLength().get();
       if (length > MYSQL_VARCHAR_LENGTH_LIMIT) {
         throw new TrinoException(

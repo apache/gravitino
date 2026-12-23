@@ -266,7 +266,11 @@ public class TestMySQLDataTypeTransformer {
 
     Type mediumtextType = Types.ExternalType.of("mediumtext");
     Assertions.assertEquals(
-        generalDataTypeTransformer.getTrinoType(mediumtextType), VarcharType.VARCHAR);
+        VarcharType.createVarcharType(16_777_215),
+        generalDataTypeTransformer.getTrinoType(mediumtextType));
+    Assertions.assertEquals(
+        mediumtextType,
+        generalDataTypeTransformer.getGravitinoType(VarcharType.createVarcharType(16_777_215)));
 
     Type longtextType = Types.ExternalType.of("longtext");
     Assertions.assertEquals(
