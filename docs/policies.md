@@ -386,9 +386,15 @@ Invalid values return HTTP 400. `ALL_VALUES` is valid for every constraint.
 Tag value constraints are fixed at creation; the tag alteration API does not change them. This
 validation applies when creating associations and does not rewrite existing associations.
 
-A selector cannot be changed in place. Remove the policy-to-tag association and add it again with
-the new selector. Removing an association leaves the policy, tag, and tag assignments intact.
-Deleting a policy removes its associations.
+Replace a selector in place with `PUT /metalakes/{metalake}/tags/{tag}/policies/{policy}`,
+sending the selector you expect to replace as `currentSelector` and the new one as `selector`. The
+replacement is one transaction, so lookups see either the old selector or the new one. It returns
+HTTP 409 if the stored selector is no longer `currentSelector`, and HTTP 404 if the association does
+not exist. A rejected replacement keeps the existing selector. Replacing a selector requires the
+permissions to both unbind and bind the association.
+
+Removing an association leaves the policy, tag, and tag assignments intact. Deleting a policy
+removes its associations.
 
 Object policy lookup covers `CATALOG`, `SCHEMA`, `TABLE`, `VIEW`, `COLUMN`, `FILESET`, `TOPIC`,
 `MODEL`, `MODEL_VERSION`, `SEMANTIC_MODEL`, and `FUNCTION`. A model version cannot carry a tag directly,

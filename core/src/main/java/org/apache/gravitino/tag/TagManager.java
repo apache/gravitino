@@ -279,6 +279,47 @@ public class TagManager implements TagDispatcher {
   }
 
   @Override
+  public void replacePolicySelector(
+      String metalake,
+      String tagName,
+      String policyName,
+      PolicyAssociationSelector currentSelector,
+      PolicyAssociationSelector newSelector) {
+    NameIdentifier tagIdentifier = NameIdentifierUtil.ofTag(metalake, tagName);
+    NameIdentifier policyIdentifier = NameIdentifierUtil.ofPolicy(metalake, policyName);
+    checkMetalake(NameIdentifier.of(metalake), entityStore);
+    // Removing the expected selector and adding the new one is a single storage transaction.
+    RelationUpdate update =
+        RelationUpdate.of(
+            SupportsRelationOperations.Type.POLICY_TAG_REL,
+            tagIdentifier,
+            Entity.EntityType.TAG,
+            new RelationEdgeTarget[] {
+              RelationEdgeTarget.of(
+                  policyIdentifier,
+                  Entity.EntityType.POLICY,
+                  PolicyAssociationSelectorSerde.serialize(newSelector))
+            },
+            new RelationEdgeTarget[] {
+              RelationEdgeTarget.of(
+                  policyIdentifier,
+                  Entity.EntityType.POLICY,
+                  PolicyAssociationSelectorSerde.serialize(currentSelector))
+            });
+    try {
+      entityStore.relationOperations().updateEntityRelations(update);
+    } catch (IOException e) {
+      LOG.error(
+          "Failed to replace the selector of policy {} for tag {} under metalake {}",
+          policyName,
+          tagName,
+          metalake,
+          e);
+      throw new RuntimeException(e);
+    }
+  }
+
+  @Override
   public void removePolicyFromTag(String metalake, String tagName, String policyName) {
     NameIdentifier tagIdentifier = NameIdentifierUtil.ofTag(metalake, tagName);
     NameIdentifier policyIdentifier = NameIdentifierUtil.ofPolicy(metalake, policyName);

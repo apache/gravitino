@@ -2312,6 +2312,18 @@ public class TestTagManager {
           PolicyAssociationSelectorSerde.deserialize(
               associations[0].relationValue().orElseThrow()));
 
+      tagManager.replacePolicySelector(
+          METALAKE, tagName, policyName, AllValuesSelector.get(), TagValueSelector.of("finance"));
+      Assertions.assertEquals(
+          TagValueSelector.of("finance"),
+          PolicyAssociationSelectorSerde.deserialize(
+              tagManager
+                  .listPolicyAssociationsForTag(METALAKE, tagName)[0]
+                  .relationValue()
+                  .orElseThrow()));
+      tagManager.replacePolicySelector(
+          METALAKE, tagName, policyName, TagValueSelector.of("finance"), AllValuesSelector.get());
+
       Assertions.assertThrows(
           PolicyAlreadyAssociatedException.class,
           () -> tagManager.addPolicyForTag(METALAKE, tagName, policyName, AllValuesSelector.get()));
