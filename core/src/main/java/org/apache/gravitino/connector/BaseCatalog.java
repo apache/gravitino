@@ -679,6 +679,11 @@ public abstract class BaseCatalog<T extends BaseCatalog>
    * use them. Subclasses may override {@link #addCatalogSpecificCredentialProviders} to add
    * additional providers.
    *
+   * <p>Do not override this method to customize credential providers: {@link
+   * CatalogCredentialManager} is initialized from {@link #propertiesWithCredentialProviders(Map)},
+   * so an override of this method alone is not applied there. Existing overrides should move to
+   * {@link #propertiesWithCredentialProviders(Map)}, which this method delegates to.
+   *
    * @return A map of properties with credential providers set.
    */
   public Map<String, String> propertiesWithCredentialProviders() {
@@ -695,6 +700,11 @@ public abstract class BaseCatalog<T extends BaseCatalog>
   /**
    * Like {@link #propertiesWithCredentialProviders()}, but builds on already resolved properties
    * and does not read any secret.
+   *
+   * <p>This is the method to override when a catalog needs to customize the resulting properties.
+   * It is used both to initialize {@link CatalogCredentialManager} and by {@link
+   * #propertiesWithCredentialProviders()}. Overrides should work only on {@code resolvedProperties}
+   * and should not read secrets again.
    *
    * @param resolvedProperties the catalog properties with secret URNs already resolved
    * @return A new map of the properties with credential providers set.

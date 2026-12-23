@@ -176,6 +176,8 @@ With authorization enabled, the pre-create probe requires `CREATE_CATALOG` or me
 
 If a catalog secret can no longer be read, operations that need the catalog connector or its credentials fail with an error that names the property. Listing, disabling, enabling, and dropping the catalog still work.
 
+Secrets are read when the connector or its credentials are initialized, including after a configuration reload, so the error appears then. A connector or credentials already initialized may keep using cached values after the secret becomes unreadable.
+
 With authorization enabled, a table request can return a generic `403 Forbidden` instead. Gravitino needs the connector to resolve the table name before it can check table privileges, and it denies access when that fails. This affects callers whose access depends on a table-level check, including role grants on a metalake, catalog, or schema. Metalake and catalog owners still receive the error that names the property. For other callers, look in the server log for the `Cannot normalize metadata object` warning.
 
 ## Plaintext Retrieval
