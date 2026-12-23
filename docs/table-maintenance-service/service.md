@@ -107,11 +107,11 @@ Create that user under every metalake that runs maintenance jobs. Grant the user
 
 Three objects decide which tables run:
 
-| Object          | What to set                                                                                              |
-| --------------- | -------------------------------------------------------------------------------------------------------- |
+| Object          | What to set                                                                                                                                          |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Policy          | `policyType`, `enabled`, and exactly one trigger: `timeTrigger` **or** `commitTrigger=true` (optional `minIntervalMs` only with commitTrigger=true). |
-| Tag association | `POST /api/metalakes/{metalake}/tags/{tag}/policies/{policy}` with selector `ALL_VALUES` or `TAG_VALUE`. |
-| Tag assignment  | Assign the tag to the table, or to a catalog or schema ancestor.                                         |
+| Tag association | `POST /api/metalakes/{metalake}/tags/{tag}/policies/{policy}` with selector `ALL_VALUES` or `TAG_VALUE`.                                             |
+| Tag assignment  | Assign the tag to the table, or to a catalog or schema ancestor.                                                                                     |
 
 `minIntervalMs` is the cooldown after a finished run of that policy on that table. It is valid only when `commitTrigger` is `true`. When a `commitTrigger=true` policy omits it, the server uses the per-type default in [Table maintenance cooldowns](../gravitino-server-config.md#table-maintenance-cooldowns). Scheduled (`timeTrigger`) runs do not use `minIntervalMs`; overlap is blocked only by the in-flight check.
 

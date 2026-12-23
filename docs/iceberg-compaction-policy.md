@@ -23,18 +23,18 @@ the policy type applies to the object they are processing. See
 
 The typed content for `system_iceberg_compaction` supports the following fields:
 
-| Field                    | Required | Default           | Description                                                                                            |
-| ------------------------ | -------- | ----------------- | ------------------------------------------------------------------------------------------------------ |
-| `targetFileSizeBytes`    | No       | `134217728`       | Compaction target file size in bytes. Must be `> 0`. New policies persist this value.                   |
-| `tolerance`              | No       | `0.15`            | Allowed size deviation as a fraction of `targetFileSizeBytes`. Must be between `0` and `1`.            |
-| `minDataFileMse`         | No       | derived           | Derived as `(targetFileSizeBytes * tolerance)^2`. Accepted for compatibility with older stored policies. |
-| `minDeleteFileNumber`    | No       | `1`               | Minimum threshold for metric `custom-delete-file-number`. Must be `>= 0`.                              |
-| `dataFileMseWeight`      | No       | `1`               | Score weight of `custom-data-file-mse`. Must be `>= 0`.                                                |
-| `deleteFileNumberWeight` | No       | `100`             | Score weight of `custom-delete-file-number`. Must be `>= 0`.                                           |
-| `maxPartitionNum`        | No       | `50`              | Maximum number of partitions selected by optimizer. Must be `> 0`.                                     |
-| `rewriteStrategy`        | No       | `binpack`         | Iceberg `rewrite_data_files` top-level `strategy`. Supported values: `binpack`, `sort`.                |
-| `sortOrder`              | No       | `""`              | Iceberg `rewrite_data_files` top-level `sort_order`. Required for `sort`; must be empty for `binpack`. |
-| `rewriteOptions`         | No       | see below         | Iceberg `rewrite_data_files` `options` map entries, expanded as `job.options.*` rules.                 |
+| Field                    | Required | Default     | Description                                                                                              |
+| ------------------------ | -------- | ----------- | -------------------------------------------------------------------------------------------------------- |
+| `targetFileSizeBytes`    | No       | `134217728` | Compaction target file size in bytes. Must be `> 0`. New policies persist this value.                    |
+| `tolerance`              | No       | `0.15`      | Allowed size deviation as a fraction of `targetFileSizeBytes`. Must be between `0` and `1`.              |
+| `minDataFileMse`         | No       | derived     | Derived as `(targetFileSizeBytes * tolerance)^2`. Accepted for compatibility with older stored policies. |
+| `minDeleteFileNumber`    | No       | `1`         | Minimum threshold for metric `custom-delete-file-number`. Must be `>= 0`.                                |
+| `dataFileMseWeight`      | No       | `1`         | Score weight of `custom-data-file-mse`. Must be `>= 0`.                                                  |
+| `deleteFileNumberWeight` | No       | `100`       | Score weight of `custom-delete-file-number`. Must be `>= 0`.                                             |
+| `maxPartitionNum`        | No       | `50`        | Maximum number of partitions selected by optimizer. Must be `> 0`.                                       |
+| `rewriteStrategy`        | No       | `binpack`   | Iceberg `rewrite_data_files` top-level `strategy`. Supported values: `binpack`, `sort`.                  |
+| `sortOrder`              | No       | `""`        | Iceberg `rewrite_data_files` top-level `sort_order`. Required for `sort`; must be empty for `binpack`.   |
+| `rewriteOptions`         | No       | see below   | Iceberg `rewrite_data_files` `options` map entries, expanded as `job.options.*` rules.                   |
 
 When `rewriteOptions` omits `delete-file-threshold` (including an empty map), Gravitino fills
 `delete-file-threshold = 1` so delete-based triggers rewrite data files that have matching delete

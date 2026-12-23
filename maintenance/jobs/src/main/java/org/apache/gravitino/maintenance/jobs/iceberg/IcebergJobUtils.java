@@ -134,7 +134,7 @@ public final class IcebergJobUtils {
       List<String> requiredLines,
       List<String> optionalLines,
       List<String> exampleLines) {
-    Preconditions.checkArgument(jobSimpleName != null && !jobSimpleName.isEmpty(), "jobSimpleName");
+    Preconditions.checkArgument(StringUtils.isNotEmpty(jobSimpleName), "jobSimpleName");
     Preconditions.checkNotNull(requiredLines, "requiredLines");
     Preconditions.checkNotNull(optionalLines, "optionalLines");
     Preconditions.checkNotNull(exampleLines, "exampleLines");
@@ -355,7 +355,7 @@ public final class IcebergJobUtils {
         if (i + 1 < args.length && !args[i + 1].startsWith("--")) {
           String value = args[i + 1];
           // Only add non-empty values
-          if (value != null && !value.trim().isEmpty()) {
+          if (StringUtils.isNotBlank(value)) {
             argMap.put(key, value);
           }
           i++; // Skip the value in next iteration
@@ -398,7 +398,7 @@ public final class IcebergJobUtils {
         throw new IllegalArgumentException("Duplicate argument: " + flag);
       }
       String value = nullIfUnresolvedPlaceholder(args[i + 1].trim());
-      parsed.put(key, value == null || value.isEmpty() ? null : value);
+      parsed.put(key, StringUtils.isBlank(value) ? null : value);
     }
     for (String required : requiredArguments) {
       if (parsed.get(required) == null) {
@@ -442,7 +442,7 @@ public final class IcebergJobUtils {
    */
   public static long resolveTargetFileSizeBytes(@Nullable String optionsJson) {
     String resolved = nullIfUnresolvedPlaceholder(optionsJson);
-    if (resolved == null || resolved.trim().isEmpty()) {
+    if (StringUtils.isBlank(resolved)) {
       return IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES;
     }
     return parseTargetFileSizeBytes(
@@ -456,7 +456,7 @@ public final class IcebergJobUtils {
    * @return target file size in bytes
    */
   public static long parseTargetFileSizeBytes(@Nullable String value) {
-    if (value == null || value.trim().isEmpty()) {
+    if (StringUtils.isBlank(value)) {
       return IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES;
     }
     try {
@@ -638,7 +638,7 @@ public final class IcebergJobUtils {
    * Clock#systemUTC()} in production.
    */
   public static String normalizeOlderThan(@Nullable String olderThan, Clock clock) {
-    if (olderThan == null || olderThan.trim().isEmpty()) {
+    if (StringUtils.isBlank(olderThan)) {
       return olderThan;
     }
     Preconditions.checkNotNull(clock, "clock");

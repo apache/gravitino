@@ -17,34 +17,34 @@ directory. Use `--conf-path` only when you need a custom config file.
 
 ## Command Quick Reference
 
-| Command (`--type`)        | Required options                   | Optional options                                                  | Purpose                                                 |
-| ------------------------- | ---------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------- |
-| `submit-strategy-jobs`    | `--identifiers`, `--strategy-name` | `--dry-run`, `--limit`                                            | Recommend and optionally submit jobs                    |
-| `update-statistics`       | `--calculator-name`                | `--identifiers`, `--statistics-payload`, `--file-path`            | Calculate and persist statistics                        |
-| `append-metrics`          | `--calculator-name`                | `--identifiers`, `--statistics-payload`, `--file-path`            | Calculate and append metrics                            |
-| `monitor-metrics`         | `--identifiers`, `--action-time`   | `--range-seconds`, `--partition-path`                             | Evaluate rules with before/after metrics                |
-| `list-table-metrics`      | `--identifiers`                    | `--partition-path`                                                | Query stored table or partition metrics                 |
-| `list-job-metrics`        | `--identifiers`                    | None                                                              | Query stored job metrics                                |
+| Command (`--type`)        | Required options                   | Optional options                                                               | Purpose                                                 |
+| ------------------------- | ---------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| `submit-strategy-jobs`    | `--identifiers`, `--strategy-name` | `--dry-run`, `--limit`                                                         | Recommend and optionally submit jobs                    |
+| `update-statistics`       | `--calculator-name`                | `--identifiers`, `--statistics-payload`, `--file-path`                         | Calculate and persist statistics                        |
+| `append-metrics`          | `--calculator-name`                | `--identifiers`, `--statistics-payload`, `--file-path`                         | Calculate and append metrics                            |
+| `monitor-metrics`         | `--identifiers`, `--action-time`   | `--range-seconds`, `--partition-path`                                          | Evaluate rules with before/after metrics                |
+| `list-table-metrics`      | `--identifiers`                    | `--partition-path`                                                             | Query stored table or partition metrics                 |
+| `list-job-metrics`        | `--identifiers`                    | None                                                                           | Query stored job metrics                                |
 | `submit-update-stats-job` | `--identifiers`                    | `--dry-run`, `--update-mode`, `--updater-options`, `--spark-conf`, `--options` | Submit built-in Iceberg update stats/metrics Spark jobs |
 
 ## Option Field Meanings
 
-| Option                 | Meaning                                                                                              | Used by                                           |
-| ---------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| `--identifiers`        | Comma-separated identifiers. See [Identifier Rules](#identifier-rules) for command-specific formats. | All commands                                      |
-| `--strategy-name`      | Policy name to evaluate, for example `iceberg_compaction_default`.                                   | `submit-strategy-jobs`                            |
-| `--dry-run`            | Preview mode. Prints recommendations or job configs without submitting jobs.                         | `submit-strategy-jobs`, `submit-update-stats-job` |
-| `--limit`              | Maximum number of strategy jobs to process. Must be `> 0`.                                           | `submit-strategy-jobs`                            |
-| `--calculator-name`    | Statistics/metrics calculator implementation name (for example `local-stats-calculator`).            | `update-statistics`, `append-metrics`             |
-| `--statistics-payload` | Inline JSON Lines content as input. Mutually exclusive with `--file-path`.                           | `update-statistics`, `append-metrics`             |
-| `--file-path`          | Path to JSON Lines input file. Mutually exclusive with `--statistics-payload`.                       | `update-statistics`, `append-metrics`             |
-| `--action-time`        | Action timestamp in epoch seconds used as evaluation anchor.                                         | `monitor-metrics`                                 |
-| `--range-seconds`      | Time window (seconds) for monitor evaluation. Default is `86400` (24h).                              | `monitor-metrics`                                 |
-| `--partition-path`     | Partition path JSON array, for example `'[{"dt":"2026-01-01"}]'`. Requires exactly one identifier.   | `monitor-metrics`, `list-table-metrics`           |
-| `--update-mode`        | Controls what built-in update job updates: `stats`, `metrics`, or `all` (default).                   | `submit-update-stats-job`                         |
-| `--updater-options`    | Flat JSON for updater logic; see [submit-update-stats-job](#submit-built-in-update-stats-jobs).      | `submit-update-stats-job`                         |
-| `--spark-conf`         | Flat JSON map of Spark and Iceberg catalog configs used by the job.                                  | `submit-update-stats-job`                         |
-| `--options`            | Same Iceberg rewrite `options` JSON as `builtin-iceberg-rewrite-data-files`. When omitted, submit uses the table compaction policy `rewriteOptions`. | `submit-update-stats-job` |
+| Option                 | Meaning                                                                                                                                              | Used by                                           |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `--identifiers`        | Comma-separated identifiers. See [Identifier Rules](#identifier-rules) for command-specific formats.                                                 | All commands                                      |
+| `--strategy-name`      | Policy name to evaluate, for example `iceberg_compaction_default`.                                                                                   | `submit-strategy-jobs`                            |
+| `--dry-run`            | Preview mode. Prints recommendations or job configs without submitting jobs.                                                                         | `submit-strategy-jobs`, `submit-update-stats-job` |
+| `--limit`              | Maximum number of strategy jobs to process. Must be `> 0`.                                                                                           | `submit-strategy-jobs`                            |
+| `--calculator-name`    | Statistics/metrics calculator implementation name (for example `local-stats-calculator`).                                                            | `update-statistics`, `append-metrics`             |
+| `--statistics-payload` | Inline JSON Lines content as input. Mutually exclusive with `--file-path`.                                                                           | `update-statistics`, `append-metrics`             |
+| `--file-path`          | Path to JSON Lines input file. Mutually exclusive with `--statistics-payload`.                                                                       | `update-statistics`, `append-metrics`             |
+| `--action-time`        | Action timestamp in epoch seconds used as evaluation anchor.                                                                                         | `monitor-metrics`                                 |
+| `--range-seconds`      | Time window (seconds) for monitor evaluation. Default is `86400` (24h).                                                                              | `monitor-metrics`                                 |
+| `--partition-path`     | Partition path JSON array, for example `'[{"dt":"2026-01-01"}]'`. Requires exactly one identifier.                                                   | `monitor-metrics`, `list-table-metrics`           |
+| `--update-mode`        | Controls what built-in update job updates: `stats`, `metrics`, or `all` (default).                                                                   | `submit-update-stats-job`                         |
+| `--updater-options`    | Flat JSON for updater logic; see [submit-update-stats-job](#submit-built-in-update-stats-jobs).                                                      | `submit-update-stats-job`                         |
+| `--spark-conf`         | Flat JSON map of Spark and Iceberg catalog configs used by the job.                                                                                  | `submit-update-stats-job`                         |
+| `--options`            | Same Iceberg rewrite `options` JSON as `builtin-iceberg-rewrite-data-files`. When omitted, submit uses the table compaction policy `rewriteOptions`. | `submit-update-stats-job`                         |
 
 Global option:
 
@@ -292,7 +292,7 @@ missing keys. An empty string is a value, not an omission: it overrides the defa
 | Job template                          | Required keys                                                                           | Optional keys and defaults                                                                                                                                                 |
 | ------------------------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Every Iceberg job                     | `catalog_name`, `table_identifier`, `catalog_type`, `catalog_uri`, `warehouse_location` | `spark_master` (empty), `spark_executor_instances` (`1`), `spark_executor_cores` (`1`), `spark_executor_memory` (`1g`), `spark_driver_memory` (`1g`), `spark_conf` (empty) |
-| `builtin-iceberg-update-stats`        | —                                                                                       | `update_mode` (`all`), `updater_options` (empty), `options` (empty). `metrics`/`all` JDBC: [Update Statistics](#update-statistics).                   |
+| `builtin-iceberg-update-stats`        | —                                                                                       | `update_mode` (`all`), `updater_options` (empty), `options` (empty). `metrics`/`all` JDBC: [Update Statistics](#update-statistics).                                        |
 | `builtin-iceberg-rewrite-data-files`  | `where_clause` (pass `""` to rewrite the whole table)                                   | `strategy` (`binpack`), `sort_order` (empty), `options` (empty)                                                                                                            |
 | `builtin-iceberg-expire-snapshots`    | —                                                                                       | `older_than` (empty), `retain_last` (empty), `stream_results` (`false`)                                                                                                    |
 | `builtin-iceberg-remove-orphan-files` | —                                                                                       | `older_than` (empty), `location` (empty), `dry_run` (`false`), `prefix_listing` (empty)                                                                                    |
