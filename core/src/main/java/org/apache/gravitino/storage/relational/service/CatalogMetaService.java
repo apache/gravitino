@@ -23,10 +23,10 @@ import static org.apache.gravitino.metrics.source.MetricsSource.GRAVITINO_RELATI
 import com.google.common.base.Preconditions;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -487,7 +487,8 @@ public class CatalogMetaService {
 
   /**
    * Locks all live metalakes in deterministic ID order before their catalog rows to serialize
-   * shared policy cleanup with concurrent creates, alters, and drops across metalakes.
+   * shared policy cleanup with concurrent metalake creations and catalog creates, alters, and drops
+   * across metalakes.
    *
    * @param ident catalog to delete
    * @param snapshot membership and configuration observed across all metalakes before cleanup
@@ -495,24 +496,26 @@ public class CatalogMetaService {
   public void lockCatalogSnapshot(NameIdentifier ident, List<CatalogEntity> snapshot) {
     List<MetalakePO> metalakes =
         SessionUtils.getWithoutCommit(
-            MetalakeMetaMapper.class, MetalakeMetaMapper::listMetalakePOs);
-    metalakes.sort(Comparator.comparing(MetalakePO::getMetalakeId));
+            MetalakeMetaMapper.class, MetalakeMetaMapper::listMetalakePOsForUpdate);
+    Set<Long> lockedIds = new HashSet<>();
     List<CatalogEntity> current = new ArrayList<>();
     for (MetalakePO metalake : metalakes) {
-      MetalakePO lockedParent =
-          SessionUtils.getWithoutCommit(
-              MetalakeMetaMapper.class,
-              mapper -> mapper.selectMetalakeMetaByIdForUpdate(metalake.getMetalakeId()));
-      if (lockedParent == null) {
-        throw new OptimisticLockException(
-            "Metalake %s changed before cleanup. Retry the drop", metalake.getMetalakeName());
-      }
+      lockedIds.add(metalake.getMetalakeId());
       List<CatalogPO> rows =
           SessionUtils.getWithoutCommit(
               CatalogMetaMapper.class,
-              mapper -> mapper.listCatalogPOsByMetalakeIdForUpdate(lockedParent.getMetalakeId()));
-      current.addAll(
-          POConverters.fromCatalogPOs(rows, Namespace.of(lockedParent.getMetalakeName())));
+              mapper -> mapper.listCatalogPOsByMetalakeIdForUpdate(metalake.getMetalakeId()));
+      current.addAll(POConverters.fromCatalogPOs(rows, Namespace.of(metalake.getMetalakeName())));
+    }
+    // Re-enumerate with a current locking read so a metalake committed right before the anchor
+    // row was locked cannot escape the snapshot check.
+    List<MetalakePO> verified =
+        SessionUtils.getWithoutCommit(
+            MetalakeMetaMapper.class, MetalakeMetaMapper::listMetalakePOsForUpdate);
+    if (verified.size() != lockedIds.size()
+        || verified.stream().anyMatch(m -> !lockedIds.contains(m.getMetalakeId()))) {
+      throw new OptimisticLockException(
+          "Metalakes changed before cleanup for %s. Retry the drop", ident);
     }
     if (current.stream().noneMatch(c -> c.nameIdentifier().equals(ident))
         || !new HashSet<>(current).equals(new HashSet<>(snapshot))) {

@@ -34,6 +34,7 @@ import org.apache.gravitino.catalog.CatalogManager.CatalogWrapper;
 import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.apache.gravitino.exceptions.AuthorizationPluginException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.utils.ThrowableFunction;
@@ -167,7 +168,46 @@ class TestHiveCatalogCleanup {
 
     Assertions.assertTrue(HiveCatalogCleanup.drop(manager, store, id, target, plugin));
     Mockito.verify(plugin).onCatalogRemoval(any(), eq(Map.of("service", Set.of("/warehouse"))));
-    Mockito.verify(peer, Mockito.times(2)).doWithSchemaOps(any());
+    Mockito.verify(peer, Mockito.times(3)).doWithSchemaOps(any());
+    Mockito.verify(peer).close();
+  }
+
+  @Test
+  void testPeerWarehouseChangeAfterSecondReadAbortsDrop() throws Exception {
+    CatalogWrapper target = wrapper("ml", "target", plugin);
+    AuthorizationPlugin otherPlugin = Mockito.mock(AuthorizationPlugin.class);
+    CatalogWrapper peer = wrapper("ml", "peer", otherPlugin);
+    AtomicReference<String> peerWarehouse = new AtomicReference<>("/other");
+    Mockito.doAnswer(call -> peerWarehouse.get()).when(peer).doWithSchemaOps(any());
+    CatalogEntity targetEntity = target.catalog().entity();
+    CatalogEntity peerEntity = peer.catalog().entity();
+    Mockito.when(plugin.sharedCatalogLocationServices(any())).thenReturn(Set.of("service"));
+    Mockito.when(manager.createWarehouseReader(peerEntity)).thenReturn(peer);
+    BaseMetalake ml = metalake("ml");
+    Mockito.when(store.list(Namespace.empty(), BaseMetalake.class, EntityType.METALAKE))
+        .thenReturn(List.of(ml));
+    List<CatalogEntity> snapshot = List.of(targetEntity, peerEntity);
+    Mockito.when(store.list(Namespace.of("ml"), CatalogEntity.class, EntityType.CATALOG))
+        .thenReturn(snapshot);
+    Mockito.when(store.deleteCatalogWithCleanup(eq(id), eq(snapshot), any()))
+        .thenAnswer(
+            call -> {
+              call.getArgument(2, Runnable.class).run();
+              return true;
+            });
+    Mockito.when(plugin.onCatalogRemoval(any(), eq(Map.of("service", Set.of("/other")))))
+        .thenAnswer(
+            call -> {
+              // Simulate an out-of-band HMS default schema location change after the second read
+              // and before/during the Ranger update.
+              peerWarehouse.set("/warehouse");
+              return true;
+            });
+
+    Assertions.assertThrows(
+        OptimisticLockException.class,
+        () -> HiveCatalogCleanup.drop(manager, store, id, target, plugin));
+    Mockito.verify(peer, Mockito.times(3)).doWithSchemaOps(any());
     Mockito.verify(peer).close();
   }
 

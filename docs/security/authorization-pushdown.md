@@ -37,9 +37,12 @@ comparing Ranger paths. Use the same Ranger hostname across catalogs. Gravitino 
 resolve DNS aliases. A secret-backed service identifier on a peer prevents comparison and
 stops the drop. Cleanup covers the warehouse and the exact schema and table patterns generated
 by catalog grants. Other services in a chain still receive the drop. If a required warehouse
-cannot be read, restore access to Hive and retry. Gravitino rechecks catalog membership and
-re-reads matching peer warehouses under the metalake and catalog row locks before updating Ranger
-and deleting local metadata. A slow Ranger response can delay concurrent catalog changes.
+cannot be read, restore access to Hive and retry. Gravitino rechecks catalog membership across
+metalakes, fences concurrent metalake creation, and re-reads matching peer warehouses before and
+after updating Ranger while holding the metalake and catalog row locks. A slow Ranger response
+can delay concurrent catalog or metalake changes. Out-of-band HMS default schema location changes
+do not participate in Gravitino's database locks; if a peer location changes during Ranger
+cleanup, Gravitino aborts the drop so surviving catalog grants can be verified before retrying.
 
 ## Ranger
 

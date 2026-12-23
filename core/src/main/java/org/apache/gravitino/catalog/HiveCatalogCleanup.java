@@ -95,8 +95,10 @@ final class HiveCatalogCleanup {
             // cannot revoke grants for a surviving peer.
             String currentLocation = warehouse(target);
             Map<String, Set<String>> currentPeers = new HashMap<>();
+            List<String> preCleanupPeerPaths = new ArrayList<>(peerReaders.size());
             for (PeerReader peerReader : peerReaders) {
               String currentPath = warehouse(peerReader.reader);
+              preCleanupPeerPaths.add(currentPath);
               for (String service : peerReader.commonServices) {
                 currentPeers.computeIfAbsent(service, ignored -> new HashSet<>()).add(currentPath);
               }
@@ -118,6 +120,18 @@ final class HiveCatalogCleanup {
             } catch (Exception e) {
               throw new AuthorizationPluginException(
                   e, "Failed to remove privileges for catalog %s", ident);
+            }
+            // Verify after Ranger cleanup that no matching peer changed its HMS default schema
+            // location during the external Ranger call. Because HMS is external to Gravitino's
+            // database locks, aborting here surfaces the race instead of silently committing.
+            for (int i = 0; i < peerReaders.size(); i++) {
+              String postCleanupPath = warehouse(peerReaders.get(i).reader);
+              if (!postCleanupPath.equals(preCleanupPeerPaths.get(i))) {
+                throw new OptimisticLockException(
+                    "Peer Hive warehouse location changed during cleanup for %s. "
+                        + "Verify surviving catalog grants and retry the drop",
+                    ident);
+              }
             }
           });
     } finally {

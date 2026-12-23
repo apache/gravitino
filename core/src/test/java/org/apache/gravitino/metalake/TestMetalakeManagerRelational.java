@@ -25,6 +25,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
@@ -121,6 +126,66 @@ public class TestMetalakeManagerRelational extends TestJDBCBackend {
     assertTrue(store.deleteCatalogWithCleanup(last.nameIdentifier(), remaining, cleanup));
     assertTrue(store.list(ns, CatalogEntity.class, EntityType.CATALOG).isEmpty());
     assertTrue(backend.exists(crossMetalake.nameIdentifier(), EntityType.CATALOG));
+  }
+
+  @TestTemplate
+  void testConcurrentNewMetalakeAndCatalogFencedDuringCleanup() throws Exception {
+    createAndInsertMakeLake(METALAKE);
+    Namespace ns = Namespace.of(METALAKE);
+    CatalogEntity target =
+        createCatalog(RandomIdGenerator.INSTANCE.nextId(), ns, "target", AUDIT_INFO);
+    backend.insert(target, false);
+    List<CatalogEntity> snapshot = store.list(ns, CatalogEntity.class, EntityType.CATALOG);
+
+    String lateMetalakeName = METALAKE + "_late";
+    CatalogEntity lateCatalog =
+        createCatalog(
+            RandomIdGenerator.INSTANCE.nextId(),
+            Namespace.of(lateMetalakeName),
+            "late_hive",
+            AUDIT_INFO);
+
+    CountDownLatch cleanupEntered = new CountDownLatch(1);
+    CountDownLatch releaseCleanup = new CountDownLatch(1);
+    CountDownLatch metalakeCreated = new CountDownLatch(1);
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> creator =
+          executor.submit(
+              () -> {
+                try {
+                  assertTrue(cleanupEntered.await(10, TimeUnit.SECONDS));
+                  createAndInsertMakeLake(lateMetalakeName);
+                  metalakeCreated.countDown();
+                  backend.insert(lateCatalog, false);
+                } catch (Exception e) {
+                  throw new RuntimeException(e);
+                }
+              });
+
+      assertTrue(
+          store.deleteCatalogWithCleanup(
+              target.nameIdentifier(),
+              snapshot,
+              () -> {
+                cleanupEntered.countDown();
+                try {
+                  // Metalake creation must block on the anchor metalake lock while cleanup runs.
+                  assertFalse(metalakeCreated.await(300, TimeUnit.MILLISECONDS));
+                  releaseCleanup.countDown();
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  throw new RuntimeException(e);
+                }
+              }));
+
+      assertTrue(releaseCleanup.await(5, TimeUnit.SECONDS));
+      creator.get(15, TimeUnit.SECONDS);
+      assertFalse(backend.exists(target.nameIdentifier(), EntityType.CATALOG));
+      assertTrue(backend.exists(lateCatalog.nameIdentifier(), EntityType.CATALOG));
+    } finally {
+      executor.shutdownNow();
+    }
   }
 
   @TestTemplate
