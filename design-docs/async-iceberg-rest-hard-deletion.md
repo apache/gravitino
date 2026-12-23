@@ -481,13 +481,13 @@ enumerating reachable files) is already deleted. Any other failure goes back to
 `attempts` each time; when `attempts` reaches `max-attempts` the job goes to
 `FAILED` instead of `PENDING`.
 
-| Outcome                                    | Action                                                                                |
-| ------------------------------------------ | ------------------------------------------------------------------------------------- |
-| All files deleted (or already gone)        | `state='SUCCEEDED'`                                                                   |
-| Failure, `attempts < max-attempts`         | `attempts++`, set `last_error`, back to `PENDING`, `heartbeat_at=0`; re-claimed later |
-| Failure, `attempts` reaches `max-attempts` | `attempts++`, set `last_error` → `FAILED` (gave up retrying)                          |
+| Outcome                                    | Action                                                                                      |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| All files deleted (or already gone)        | `state='SUCCEEDED'`                                                                         |
+| Failure, `attempts < max-attempts`         | `attempts++`, set `last_error`, back to `PENDING`, `heartbeat_at=0`; re-claimed later       |
+| Failure, `attempts` reaches `max-attempts` | `attempts++`, set `last_error` → `FAILED` (gave up retrying)                                |
 | Graceful shutdown during cleanup           | Return owned jobs to `PENDING` after deletion stops, preserving `attempts` and `last_error` |
-| Worker killed mid-job                      | `RUNNING` row's heartbeat goes stale; another worker reclaims; deletes are idempotent |
+| Worker killed mid-job                      | `RUNNING` row's heartbeat goes stale; another worker reclaims; deletes are idempotent       |
 
 **After `SUCCEEDED`.** The files are gone, so the tombstone lifts at once:
 `createTable` / `register` at the identifier succeed again (§5.7). The
