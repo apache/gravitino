@@ -24,9 +24,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -79,6 +84,9 @@ import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
+import org.apache.ibatis.mapping.BoundSql;
+import org.apache.ibatis.mapping.MappedStatement;
+import org.apache.ibatis.session.Configuration;
 import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.TestTemplate;
@@ -1053,6 +1061,83 @@ public class TestTableMetaService extends TestJDBCBackend {
 
     Assertions.assertEquals(1, results.size());
     Assertions.assertTrue(results.get(0).columns().isEmpty());
+  }
+
+  @TestTemplate
+  public void testAggregateReadReturnsOneRowPerLiveColumn() throws IOException, SQLException {
+    createAndInsertMakeLake(metalakeName);
+    createAndInsertCatalog(metalakeName, catalogName);
+    createAndInsertSchema(metalakeName, catalogName, schemaName);
+
+    List<ColumnEntity> columns = new ArrayList<>();
+    columns.add(column("kept1", 0, Types.IntegerType.get()));
+    columns.add(column("kept2", 1, Types.StringType.get()));
+    for (int i = 0; i < 10; i++) {
+      columns.add(column("dropped" + i, i + 2, Types.StringType.get()));
+    }
+    TableEntity table =
+        TableEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName("table_with_dropped_columns")
+            .withNamespace(NamespaceUtil.ofTable(metalakeName, catalogName, schemaName))
+            .withColumns(columns)
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    TableMetaService.getInstance().insertTable(table, false);
+
+    TableMetaService.getInstance()
+        .updateTable(
+            table.nameIdentifier(),
+            entity ->
+                copyTableWithColumns(
+                    (TableEntity) entity, new ArrayList<>(columns.subList(0, 2)), ""));
+
+    // A dropped column keeps a DELETE row at the newest version. Resolving the version boundary
+    // and filtering DELETE markers inside the column derived table must leave exactly one row per
+    // live column, not an extra null-column copy of the table metadata per dropped column ID.
+    Map<String, Object> pointParams = new HashMap<>();
+    pointParams.put("metalakeName", metalakeName);
+    pointParams.put("catalogName", catalogName);
+    pointParams.put("schemaName", schemaName);
+    pointParams.put("tableName", table.name());
+    Assertions.assertEquals(
+        2, countAggregateRows("selectTableWithColumnsByFullQualifiedName", pointParams));
+
+    Map<String, Object> batchParams = new HashMap<>();
+    batchParams.put("schemaId", getTablePO(table.id()).getSchemaId());
+    batchParams.put("tableNames", List.of(table.name()));
+    Assertions.assertEquals(
+        2, countAggregateRows("batchSelectTableWithColumnsByIdentifier", batchParams));
+
+    TableEntity pointRead =
+        TableMetaService.getInstance().getTableByIdentifier(table.nameIdentifier());
+    Assertions.assertEquals(
+        List.of("kept1", "kept2"),
+        pointRead.columns().stream().map(ColumnEntity::name).collect(Collectors.toList()));
+  }
+
+  private int countAggregateRows(String statementName, Map<String, Object> params)
+      throws SQLException {
+    Configuration configuration =
+        SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().getConfiguration();
+    MappedStatement statement =
+        configuration.getMappedStatement(TableMetaMapper.class.getName() + "." + statementName);
+    BoundSql boundSql = statement.getBoundSql(params);
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        Connection connection = session.getConnection();
+        PreparedStatement preparedStatement = connection.prepareStatement(boundSql.getSql())) {
+      configuration
+          .newParameterHandler(statement, params, boundSql)
+          .setParameters(preparedStatement);
+      try (ResultSet resultSet = preparedStatement.executeQuery()) {
+        int rowCount = 0;
+        while (resultSet.next()) {
+          rowCount++;
+        }
+        return rowCount;
+      }
+    }
   }
 
   private void compareTwoColumns(

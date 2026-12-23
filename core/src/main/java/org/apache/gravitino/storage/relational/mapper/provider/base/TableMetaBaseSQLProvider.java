@@ -508,7 +508,10 @@ public class TableMetaBaseSQLProvider {
     // existing (table_id, table_version, column_id, deleted_at) unique key. Correlated scans for
     // each column would be quadratic for long histories. Root subqueries have independent bound
     // parameters on all supported backends. Exclude DELETE markers only after resolving history,
-    // otherwise a dropped column would reappear through its earlier CREATE/UPDATE row.
+    // otherwise a dropped column would reappear through its earlier CREATE/UPDATE row. Joining the
+    // resolved rows to the live column snapshot inside the derived table, then left-joining that
+    // result to the table, keeps a dropped column from transferring a null-column copy of the
+    // table metadata while still returning a row for a table with no columns.
     //
     // Two constraints keep this SQL usable as both a static statement and the body of a
     // <script>: the version comparison is written with >= because a MyBatis script is parsed as
@@ -534,6 +537,7 @@ public class TableMetaBaseSQLProvider {
         + "FROM ("
         + rootSql
         + ") t LEFT JOIN ("
+        + " SELECT col.* FROM ("
         + " SELECT history.table_id, history.column_id, MAX(history.table_version) AS max_version"
         + " FROM "
         + TableColumnMapper.COLUMN_TABLE_NAME
@@ -543,13 +547,14 @@ public class TableMetaBaseSQLProvider {
         + " ON history.table_id = observed.tableId"
         + " AND observed.currentVersion >= history.table_version"
         + " WHERE history.deleted_at = 0 GROUP BY history.table_id, history.column_id"
-        + ") latest ON latest.table_id = t.tableId LEFT JOIN "
+        + ") latest JOIN "
         + TableColumnMapper.COLUMN_TABLE_NAME
-        + " c"
-        + " ON c.table_id = latest.table_id AND c.column_id = latest.column_id"
-        + " AND c.table_version = latest.max_version AND c.deleted_at = 0"
-        + " AND c.column_op_type != "
+        + " col"
+        + " ON col.table_id = latest.table_id AND col.column_id = latest.column_id"
+        + " AND col.table_version = latest.max_version AND col.deleted_at = 0"
+        + " AND col.column_op_type != "
         + ColumnPO.ColumnOpType.DELETE.value()
+        + ") c ON c.table_id = t.tableId"
         + " ORDER BY t.tableId, c.column_position";
   }
 }
