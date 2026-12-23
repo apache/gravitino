@@ -62,6 +62,80 @@ import org.mockito.Mockito;
 public class TestCatalogConnectorManager {
 
   @Test
+  void testDisabledCatalogIsSkippedUntilEnabled() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    Catalog catalog = mockCatalog("memory", "memory", Catalog.Type.RELATIONAL);
+    when(catalog.properties()).thenReturn(Map.of(Catalog.PROPERTY_IN_USE, "false"));
+    fixture.withCatalogs(catalog);
+    CatalogConnectorManager manager = fixture.createManager(Map.of());
+    manager.loadMetalakeSync();
+    verify(fixture.catalogRegister, never()).registerCatalog(any(), any());
+    assertEquals(CatalogRegistrationState.Status.SKIPPED, singleState(manager).getStatus());
+    assertTrue(singleState(manager).getLastError().contains("not in use"));
+
+    when(catalog.properties()).thenReturn(Map.of(Catalog.PROPERTY_IN_USE, "true"));
+    manager.loadMetalakeSync();
+    verify(fixture.catalogRegister).registerCatalog(eq("memory"), any());
+    assertEquals(CatalogRegistrationState.Status.REGISTERED, singleState(manager).getStatus());
+  }
+
+  @Test
+  void testDisableAndReenableRegisteredCatalog() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    Catalog catalog = mockCatalog("memory", "memory", Catalog.Type.RELATIONAL);
+    fixture.withCatalogs(catalog);
+    CatalogConnectorManager manager = fixture.createManager(Map.of());
+    manager.loadMetalakeSync();
+    CatalogConnectorContext context =
+        manager.createCatalogConnectorContext(
+            "memory", createConnectorConfig(catalogConfigJson("test", "memory")), mockContext());
+    when(context.getMetalake()).thenReturn(fixture.metalake);
+    when(context.getCatalog())
+        .thenReturn(new GravitinoCatalog("test", "memory", "memory", Map.of(), 0L));
+
+    when(catalog.properties()).thenReturn(Map.of(Catalog.PROPERTY_IN_USE, "false"));
+    manager.loadMetalakeSync();
+    verify(fixture.catalogRegister).unregisterCatalog("memory");
+    assertFalse(manager.catalogConnectorExist("memory"));
+    assertEquals(CatalogRegistrationState.Status.SKIPPED, singleState(manager).getStatus());
+
+    // Older catalogs have no in-use property and must remain usable after re-enabling.
+    when(catalog.properties()).thenReturn(Map.of());
+    manager.loadMetalakeSync();
+    verify(fixture.catalogRegister, times(2)).registerCatalog(eq("memory"), any());
+    assertEquals(CatalogRegistrationState.Status.REGISTERED, singleState(manager).getStatus());
+  }
+
+  @Test
+  void testDisabledCatalogUnregisterFailureIsRetried() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    Catalog catalog = mockCatalog("memory", "memory", Catalog.Type.RELATIONAL);
+    fixture.withCatalogs(catalog);
+    CatalogConnectorManager manager = fixture.createManager(Map.of());
+    manager.loadMetalakeSync();
+    CatalogConnectorContext context =
+        manager.createCatalogConnectorContext(
+            "memory", createConnectorConfig(catalogConfigJson("test", "memory")), mockContext());
+    when(context.getMetalake()).thenReturn(fixture.metalake);
+    when(context.getCatalog())
+        .thenReturn(new GravitinoCatalog("test", "memory", "memory", Map.of(), 0L));
+    when(catalog.properties()).thenReturn(Map.of(Catalog.PROPERTY_IN_USE, "false"));
+    doThrow(new IllegalStateException("temporary failure"))
+        .when(fixture.catalogRegister)
+        .unregisterCatalog("memory");
+    manager.loadMetalakeSync();
+    assertTrue(manager.catalogConnectorExist("memory"));
+    assertEquals(CatalogRegistrationState.Status.FAILED, singleState(manager).getStatus());
+    assertTrue(singleState(manager).getLastError().contains("not in use"));
+
+    Mockito.doNothing().when(fixture.catalogRegister).unregisterCatalog("memory");
+    manager.loadMetalakeSync();
+    verify(fixture.catalogRegister, times(2)).unregisterCatalog("memory");
+    assertFalse(manager.catalogConnectorExist("memory"));
+    assertEquals(CatalogRegistrationState.Status.SKIPPED, singleState(manager).getStatus());
+  }
+
+  @Test
   public void testSingleMetalakeCatalogNaming() throws Exception {
     CatalogConnectorManager manager =
         createManager(
