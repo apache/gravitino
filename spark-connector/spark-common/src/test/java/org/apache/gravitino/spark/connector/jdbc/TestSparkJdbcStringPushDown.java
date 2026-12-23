@@ -73,6 +73,11 @@ public class TestSparkJdbcStringPushDown {
               Column.of("id", Types.IntegerType.get()),
               Column.of("p", Types.ExternalType.of("pair"))
             };
+      } else if (identifier.name().equals("fixed_strings")) {
+        columns =
+            new Column[] {
+              Column.of("id", Types.IntegerType.get()), Column.of("s", Types.FixedCharType.of(3))
+            };
       } else if (identifier.name().equals("collisions")) {
         columns =
             new Column[] {
@@ -130,6 +135,8 @@ public class TestSparkJdbcStringPushDown {
               + (postgres ? "" : "?allowPublicKeyRetrieval=true&useSSL=false");
       try (Connection connection = DriverManager.getConnection(url, user, "test");
           Statement statement = connection.createStatement()) {
+        statement.execute("CREATE TABLE fixed_strings(id int, s char(3))");
+        statement.execute("INSERT INTO fixed_strings VALUES (1, 'abc')");
         statement.execute(
             "CREATE TABLE strings(id int, s "
                 + (postgres
@@ -170,7 +177,16 @@ public class TestSparkJdbcStringPushDown {
         if (spark.version().startsWith("4.")) {
           assertNonBinaryCollationIsNotPrefiltered(url);
         }
-        String table = "strings." + (postgres ? "public" : "test") + ".strings";
+        String namespace = "strings." + (postgres ? "public" : "test");
+        String table = namespace + ".strings";
+        String fixed = namespace + ".fixed_strings";
+        Exception failure =
+            Assertions.assertThrows(
+                Exception.class,
+                () -> spark.sql("DELETE FROM " + fixed + " WHERE id = 1").collectAsList());
+        Assertions.assertTrue(
+            failure.getMessage().contains("does not support deletes"), failure.getMessage());
+        Assertions.assertEquals("abc", spark.sql("SELECT s FROM " + fixed).head().getString(0));
         if (postgres) {
           assertCompositeNullChecksStayInSpark(spark);
           assertCaseSensitiveColumnsDoNotSharePrefilters(spark);

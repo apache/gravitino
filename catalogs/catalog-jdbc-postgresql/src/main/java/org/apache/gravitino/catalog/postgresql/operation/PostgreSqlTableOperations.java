@@ -23,6 +23,7 @@ import static org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils.escapeS
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Lists;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
@@ -65,8 +66,10 @@ import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.distributions.Distribution;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
+import org.apache.gravitino.rel.expressions.literals.Literal;
 import org.apache.gravitino.rel.expressions.literals.Literals;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
@@ -216,6 +219,33 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
       builder = getBasicJdbcColumnInfo(columnsResult);
     }
     return builder;
+  }
+
+  /** Checks the target integer range before PostgreSQL can defer a failing cast until INSERT. */
+  @Override
+  protected String renderDefaultValue(Type type, Expression defaultValue) {
+    if (type instanceof Type.IntegralType
+        && defaultValue instanceof Literal
+        && !Literals.NULL.equals(defaultValue)) {
+      Object value = ((Literal<?>) defaultValue).value();
+      try {
+        BigDecimal number = new BigDecimal(value.toString().trim());
+        if (type instanceof Types.ShortType) {
+          number.shortValueExact();
+        } else if (type instanceof Types.IntegerType) {
+          number.intValueExact();
+        } else if (type instanceof Types.LongType) {
+          number.longValueExact();
+        }
+      } catch (ArithmeticException | NumberFormatException e) {
+        throw new IllegalArgumentException(
+            "Invalid PostgreSQL default for "
+                + type.simpleString()
+                + ": expected an integer in range",
+            e);
+      }
+    }
+    return super.renderDefaultValue(type, defaultValue);
   }
 
   @Override
@@ -653,8 +683,7 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
         .append(quotedIdentifier(col))
         .append(" SET DEFAULT ")
         .append(
-            columnDefaultValueConverter.fromGravitino(
-                updateColumnDefaultValue.getNewDefaultValue()));
+            renderDefaultValue(column.dataType(), updateColumnDefaultValue.getNewDefaultValue()));
     return sqlBuilder.append(";").toString();
   }
 
@@ -807,7 +836,7 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
     if (!Column.DEFAULT_VALUE_NOT_SET.equals(addColumn.getDefaultValue())) {
       columnDefinition
           .append("DEFAULT ")
-          .append(columnDefaultValueConverter.fromGravitino(addColumn.getDefaultValue()))
+          .append(renderDefaultValue(addColumn.getDataType(), addColumn.getDefaultValue()))
           .append(SPACE);
     }
 

@@ -27,6 +27,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.Collections;
+import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
@@ -42,10 +43,13 @@ import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.indexes.Index.IndexType;
 import org.apache.gravitino.rel.indexes.Indexes;
+import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 public class TestPostgreSqlTableOperationsSqlGeneration {
@@ -120,6 +124,41 @@ public class TestPostgreSqlTableOperationsSqlGeneration {
             IllegalArgumentException.class,
             () -> ops.alterTableSql("table", TableChange.deleteIndex("native_unique", ifExists)));
     Assertions.assertTrue(error.getMessage().contains("standalone unique index"));
+  }
+
+  private static Stream<Arguments> overflowingDefaults() {
+    return Stream.of(
+        Arguments.of(Types.ShortType.get(), "32768"),
+        Arguments.of(Types.ShortType.get(), "-32769"),
+        Arguments.of(Types.IntegerType.get(), "2147483648"),
+        Arguments.of(Types.IntegerType.get(), "-2147483649"),
+        Arguments.of(Types.LongType.get(), "9223372036854775808"),
+        Arguments.of(Types.LongType.get(), "-9223372036854775809"));
+  }
+
+  @ParameterizedTest
+  @MethodSource("overflowingDefaults")
+  void testRejectIntegerOverflowBeforeDdl(Type type, String value) {
+    TestablePostgreSqlTableOperations operations = new TestablePostgreSqlTableOperations();
+    var literal = Literals.of(value, type);
+    JdbcColumn column =
+        JdbcColumn.builder().withName("n").withType(type).withDefaultValue(literal).build();
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> operations.createTableSql("numbers", new JdbcColumn[] {column}));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            operations.alterTableSql(
+                "numbers",
+                TableChange.addColumn(
+                    new String[] {"n"},
+                    type,
+                    null,
+                    TableChange.ColumnPosition.defaultPos(),
+                    true,
+                    false,
+                    literal)));
   }
 
   @Test

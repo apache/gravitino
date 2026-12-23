@@ -27,12 +27,14 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Collectors;
 import javax.sql.DataSource;
 import org.apache.commons.dbcp2.BasicDataSource;
@@ -58,6 +60,7 @@ import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.expressions.FunctionExpression;
 import org.apache.gravitino.rel.expressions.UnparsedExpression;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
+import org.apache.gravitino.rel.expressions.literals.Literal;
 import org.apache.gravitino.rel.expressions.literals.Literals;
 import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.indexes.Index;
@@ -166,6 +169,69 @@ public class TestPostgreSqlTableOperations extends TestPostgreSql {
       } finally {
         ops.drop(TEST_DB_NAME, table);
       }
+    }
+  }
+
+  @Test
+  void testTypedDefaultsAndIntegerBounds() {
+    String table = RandomNameUtils.genRandomName("typed_defaults_");
+    UUID id = UUID.randomUUID();
+    OffsetDateTime time = OffsetDateTime.parse("2024-01-02T03:04:05.123+05:30");
+    Types.TimestampType zoned = Types.TimestampType.withTimeZone(3);
+    JdbcColumn[] columns = {
+      JdbcColumn.builder()
+          .withName("u")
+          .withType(Types.UUIDType.get())
+          .withDefaultValue(Literals.of(id.toString(), Types.UUIDType.get()))
+          .build(),
+      JdbcColumn.builder()
+          .withName("t")
+          .withType(zoned)
+          .withDefaultValue(Literals.of(time.toString(), zoned))
+          .build(),
+      JdbcColumn.builder()
+          .withName("n")
+          .withType(Types.IntegerType.get())
+          .withDefaultValue(Literals.integerLiteral(Integer.MAX_VALUE))
+          .build()
+    };
+    TABLE_OPERATIONS.create(
+        TEST_DB_NAME,
+        table,
+        columns,
+        null,
+        Map.of(),
+        null,
+        Distributions.NONE,
+        Indexes.EMPTY_INDEXES);
+    try {
+      Column[] loaded = TABLE_OPERATIONS.load(TEST_DB_NAME, table).columns();
+      Assertions.assertEquals(Literals.of(id, Types.UUIDType.get()), loaded[0].defaultValue());
+      Literal<?> timestamp = Assertions.assertInstanceOf(Literal.class, loaded[1].defaultValue());
+      Assertions.assertEquals(zoned, timestamp.dataType());
+      Assertions.assertEquals(time.toInstant(), ((OffsetDateTime) timestamp.value()).toInstant());
+      UUID next = UUID.randomUUID();
+      TABLE_OPERATIONS.alterTable(
+          TEST_DB_NAME,
+          table,
+          TableChange.updateColumnDefaultValue(
+              new String[] {"u"}, Literals.of(next, Types.UUIDType.get())));
+      Assertions.assertEquals(
+          Literals.of(next, Types.UUIDType.get()),
+          TABLE_OPERATIONS.load(TEST_DB_NAME, table).columns()[0].defaultValue());
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              TABLE_OPERATIONS.alterTable(
+                  TEST_DB_NAME,
+                  table,
+                  TableChange.updateColumnDefaultValue(
+                      new String[] {"n"}, Literals.of("2147483648", Types.IntegerType.get()))));
+      Assertions.assertEquals(
+          Literals.integerLiteral(Integer.MAX_VALUE),
+          TABLE_OPERATIONS.load(TEST_DB_NAME, table).columns()[2].defaultValue());
+    } finally {
+      TABLE_OPERATIONS.drop(TEST_DB_NAME, table);
     }
   }
 
