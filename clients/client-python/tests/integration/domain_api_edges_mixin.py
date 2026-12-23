@@ -27,6 +27,7 @@ from gravitino.api.domain import (
     DomainRelation,
 )
 from gravitino.exceptions.base import (
+    BackingTagAlreadyBoundException,
     ForbiddenException,
     NoSuchDomainException,
     NoSuchTagException,
@@ -322,9 +323,16 @@ class DomainApiEdgesMixin:
         )
 
         # A rejected creation must not adopt an existing tag or leave an orphan domain.
+        self.lake.create_tag("unbound-tag", None, {})
         invalid = [
             ("missing-binding", "absent-tag", False, NoSuchTagException),
-            ("existing-binding", domain.backing_tag(), True, TagAlreadyExistsException),
+            (
+                "existing-binding",
+                domain.backing_tag(),
+                True,
+                BackingTagAlreadyBoundException,
+            ),
+            ("existing-tag", "unbound-tag", True, TagAlreadyExistsException),
         ]
         for name, tag, create_tag, error in invalid:
             with self.subTest(name=name):
