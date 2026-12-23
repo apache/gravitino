@@ -23,17 +23,17 @@ the policy type applies to the object they are processing. See
 
 The typed content for `system_iceberg_compaction` supports the following fields:
 
-| Field                    | Required | Default     | Description                                                                                              |
-| ------------------------ | -------- | ----------- | -------------------------------------------------------------------------------------------------------- |
-| `targetFileSizeBytes`    | No       | `134217728` | Compaction target file size in bytes. Must be `> 0`.                                                     |
-| `tolerance`              | No       | `0.15`      | Allowed size deviation as a fraction of `targetFileSizeBytes`. Must be between `0` and `1`.              |
-| `minDeleteFileNumber`    | No       | `1`         | Minimum threshold for metric `custom-delete-file-number`. Must be `>= 0`.                                |
-| `dataFileMseWeight`      | No       | `1`         | Score weight of `custom-data-file-mse`. Must be `>= 0`.                                                  |
-| `deleteFileNumberWeight` | No       | `100`       | Score weight of `custom-delete-file-number`. Must be `>= 0`.                                             |
-| `maxPartitionNum`        | No       | `50`        | Maximum number of partitions selected by optimizer. Must be `> 0`.                                       |
-| `rewriteStrategy`        | No       | `binpack`   | Iceberg `rewrite_data_files` top-level `strategy`. Supported values: `binpack`, `sort`.                  |
-| `sortOrder`              | No       | `""`        | Iceberg `rewrite_data_files` top-level `sort_order`. Required for `sort`; must be empty for `binpack`.   |
-| `rewriteOptions`         | No       | see below   | Iceberg `rewrite_data_files` `options` map entries, expanded as `job.options.*` rules.                   |
+| Field                    | Required | Default     | Description                                                                                                            |
+| ------------------------ | -------- | ----------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `targetFileSizeBytes`    | No       | `134217728` | Compaction target file size in bytes. Must be `> 0`.                                                                   |
+| `tolerance`              | No       | `0.15`      | Allowed size deviation as a fraction of `targetFileSizeBytes`. Must be between `0` and `1`.                            |
+| `minDeleteFileNumber`    | No       | `1`         | Minimum threshold for metric `custom-delete-file-number`. Must be `>= 0`.                                              |
+| `dataFileMseWeight`      | No       | `1`         | Score weight of `custom-data-file-mse`. Must be `>= 0`.                                                                |
+| `deleteFileNumberWeight` | No       | `100`       | Score weight of `custom-delete-file-number`. Must be `>= 0`.                                                           |
+| `maxPartitionNum`        | No       | `50`        | Maximum number of partitions selected by optimizer. Must be `> 0`.                                                     |
+| `rewriteStrategy`        | No       | `binpack`   | Iceberg `rewrite_data_files` top-level `strategy`. Supported values: `binpack`, `sort`.                                |
+| `sortOrder`              | No       | `""`        | Iceberg `rewrite_data_files` top-level `sort_order`. Required for `sort`; must be empty for `binpack`.                 |
+| `rewriteOptions`         | No       | see below   | Iceberg `rewrite_data_files` `options`. `min-input-files` must be `>= 2`. `rewrite-all=true` sets `trigger-expr=true`. |
 
 When `rewriteOptions` omits `delete-file-threshold` (including an empty map), Gravitino fills
 `delete-file-threshold = 1` so delete-based triggers rewrite data files that have matching delete
@@ -110,6 +110,11 @@ Tables that already compacted below this file count and target size stay out of 
 
 When `rewriteOptions.rewrite-all` is `true`, the generated `trigger-expr` is `true`, so compaction
 runs even if the table is below the MSE, file-count, size, and delete-file thresholds.
+
+Unpartitioned tables evaluate `trigger-expr` against table-level statistics.
+Partitioned tables evaluate each partition separately and fire when any partition matches.
+The optimizer then selects up to `maxPartitionNum` matching partitions for rewrite.
+TMS re-evaluates the same trigger in the Spark job and rewrites the table when any partition matches.
 
 The default trigger needs `custom-data-file-number` and `custom-data-file-size`. After upgrading,
 re-run `builtin-iceberg-update-stats` so those statistics are present. If they are missing, the
@@ -198,5 +203,5 @@ After creating the policy, create or reuse a tag, associate the policy with that
 `ALL_VALUES` selector, and assign the tag to a table or one of its ancestors. The optimizer reads
 the table's derived policies to evaluate strategy triggering and job submission context. See
 [Manage Policies](./manage-policies-in-gravitino.md#policy-to-tag-associations) for association
-operations and the [Table maintenance service walkthrough](./table-maintenance-service/optimizer.md#step-4-configure-a-compaction-policy-through-a-tag)
+operations and the [Table maintenance service walkthrough](./table-maintenance-service/optimizer.md#compaction)
 for a complete REST example.

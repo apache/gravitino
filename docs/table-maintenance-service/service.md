@@ -174,6 +174,12 @@ Before and after inventory comes from Spark SQL on the Iceberg `files` metadata 
 threshold from `targetFileSizeBytes` and `tolerance`. It is stored as a JSON number
 (`double`) for display; `minDataFileMse` itself is not stored as a metric.
 
+After before-metrics are reported, the Spark job evaluates `trigger-expr`.
+An unpartitioned table uses the table-level inventory.
+A partitioned table evaluates each partition separately and rewrites when any partition matches.
+Before and after metrics stay table-level.
+If `trigger-expr` is false, the job skips rewrite and does not report after-metrics.
+
 | Phase            | Key                         | Source                                      |
 | ---------------- | --------------------------- | ------------------------------------------- |
 | Before and After | `custom-data-file-mse`      | File inventory (also drives `trigger-expr`) |
