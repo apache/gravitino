@@ -91,6 +91,7 @@ import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.apache.gravitino.connector.authorization.BaseAuthorization;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.credential.CredentialConstants;
+import org.apache.gravitino.exceptions.AuthorizationPluginException;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
 import org.apache.gravitino.exceptions.CatalogInUseException;
 import org.apache.gravitino.exceptions.CatalogNotInUseException;
@@ -1479,12 +1480,8 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
             AuthorizationPlugin plugin =
                 catalogWrapper.doWithCatalog(BaseCatalog::getAuthorizationPlugin);
             boolean hive = "hive".equals(catalogWrapper.catalog().provider());
-            boolean warehouseCleanup =
-                plugin != null
-                    && hive
-                    && catalogWrapper.doWithCatalog(catalog -> plugin.requiresCatalogLocation());
-            if (plugin != null && !warehouseCleanup) {
-              removeCatalogPrivileges(ident, catalogWrapper, plugin);
+            if (plugin != null && !hive) {
+              catalogPrivilegeRemoval(ident, catalogWrapper, plugin).run();
             }
 
             // Child write-through secrets: capture properties (URNs) from the entity, then
@@ -1525,8 +1522,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
                 copyProperties(catalogWrapper.catalog().entity().getProperties());
             boolean deleted =
                 hive
-                    ? HiveCatalogCleanup.drop(
-                        this, store, ident, catalogWrapper, warehouseCleanup ? plugin : null)
+                    ? HiveCatalogCleanup.drop(this, store, ident, catalogWrapper, plugin)
                     : store.delete(ident, EntityType.CATALOG, true);
             if (deleted) {
               try {
@@ -1581,15 +1577,24 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
     return createCatalogWrapper(reader, null, false);
   }
 
-  private void removeCatalogPrivileges(
-      NameIdentifier ident, CatalogWrapper wrapper, AuthorizationPlugin plugin) throws Exception {
+  static Runnable catalogPrivilegeRemoval(
+      NameIdentifier ident, CatalogWrapper wrapper, AuthorizationPlugin plugin) {
     List<String> locations =
         AuthorizationUtils.getMetadataObjectLocation(ident, EntityType.CATALOG);
-    wrapper.doWithCatalog(
-        catalog -> {
-          AuthorizationUtils.removeCatalogPrivileges(plugin, catalog.name(), locations);
-          return null;
-        });
+    return () -> {
+      try {
+        wrapper.doWithCatalog(
+            catalog -> {
+              AuthorizationUtils.removeCatalogPrivileges(plugin, catalog.name(), locations);
+              return null;
+            });
+      } catch (RuntimeException e) {
+        throw e;
+      } catch (Exception e) {
+        throw new AuthorizationPluginException(
+            e, "Failed to remove privileges for catalog %s", ident);
+      }
+    };
   }
 
   private static Map<String, String> copyProperties(Map<String, String> properties) {

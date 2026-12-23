@@ -614,10 +614,14 @@ public class RelationalEntityStore
   }
 
   @Override
-  public boolean deleteCatalogIfUnchanged(NameIdentifier ident, List<CatalogEntity> local)
-      throws IOException {
+  public boolean deleteCatalogIfUnchanged(
+      NameIdentifier ident, List<CatalogEntity> local, Runnable cleanup) throws IOException {
     return deleteLockedCatalog(
-        ident, () -> CatalogMetaService.getInstance().lockLocalCatalogSnapshot(ident, local));
+        ident,
+        () -> {
+          CatalogMetaService.getInstance().lockLocalCatalogSnapshot(ident, local);
+          cleanup.run();
+        });
   }
 
   @Override

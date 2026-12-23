@@ -39,7 +39,11 @@ warehouse through another catalog's HDFS plugin, including a fileset catalog. Wh
 the final Hive catalog using the path, Gravitino also uses HDFS plugins configured on other
 catalogs in its metalake, even if the Hive catalog has no plugin of its own. Other members
 of those catalogs' authorization chains do not receive the removal. Keep the publishing
-catalog configured until the Hive warehouses it covers have been cleaned up. Disabled peers
+catalog configured until the Hive warehouses it covers have been cleaned up. Force-dropping
+a metalake removes Hive catalogs before fileset publishers. If several Hive catalogs are
+the sole publishers for different Ranger services, deletion order alone cannot keep every
+service available. Retain a separate publisher for each service until all its Hive warehouses
+have been removed. Disabled peers
 still count. Cleanup reads their default schema without enabling or caching the catalog.
 The HDFS authority is ignored when comparing Ranger paths.
 Use the same Ranger hostname across catalogs. Gravitino does not

@@ -365,11 +365,13 @@ public interface EntityStore extends Closeable {
    *
    * @param ident catalog to delete
    * @param local catalogs observed in the target metalake
+   * @param cleanup catalog plugin callback after validation
    * @return true when the catalog was deleted
    * @throws IOException on a storage failure
    */
-  default boolean deleteCatalogIfUnchanged(NameIdentifier ident, List<CatalogEntity> local)
-      throws IOException {
+  default boolean deleteCatalogIfUnchanged(
+      NameIdentifier ident, List<CatalogEntity> local, Runnable cleanup) throws IOException {
+    cleanup.run();
     return delete(ident, EntityType.CATALOG, true);
   }
 

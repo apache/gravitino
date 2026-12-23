@@ -102,12 +102,15 @@ public class TestMetalakeManagerRelational extends TestJDBCBackend {
     List<CatalogEntity> local =
         store.list(target.namespace(), CatalogEntity.class, EntityType.CATALOG);
     CatalogEntity publisher = hiveCatalog(METALAKE, "publisher");
+    Runnable cleanup = Mockito.mock(Runnable.class);
     assertThrows(
         OptimisticLockException.class,
-        () -> store.deleteCatalogIfUnchanged(target.nameIdentifier(), local));
+        () -> store.deleteCatalogIfUnchanged(target.nameIdentifier(), local, cleanup));
     assertTrue(backend.exists(target.nameIdentifier(), EntityType.CATALOG));
+    Mockito.verifyNoInteractions(cleanup);
     backend.delete(publisher.nameIdentifier(), EntityType.CATALOG, true);
-    assertTrue(store.deleteCatalogIfUnchanged(target.nameIdentifier(), local));
+    assertTrue(store.deleteCatalogIfUnchanged(target.nameIdentifier(), local, cleanup));
+    Mockito.verify(cleanup).run();
   }
 
   @TestTemplate

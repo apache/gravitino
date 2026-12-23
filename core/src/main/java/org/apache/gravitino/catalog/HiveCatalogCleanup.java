@@ -76,13 +76,15 @@ final class HiveCatalogCleanup {
       NameIdentifier ident,
       CatalogWrapper target,
       @Nullable AuthorizationPlugin plugin)
-      throws IOException {
+      throws Exception {
     // A metalake grant can reach this warehouse through a sibling catalog's HDFS plugin.
     // Keep plain Hive drops local and independent of HMS when no such publisher exists.
     List<CatalogEntity> local =
         store.list(ident.namespace(), CatalogEntity.class, EntityType.CATALOG);
     List<Publisher> publishers = new ArrayList<>();
-    if (plugin != null) {
+    boolean publishes =
+        plugin != null && target.doWithCatalog(catalog -> plugin.requiresCatalogLocation());
+    if (publishes) {
       publishers.add(new Publisher(target, plugin));
     }
     List<CatalogWrapper> opened = new ArrayList<>();
@@ -116,7 +118,15 @@ final class HiveCatalogCleanup {
           throw new OptimisticLockException(
               "Catalog %s changed before deletion. Retry the drop", ident);
         }
-        return store.deleteCatalogIfUnchanged(ident, local);
+        Runnable cleanup =
+            plugin == null
+                ? () -> {}
+                : CatalogManager.catalogPrivilegeRemoval(ident, target, plugin);
+        return store.deleteCatalogIfUnchanged(ident, local, cleanup);
+      }
+      // A SQL-only target must not lose access if a sibling's HDFS preflight or cleanup fails.
+      if (!publishes && plugin != null) {
+        publishers.add(new Publisher(target, plugin));
       }
       List<CatalogEntity> snapshot = listAllCatalogs(store, ident.namespace(), local);
       return dropWithPublishers(manager, store, ident, target, publishers, snapshot);

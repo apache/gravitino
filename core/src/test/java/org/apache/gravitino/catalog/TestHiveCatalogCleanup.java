@@ -50,6 +50,7 @@ import org.apache.gravitino.utils.ThrowableFunction;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
@@ -63,6 +64,7 @@ class TestHiveCatalogCleanup {
   @ValueSource(
       strings = {"shared", "missing", "unrelated", "unconfigured", "unavailable", "rejected"})
   void testWarehousePreflight(String scenario) throws Exception {
+    Mockito.when(plugin.requiresCatalogLocation()).thenReturn(true);
     CatalogWrapper target = wrapper("ml", "target", plugin);
     AuthorizationPlugin other = Mockito.mock(AuthorizationPlugin.class);
     CatalogWrapper peer = wrapper("ml", "peer", other);
@@ -120,8 +122,8 @@ class TestHiveCatalogCleanup {
   }
 
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void testLastHiveDropUsesFilesetPublisher(boolean chained) throws Exception {
+  @CsvSource({"false,false", "true,false", "true,true"})
+  void testLastHiveDropUsesFilesetPublisher(boolean chained, boolean sqlTarget) throws Exception {
     CatalogWrapper first = wrapper("ml", "target", plugin);
     CatalogWrapper last = wrapper("other_ml", "survivor", null);
     AuthorizationPlugin files = Mockito.mock(AuthorizationPlugin.class);
@@ -213,15 +215,30 @@ class TestHiveCatalogCleanup {
       Assertions.assertTrue(managed.get());
       Mockito.verify(plugin)
           .onCatalogRemoval(any(), eq(Map.of("service", Set.of("/warehouse"))), any());
+      AuthorizationPlugin sql = Mockito.mock(AuthorizationPlugin.class);
+      if (sqlTarget) {
+        Mockito.when(last.catalog().getAuthorizationPlugin()).thenReturn(sql);
+        Mockito.when(sql.onCatalogRemoval(any(), any(), any())).thenReturn(true);
+        Mockito.doReturn(null).when(last).doWithSchemaOps(any());
+        Assertions.assertThrows(
+            AuthorizationPluginException.class, () -> catalogs.dropCatalog(lastId, true));
+        Mockito.verify(sql, Mockito.never()).onCatalogRemoval(any(), any(), any());
+        Mockito.doReturn("/warehouse").when(last).doWithSchemaOps(any());
+        catalogs.getCatalogCache().put(lastId, last);
+      }
       Assertions.assertThrows(
           AuthorizationPluginException.class, () -> catalogs.dropCatalog(lastId, true));
+      Mockito.verify(sql, Mockito.never()).onCatalogRemoval(any(), any(), any());
       Assertions.assertTrue(managed.get());
       Mockito.verify(store, Mockito.never()).delete(lastId, EntityType.CATALOG, true);
       catalogs.getCatalogCache().put(lastId, last);
       Assertions.assertTrue(catalogs.dropCatalog(lastId, true));
       Assertions.assertFalse(managed.get());
       Mockito.verify(files, Mockito.times(2)).onCatalogRemoval(any(), eq(Map.of()), any());
-      Mockito.verify(publisher, Mockito.times(2)).close();
+      Mockito.verify(publisher, Mockito.times(sqlTarget ? 3 : 2)).close();
+      if (sqlTarget) {
+        Mockito.verify(sql).onCatalogRemoval(any(), any(), any());
+      }
     } finally {
       FieldUtils.writeField(env, "lockManager", previous, true);
     }
@@ -231,6 +248,7 @@ class TestHiveCatalogCleanup {
   @ValueSource(booleans = {false, true})
   void testCrossMetalakePeerRetainsSharedWarehousePolicy(boolean filesetPublisher)
       throws Exception {
+    Mockito.when(plugin.requiresCatalogLocation()).thenReturn(true);
     CatalogWrapper target = wrapper("ml", "target", plugin);
     AuthorizationPlugin otherPlugin = Mockito.mock(AuthorizationPlugin.class);
     CatalogWrapper otherMetalakePeer = wrapper("other_ml", "survivor", otherPlugin);
@@ -272,6 +290,7 @@ class TestHiveCatalogCleanup {
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void testPeerWarehouseChangeDuringCleanup(boolean afterLockedRead) throws Exception {
+    Mockito.when(plugin.requiresCatalogLocation()).thenReturn(true);
     CatalogWrapper target = wrapper("ml", "target", plugin);
     AuthorizationPlugin otherPlugin = Mockito.mock(AuthorizationPlugin.class);
     CatalogWrapper peer = wrapper("ml", "peer", otherPlugin);
@@ -325,6 +344,7 @@ class TestHiveCatalogCleanup {
 
   @Test
   void testPeerWarehouseChangeAfterSecondReadAbortsDrop() throws Exception {
+    Mockito.when(plugin.requiresCatalogLocation()).thenReturn(true);
     CatalogWrapper target = wrapper("ml", "target", plugin);
     AuthorizationPlugin otherPlugin = Mockito.mock(AuthorizationPlugin.class);
     CatalogWrapper peer = wrapper("ml", "peer", otherPlugin);
