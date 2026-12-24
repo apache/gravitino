@@ -109,6 +109,8 @@ The `fieldName` specified in the partitioning attribute must be the name of a co
 For Hive-format tables, the partition columns must be the last columns of the table, in partitioning order, and must have a primitive type.
 :::
 
+A supported transform can also be sent as a function with the same name instead of its typed form, for example `year(dt)` or `bucket(4, id)` as the `function` partitioning strategy of the REST API; on a Hive-format table only `identity(dt)` is supported either way. The name is matched without regard to case, and the function is taken as the typed transform, so the same limits apply.
+
 ### Table Sort Orders and Distributions
 
 The Glue catalog supports [bucketed sorted tables](https://cwiki.apache.org/confluence/display/Hive/LanguageManual+DDL#LanguageManualDDL-BucketedSortedTables). Create bucketed sorted tables by setting the `distribution` and `sortOrders` attributes.

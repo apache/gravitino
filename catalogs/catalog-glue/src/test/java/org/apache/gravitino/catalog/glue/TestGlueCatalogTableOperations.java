@@ -44,11 +44,13 @@ import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.FunctionExpression;
 import org.apache.gravitino.rel.expressions.NamedReference;
 import org.apache.gravitino.rel.expressions.distributions.Distribution;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
 import org.apache.gravitino.rel.expressions.distributions.Strategy;
+import org.apache.gravitino.rel.expressions.literals.Literals;
 import org.apache.gravitino.rel.expressions.sorts.NullOrdering;
 import org.apache.gravitino.rel.expressions.sorts.SortDirection;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
@@ -889,6 +891,11 @@ class TestGlueCatalogTableOperations {
     return GlueColumn.builder().withName(name).withType(type).withNullable(true).build();
   }
 
+  /** A partition written as a function, the way a client may send it. */
+  private static Transform function(String name, Expression... arguments) {
+    return Transforms.apply(name, arguments);
+  }
+
   private GlueTable createHive(
       Column[] columns,
       Map<String, String> props,
@@ -960,6 +967,177 @@ class TestGlueCatalogTableOperations {
     TableInput input = captor.getValue().tableInput();
     assertEquals(List.of("b", "c"), input.partitionKeys().stream().map(c -> c.name()).toList());
     assertEquals(2, created.partitioning().length);
+  }
+
+  @Test
+  void testCreateTakesTheIdentityFunctionAsTheIdentityPartition() {
+    GlueTable created =
+        createHive(
+            ABC,
+            Collections.emptyMap(),
+            new Transform[] {function("identity", NamedReference.field("c"))},
+            Distributions.NONE,
+            SortOrders.NONE);
+
+    ArgumentCaptor<CreateTableRequest> captor = ArgumentCaptor.forClass(CreateTableRequest.class);
+    verify(mockClient).createTable(captor.capture());
+    TableInput input = captor.getValue().tableInput();
+    assertEquals(List.of("c"), input.partitionKeys().stream().map(c -> c.name()).toList());
+    assertEquals(Transforms.identity("c"), created.partitioning()[0]);
+  }
+
+  @Test
+  void testCreateTakesTheIdentityFunctionWhateverTheCaseOfItsName() {
+    createHive(
+        ABC,
+        Collections.emptyMap(),
+        new Transform[] {function("IDENTITY", NamedReference.field("c"))},
+        Distributions.NONE,
+        SortOrders.NONE);
+
+    ArgumentCaptor<CreateTableRequest> captor = ArgumentCaptor.forClass(CreateTableRequest.class);
+    verify(mockClient).createTable(captor.capture());
+    assertEquals(
+        List.of("c"),
+        captor.getValue().tableInput().partitionKeys().stream().map(c -> c.name()).toList());
+  }
+
+  @Test
+  void testIdentityFunctionIsCheckedLikeTheIdentityPartition() {
+    // The partition column must still be one of the last columns of the table.
+    assertCreateRefused(
+        "must be the last columns",
+        ABC,
+        Collections.emptyMap(),
+        new Transform[] {function("identity", NamedReference.field("a"))},
+        Distributions.NONE,
+        SortOrders.NONE);
+    Column[] withStruct = {
+      col("id", Types.LongType.get()),
+      col("s", Types.StructType.of(Types.StructType.Field.nullableField("b", Types.LongType.get())))
+    };
+    assertCreateRefused(
+        "does not support nested field partitioning",
+        withStruct,
+        Collections.emptyMap(),
+        new Transform[] {function("identity", NamedReference.field(new String[] {"s", "b"}))},
+        Distributions.NONE,
+        SortOrders.NONE);
+    assertCreateRefused(
+        "identity takes one column",
+        ABC,
+        Collections.emptyMap(),
+        new Transform[] {function("identity")},
+        Distributions.NONE,
+        SortOrders.NONE);
+    assertCreateRefused(
+        "identity takes one column",
+        ABC,
+        Collections.emptyMap(),
+        new Transform[] {
+          function("identity", NamedReference.field("c"), NamedReference.field("a"))
+        },
+        Distributions.NONE,
+        SortOrders.NONE);
+    assertCreateRefused(
+        "expected a column, got 1",
+        ABC,
+        Collections.emptyMap(),
+        new Transform[] {function("identity", Literals.integerLiteral(1))},
+        Distributions.NONE,
+        SortOrders.NONE);
+  }
+
+  @Test
+  void testPartitionFunctionWithoutANameOrArgumentsIsRefused() {
+    // Holds before the change as well: the parent refused both the same way.
+    assertCreateRefused(
+        "only supports identity partitioning, got: null",
+        ABC,
+        Collections.emptyMap(),
+        new Transform[] {function(null, NamedReference.field("c"))},
+        Distributions.NONE,
+        SortOrders.NONE);
+    assertCreateRefused(
+        "only supports identity partitioning, got: identity",
+        ABC,
+        Collections.emptyMap(),
+        new Transform[] {Transforms.apply("identity", (Expression[]) null)},
+        Distributions.NONE,
+        SortOrders.NONE);
+  }
+
+  @Test
+  void testIdentityFunctionWithANullArgumentIsRefused() {
+    IllegalArgumentException nullArgument =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                createHive(
+                    ABC,
+                    Collections.emptyMap(),
+                    new Transform[] {Transforms.apply("identity", new Expression[] {null})},
+                    Distributions.NONE,
+                    SortOrders.NONE));
+    assertEquals("expected a column, got null", nullArgument.getMessage());
+    IllegalArgumentException nullInsideFunction =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                createHive(
+                    ABC,
+                    Collections.emptyMap(),
+                    new Transform[] {
+                      Transforms.apply(
+                          "identity",
+                          new Expression[] {FunctionExpression.of("f", (Expression[]) null)})
+                    },
+                    Distributions.NONE,
+                    SortOrders.NONE));
+    assertEquals("expected a column, got f()", nullInsideFunction.getMessage());
+    // A column reference that has no name is refused the same way.
+    IllegalArgumentException namelessColumn =
+        assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                createHive(
+                    ABC,
+                    Collections.emptyMap(),
+                    new Transform[] {
+                      Transforms.apply(
+                          "identity", new Expression[] {NamedReference.field((String[]) null)})
+                    },
+                    Distributions.NONE,
+                    SortOrders.NONE));
+    assertEquals("expected a column, got null", namelessColumn.getMessage());
+    verify(mockClient, never()).createTable(any(CreateTableRequest.class));
+  }
+
+  @Test
+  void testCreateRefusesPartitionFunctionsOtherThanIdentity() {
+    // Holds before the change as well: a guard that other functions are still refused.
+    assertCreateRefused(
+        "only supports identity partitioning, got: year",
+        ABC,
+        Collections.emptyMap(),
+        new Transform[] {function("year", NamedReference.field("c"))},
+        Distributions.NONE,
+        SortOrders.NONE);
+    assertCreateRefused(
+        "only supports identity partitioning, got: bucket",
+        ABC,
+        Collections.emptyMap(),
+        new Transform[] {function("bucket", Literals.integerLiteral(4), NamedReference.field("c"))},
+        Distributions.NONE,
+        SortOrders.NONE);
+    // One with wrong arguments is refused as a function Glue does not support, not for them.
+    assertCreateRefused(
+        "only supports identity partitioning, got: bucket",
+        ABC,
+        Collections.emptyMap(),
+        new Transform[] {function("bucket", NamedReference.field("c"))},
+        Distributions.NONE,
+        SortOrders.NONE);
   }
 
   @Test
