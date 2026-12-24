@@ -73,19 +73,9 @@ SELECT * FROM employee_view;
 
 ## Dynamic Partition Pruning
 
-Dynamic partition pruning (DPP) is supported for partitioned Hive tables that are read through the Hive SerDe reader.
+Dynamic partition pruning (DPP) is supported for partitioned Hive tables read through the Hive SerDe reader and through Spark's native Parquet and ORC readers.
 
-| Table storage format                      | Supports DPP                                                                               |
-|-------------------------------------------|--------------------------------------------------------------------------------------------|
-| Text, Avro, CSV, JSON, SequenceFile, etc. | Yes                                                                                        |
-| Parquet                                   | Only when `spark.sql.kyuubi.hive.connector.read.convertMetastoreParquet` is set to `false` |
-| ORC                                       | Only when `spark.sql.kyuubi.hive.connector.read.convertMetastoreOrc` is set to `false`     |
-
-Both `convertMetastore*` options default to `true`, which reads Parquet and ORC tables with Spark's native readers. The native readers are faster but don't support DPP. Setting an option to `false` enables DPP for that format, but reads the data with the Hive SerDe reader instead.
-
-```sql
-SET spark.sql.kyuubi.hive.connector.read.convertMetastoreParquet=false;
-```
+With the default settings, Parquet and ORC tables use the native readers and support DPP. Setting `spark.sql.kyuubi.hive.connector.read.convertMetastoreParquet` or `spark.sql.kyuubi.hive.connector.read.convertMetastoreOrc` to `false` switches the corresponding format to the Hive SerDe reader, which also supports DPP.
 
 DPP only prunes partitions, and the query must also meet Spark's own conditions for dynamic partition pruning, see `spark.sql.optimizer.dynamicPartitionPruning.enabled` in [Spark configuration](https://spark.apache.org/docs/latest/configuration.html#runtime-sql-configuration).
 
