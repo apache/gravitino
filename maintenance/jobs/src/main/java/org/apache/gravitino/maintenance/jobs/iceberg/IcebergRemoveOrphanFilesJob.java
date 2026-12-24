@@ -291,7 +291,7 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
       String catalogName,
       String tableIdentifier,
       Map<String, String> argsByName,
-      @Nullable TableSnapshotMetrics before)
+      @Nullable TableSnapshotMetrics beforeMetrics)
       throws Exception {
     OrphanCleanupResult orphan =
         executeWithMetrics(

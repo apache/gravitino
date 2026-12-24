@@ -416,7 +416,7 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
       String catalogName,
       String tableIdentifier,
       Map<String, String> argsByName,
-      @Nullable TableSnapshotMetrics before) {
+      @Nullable TableSnapshotMetrics beforeMetrics) {
     execute(
         spark,
         catalogName,

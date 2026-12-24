@@ -238,7 +238,7 @@ public class IcebergExpireSnapshotsJob implements BuiltInJob, IcebergMaintenance
       String catalogName,
       String tableIdentifier,
       Map<String, String> argsByName,
-      @Nullable TableSnapshotMetrics before) {
+      @Nullable TableSnapshotMetrics beforeMetrics) {
     List<Row> results =
         execute(
             spark,

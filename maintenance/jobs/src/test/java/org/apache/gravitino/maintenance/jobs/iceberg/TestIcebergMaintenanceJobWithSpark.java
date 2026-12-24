@@ -124,10 +124,10 @@ public class TestIcebergMaintenanceJobWithSpark {
     createTables(false);
     SparkSession spark = sparkForWarehouse();
     try {
-      TableSnapshotMetrics after =
+      TableSnapshotMetrics afterMetrics =
           new IcebergRemoveOrphanFilesJob()
               .executeAndCollectAfter(spark, CATALOG, EMPTY_TABLE, Collections.emptyMap(), null);
-      assertNull(after.snapshotId());
+      assertNull(afterMetrics.snapshotId());
     } finally {
       spark.stop();
     }

@@ -255,17 +255,19 @@ public class IcebergMaintenanceJob implements BuiltInJob {
               "Unsupported maintenance policy type: " + task.policyType.policyType());
       }
 
-      TableSnapshotMetrics before = null;
+      TableSnapshotMetrics beforeMetrics = null;
       if (action.hasBeforeMetrics()) {
         // Newly created tables have no snapshot until the first write. Compaction, manifest
         // rewrite, and snapshot expiry have nothing to do in that case.
-        if (skipIfNoCurrentSnapshot(spark, task)) {
+        if (missingCurrentSnapshot(
+            IcebergJobUtils.currentSnapshotId(spark, task.catalogName, task.tableIdentifier),
+            task)) {
           return;
         }
-        before =
+        beforeMetrics =
             action.collectBeforeMetrics(
                 spark, task.catalogName, task.tableIdentifier, task.procedureArgs);
-        if (before.metricsJson() == null || before.metricsJson().trim().isEmpty()) {
+        if (beforeMetrics.metricsJson() == null || beforeMetrics.metricsJson().trim().isEmpty()) {
           LOG.info(
               "TMS type {} stopped for action_id {} table {} policy {}: before-metrics failed"
                   + " (abandoned or unbound)",
@@ -275,19 +277,22 @@ public class IcebergMaintenanceJob implements BuiltInJob {
               task.policyId);
           return;
         }
-        before = withCompactionDataMseRatio(before, task.policyType, task.rules);
+        beforeMetrics = withCompactionDataMseRatio(beforeMetrics, task.policyType, task.rules);
         try {
           client.reportBeforeMetrics(
               task.actionId,
               new MaintenanceActionMetricsRequest(
-                  task.tableId, task.policyId, before.snapshotId(), before.metricsJson()));
+                  task.tableId,
+                  task.policyId,
+                  beforeMetrics.snapshotId(),
+                  beforeMetrics.metricsJson()));
         } catch (Exception e) {
           LOG.warn(
               "TMS before metrics failed for action_id {} table {} policy {} snapshot {}: {}",
               task.actionId,
               task.tableId,
               task.policyId,
-              before.snapshotId(),
+              beforeMetrics.snapshotId(),
               e.toString());
           LOG.info(
               "TMS type {} stopped for action_id {} table {} policy {}: before-metrics failed"
@@ -301,12 +306,11 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         Long headSnapshotId =
             IcebergJobUtils.currentSnapshotId(spark, task.catalogName, task.tableIdentifier);
         // HEAD can become empty after S0 (for example if snapshots were expired concurrently).
-        if (headSnapshotId == null) {
-          logNoCurrentSnapshotSkip(task);
+        if (missingCurrentSnapshot(headSnapshotId, task)) {
           return;
         }
         if (action.shouldCheckSnapshotDrift()
-            && !Objects.equals(before.snapshotId(), headSnapshotId)) {
+            && !Objects.equals(beforeMetrics.snapshotId(), headSnapshotId)) {
           LOG.info(
               "TMS type {} skipped for action_id {} table {} policy {}: snapshot drifted"
                   + " (sampled={} head={})",
@@ -314,13 +318,13 @@ public class IcebergMaintenanceJob implements BuiltInJob {
               task.actionId,
               task.tableId,
               task.policyId,
-              before.snapshotId(),
+              beforeMetrics.snapshotId(),
               headSnapshotId);
           return;
         }
       }
 
-      String metricsJson = before == null ? null : before.metricsJson();
+      String metricsJson = beforeMetrics == null ? null : beforeMetrics.metricsJson();
       if (!MaintenanceTriggerGate.shouldMaintain(task.policyType, task.rules, metricsJson)) {
         LOG.info(
             "TMS type {} skipped for action_id {} table {} policy {}: trigger-expr skip",
@@ -331,10 +335,10 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         return;
       }
 
-      TableSnapshotMetrics after =
+      TableSnapshotMetrics afterMetrics =
           action.executeAndCollectAfter(
-              spark, task.catalogName, task.tableIdentifier, task.procedureArgs, before);
-      if (after.metricsJson() == null || after.metricsJson().trim().isEmpty()) {
+              spark, task.catalogName, task.tableIdentifier, task.procedureArgs, beforeMetrics);
+      if (afterMetrics.metricsJson() == null || afterMetrics.metricsJson().trim().isEmpty()) {
         LOG.warn(
             "TMS after metrics skipped for action_id {} table {} policy {}: empty metrics JSON",
             task.actionId,
@@ -342,8 +346,8 @@ public class IcebergMaintenanceJob implements BuiltInJob {
             task.policyId);
         return;
       }
-      after = withCompactionDataMseRatio(after, task.policyType, task.rules);
-      if (after.snapshotId() == null) {
+      afterMetrics = withCompactionDataMseRatio(afterMetrics, task.policyType, task.rules);
+      if (afterMetrics.snapshotId() == null) {
         LOG.info(
             "TMS after metrics skipped for action_id {} table {} policy {}: no current snapshot",
             task.actionId,
@@ -355,14 +359,17 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         client.reportAfterMetrics(
             task.actionId,
             new MaintenanceActionMetricsRequest(
-                task.tableId, task.policyId, after.snapshotId(), after.metricsJson()));
+                task.tableId,
+                task.policyId,
+                afterMetrics.snapshotId(),
+                afterMetrics.metricsJson()));
       } catch (Exception e) {
         LOG.warn(
             "TMS after metrics failed for action_id {} table {} policy {} snapshot {}: {}",
             task.actionId,
             task.tableId,
             task.policyId,
-            after.snapshotId(),
+            afterMetrics.snapshotId(),
             e.toString());
       }
     } finally {
@@ -374,15 +381,10 @@ public class IcebergMaintenanceJob implements BuiltInJob {
     }
   }
 
-  private static boolean skipIfNoCurrentSnapshot(SparkSession spark, MaintenanceTask task) {
-    if (IcebergJobUtils.currentSnapshotId(spark, task.catalogName, task.tableIdentifier) != null) {
+  private static boolean missingCurrentSnapshot(@Nullable Long snapshotId, MaintenanceTask task) {
+    if (snapshotId != null) {
       return false;
     }
-    logNoCurrentSnapshotSkip(task);
-    return true;
-  }
-
-  private static void logNoCurrentSnapshotSkip(MaintenanceTask task) {
     LOG.info(
         "TMS type {} skipped for action_id {} table {} policy {}: no current snapshot"
             + " (nothing to do)",
@@ -390,6 +392,7 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         task.actionId,
         task.tableId,
         task.policyId);
+    return true;
   }
 
   private static List<MaintenanceTask> parseTasks(@Nullable String tasksJson) {

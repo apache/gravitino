@@ -148,17 +148,21 @@ public class TestIcebergRewriteManifestsJobWithSpark {
 
     Map<String, String> args = new HashMap<>();
     args.put("spec-id", "0");
-    TableSnapshotMetrics before =
+    TableSnapshotMetrics beforeMetrics =
         new IcebergRewriteManifestsJob()
             .collectBeforeMetrics(spark, "manifest_catalog", "db.events", args);
-    assertEquals(currentSnapshot(), before.snapshotId());
+    assertEquals(currentSnapshot(), beforeMetrics.snapshotId());
     assertTrue(
-        before.metricsJson().contains(IcebergRewriteManifestsContent.MANIFEST_NUMBER_METRIC));
-    assertTrue(before.metricsJson().contains(":3"));
+        beforeMetrics
+            .metricsJson()
+            .contains(IcebergRewriteManifestsContent.MANIFEST_NUMBER_METRIC));
+    assertTrue(beforeMetrics.metricsJson().contains(":3"));
     assertTrue(
-        before.metricsJson().contains(IcebergRewriteManifestsContent.MANIFEST_SPEC_ID_METRIC));
+        beforeMetrics
+            .metricsJson()
+            .contains(IcebergRewriteManifestsContent.MANIFEST_SPEC_ID_METRIC));
     assertTrue(
-        before
+        beforeMetrics
             .metricsJson()
             .contains(IcebergRewriteManifestsContent.MANIFEST_PARTITION_SPEC_METRIC));
   }
@@ -172,37 +176,40 @@ public class TestIcebergRewriteManifestsJobWithSpark {
     assertEquals(3, manifests(1).size());
     Map<String, String> args = new HashMap<>();
     IcebergRewriteManifestsJob job = new IcebergRewriteManifestsJob();
-    TableSnapshotMetrics before =
+    TableSnapshotMetrics beforeMetrics =
         job.collectBeforeMetrics(spark, "manifest_catalog", "db.events", args);
-    Map<String, Object> beforeMetrics =
+    Map<String, Object> beforeMetricValues =
         JsonUtils.anyFieldMapper()
-            .readValue(before.metricsJson(), new TypeReference<Map<String, Object>>() {});
+            .readValue(beforeMetrics.metricsJson(), new TypeReference<Map<String, Object>>() {});
     assertEquals(
         3L,
-        ((Number) beforeMetrics.get(IcebergRewriteManifestsContent.MANIFEST_NUMBER_METRIC))
+        ((Number) beforeMetricValues.get(IcebergRewriteManifestsContent.MANIFEST_NUMBER_METRIC))
             .longValue());
 
-    TableSnapshotMetrics after =
-        job.executeAndCollectAfter(spark, "manifest_catalog", "db.events", args, before);
-    Map<String, Object> afterMetrics =
+    TableSnapshotMetrics afterMetrics =
+        job.executeAndCollectAfter(spark, "manifest_catalog", "db.events", args, beforeMetrics);
+    Map<String, Object> afterMetricValues =
         JsonUtils.anyFieldMapper()
-            .readValue(after.metricsJson(), new TypeReference<Map<String, Object>>() {});
+            .readValue(afterMetrics.metricsJson(), new TypeReference<Map<String, Object>>() {});
 
     assertEquals(1, manifests(1).size());
     assertEquals(
         1L,
-        ((Number) afterMetrics.get(IcebergRewriteManifestsContent.MANIFEST_NUMBER_METRIC))
+        ((Number) afterMetricValues.get(IcebergRewriteManifestsContent.MANIFEST_NUMBER_METRIC))
             .longValue());
-    assertTrue(afterMetrics.containsKey(IcebergRewriteManifestsContent.AVG_MANIFEST_SIZE_METRIC));
+    assertTrue(
+        afterMetricValues.containsKey(IcebergRewriteManifestsContent.AVG_MANIFEST_SIZE_METRIC));
     assertEquals(
         3L,
-        ((Number) afterMetrics.get(IcebergRewriteManifestsContent.REWRITTEN_MANIFEST_NUMBER_METRIC))
+        ((Number)
+                afterMetricValues.get(
+                    IcebergRewriteManifestsContent.REWRITTEN_MANIFEST_NUMBER_METRIC))
             .longValue());
-    assertEquals(1, afterMetrics.get(IcebergRewriteManifestsContent.MANIFEST_SPEC_ID_METRIC));
+    assertEquals(1, afterMetricValues.get(IcebergRewriteManifestsContent.MANIFEST_SPEC_ID_METRIC));
     assertEquals(
         "hour(event_time)",
-        afterMetrics.get(IcebergRewriteManifestsContent.MANIFEST_PARTITION_SPEC_METRIC));
-    assertEquals(currentSnapshot(), after.snapshotId());
+        afterMetricValues.get(IcebergRewriteManifestsContent.MANIFEST_PARTITION_SPEC_METRIC));
+    assertEquals(currentSnapshot(), afterMetrics.snapshotId());
   }
 
   /** An explicit old spec is rewritten without migrating it or changing the current spec. */
