@@ -23,6 +23,7 @@ import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTes
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobDeletedAt;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobFinishedAt;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobRunStatus;
+import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobStartedAt;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.shiftFinishedAt;
 
 import com.google.common.collect.ImmutableList;
@@ -219,6 +220,36 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
     // After the grace period the slot is free, and the next acquire closes the old row.
     setJobFinishedAt(job.id(), System.currentTimeMillis() - 2 * claimTimeoutMs);
     Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertTrue(
+        actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).isPresent());
+    Assertions.assertTrue(actions.getById(claim.actionId()).finishedAt() > 0L);
+  }
+
+  @TestTemplate
+  void testQueuedCancelReleasesSlotImmediately() throws Exception {
+    String metalakeName = "maint_occ_ml_queued_cancel";
+    createAndInsertMakeLake(metalakeName);
+    createAndInsertCatalog(metalakeName, "cat");
+    createAndInsertSchema(metalakeName, "cat", "sch");
+    TableEntity table = createAndInsertTableEntity(Namespace.of(metalakeName, "cat", "sch"), "tbl");
+    JobTemplateEntity template =
+        createAndInsertShellJobTemplateEntity("maint-template", "comment", metalakeName);
+
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    long claimTimeoutMs = TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS;
+    MaintenanceActionManager actionManager = new MaintenanceActionManager(actions, claimTimeoutMs);
+    long policyId = insertPolicy(metalakeName, "occ-policy-queued-cancel").id();
+    JobEntity job = insertJob(metalakeName, template.name());
+    OccupancyClaim claim =
+        actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).orElseThrow();
+    actions.bindJobId(claim, job.id());
+
+    // Cancelled before STARTED: no driver is exiting, so the slot must not wait for grace.
+    setJobStartedAt(job.id(), 0L);
+    setJobRunStatus(job.id(), JobHandle.Status.CANCELLED.name());
+    setJobFinishedAt(job.id(), System.currentTimeMillis());
+    Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertTrue(actionManager.canStart(table.id(), policyId, 0L));
     Assertions.assertTrue(
         actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).isPresent());
     Assertions.assertTrue(actions.getById(claim.actionId()).finishedAt() > 0L);

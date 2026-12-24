@@ -94,7 +94,8 @@ public interface TableMaintenanceActionMapper {
 
   /**
    * Returns the open row for the table and policy while its bound job has not reached a terminal
-   * state, or reached one less than {@code claimTimeoutMs} ago.
+   * state, or reached one less than {@code claimTimeoutMs} ago. A job cancelled before it started
+   * does not occupy.
    *
    * @param tableId table entity id
    * @param policyId policy entity id

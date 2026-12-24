@@ -536,8 +536,9 @@ public class TableMaintenanceActionMetaService {
   /**
    * Whether an open row is bound to a Gravitino job that has not reached a terminal state. A row
    * whose job is {@code CANCELLED}, {@code FAILED} or {@code SUCCEEDED} can no longer be closed by
-   * the Spark finish callback, so it does not hold the soft slot; the next acquire closes it. This
-   * is a pure read.
+   * the Spark finish callback, so it does not hold the soft slot after the claim grace; a job
+   * cancelled before it started does not occupy. The next acquire closes the stale row. This is a
+   * pure read.
    *
    * @param tableId table entity id
    * @param policyId policy entity id

@@ -375,13 +375,15 @@ public class TableMaintenanceActionBaseSQLProvider {
 
   /**
    * Predicate on {@code table_maintenance_action.job_id}: the bound job is gone for good, so its
-   * driver can no longer call back, and the grace period since then has passed on the database
-   * clock. The job counts as gone when it is:
+   * driver can no longer call back. For a terminal or soft-deleted job, the grace period since then
+   * must also have passed on the database clock. The job counts as gone when it is:
    *
    * <ul>
    *   <li>terminal ({@code CANCELLED}, {@code FAILED}, {@code SUCCEEDED}) and finished at least
    *       {@code claimTimeoutMs} ago; a terminal job without a finish time counts as finished long
    *       ago;
+   *   <li>{@code CANCELLED} with {@code job_started_at = 0}: the job never started, so there is no
+   *       driver to wait for and the slot is released at once;
    *   <li>soft-deleted, for example by a template or metalake drop, and deleted at least {@code
    *       claimTimeoutMs} ago; a running driver of such a job may outlive the grace period;
    *   <li>missing from {@code job_run_meta} altogether; there is no timestamp to start the grace
@@ -403,6 +405,10 @@ public class TableMaintenanceActionBaseSQLProvider {
         + ") AND COALESCE(job_finished_at, 0) <= ("
         + now
         + ") - #{claimTimeoutMs})"
+        + " OR job_id IN (SELECT job_run_id FROM "
+        + JobMetaMapper.TABLE_NAME
+        + " WHERE deleted_at = 0 AND job_run_status = 'CANCELLED'"
+        + " AND COALESCE(job_started_at, 0) = 0)"
         + " OR job_id IN (SELECT job_run_id FROM "
         + JobMetaMapper.TABLE_NAME
         + " WHERE deleted_at > 0 AND deleted_at <= ("

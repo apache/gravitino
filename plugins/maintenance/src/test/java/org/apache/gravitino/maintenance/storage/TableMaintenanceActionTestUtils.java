@@ -87,14 +87,30 @@ public final class TableMaintenanceActionTestUtils {
    * @throws SQLException if the fixture cannot be updated
    */
   public static void setJobFinishedAt(long jobId, long finishedAt) throws SQLException {
+    updateJobLong(jobId, "job_finished_at", finishedAt);
+  }
+
+  /**
+   * Sets the job's {@code job_started_at}. {@code 0} means a {@code STARTED} transition was never
+   * observed, as for a job cancelled while still queued.
+   *
+   * @param jobId the {@code job_run_meta.job_run_id}
+   * @param startedAt the start time in epoch millis, or {@code 0} when never started
+   * @throws SQLException if the fixture cannot be updated
+   */
+  public static void setJobStartedAt(long jobId, long startedAt) throws SQLException {
+    updateJobLong(jobId, "job_started_at", startedAt);
+  }
+
+  private static void updateJobLong(long jobId, String column, long value) throws SQLException {
     try (SqlSession session =
             SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
         PreparedStatement statement =
             session
                 .getConnection()
                 .prepareStatement(
-                    "UPDATE job_run_meta SET job_finished_at = ? WHERE job_run_id = ?")) {
-      statement.setLong(1, finishedAt);
+                    "UPDATE job_run_meta SET " + column + " = ? WHERE job_run_id = ?")) {
+      statement.setLong(1, value);
       statement.setLong(2, jobId);
       Assertions.assertEquals(1, statement.executeUpdate());
     }
