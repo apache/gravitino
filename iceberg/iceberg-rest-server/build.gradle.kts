@@ -53,6 +53,23 @@ configurations.testRuntimeClasspath {
   exclude(group = "com.google.auth", module = "google-auth-library-cab-token-generator")
 }
 
+val gcpBundleForTests by configurations.creating {
+  isCanBeConsumed = false
+  isTransitive = false
+}
+
+val filterGcpBundleForTests by tasks.registering(Zip::class) {
+  dependsOn(gcpBundleForTests)
+  from({ zipTree(gcpBundleForTests.singleFile) }) {
+    // Iceberg's GCS client needs the Storage API from iceberg-gcp-bundle. The Hadoop GCS
+    // connector embeds an older copy in gcp-bundle that lacks StorageObject.setCustomTime.
+    exclude("com/google/api/services/storage/**")
+  }
+  isZip64 = true
+  archiveFileName.set("gcp-bundle-for-tests.jar")
+  destinationDirectory.set(layout.buildDirectory.dir("test-runtime"))
+}
+
 dependencies {
   jacksonBom(platform(libs.jackson.bom))
   implementation(project(":api"))
@@ -157,7 +174,8 @@ dependencies {
   testImplementation(libs.hadoop3.client.api)
   testImplementation(libs.hadoop3.client.runtime)
 
-  testRuntimeOnly(project(":bundles:gcp-bundle", configuration = "shadow"))
+  gcpBundleForTests(project(":bundles:gcp-bundle", configuration = "shadow"))
+  testRuntimeOnly(files(filterGcpBundleForTests))
   testRuntimeOnly(libs.junit.jupiter.engine)
 }
 
