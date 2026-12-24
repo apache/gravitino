@@ -25,8 +25,25 @@ import org.apache.gravitino.storage.relational.mapper.provider.base.OwnerMetaBas
 import org.apache.gravitino.storage.relational.po.OwnerRelForDeletion;
 import org.apache.ibatis.annotations.Param;
 
+/**
+ * Owner SQL provider for H2.
+ *
+ * <p>Retiring an owner row advances {@code deleted_at} past every retired row of the same object,
+ * so fast owner changes within one millisecond cannot repeat a value and break the {@code
+ * uk_ow_me_del} unique key. {@code updated_at} still uses the database clock.
+ */
 public class OwnerMetaH2Provider extends OwnerMetaBaseSQLProvider {
 
+  /**
+   * Builds SQL to retire the active owner row of one metadata object.
+   *
+   * <p>{@code deleted_at} advances past the newest retired row of the object, while {@code
+   * updated_at} uses the database clock.
+   *
+   * @param metadataObjectId ID of the metadata object
+   * @param metadataObjectType type of the metadata object
+   * @return SQL for retiring the object's active owner row
+   */
   @Override
   public String softDeleteOwnerRelByMetadataObjectIdAndType(
       Long metadataObjectId, String metadataObjectType) {
@@ -40,6 +57,15 @@ public class OwnerMetaH2Provider extends OwnerMetaBaseSQLProvider {
         + " WHERE metadata_object_id = #{metadataObjectId} AND metadata_object_type = #{metadataObjectType} AND deleted_at = 0";
   }
 
+  /**
+   * Builds SQL to retire the active owner rows of several metadata objects.
+   *
+   * <p>Each object's {@code deleted_at} advances past its newest retired row, while {@code
+   * updated_at} uses the database clock.
+   *
+   * @param deletions metadata objects whose active owner rows should be retired
+   * @return SQL for retiring the objects' active owner rows
+   */
   @Override
   public String batchSoftDeleteOwnerRelByMetadataObjects(
       @Param("deletions") List<OwnerRelForDeletion> deletions) {
