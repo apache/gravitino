@@ -19,6 +19,7 @@
 package org.apache.gravitino.maintenance.jobs.iceberg;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -103,8 +104,7 @@ public class TestIcebergMaintenanceJobWithSpark {
               IllegalStateException.class,
               () -> job.collectBeforeMetrics(spark, CATALOG, EMPTY_TABLE, Collections.emptyMap()));
       assertTrue(thrown.getMessage().contains("Iceberg table has no current snapshot"));
-      assertTrue(!IcebergJobUtils.currentSnapshotId(spark, CATALOG, EMPTY_TABLE).isPresent());
-      assertEquals(-1L, IcebergJobUtils.currentSnapshotIdOrEmpty(spark, CATALOG, EMPTY_TABLE));
+      assertNull(IcebergJobUtils.currentSnapshotId(spark, CATALOG, EMPTY_TABLE));
     } finally {
       spark.stop();
     }
@@ -120,8 +120,17 @@ public class TestIcebergMaintenanceJobWithSpark {
 
   /** Orphan cleanup already tolerates an empty HEAD and should keep succeeding. */
   @Test
-  public void testOrphanCleanupOnEmptyTableSucceeds() {
+  public void testOrphanCleanupOnEmptyTableSucceeds() throws Exception {
     createTables(false);
+    SparkSession spark = sparkForWarehouse();
+    try {
+      TableSnapshotMetrics after =
+          new IcebergRemoveOrphanFilesJob()
+              .executeAndCollectAfter(spark, CATALOG, EMPTY_TABLE, Collections.emptyMap(), null);
+      assertNull(after.snapshotId());
+    } finally {
+      spark.stop();
+    }
     assertEquals(0, runMaintenance("system_iceberg_orphan_file_removal", EMPTY_TABLE, 300L));
     assertEquals(1, finishCount.get());
   }
@@ -132,13 +141,11 @@ public class TestIcebergMaintenanceJobWithSpark {
     createTables(true);
     SparkSession spark = sparkForWarehouse();
     try {
-      long snapshotId =
-          IcebergJobUtils.currentSnapshotId(spark, CATALOG, WRITTEN_TABLE).getAsLong();
+      Long snapshotId = IcebergJobUtils.currentSnapshotId(spark, CATALOG, WRITTEN_TABLE);
+      assertNotNull(snapshotId);
       assertTrue(snapshotId > 0L);
       assertEquals(
           snapshotId, IcebergJobUtils.requireCurrentSnapshotId(spark, CATALOG, WRITTEN_TABLE));
-      assertEquals(
-          snapshotId, IcebergJobUtils.currentSnapshotIdOrEmpty(spark, CATALOG, WRITTEN_TABLE));
     } finally {
       spark.stop();
     }

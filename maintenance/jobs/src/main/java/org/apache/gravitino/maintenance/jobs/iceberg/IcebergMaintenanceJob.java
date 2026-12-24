@@ -30,7 +30,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.OptionalLong;
+import java.util.Objects;
 import java.util.Set;
 import javax.annotation.Nullable;
 import org.apache.gravitino.job.JobTemplateProvider;
@@ -298,15 +298,15 @@ public class IcebergMaintenanceJob implements BuiltInJob {
               task.policyId);
           return;
         }
-        OptionalLong headSnapshotId =
+        Long headSnapshotId =
             IcebergJobUtils.currentSnapshotId(spark, task.catalogName, task.tableIdentifier);
         // HEAD can become empty after S0 (for example if snapshots were expired concurrently).
-        if (!headSnapshotId.isPresent()) {
+        if (headSnapshotId == null) {
           logNoCurrentSnapshotSkip(task);
           return;
         }
         if (action.shouldCheckSnapshotDrift()
-            && before.snapshotId() != headSnapshotId.getAsLong()) {
+            && !Objects.equals(before.snapshotId(), headSnapshotId)) {
           LOG.info(
               "TMS type {} skipped for action_id {} table {} policy {}: snapshot drifted"
                   + " (sampled={} head={})",
@@ -315,7 +315,7 @@ public class IcebergMaintenanceJob implements BuiltInJob {
               task.tableId,
               task.policyId,
               before.snapshotId(),
-              headSnapshotId.getAsLong());
+              headSnapshotId);
           return;
         }
       }
@@ -343,6 +343,14 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         return;
       }
       after = withCompactionDataMseRatio(after, task.policyType, task.rules);
+      if (after.snapshotId() == null) {
+        LOG.info(
+            "TMS after metrics skipped for action_id {} table {} policy {}: no current snapshot",
+            task.actionId,
+            task.tableId,
+            task.policyId);
+        return;
+      }
       try {
         client.reportAfterMetrics(
             task.actionId,
@@ -367,8 +375,7 @@ public class IcebergMaintenanceJob implements BuiltInJob {
   }
 
   private static boolean skipIfNoCurrentSnapshot(SparkSession spark, MaintenanceTask task) {
-    if (IcebergJobUtils.currentSnapshotId(spark, task.catalogName, task.tableIdentifier)
-        .isPresent()) {
+    if (IcebergJobUtils.currentSnapshotId(spark, task.catalogName, task.tableIdentifier) != null) {
       return false;
     }
     logNoCurrentSnapshotSkip(task);

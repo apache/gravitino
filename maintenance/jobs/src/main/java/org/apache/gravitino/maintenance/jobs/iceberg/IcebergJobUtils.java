@@ -32,7 +32,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.OptionalLong;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -560,12 +559,12 @@ public final class IcebergJobUtils {
    */
   public static long requireCurrentSnapshotId(
       SparkSession spark, String catalogName, String tableIdentifier) {
-    Snapshot snapshot = loadIcebergTable(spark, catalogName, tableIdentifier).currentSnapshot();
-    if (snapshot == null) {
+    Long snapshotId = currentSnapshotId(spark, catalogName, tableIdentifier);
+    if (snapshotId == null) {
       throw new IllegalStateException(
           "Iceberg table has no current snapshot: " + catalogName + "." + tableIdentifier);
     }
-    return snapshot.snapshotId();
+    return snapshotId;
   }
 
   /**
@@ -574,25 +573,13 @@ public final class IcebergJobUtils {
    * @param spark active Spark session
    * @param catalogName Iceberg catalog name
    * @param tableIdentifier fully qualified table name
-   * @return current snapshot id, or empty when HEAD is absent
+   * @return current snapshot id, or {@code null} when HEAD is absent
    */
-  public static OptionalLong currentSnapshotId(
+  @Nullable
+  public static Long currentSnapshotId(
       SparkSession spark, String catalogName, String tableIdentifier) {
     Snapshot snapshot = loadIcebergTable(spark, catalogName, tableIdentifier).currentSnapshot();
-    return snapshot == null ? OptionalLong.empty() : OptionalLong.of(snapshot.snapshotId());
-  }
-
-  /**
-   * After expiry/orphan, HEAD may briefly be empty; report {@code -1} in that case.
-   *
-   * @param spark active Spark session
-   * @param catalogName Iceberg catalog name
-   * @param tableIdentifier fully qualified table name
-   * @return current snapshot id, or {@code -1} when HEAD is empty
-   */
-  public static long currentSnapshotIdOrEmpty(
-      SparkSession spark, String catalogName, String tableIdentifier) {
-    return currentSnapshotId(spark, catalogName, tableIdentifier).orElse(-1L);
+    return snapshot == null ? null : snapshot.snapshotId();
   }
 
   /**
