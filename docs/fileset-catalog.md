@@ -158,6 +158,9 @@ The Fileset catalog supports creating, updating, deleting, and listing schema.
 
 ### Schema Properties
 
+Choose a schema location that leaves room for filesets underneath it. For example,
+a schema at `/warehouse/sales` can contain a fileset at `/warehouse/sales/orders`.
+
 All the catalog properties are inherited by the schema. Besides, the Fileset catalog schema has the following
 properties:
 
@@ -193,21 +196,33 @@ This behavior is skipped in either of these cases:
 
 ### Fileset Properties
 
+For both `MANAGED` and `EXTERNAL` filesets, do not use any of the schema's locations
+or their parent directories. Use fully qualified paths with the same scheme and authority
+for locations on the same filesystem.
+
+Gravitino compares path strings and rejects a fileset path that matches any location
+of its schema or a parent of that location.
+With filesystem operations enabled, Gravitino qualifies the fileset path before comparison
+but can leave the schema path unqualified. For example, the check can miss that
+`/warehouse/sales` and `file:/warehouse/sales` refer to the same local directory.
+Dropping a `MANAGED` fileset with filesystem operations enabled recursively deletes its
+storage directories. An overlap can therefore cause data loss across the schema.
+
 All the schema properties are inherited by the fileset. include the properties inherited from the catalog.
 Besides, the Fileset catalog fileset has the following properties:
 
-| Property name                         | Description                                                                                                             | Default value                                                                                                  | Required                                   | Immutable |
-|---------------------------------------|-------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------|--------------------------------------------|-----------|
-| `location`                            | The storage location managed by schema. Its location name is `unknown`. It's also should be a directory or path prefix. | (none)                                                                                                         | No                                         | Yes       |
-| `authentication.impersonation-enable` | Whether to enable impersonation for the Fileset catalog fileset.                                                        | The parent(schema) value                                                                                       | No                                         | Yes       |
-| `authentication.type`                 | The type of authentication for Fileset catalog fileset, we only support `kerberos`, `simple`.                           | The parent(schema) value                                                                                       | No                                         | No        |
-| `authentication.kerberos.principal`   | The principal of the Kerberos authentication for the fileset.                                                           | The parent(schema) value                                                                                       | No                                         | No        |
-| `authentication.kerberos.keytab-uri`  | The URI of The keytab for the Kerberos authentication for the fileset.                                                  | The parent(schema) value                                                                                       | No                                         | No        |
-| `credential-providers`                | The credential provider types, separated by comma.                                                                      | (none)                                                                                                         | No                                         | No        |
-| `placeholder-`                        | Properties that start with `placeholder-` are used to replace placeholders in the location.                             | (none)                                                                                                         | No                                         | Yes       |
-| `default-location-name`               | The name of the default location of the fileset, mainly used for GVFS operations without specifying a location name.    | When the fileset has only one location, its location name will be automatically selected as the default value. | Yes, if the fileset has multiple locations | Yes       |
-| `allow-existing-location-as-managed`  | Whether a managed fileset may be created on a location that already exists and is not empty. Such a location is rejected by default when filesystem operations are enabled; register it as an `EXTERNAL` fileset instead. | false                                                                       | No                                         | Yes       |
-| `config.resources`                    | The configuration resources, separated by comma. For example, `hdfs-site.xml,core-site.xml`.                            | (none)                                                                                                         | No                                         | NO        |
+| Property name                         | Description                                                                                                                                                                                                               | Default value                                                                                                  | Required                                   | Immutable |
+|---------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------|--------------------------------------------|-----------|
+| `location`                            | The storage location managed by schema. Its location name is `unknown`. It's also should be a directory or path prefix.                                                                                                   | (none)                                                                                                         | No                                         | Yes       |
+| `authentication.impersonation-enable` | Whether to enable impersonation for the Fileset catalog fileset.                                                                                                                                                          | The parent(schema) value                                                                                       | No                                         | Yes       |
+| `authentication.type`                 | The type of authentication for Fileset catalog fileset, we only support `kerberos`, `simple`.                                                                                                                             | The parent(schema) value                                                                                       | No                                         | No        |
+| `authentication.kerberos.principal`   | The principal of the Kerberos authentication for the fileset.                                                                                                                                                             | The parent(schema) value                                                                                       | No                                         | No        |
+| `authentication.kerberos.keytab-uri`  | The URI of The keytab for the Kerberos authentication for the fileset.                                                                                                                                                    | The parent(schema) value                                                                                       | No                                         | No        |
+| `credential-providers`                | The credential provider types, separated by comma.                                                                                                                                                                        | (none)                                                                                                         | No                                         | No        |
+| `placeholder-`                        | Properties that start with `placeholder-` are used to replace placeholders in the location.                                                                                                                               | (none)                                                                                                         | No                                         | Yes       |
+| `default-location-name`               | The name of the default location of the fileset, mainly used for GVFS operations without specifying a location name.                                                                                                      | When the fileset has only one location, its location name will be automatically selected as the default value. | Yes, if the fileset has multiple locations | Yes       |
+| `allow-existing-location-as-managed`  | Whether a managed fileset may be created on a location that already exists and is not empty. Such a location is rejected by default when filesystem operations are enabled; register it as an `EXTERNAL` fileset instead. | false                                                                                                          | No                                         | Yes       |
+| `config.resources`                    | The configuration resources, separated by comma. For example, `hdfs-site.xml,core-site.xml`.                                                                                                                              | (none)                                                                                                         | No                                         | NO        |
 
 Some properties are reserved and cannot be set by users:
 
@@ -230,11 +245,11 @@ Gravitino merges locations by name. At the catalog and schema levels, `location`
 reserved name `unknown`, and `location-{name}` supplies a named location. For example, the
 `landing` catalog below gives `unknown` and `eu` the same URI. Its `raw` schema overrides only `eu`.
 
-| Level | Property | Value |
-| --- | --- | --- |
-| Catalog `landing` | `location` | `s3a://example-bucket/landing` |
+| Level             | Property      | Value                          |
+|-------------------|---------------|--------------------------------|
+| Catalog `landing` | `location`    | `s3a://example-bucket/landing` |
 | Catalog `landing` | `location-eu` | `s3a://example-bucket/landing` |
-| Schema `raw` | `location-eu` | `s3a://example-eu/landing/raw` |
+| Schema `raw`      | `location-eu` | `s3a://example-eu/landing/raw` |
 
 For each name, a fileset location overrides the schema location, which overrides the catalog
 location. A partial create request inherits the names it omits. For example, a fileset named

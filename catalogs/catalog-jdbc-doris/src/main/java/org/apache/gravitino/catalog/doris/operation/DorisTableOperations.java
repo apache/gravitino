@@ -61,8 +61,8 @@ import org.apache.gravitino.catalog.doris.converter.DorisColumnDefaultValueConve
 import org.apache.gravitino.catalog.doris.utils.DorisUtils;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
-import org.apache.gravitino.catalog.jdbc.operation.JdbcTableOperations;
 import org.apache.gravitino.catalog.jdbc.operation.JdbcTablePartitionOperations;
+import org.apache.gravitino.catalog.jdbc.operation.MysqlCompatibleTableOperations;
 import org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils;
 import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.gravitino.exceptions.NoSuchColumnException;
@@ -84,7 +84,7 @@ import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.utils.ExceptionMessages;
 
 /** Table operations for Apache Doris. */
-public class DorisTableOperations extends JdbcTableOperations {
+public class DorisTableOperations extends MysqlCompatibleTableOperations {
   private static final String DORIS_AUTO_INCREMENT = "AUTO_INCREMENT";
   private static final String NEW_LINE = "\n";
   private static final Pattern INDEX_PROPERTY_PATTERN =

@@ -2415,6 +2415,30 @@ public class TestPostgreSqlTableOperations extends TestPostgreSql {
   }
 
   @Test
+  void testGeneratedColumnMetadata() throws Exception {
+    String table = RandomNameUtils.genRandomName("computed_");
+    String qualified = TEST_DB_NAME + "." + table;
+    try (Connection connection = DATA_SOURCE.getConnection();
+        Statement statement = connection.createStatement()) {
+      statement.executeUpdate(
+          "CREATE TABLE "
+              + qualified
+              + " (id int GENERATED ALWAYS AS IDENTITY, a int DEFAULT 7, g int GENERATED ALWAYS AS (a * 2) STORED)");
+      try {
+        Column[] columns = TABLE_OPERATIONS.load(TEST_DB_NAME, table).columns();
+        Assertions.assertTrue(columns[0].autoIncrement());
+        Assertions.assertFalse(columns[0].generated());
+        Assertions.assertFalse(columns[1].generated());
+        Assertions.assertNotEquals(Column.DEFAULT_VALUE_NOT_SET, columns[1].defaultValue());
+        Assertions.assertTrue(columns[2].generated());
+        Assertions.assertEquals(Column.DEFAULT_VALUE_NOT_SET, columns[2].defaultValue());
+      } finally {
+        statement.executeUpdate("DROP TABLE " + qualified);
+      }
+    }
+  }
+
+  @Test
   public void testCreateAutoIncrementTable() {
     String tableName = RandomNameUtils.genRandomName("increment_table_");
     String tableComment = "test_comment";
