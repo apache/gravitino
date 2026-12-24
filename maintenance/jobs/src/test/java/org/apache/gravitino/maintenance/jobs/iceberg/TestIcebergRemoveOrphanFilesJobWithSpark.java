@@ -94,7 +94,29 @@ public class TestIcebergRemoveOrphanFilesJobWithSpark {
     assertEquals(0, execute("cleanup", null, null, false).size());
   }
 
-  /** Verifies TMS executeWithMetrics measures removed file size; CLI execute does not. */
+  /** Verifies execute() and executeWithMetrics() report the same single-pass file count. */
+  @Test
+  public void testExecuteAndExecuteWithMetricsShareSinglePass() throws Exception {
+    spark.sql("CREATE TABLE test_catalog.db.shared_pass (id INT) USING iceberg");
+    Path root = tempDir.resolve("db/shared_pass");
+    Path first = Files.write(root.resolve("old-orphan-a"), new byte[] {1});
+    Path second = Files.write(root.resolve("old-orphan-b"), new byte[] {2, 3});
+    FileTime old = FileTime.from(Instant.now().minus(5, ChronoUnit.DAYS));
+    Files.setLastModifiedTime(first, old);
+    Files.setLastModifiedTime(second, old);
+    assertEquals(2, execute("shared_pass", null, null, true).size());
+    IcebergRemoveOrphanFilesJob.OrphanCleanupResult dry =
+        executeWithMetrics("shared_pass", null, null, true);
+    assertEquals(2, dry.filesRemoved());
+    assertTrue(Files.exists(first));
+    assertTrue(Files.exists(second));
+    int executeDeleted = execute("shared_pass", null, null, false).size();
+    assertEquals(2, executeDeleted);
+    assertFalse(Files.exists(first));
+    assertFalse(Files.exists(second));
+  }
+
+  /** Verifies removed-file bytes are measured before deletion on the shared cleanup pass. */
   @Test
   public void testRemovedFileSizeMeasuredBeforeDelete() throws Exception {
     spark.sql("CREATE TABLE test_catalog.db.bytes (id INT) USING iceberg");
@@ -113,6 +135,24 @@ public class TestIcebergRemoveOrphanFilesJobWithSpark {
     assertEquals(1, deleted.filesRemoved());
     assertEquals(payload.length, deleted.bytesReclaimed());
     assertFalse(Files.exists(old));
+  }
+
+  /** Verifies older_than under 24 hours still fails when spark.testing is not true. */
+  @Test
+  public void testOlderThanUnder24HoursFailsUnlessSparkTesting() throws Exception {
+    spark.sql("CREATE TABLE test_catalog.db.short_interval (id INT) USING iceberg");
+    Path root = tempDir.resolve("db/short_interval");
+    Path old = Files.write(root.resolve("old-orphan"), new byte[] {1});
+    Files.setLastModifiedTime(old, FileTime.from(Instant.now().minus(5, ChronoUnit.DAYS)));
+    String recentCutoff =
+        Instant.now().minus(1, ChronoUnit.HOURS).toString().replace("T", " ").substring(0, 19);
+    assertEquals("false", spark.conf().get("spark.testing", "false"));
+    assertThrows(
+        IllegalArgumentException.class, () -> execute("short_interval", recentCutoff, null, false));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> executeWithMetrics("short_interval", recentCutoff, null, false));
+    assertTrue(Files.exists(old));
   }
 
   /** Verifies blank locations default to the table root without CLI argument parsing. */

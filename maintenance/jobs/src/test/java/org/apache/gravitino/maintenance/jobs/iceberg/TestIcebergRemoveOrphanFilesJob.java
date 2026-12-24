@@ -41,7 +41,7 @@ import org.apache.iceberg.io.OutputFile;
 import org.apache.iceberg.io.SupportsPrefixOperations;
 import org.junit.jupiter.api.Test;
 
-/** Tests orphan cleanup templates, SQL arguments, and location boundaries. */
+/** Tests orphan cleanup templates, argument parsing, and location boundaries. */
 public class TestIcebergRemoveOrphanFilesJob {
   /** Verifies template registration. */
   @Test
@@ -88,13 +88,6 @@ public class TestIcebergRemoveOrphanFilesJob {
   /** Verifies defaults and explicit dry run. */
   @Test
   public void testDefaultsAndExplicitDryRun() {
-    assertEquals(
-        "CALL `cat`.system.remove_orphan_files(table => 'db.tbl', dry_run => false)",
-        IcebergRemoveOrphanFilesJob.buildProcedureCall("cat", "db.tbl", null, null, false, null));
-    assertEquals(
-        "CALL `cat`.system.remove_orphan_files(table => 'db.tbl', older_than => TIMESTAMP '2024-01-01 00:00:00', location => '/warehouse/tbl/data', dry_run => true, prefix_listing => true)",
-        IcebergRemoveOrphanFilesJob.buildProcedureCall(
-            "cat", "db.tbl", "2024-01-01 00:00:00", "/warehouse/tbl/data", true, true));
     assertFalse(IcebergRemoveOrphanFilesJob.parseDryRun(null));
     assertFalse(IcebergRemoveOrphanFilesJob.parseDryRun("false"));
     assertTrue(IcebergRemoveOrphanFilesJob.parseDryRun("true"));
@@ -102,12 +95,9 @@ public class TestIcebergRemoveOrphanFilesJob {
         IllegalArgumentException.class, () -> IcebergRemoveOrphanFilesJob.parseDryRun("yes"));
   }
 
-  /** Verifies prefix_listing is appended only when resolved. */
+  /** Verifies prefix_listing remains a template argument. */
   @Test
-  public void testPrefixListingInProcedureCall() {
-    assertEquals(
-        "CALL `cat`.system.remove_orphan_files(table => 'db.tbl', dry_run => true, prefix_listing => false)",
-        IcebergRemoveOrphanFilesJob.buildProcedureCall("cat", "db.tbl", null, null, true, false));
+  public void testPrefixListingTemplateArgument() {
     assertTrue(
         new IcebergRemoveOrphanFilesJob()
             .jobTemplate()
@@ -159,17 +149,6 @@ public class TestIcebergRemoveOrphanFilesJob {
     public void deletePrefix(String prefix) {
       throw new UnsupportedOperationException();
     }
-  }
-
-  /** Verifies sql escaping. */
-  @Test
-  public void testSqlEscaping() {
-    String sql =
-        IcebergRemoveOrphanFilesJob.buildProcedureCall(
-            "ca`t", "db.ta'ble", null, "/a/b'c", true, null);
-    assertTrue(sql.contains("`ca``t`"));
-    assertTrue(sql.contains("db.ta\\'ble"));
-    assertTrue(sql.contains("/a/b\\'c"));
   }
 
   @Test
