@@ -33,9 +33,6 @@ Use only the JARs from the matching table row. Mixing Iceberg JARs from differen
 ### DML and DDL Operations
 
 - `CREATE TABLE`
-
-Doesn't support distribution and sort orders.
-
 - `DROP TABLE`
 - `ALTER TABLE`
 - `INSERT INTO&OVERWRITE`
@@ -47,16 +44,28 @@ Doesn't support distribution and sort orders.
 - `TIME TRAVEL QUERY`
 - `DESCRIBE TABLE`
 
+### Partitioning, write order, branches and tags
+
+In `CREATE TABLE`, Spark's `CLUSTERED BY (id) INTO 4 BUCKETS` creates an Iceberg
+bucket partition on `id`. The table starts without a sort order. The connector
+rejects a `SORTED BY` clause on the bucket definition. To set the table's write
+order after creation, use `ALTER TABLE ... WRITE ORDERED BY`.
+
+The following Iceberg extensions operate on an existing table. The branch and tag
+examples reference the current snapshot, so run them after writing data to the table.
+
+```sql
+ALTER TABLE prod.db.sample ADD PARTITION FIELD department;
+ALTER TABLE prod.db.sample WRITE ORDERED BY id DESC;
+ALTER TABLE prod.db.sample CREATE BRANCH audit;
+ALTER TABLE prod.db.sample CREATE TAG baseline;
+```
+
 ### Unsupported Operations
 
 - View operations.
 - Metadata tables, like:
   - `{iceberg_catalog}.{iceberg_database}.{iceberg_table}.snapshots`
-- Other Iceberg extension SQLs, like:
-  - `ALTER TABLE prod.db.sample ADD PARTITION FIELD xx`
-  - `ALTER TABLE ... WRITE ORDERED BY`
-  - `ALTER TABLE prod.db.sample CREATE BRANCH branchName`
-  - `ALTER TABLE prod.db.sample CREATE TAG tagName`
 - AtomicCreateTableAsSelect&AtomicReplaceTableAsSelect
 
 ## SQL Example
@@ -179,6 +188,11 @@ To force a specific endpoint instead of relying on auto-discovery, set:
 ```properties
 spark.sql.gravitino.iceberg.rest-uri    http://<gravitino-host>:9001/iceberg
 ```
+
+When setting the endpoint explicitly, make sure its
+`gravitino.iceberg-rest.gravitino-metalake` matches the Spark application's
+`spark.sql.gravitino.metalake`. The dynamic configuration provider looks up catalog
+names in the metalake configured on the REST server.
 
 To retain the legacy Hive/JDBC translation and skip endpoint discovery, disable routing explicitly:
 
