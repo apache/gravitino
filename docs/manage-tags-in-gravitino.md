@@ -555,8 +555,8 @@ tag = customers.supports_tags().get_tag("pii")
 The response lists direct attachments only, so a tag attached to a catalog returns that catalog
 rather than the objects beneath it. Pass `value` to return only direct assignments containing that
 exact, case-sensitive value. Valueless assignments do not match a value filter. With authorization
-enabled, never-published Semantic Model drafts are omitted for callers who cannot view their drafts
-(by default, callers with modify access or callers allowed by `SemanticModelDraftVisibilityPolicy`).
+enabled, never-published Semantic Model drafts are listed only for callers who can modify the model
+or are allowed by `SemanticModelDraftVisibilityPolicy`.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">

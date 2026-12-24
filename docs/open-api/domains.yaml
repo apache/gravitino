@@ -533,7 +533,7 @@ paths:
         tagged without a value expand to the recorded leaves whose nearest assignment of the tag
         has no value, with INHERITED relations where they apply; an empty result does not imply that unrecorded
         external objects are not members. Filters intersect.
-        No paging or counts are provided. Only visible domains and objects accessible to the caller are returned. Hidden drafts return 404, and hidden subdomain relations are omitted. Never-published Semantic Model drafts are omitted for callers who cannot view their drafts (by default, only callers with modify access or callers permitted by `SemanticModelDraftVisibilityPolicy`). No tag privilege is required.
+        No paging or counts are provided. Only visible domains and objects accessible to the caller are returned. Hidden drafts return 404, and hidden subdomain relations are omitted. Never-published Semantic Model drafts are listed only for callers who can modify the model or are allowed by `SemanticModelDraftVisibilityPolicy`. No tag privilege is required.
       parameters:
         - name: domains
           in: query
