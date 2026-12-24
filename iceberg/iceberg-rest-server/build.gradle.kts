@@ -59,11 +59,13 @@ val gcpBundleForTests by configurations.creating {
 }
 
 val filterGcpBundleForTests by tasks.registering(Zip::class) {
+  // The Hadoop GCS connector bundles older versions of both the Storage API and the Google
+  // API client. Use the matching versions supplied by Iceberg's GCP bundle in these tests.
+  val legacyGcsPackages = listOf("com/google/api/services/storage/**", "com/google/api/client/googleapis/**")
+  inputs.property("legacyGcsPackages", legacyGcsPackages)
   dependsOn(gcpBundleForTests)
   from({ zipTree(gcpBundleForTests.singleFile) }) {
-    // Iceberg's GCS client needs the Storage API from iceberg-gcp-bundle. The Hadoop GCS
-    // connector embeds an older copy in gcp-bundle that lacks StorageObject.setCustomTime.
-    exclude("com/google/api/services/storage/**")
+    exclude(legacyGcsPackages)
   }
   isZip64 = true
   archiveFileName.set("gcp-bundle-for-tests.jar")
