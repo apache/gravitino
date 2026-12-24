@@ -149,15 +149,16 @@ public class GravitinoSystemConnector implements Connector {
     /**
      * Loads the system-table page source for the given table handle.
      *
+     * @param session the current query session
      * @param table the system table handle
      * @param columns the columns requested by Trino
      * @return the page source for the system table
      */
     protected ConnectorPageSource createPageSource(
-        ConnectorTableHandle table, List<ColumnHandle> columns) {
+        ConnectorSession session, ConnectorTableHandle table, List<ColumnHandle> columns) {
       SchemaTableName tableName =
           ((GravitinoSystemConnectorMetadata.SystemTableHandle) table).getName();
-      Page page = systemTableFactory.loadPageData(tableName);
+      Page page = systemTableFactory.loadPageData(tableName, session);
 
       // Project the page down to the requested columns. Trino only expects the columns it asked
       // for, so handing it the whole row breaks any query that is not a SELECT *.

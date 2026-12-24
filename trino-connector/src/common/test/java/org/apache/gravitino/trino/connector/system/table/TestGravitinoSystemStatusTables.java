@@ -32,6 +32,8 @@ import static org.mockito.Mockito.when;
 import com.google.common.collect.ImmutableMap;
 import io.trino.spi.Page;
 import io.trino.spi.block.Block;
+import io.trino.spi.connector.ConnectorSession;
+import io.trino.spi.security.ConnectorIdentity;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -53,6 +55,110 @@ import org.apache.gravitino.trino.connector.metadata.GravitinoCatalog;
 import org.junit.jupiter.api.Test;
 
 public class TestGravitinoSystemStatusTables {
+  @Test
+  void testForwardedCatalogTableFiltersCatalogDetails() {
+    CatalogConnectorManager manager = mock(CatalogConnectorManager.class);
+    when(manager.isUserForwardingEnabled()).thenReturn(true);
+    when(manager.getUsedMetalakes()).thenReturn(Set.of("prod"));
+    GravitinoMetalake metalake = mock(GravitinoMetalake.class);
+    when(manager.getMetalake("prod")).thenReturn(metalake);
+    Catalog[] catalogs = new Catalog[2];
+    for (int i = 0; i < catalogs.length; i++) {
+      String name = i == 0 ? "allowed" : "hidden";
+      Catalog catalog = mock(Catalog.class);
+      when(catalog.name()).thenReturn(name);
+      when(catalog.provider()).thenReturn("memory");
+      when(catalog.type()).thenReturn(Catalog.Type.RELATIONAL);
+      when(catalog.properties()).thenReturn(Map.of());
+      Audit audit = mock(Audit.class);
+      when(audit.createTime()).thenReturn(Instant.now());
+      when(catalog.auditInfo()).thenReturn(audit);
+      when(manager.getTrinoCatalogName("prod", name)).thenReturn(name);
+      catalogs[i] = catalog;
+    }
+    when(metalake.listCatalogsInfo()).thenReturn(catalogs);
+    ConnectorSession session = mock(ConnectorSession.class);
+    ConnectorIdentity identity = ConnectorIdentity.ofUser("alice");
+    when(session.getIdentity()).thenReturn(identity);
+    when(manager.listCatalogsForUser(identity, Set.of("prod")))
+        .thenReturn(Map.of("prod", Set.of("allowed")));
+    Page page =
+        new GravitinoSystemTableFactory(manager, "prod")
+            .loadPageData(GravitinoSystemTableCatalog.TABLE_NAME, session);
+    assertEquals(1, page.getPositionCount());
+    assertEquals("allowed", varchar(page, 0));
+  }
+
+  @Test
+  void testForwardedStatusRowsFollowTheUserPrivileges() {
+    CatalogConnectorManager manager = mock(CatalogConnectorManager.class);
+    when(manager.isUserForwardingEnabled()).thenReturn(true);
+    when(manager.getCatalogRegistrationStates("prod"))
+        .thenReturn(
+            List.of(
+                CatalogRegistrationState.skipped("prod", "allowed", "allowed", "disabled"),
+                CatalogRegistrationState.skipped("prod", "hidden", "hidden", "disabled")));
+    ConnectorSession session = mock(ConnectorSession.class);
+    ConnectorIdentity identity = ConnectorIdentity.ofUser("alice");
+    when(session.getIdentity()).thenReturn(identity);
+    when(manager.listCatalogsForUser(identity, Set.of("prod")))
+        .thenReturn(Map.of("prod", Set.of("allowed")));
+    GravitinoSystemTableFactory factory = new GravitinoSystemTableFactory(manager, "prod");
+    Page page = factory.loadPageData(GravitinoSystemTableCatalogStatus.TABLE_NAME, session);
+    assertEquals(1, page.getPositionCount());
+    assertEquals("allowed", varchar(page, 1));
+    when(manager.listCatalogsForUser(identity, Set.of("prod")))
+        .thenReturn(Map.of("prod", Set.of()));
+    assertEquals(
+        0,
+        factory
+            .loadPageData(GravitinoSystemTableCatalogStatus.TABLE_NAME, session)
+            .getPositionCount());
+  }
+
+  @Test
+  void testForwardedCollisionHidesOtherMetalake() {
+    CatalogConnectorManager manager = mock(CatalogConnectorManager.class);
+    when(manager.isUserForwardingEnabled()).thenReturn(true);
+    when(manager.getCatalogRegistrationStates("prod"))
+        .thenReturn(
+            List.of(
+                CatalogRegistrationState.failed(
+                    "prod",
+                    "shared",
+                    "shared",
+                    null,
+                    "Trino catalog name shared is already registered by metalake private")));
+    ConnectorSession session = mock(ConnectorSession.class);
+    ConnectorIdentity identity = ConnectorIdentity.ofUser("alice");
+    when(session.getIdentity()).thenReturn(identity);
+    when(manager.listCatalogsForUser(identity, Set.of("prod")))
+        .thenReturn(Map.of("prod", Set.of("shared")));
+    GravitinoSystemTableFactory factory = new GravitinoSystemTableFactory(manager, "prod");
+    Page page = factory.loadPageData(GravitinoSystemTableCatalogStatus.TABLE_NAME, session);
+    assertEquals("FAILED", varchar(page, 4));
+    assertTrue(page.getBlock(5).isNull(0));
+  }
+
+  @Test
+  void testForwardedLoadStatusDoesNotExposeServiceErrors() {
+    CatalogConnectorManager manager = mock(CatalogConnectorManager.class);
+    when(manager.isUserForwardingEnabled()).thenReturn(true);
+    when(manager.getLoadOutcome())
+        .thenReturn(
+            new CatalogConnectorManager.LoadOutcome(
+                true,
+                1L,
+                "Failed to register secret_catalog",
+                1L,
+                Map.of("private", "secret_catalog")));
+    GravitinoSystemTableFactory factory = new GravitinoSystemTableFactory(manager, null);
+    Page page =
+        factory.loadPageData(
+            GravitinoSystemTableLoadStatus.TABLE_NAME, mock(ConnectorSession.class));
+    assertEquals("Catalog synchronization failed; see the coordinator log", varchar(page, 4));
+    assertTrue(page.getBlock(5).isNull(0));
+  }
 
   @Test
   public void testCatalogTableReportsOnlyItsOwnMetalakeInMultiMetalakeMode() {
