@@ -37,6 +37,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.reflect.FieldUtils;
@@ -108,6 +109,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestTemplate;
+import org.mockito.stubbing.Answer;
 
 /** Exercises IRC hooks, core imports and real database writes together. */
 public class TestIcebergImportAuditPersistence extends TestJDBCBackend {
@@ -518,6 +520,74 @@ public class TestIcebergImportAuditPersistence extends TestJDBCBackend {
       Assertions.assertNotEquals(
           originalColumn, f.store.getTableForReconciliation(table).columns().get(0).id());
       f.checkColumnTag(table, "original", false);
+    }
+  }
+
+  @TestTemplate
+  void testDelayedOrdinaryLoadPreservesPeerColumnTag() throws Exception {
+    checkDelayedOrdinaryLoadPreservesPeerColumnTag(true);
+  }
+
+  @TestTemplate
+  void testRegistrationChangeBeforeReconciliationPreservesPeerColumnTag() throws Exception {
+    checkDelayedOrdinaryLoadPreservesPeerColumnTag(false);
+  }
+
+  private void checkDelayedOrdinaryLoadPreservesPeerColumnTag(boolean pauseBeforeRegistrationRead)
+      throws Exception {
+    try (Fixture f = new Fixture()) {
+      NameIdentifier table = f.createDropTestTable();
+      f.exposeFieldIds(table, singleField(1, "a"));
+      f.tables.loadTable(table);
+      f.exposeFieldIds(table, singleField(1, "b"));
+
+      TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, f.store);
+      MetadataObject c =
+          MetadataObjects.of(CATALOG + ".recreate.orders", "c", MetadataObject.Type.COLUMN);
+      tags.createTag(METALAKE, "peer", "", Map.of());
+      AtomicBoolean peerImported = new AtomicBoolean();
+      AtomicLong peerColumnId = new AtomicLong();
+      Answer<Object> importOnPeer =
+          call -> {
+            if (peerImported.compareAndSet(false, true)) {
+              // The original load has read [b#1]. Run the peer under a separate set of tree locks.
+              LockManager localLocks = GravitinoEnv.getInstance().lockManager();
+              f.install("lockManager", new LockManager(GravitinoEnv.getInstance().config()));
+              try {
+                f.exposeFieldIds(
+                    table,
+                    new Schema(
+                        NestedField.optional(1, "b", StringType.get()),
+                        NestedField.optional(2, "c", StringType.get())));
+                f.tables.loadTable(table);
+                tags.associateTagsForMetadataObject(
+                    METALAKE, c, new String[] {"peer"}, new String[0]);
+                TableEntity registered = f.store.getTableForReconciliation(table);
+                peerColumnId.set(registered.columns().get(1).id());
+              } finally {
+                f.install("lockManager", localLocks);
+              }
+            }
+            return call.callRealMethod();
+          };
+      if (pauseBeforeRegistrationRead) {
+        doAnswer(importOnPeer).when(f.store).getTableForReconciliation(table);
+      } else {
+        doAnswer(importOnPeer)
+            .when(f.store)
+            .update(eq(table), eq(TableEntity.class), eq(Entity.EntityType.TABLE), any());
+      }
+
+      f.tables.loadTable(table);
+      f.tables.loadTable(table);
+
+      Assertions.assertTrue(peerImported.get());
+      TableEntity registered = f.store.getTableForReconciliation(table);
+      Assertions.assertEquals(peerColumnId.get(), registered.columns().get(1).id().longValue());
+      Assertions.assertArrayEquals(
+          new String[] {"peer"}, tags.listTagsForMetadataObject(METALAKE, c));
+      Assertions.assertArrayEquals(
+          new MetadataObject[] {c}, tags.listMetadataObjectsForTag(METALAKE, "peer"));
     }
   }
 

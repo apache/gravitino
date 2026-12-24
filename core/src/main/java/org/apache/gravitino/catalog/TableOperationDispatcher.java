@@ -643,11 +643,12 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
               // A cold external table will be loaded under its own WRITE lock below. Do not
               // fetch it here only to discard the snapshot and fetch it again during import.
               // Managed catalogs do not need the external import path, even without a store row.
-              if (getEntity(ident, TABLE, TableEntity.class) == null
+              TableEntity observed = getEntity(ident, TABLE, TableEntity.class);
+              if (observed == null
                   && !isManagedEntity(getCatalogIdentifier(ident), Capability.Scope.TABLE)) {
                 return null;
               }
-              return internalLoadTable(ident);
+              return internalLoadTable(ident, observed);
             });
 
     if (entityCombinedTable == null || !entityCombinedTable.imported()) {
@@ -672,7 +673,8 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
             ident,
             e.getMessage());
         entityCombinedTable =
-            TreeLockUtils.doWithTreeLock(ident, LockType.READ, () -> internalLoadTable(ident));
+            TreeLockUtils.doWithTreeLock(
+                ident, LockType.READ, () -> internalLoadTable(ident, null));
         if (!entityCombinedTable.imported()) {
           throw retainedExternalIdentifierConflictException(ident, TABLE);
         }
@@ -745,7 +747,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
 
   private EntityCombinedTable importTableFromCatalog(
       NameIdentifier identifier, AuditInfo importAudit) {
-    EntityCombinedTable table = internalLoadTable(identifier);
+    EntityCombinedTable table = internalLoadTable(identifier, null);
 
     if (table.imported()) {
       return table;
@@ -755,7 +757,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     if (previous != null && table.identity().replaces(previous)) {
       // Read the source again after observing the registration. A peer may already have
       // published the replacement while the first source load was in progress.
-      table = internalLoadTable(identifier);
+      table = internalLoadTable(identifier, previous);
       if (table.imported()) {
         return table;
       }
@@ -855,19 +857,26 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     return schemaDispatcher;
   }
 
-  private EntityCombinedTable internalLoadTable(NameIdentifier ident) {
-    NameIdentifier catalogIdentifier = getCatalogIdentifier(ident);
-    TableCatalogResult catalogResult =
-        doWithCatalog(
-            catalogIdentifier,
-            catalog -> {
-              Table table = catalog.doWithTableOps(tableOps -> tableOps.loadTable(ident));
-              return snapshotTable(catalog, table);
-            },
-            NoSuchTableException.class);
+  private EntityCombinedTable internalLoadTable(
+      NameIdentifier ident, @Nullable TableEntity observed) {
+    TableCatalogResult catalogResult = loadTableFromCatalog(ident);
+    TableEntity registered = null;
+    if (catalogResult.identity != ExternalTableIdentity.NONE) {
+      try {
+        registered = store.getTableForReconciliation(ident);
+      } catch (NoSuchEntityException missing) {
+        // The registration has not been imported or a peer has removed it.
+      } catch (IOException e) {
+        throw new GravitinoRuntimeException(e, "Failed to read registration for %s", ident);
+      }
+      if (!Objects.equal(observed, registered)) {
+        // The cached observation may be stale, or a peer may have written during the catalog
+        // read. In either case the source must be fetched after the authoritative registration.
+        catalogResult = loadTableFromCatalog(ident);
+      }
+    }
+
     Table table = catalogResult.table;
-    // Fail before importing the table or updating its stored columns.
-    checkColumnsReported(ident, table);
 
     if (catalogResult.managed) {
       return EntityCombinedTable.of(table)
@@ -878,14 +887,6 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
 
     StringIdentifier stringId = getStringIdFromProperties(table.properties());
     if (catalogResult.identity != ExternalTableIdentity.NONE) {
-      TableEntity registered;
-      try {
-        registered = store.getTableForReconciliation(ident);
-      } catch (NoSuchEntityException missing) {
-        registered = null;
-      } catch (IOException e) {
-        throw new GravitinoRuntimeException(e, "Failed to read registration for %s", ident);
-      }
       boolean imported =
           registered != null
               && !catalogResult.identity.replaces(registered)
@@ -926,6 +927,19 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     return EntityCombinedTable.of(table, tableEntity)
         .withHiddenProperties(catalogResult.hiddenProperties)
         .withImported(tableEntity != null);
+  }
+
+  private TableCatalogResult loadTableFromCatalog(NameIdentifier ident) {
+    TableCatalogResult result =
+        doWithCatalog(
+            getCatalogIdentifier(ident),
+            catalog -> {
+              Table table = catalog.doWithTableOps(tableOps -> tableOps.loadTable(ident));
+              return snapshotTable(catalog, table);
+            },
+            NoSuchTableException.class);
+    checkColumnsReported(ident, result.table);
+    return result;
   }
 
   private Table internalCreateTable(
@@ -1519,20 +1533,10 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
       return combinedTable.tableFromGravitino();
     }
 
-    // Update the columns in the Gravitino store. The diff above only decides whether a write is
-    // needed: it was computed before taking the lock, and a concurrent alter may have changed the
-    // stored columns since, e.g. renamed a column while keeping its id. So the columns are matched
-    // again against the entity being updated, which is the latest stored one. This narrows the
-    // load/alter race but does not close it: if this load read the catalog before a concurrent
-    // alter and the store after it, the catalog snapshot is the stale side, and a column that the
-    // alter renamed is stored as dropped plus added, so it loses its id and its tags.
-    //
-    // A tree lock cannot close this, because tree locks are local to one server. Closing it needs
-    // the alter to record in the store that it is in progress before it calls the catalog, and
-    // the load to read the stored version, operation epoch and in-progress mark before it reads
-    // the catalog, skipping the store write while the mark is set. The load may write only if the
-    // version and epoch are unchanged and no in-progress mark is set. That needs a new EntityStore
-    // API and is tracked in #14279.
+    // The store checks its database version after the updater runs. Also check the registration
+    // used for the source read so a peer write before the updater cannot make us reconcile an
+    // older Iceberg schema against newer field bindings. The next load can retry a skipped write.
+    // For connectors without field IDs, matching still uses names (#14279).
     Table tableFromCatalog = combinedTable.tableFromCatalog();
     return TreeLockUtils.doWithTreeLock(
         tableIdent,
@@ -1546,7 +1550,9 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
                         TableEntity.class,
                         TABLE,
                         entity -> {
-                          if (!entity.id().equals(registered.id())) {
+                          if (!entity.id().equals(registered.id())
+                              || (identity != ExternalTableIdentity.NONE
+                                  && !entity.equals(registered))) {
                             throw new OptimisticLockException(
                                 "Registration changed for %s", tableIdent);
                           }
