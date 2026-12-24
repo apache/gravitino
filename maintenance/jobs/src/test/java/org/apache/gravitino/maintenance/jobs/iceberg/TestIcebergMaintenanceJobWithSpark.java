@@ -103,6 +103,7 @@ public class TestIcebergMaintenanceJobWithSpark {
               IllegalStateException.class,
               () -> job.collectBeforeMetrics(spark, CATALOG, EMPTY_TABLE, Collections.emptyMap()));
       assertTrue(thrown.getMessage().contains("Iceberg table has no current snapshot"));
+      assertTrue(!IcebergJobUtils.currentSnapshotId(spark, CATALOG, EMPTY_TABLE).isPresent());
       assertEquals(-1L, IcebergJobUtils.currentSnapshotIdOrEmpty(spark, CATALOG, EMPTY_TABLE));
     } finally {
       spark.stop();
@@ -131,10 +132,13 @@ public class TestIcebergMaintenanceJobWithSpark {
     createTables(true);
     SparkSession spark = sparkForWarehouse();
     try {
-      long snapshotId = IcebergJobUtils.currentSnapshotIdOrEmpty(spark, CATALOG, WRITTEN_TABLE);
+      long snapshotId =
+          IcebergJobUtils.currentSnapshotId(spark, CATALOG, WRITTEN_TABLE).getAsLong();
       assertTrue(snapshotId > 0L);
       assertEquals(
           snapshotId, IcebergJobUtils.requireCurrentSnapshotId(spark, CATALOG, WRITTEN_TABLE));
+      assertEquals(
+          snapshotId, IcebergJobUtils.currentSnapshotIdOrEmpty(spark, CATALOG, WRITTEN_TABLE));
     } finally {
       spark.stop();
     }

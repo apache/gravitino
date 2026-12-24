@@ -30,6 +30,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Set;
 import javax.annotation.Nullable;
 import org.apache.gravitino.job.JobTemplateProvider;
@@ -258,15 +259,7 @@ public class IcebergMaintenanceJob implements BuiltInJob {
       if (action.hasBeforeMetrics()) {
         // Newly created tables have no snapshot until the first write. Compaction, manifest
         // rewrite, and snapshot expiry have nothing to do in that case.
-        if (IcebergJobUtils.currentSnapshotIdOrEmpty(spark, task.catalogName, task.tableIdentifier)
-            == -1L) {
-          LOG.info(
-              "TMS type {} skipped for action_id {} table {} policy {}: no current snapshot"
-                  + " (nothing to do)",
-              task.policyType.policyType(),
-              task.actionId,
-              task.tableId,
-              task.policyId);
+        if (skipIfNoCurrentSnapshot(spark, task)) {
           return;
         }
         before =
@@ -305,20 +298,15 @@ public class IcebergMaintenanceJob implements BuiltInJob {
               task.policyId);
           return;
         }
-        long headSnapshotId =
-            IcebergJobUtils.currentSnapshotIdOrEmpty(spark, task.catalogName, task.tableIdentifier);
+        OptionalLong headSnapshotId =
+            IcebergJobUtils.currentSnapshotId(spark, task.catalogName, task.tableIdentifier);
         // HEAD can become empty after S0 (for example if snapshots were expired concurrently).
-        if (headSnapshotId == -1L) {
-          LOG.info(
-              "TMS type {} skipped for action_id {} table {} policy {}: no current snapshot"
-                  + " (nothing to do)",
-              task.policyType.policyType(),
-              task.actionId,
-              task.tableId,
-              task.policyId);
+        if (!headSnapshotId.isPresent()) {
+          logNoCurrentSnapshotSkip(task);
           return;
         }
-        if (action.shouldCheckSnapshotDrift() && before.snapshotId() != headSnapshotId) {
+        if (action.shouldCheckSnapshotDrift()
+            && before.snapshotId() != headSnapshotId.getAsLong()) {
           LOG.info(
               "TMS type {} skipped for action_id {} table {} policy {}: snapshot drifted"
                   + " (sampled={} head={})",
@@ -327,7 +315,7 @@ public class IcebergMaintenanceJob implements BuiltInJob {
               task.tableId,
               task.policyId,
               before.snapshotId(),
-              headSnapshotId);
+              headSnapshotId.getAsLong());
           return;
         }
       }
@@ -376,6 +364,25 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         task.procedureArgs.put("spec-id", priorSpecId);
       }
     }
+  }
+
+  private static boolean skipIfNoCurrentSnapshot(SparkSession spark, MaintenanceTask task) {
+    if (IcebergJobUtils.currentSnapshotId(spark, task.catalogName, task.tableIdentifier)
+        .isPresent()) {
+      return false;
+    }
+    logNoCurrentSnapshotSkip(task);
+    return true;
+  }
+
+  private static void logNoCurrentSnapshotSkip(MaintenanceTask task) {
+    LOG.info(
+        "TMS type {} skipped for action_id {} table {} policy {}: no current snapshot"
+            + " (nothing to do)",
+        task.policyType.policyType(),
+        task.actionId,
+        task.tableId,
+        task.policyId);
   }
 
   private static List<MaintenanceTask> parseTasks(@Nullable String tasksJson) {

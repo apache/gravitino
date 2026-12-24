@@ -139,7 +139,8 @@ public class TableMaintenanceRESTFeature implements Feature {
         MaintenanceActionManager.getInstance(),
         TableMaintenanceActionMetaService.getInstance(),
         tableEnumerator,
-        policyMetaService);
+        policyMetaService,
+        env.internalTableDispatcher());
     if (!SCHEDULER_POOLS.compareAndSet(null, pools)) {
       pools.stop();
       LOG.warn("Table maintenance scheduler pools were started concurrently; discarded duplicate");

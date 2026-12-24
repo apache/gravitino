@@ -34,6 +34,7 @@ import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import javax.sql.DataSource;
 import org.apache.gravitino.Config;
+import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.maintenance.MaintenanceActionManager;
 import org.apache.gravitino.maintenance.MaintenanceJobManager;
@@ -122,6 +123,7 @@ public class MaintenanceSchedulerPools implements AutoCloseable {
    * @param actionMetaService soft-slot claim store used by cron/commit submit pipelines
    * @param tableEnumerator nearest-policy table scan for expand
    * @param policyMetaService policy lookup used by expand planning
+   * @param tableDispatcher catalog {@code loadTable} used to skip empty-snapshot maintenance
    */
   public void start(
       DataSource dataSource,
@@ -131,7 +133,8 @@ public class MaintenanceSchedulerPools implements AutoCloseable {
       MaintenanceActionManager actionManager,
       TableMaintenanceActionMetaService actionMetaService,
       NearestPolicyTableEnumerator tableEnumerator,
-      PolicyMetaService policyMetaService) {
+      PolicyMetaService policyMetaService,
+      TableDispatcher tableDispatcher) {
     Preconditions.checkState(schedulers.isEmpty(), "scheduler pools already started");
     Preconditions.checkNotNull(dataSource, "dataSource must not be null");
     Preconditions.checkNotNull(gravitinoConfig, "gravitinoConfig must not be null");
@@ -140,6 +143,7 @@ public class MaintenanceSchedulerPools implements AutoCloseable {
     Preconditions.checkNotNull(actionMetaService, "actionMetaService must not be null");
     Preconditions.checkNotNull(tableEnumerator, "tableEnumerator must not be null");
     Preconditions.checkNotNull(policyMetaService, "policyMetaService must not be null");
+    Preconditions.checkNotNull(tableDispatcher, "tableDispatcher must not be null");
 
     MaintenanceExpandSubmitPipeline pipeline =
         new MaintenanceExpandSubmitPipeline(
@@ -157,6 +161,7 @@ public class MaintenanceSchedulerPools implements AutoCloseable {
             actionMetaService,
             jobManager,
             new MaintenanceJobConfBuilder(gravitinoConfig),
+            tableDispatcher,
             config.claimTimeoutMs());
     CRON_SUBMIT.set(cronSubmit::submit);
 
@@ -166,6 +171,7 @@ public class MaintenanceSchedulerPools implements AutoCloseable {
             actionMetaService,
             jobManager,
             new MaintenanceJobConfBuilder(gravitinoConfig),
+            tableDispatcher,
             config.claimTimeoutMs(),
             policyId -> defaultCommitMinIntervalMs(gravitinoConfig, policyMetaService, policyId));
     COMMIT_SUBMIT.set(commitSubmit::submit);
