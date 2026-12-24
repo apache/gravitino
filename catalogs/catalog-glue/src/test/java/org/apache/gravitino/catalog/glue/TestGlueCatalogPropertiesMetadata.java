@@ -147,7 +147,11 @@ class TestGlueCatalogPropertiesMetadata {
   @Test
   void testS3WarehouseIsAcceptedOnCreateAndAlter() {
     for (String warehouse :
-        List.of("s3://bucket/warehouse", "s3a://bucket", "s3n://bucket/prefix")) {
+        List.of(
+            "s3://bucket/warehouse",
+            "s3a://bucket",
+            "s3n://bucket/prefix",
+            "s3://legacy_bucket/warehouse")) {
       PropertiesMetadataHelpers.validatePropertyForCreate(
           metadata, Map.of(AWS_REGION, "us-east-1", WAREHOUSE, warehouse));
       PropertiesMetadataHelpers.validatePropertyForAlter(
@@ -163,6 +167,9 @@ class TestGlueCatalogPropertiesMetadata {
             "hdfs://nn:8020/warehouse",
             "/tmp/warehouse",
             "s3:///warehouse",
+            "s3://:443/warehouse",
+            "s3a://user@/warehouse",
+            "s3n://%20/warehouse",
             "s3://",
             "")) {
       IllegalArgumentException createError =

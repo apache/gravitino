@@ -57,6 +57,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
@@ -118,6 +119,8 @@ final class GlueIcebergTableHelper {
   private static final int NANOSECOND_PRECISION = 9;
 
   private static final Set<String> S3_SCHEMES = ImmutableSet.of("s3", "s3a", "s3n");
+  // Legacy buckets may contain underscores, so URI.getHost() alone is too restrictive.
+  private static final Pattern S3_BUCKET = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*");
 
   // Iceberg GlueCatalog properties (not defined in IcebergConstants).
   private static final String CATALOG_IMPL = "catalog-impl";
@@ -205,7 +208,8 @@ final class GlueIcebergTableHelper {
       URI uri = new URI(location);
       return uri.getScheme() != null
           && S3_SCHEMES.contains(uri.getScheme().toLowerCase(Locale.ROOT))
-          && StringUtils.isNotBlank(uri.getRawAuthority());
+          && uri.getRawAuthority() != null
+          && S3_BUCKET.matcher(uri.getRawAuthority()).matches();
     } catch (URISyntaxException e) {
       return false;
     }
