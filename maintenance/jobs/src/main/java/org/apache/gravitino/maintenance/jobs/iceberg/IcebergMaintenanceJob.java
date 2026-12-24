@@ -223,9 +223,10 @@ public class IcebergMaintenanceJob implements BuiltInJob {
    * half; expiry / orphan always pass the in-job gate, then report after-metrics when the procedure
    * runs.
    *
-   * <p>Early returns (before-metrics failure, snapshot drift, trigger skip) still {@code finish}
-   * the soft-slot in the caller {@code finally} so the action does not stay in-flight;
-   * after-metrics are only reported when the procedure actually runs.
+   * <p>Early returns (no current snapshot, before-metrics failure, snapshot drift, trigger skip)
+   * still {@code finish} the soft-slot in the caller {@code finally} so the action does not stay
+   * in-flight; after-metrics are only reported when the procedure actually runs. Types with
+   * before-metrics skip when the table has never been written and HEAD is empty.
    */
   private static void runMaintenanceForTask(
       SparkSession spark, MaintenanceActionHttpClient client, MaintenanceTask task)
@@ -255,6 +256,19 @@ public class IcebergMaintenanceJob implements BuiltInJob {
 
       TableSnapshotMetrics before = null;
       if (action.hasBeforeMetrics()) {
+        // Newly created tables have no snapshot until the first write. Compaction, manifest
+        // rewrite, and snapshot expiry have nothing to do in that case.
+        if (IcebergJobUtils.currentSnapshotIdOrEmpty(spark, task.catalogName, task.tableIdentifier)
+            == -1L) {
+          LOG.info(
+              "TMS type {} skipped for action_id {} table {} policy {}: no current snapshot"
+                  + " (nothing to do)",
+              task.policyType.policyType(),
+              task.actionId,
+              task.tableId,
+              task.policyId);
+          return;
+        }
         before =
             action.collectBeforeMetrics(
                 spark, task.catalogName, task.tableIdentifier, task.procedureArgs);
@@ -292,7 +306,18 @@ public class IcebergMaintenanceJob implements BuiltInJob {
           return;
         }
         long headSnapshotId =
-            IcebergJobUtils.requireCurrentSnapshotId(spark, task.catalogName, task.tableIdentifier);
+            IcebergJobUtils.currentSnapshotIdOrEmpty(spark, task.catalogName, task.tableIdentifier);
+        // HEAD can become empty after S0 (for example if snapshots were expired concurrently).
+        if (headSnapshotId == -1L) {
+          LOG.info(
+              "TMS type {} skipped for action_id {} table {} policy {}: no current snapshot"
+                  + " (nothing to do)",
+              task.policyType.policyType(),
+              task.actionId,
+              task.tableId,
+              task.policyId);
+          return;
+        }
         if (action.shouldCheckSnapshotDrift() && before.snapshotId() != headSnapshotId) {
           LOG.info(
               "TMS type {} skipped for action_id {} table {} policy {}: snapshot drifted"
