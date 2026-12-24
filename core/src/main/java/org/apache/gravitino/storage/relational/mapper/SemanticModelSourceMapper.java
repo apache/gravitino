@@ -19,8 +19,11 @@
 package org.apache.gravitino.storage.relational.mapper;
 
 import java.util.List;
+import org.apache.gravitino.Entity;
 import org.apache.gravitino.semantic.SemanticModelSource;
 import org.apache.gravitino.storage.relational.po.SemanticModelSourceListingPO;
+import org.apache.ibatis.annotations.Arg;
+import org.apache.ibatis.annotations.ConstructorArgs;
 import org.apache.ibatis.annotations.DeleteProvider;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Param;
@@ -112,4 +115,20 @@ public interface SemanticModelSourceMapper {
       @Param("metalakeId") long metalakeId,
       @Param("sourceType") String sourceType,
       @Param("sourceId") long sourceId);
+
+  /** Reads the associations recorded for one revision, whether or not the sources still exist. */
+  @ConstructorArgs({
+    @Arg(column = "datasetName", javaType = String.class),
+    @Arg(column = "sourceType", javaType = Entity.EntityType.class),
+    @Arg(column = "sourceId", javaType = long.class)
+  })
+  @Select(
+      """
+      SELECT dataset_name AS datasetName, source_type AS sourceType, source_id AS sourceId
+      FROM semantic_model_source_rel
+      WHERE semantic_model_id = #{modelId} AND from_version <= #{revision}
+        AND (to_version = 0 OR to_version > #{revision}) AND deleted_at = 0
+      """)
+  List<SemanticModelSource> listForModel(
+      @Param("modelId") long modelId, @Param("revision") int revision);
 }

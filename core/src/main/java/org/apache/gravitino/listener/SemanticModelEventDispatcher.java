@@ -20,6 +20,7 @@
 package org.apache.gravitino.listener;
 
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -76,6 +77,7 @@ import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.semantic.SemanticModelSourceBindings;
 import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 import org.apache.gravitino.utils.PrincipalUtils;
 
@@ -182,6 +184,20 @@ public class SemanticModelEventDispatcher implements SemanticModelDispatcher {
       Consumer<SemanticModelRevision> checkVisibility) {
     return loadWithEvents(
         ident, () -> dispatcher.loadSemanticModelRevision(ident, selector, checkVisibility));
+  }
+
+  @Override
+  public SemanticModelSourceBindings loadSemanticModelSourceBindings(NameIdentifier ident)
+      throws NoSuchSemanticModelException {
+    AtomicReference<SemanticModelSourceBindings> bindings = new AtomicReference<>();
+    // Reading a model's bindings reads the model, so it is audited as a model load.
+    loadWithEvents(
+        ident,
+        () -> {
+          bindings.set(dispatcher.loadSemanticModelSourceBindings(ident));
+          return bindings.get().model();
+        });
+    return bindings.get();
   }
 
   @Override

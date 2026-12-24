@@ -35,6 +35,7 @@ import org.apache.gravitino.meta.SemanticModelEntity;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.semantic.SemanticModelSourceBindings;
 import org.apache.gravitino.utils.Executable;
 
 public interface EntityStore extends Closeable {
@@ -59,6 +60,12 @@ public interface EntityStore extends Closeable {
   default SemanticModelEntity loadSemanticModelRevision(
       NameIdentifier ident, SemanticModelRevisionSelector selector) throws IOException {
     throw new UnsupportedOperationException("Loading Semantic Model revisions is not supported");
+  }
+
+  /** Loads the published revision of a model and the source associations recorded for it. */
+  default SemanticModelSourceBindings loadSemanticModelSourceBindings(NameIdentifier ident)
+      throws IOException {
+    throw new UnsupportedOperationException("Semantic Model source bindings are not supported");
   }
 
   /** Lists retained Semantic Model revision metadata newest first. */

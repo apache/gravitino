@@ -44,6 +44,7 @@ import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.semantic.SemanticModelSourceBindings;
 import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 
 /** Normalizes Semantic Model parents while retaining Gravitino-owned model naming rules. */
@@ -113,6 +114,12 @@ public class SemanticModelNormalizeDispatcher implements SemanticModelDispatcher
       Consumer<SemanticModelRevision> checkVisibility) {
     return dispatcher.loadSemanticModelRevision(
         normalizeForLookup(ident), selector, checkVisibility);
+  }
+
+  @Override
+  public SemanticModelSourceBindings loadSemanticModelSourceBindings(NameIdentifier ident)
+      throws NoSuchSemanticModelException {
+    return dispatcher.loadSemanticModelSourceBindings(normalizeForLookup(ident));
   }
 
   @Override

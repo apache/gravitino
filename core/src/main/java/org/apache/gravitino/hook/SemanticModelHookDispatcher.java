@@ -41,6 +41,7 @@ import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.semantic.SemanticModelSourceBindings;
 import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
@@ -104,6 +105,12 @@ public class SemanticModelHookDispatcher implements SemanticModelDispatcher {
       SemanticModelRevisionSelector selector,
       Consumer<SemanticModelRevision> checkVisibility) {
     return dispatcher.loadSemanticModelRevision(ident, selector, checkVisibility);
+  }
+
+  @Override
+  public SemanticModelSourceBindings loadSemanticModelSourceBindings(NameIdentifier ident)
+      throws NoSuchSemanticModelException {
+    return dispatcher.loadSemanticModelSourceBindings(ident);
   }
 
   @Override

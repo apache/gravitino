@@ -54,6 +54,7 @@ import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelPublicationPolicy;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.semantic.SemanticModelSourceBindings;
 import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.utils.PrincipalUtils;
@@ -182,6 +183,18 @@ public class ManagedSemanticModelOperations {
       throw new NoSuchSemanticModelException(e, "Semantic Model %s does not exist", ident);
     } catch (IOException e) {
       throw new RuntimeException("Failed to load Semantic Model " + ident, e);
+    }
+  }
+
+  /** Loads the published revision together with its recorded source associations. */
+  public SemanticModelSourceBindings loadSemanticModelSourceBindings(NameIdentifier ident)
+      throws NoSuchSemanticModelException {
+    try {
+      return store.loadSemanticModelSourceBindings(ident);
+    } catch (NoSuchEntityException e) {
+      throw new NoSuchSemanticModelException(e, "Semantic Model %s does not exist", ident);
+    } catch (IOException e) {
+      throw new RuntimeException("Failed to load Semantic Model sources for " + ident, e);
     }
   }
 

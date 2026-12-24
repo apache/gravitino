@@ -57,6 +57,7 @@ import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelPropertiesMetadata;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.semantic.SemanticModelSourceBindings;
 import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.utils.MetadataObjectUtil;
@@ -184,6 +185,13 @@ public class SemanticModelOperationDispatcher extends OperationDispatcher
     SemanticModel model = managedOperations.loadSemanticModelRevision(ident, selector);
     checkVisibility.accept(model);
     return model;
+  }
+
+  @Override
+  public SemanticModelSourceBindings loadSemanticModelSourceBindings(NameIdentifier ident)
+      throws NoSuchSemanticModelException {
+    checkModelParent(ident);
+    return managedOperations.loadSemanticModelSourceBindings(ident);
   }
 
   @Override

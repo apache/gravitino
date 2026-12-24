@@ -85,6 +85,7 @@ import org.apache.gravitino.metrics.source.EntityChangeLogMetricsSource;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.semantic.SemanticModelSourceBindings;
 import org.apache.gravitino.storage.relational.service.EntityIdService;
 import org.apache.gravitino.storage.relational.service.RoleMetaService;
 import org.apache.gravitino.storage.relational.session.SqlSessions;
@@ -1389,5 +1390,11 @@ public class RelationalEntityStore
     // release them; clearing the map would let readers refill while a write is still committing.
     cacheInvalidationEpoch.incrementAndGet();
     cache.clear();
+  }
+
+  @Override
+  public SemanticModelSourceBindings loadSemanticModelSourceBindings(NameIdentifier ident)
+      throws IOException {
+    return backend.loadSemanticModelSourceBindings(ident);
   }
 }

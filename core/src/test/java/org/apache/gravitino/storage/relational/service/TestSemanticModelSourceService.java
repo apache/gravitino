@@ -44,8 +44,10 @@ import org.apache.gravitino.meta.SemanticModelEntity;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.meta.ViewEntity;
 import org.apache.gravitino.semantic.Dataset;
+import org.apache.gravitino.semantic.SemanticModel;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.semantic.SemanticModelSource;
+import org.apache.gravitino.semantic.SemanticModelSourceBindings;
 import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
@@ -357,6 +359,71 @@ public class TestSemanticModelSourceService extends TestJDBCBackend {
     backend.delete(NameIdentifier.of("lake"), Entity.EntityType.METALAKE, true);
     assertEquals(0, associationCount());
     assertTrue(rows(source.id(), source.type()).isEmpty());
+  }
+
+  @TestTemplate
+  void testBindingsFollowThePublishedRevisionNotTheDraft() throws Exception {
+    SemanticModelMetaService service = SemanticModelMetaService.getInstance();
+    SemanticModelEntity original = model("staff", source.id(), "employee");
+    NameIdentifier ident = original.nameIdentifier();
+    backend.insert(original, false);
+    assertEquals(
+        original.sourceUpdate().sources(),
+        backend.loadSemanticModelSourceBindings(ident).sources());
+
+    TableEntity other = createAndInsertTableEntity(sourceNamespace, "other");
+    SemanticModelEntity replacement = model("staff", other.id(), "employee", "manager");
+    SemanticModelEntity draft =
+        SemanticModelEntity.builder()
+            .withId(original.id())
+            .withName(original.name())
+            .withNamespace(original.namespace())
+            .withDefinition(replacement.definition())
+            .withProperties(Map.of())
+            .withAuditInfo(AUDIT_INFO)
+            .withSourceUpdate(replacement.sourceUpdate())
+            .withRevision(2, SemanticModel.Status.DRAFT, null, null)
+            .build();
+    backend.update(ident, original.type(), old -> draft);
+    SemanticModelSourceBindings published = backend.loadSemanticModelSourceBindings(ident);
+    assertEquals(1, published.model().revision());
+    assertEquals(original.sourceUpdate().sources(), published.sources());
+
+    service.publishRevision(ident, 2, "publisher");
+    SemanticModelSourceBindings next = backend.loadSemanticModelSourceBindings(ident);
+    assertEquals(2, next.model().revision());
+    assertEquals(Set.copyOf(replacement.sourceUpdate().sources()), Set.copyOf(next.sources()));
+    // The rows of the earlier revision stay readable by that revision after publication.
+    assertEquals(
+        original.sourceUpdate().sources(),
+        SessionUtils.getWithoutCommit(
+            SemanticModelSourceMapper.class, mapper -> mapper.listForModel(original.id(), 1)));
+  }
+
+  @TestTemplate
+  void testBindingsSurviveDeletedSourcesAndMayBeAbsent() throws Exception {
+    SemanticModelEntity bound = model("staff", source.id(), "employee");
+    backend.insert(bound, false);
+    backend.delete(source.nameIdentifier(), source.type(), false);
+    assertEquals(
+        bound.sourceUpdate().sources(),
+        backend.loadSemanticModelSourceBindings(bound.nameIdentifier()).sources());
+
+    SemanticModelEntity template = model("legacy", source.id(), "employee");
+    SemanticModelEntity legacy =
+        copy(
+            template,
+            "legacy",
+            template.definition(),
+            SemanticModelSourceUpdate.preserve(),
+            template.id());
+    backend.insert(legacy, false);
+    assertTrue(
+        backend.loadSemanticModelSourceBindings(legacy.nameIdentifier()).sources().isEmpty());
+    assertThrows(
+        NoSuchEntityException.class,
+        () ->
+            backend.loadSemanticModelSourceBindings(NameIdentifier.of(modelNamespace, "missing")));
   }
 
   private int associationCount() throws Exception {

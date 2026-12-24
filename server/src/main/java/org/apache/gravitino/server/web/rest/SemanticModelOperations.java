@@ -53,6 +53,7 @@ import org.apache.gravitino.dto.responses.DropResponse;
 import org.apache.gravitino.dto.responses.EntityListResponse;
 import org.apache.gravitino.dto.responses.SemanticModelResponse;
 import org.apache.gravitino.dto.responses.SemanticModelRevisionListResponse;
+import org.apache.gravitino.dto.responses.SemanticModelSourceCheckResponse;
 import org.apache.gravitino.dto.semantic.SemanticModelRevisionDTO;
 import org.apache.gravitino.dto.util.DTOConverters;
 import org.apache.gravitino.exceptions.NoSuchSemanticModelException;
@@ -66,6 +67,7 @@ import org.apache.gravitino.semantic.SemanticModelChange;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.semantic.SemanticModelSourceBindings;
 import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
 import org.apache.gravitino.server.authorization.SemanticModelDraftAccess;
@@ -488,6 +490,54 @@ public class SemanticModelOperations {
                 NameIdentifierUtil.ofSemanticModel(metalake, catalog, schema, semanticModel);
             OssieDocument document = dispatcher.exportOssieDocument(ident, outputFormat);
             return ossieExportResponse(semanticModel, document);
+          });
+    } catch (Exception e) {
+      return ExceptionHandlers.handleSemanticModelException(
+          OperationType.LOAD, semanticModel, schema, e);
+    }
+  }
+
+  /**
+   * Checks whether the published model's datasets still refer to the sources they were saved with.
+   * The check is read-only and never changes the definition.
+   *
+   * @param metalake The metalake name.
+   * @param catalog The catalog name.
+   * @param schema The schema name.
+   * @param semanticModel The Semantic Model name.
+   * @return A response with one result per dataset of the published revision.
+   */
+  @GET
+  @Path("{semanticModel}/source-check")
+  @Produces(VND_GRAVITINO_V1_JSON)
+  @Timed(name = "check-semantic-model-source." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "check-semantic-model-source", absolute = true)
+  @AuthorizationExpression(
+      expression = AuthorizationExpressionConstants.LOAD_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION,
+      accessMetadataType = MetadataObject.Type.SEMANTIC_MODEL)
+  public Response checkSemanticModelSources(
+      @PathParam("metalake") @AuthorizationMetadata(type = Entity.EntityType.METALAKE)
+          String metalake,
+      @PathParam("catalog") @AuthorizationMetadata(type = Entity.EntityType.CATALOG) String catalog,
+      @PathParam("schema") @AuthorizationMetadata(type = Entity.EntityType.SCHEMA) String schema,
+      @PathParam("semanticModel") @AuthorizationMetadata(type = Entity.EntityType.SEMANTIC_MODEL)
+          String semanticModel) {
+    LOG.info(
+        "Received check Semantic Model sources request: {}.{}.{}.{}",
+        metalake,
+        catalog,
+        schema,
+        semanticModel);
+    try {
+      return Utils.doAs(
+          httpRequest,
+          () -> {
+            SemanticModelSourceBindings bindings =
+                dispatcher.loadSemanticModelSourceBindings(
+                    NameIdentifierUtil.ofSemanticModel(metalake, catalog, schema, semanticModel));
+            return Utils.ok(
+                new SemanticModelSourceCheckResponse(
+                    bindings.model().revision(), sourceValidator.check(metalake, bindings)));
           });
     } catch (Exception e) {
       return ExceptionHandlers.handleSemanticModelException(
