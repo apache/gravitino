@@ -696,8 +696,10 @@ Expire Snapshots Results:
 
 ## Remove Orphan Files
 
-`builtin-iceberg-remove-orphan-files` runs Iceberg's `remove_orphan_files` Spark procedure. It
-removes files in the scan location that are no longer referenced by table metadata. Direct
+`builtin-iceberg-remove-orphan-files` scans the table once with Iceberg `SparkActions.deleteOrphanFiles`.
+It lists files in the scan location that are no longer referenced by table metadata, measures each
+path with `table.io()`, and deletes those same paths when `dry_run` is `false`. The standalone
+template and the orphan path of `builtin-iceberg-maintenance-task` share this pass. Direct
 submission and policy-driven submission are both available.
 
 | Property   | Value                                                                       |
@@ -723,8 +725,8 @@ for `dry_run`, and `{}` for `spark_conf` when no overrides are needed.
 | `prefix_listing`   | Force Iceberg `prefix_listing`; omit to auto-enable when `table.io()` supports prefix ops      | Omitted (auto when FileIO supports prefix ops) |
 | `spark_conf`       | JSON map of custom Spark configuration                                                         | None                                           |
 
-Retain the three-day default unless a longer interval is needed. Iceberg 1.11's SQL procedure
-rejects explicit cutoffs less than 24 hours old, including for dry runs. A custom location must be
+Retain the three-day default unless a longer interval is needed. The job rejects explicit cutoffs
+less than 24 hours old, including for dry runs. A custom location must be
 the table's own location or a descendant, on the same storage scheme and authority. Relative paths,
 ambiguous percent-encoded paths, query strings, fragments, and symlinks in the scan directory are
 rejected.

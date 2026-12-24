@@ -59,8 +59,7 @@ Derived rules:
 - `job.options.prefixListing=<prefixListing>` when `prefixListing` is set
 
 The optimizer or TMS schedule decides when to submit the job. Once the Spark job starts, it
-always runs the orphan-cleanup procedure (`trigger-expr=true`); there is no extra metric gate
-inside Spark.
+always runs one orphan scan (`trigger-expr=true`); there is no extra metric gate inside Spark.
 
 ## Policy Examples
 

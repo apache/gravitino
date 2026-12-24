@@ -112,11 +112,11 @@ Create that user under every metalake that runs maintenance jobs. Grant the user
 
 Three objects decide which tables run:
 
-| Object          | What to set                                                                                              |
-| --------------- | -------------------------------------------------------------------------------------------------------- |
+| Object          | What to set                                                                                                                                          |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Policy          | `policyType`, `enabled`, and exactly one trigger: `timeTrigger` **or** `commitTrigger=true` (optional `minIntervalMs` only with commitTrigger=true). |
-| Tag association | `POST /api/metalakes/{metalake}/tags/{tag}/policies/{policy}` with selector `ALL_VALUES` or `TAG_VALUE`. |
-| Tag assignment  | Assign the tag to the table, or to a catalog or schema ancestor.                                         |
+| Tag association | `POST /api/metalakes/{metalake}/tags/{tag}/policies/{policy}` with selector `ALL_VALUES` or `TAG_VALUE`.                                             |
+| Tag assignment  | Assign the tag to the table, or to a catalog or schema ancestor.                                                                                     |
 
 `minIntervalMs` is the cooldown after a finished run of that policy on that table. It is valid only when `commitTrigger` is `true`. When a `commitTrigger=true` policy omits it, the server uses the per-type default in [Table maintenance cooldowns](../gravitino-server-config.md#table-maintenance-cooldowns). Scheduled (`timeTrigger`) runs do not use `minIntervalMs`; overlap is blocked only by the in-flight check.
 
@@ -168,7 +168,7 @@ These endpoints are for the Spark job, not for operators. Schemas are in the [ma
 
 Cron and commit paths submit `builtin-iceberg-maintenance-task`, which posts before and after
 metrics through the callbacks above. The UI can show Before, After, and Change (After minus
-Before when both exist). Standalone procedure templates used by the CLI or optimizer
+Before when both exist). Standalone templates used by the CLI or optimizer
 (`builtin-iceberg-rewrite-data-files`, `builtin-iceberg-rewrite-manifests`,
 `builtin-iceberg-expire-snapshots`, `builtin-iceberg-remove-orphan-files`) do not report these
 metrics.
@@ -218,11 +218,11 @@ resolved partition spec, not from Spark SQL.
 
 #### Orphan file removal (`system_iceberg_orphan_file_removal`)
 
-| Phase  | Key                          | Source                                       |
-| ------ | ---------------------------- | -------------------------------------------- |
-| Before | —                            | Not collected                                |
-| After  | `custom-removed-file-number` | Removed-file count from the procedure result |
-| After  | `custom-removed-file-size`   | Removed-file bytes measured with FileIO      |
+| Phase  | Key                          | Source                                                                 |
+| ------ | ---------------------------- | ---------------------------------------------------------------------- |
+| Before | —                            | Not collected                                                          |
+| After  | `custom-removed-file-number` | File count from the single orphan scan (dry-run finds, delete removes) |
+| After  | `custom-removed-file-size`   | Bytes of those same paths, measured with FileIO before any delete      |
 
 ## Commit Trigger
 
