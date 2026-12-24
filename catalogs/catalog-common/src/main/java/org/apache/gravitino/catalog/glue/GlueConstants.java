@@ -135,6 +135,13 @@ public final class GlueConstants {
   public static final String METADATA_LOCATION = "metadata_location";
 
   /**
+   * Location of the metadata file that the current one superseded, which the Iceberg SDK stores in
+   * Glue {@code Table.parameters()} next to {@link #METADATA_LOCATION} when it commits a change to
+   * a table that had a metadata location.
+   */
+  public static final String PREVIOUS_METADATA_LOCATION = "previous_metadata_location";
+
+  /**
    * Key of the {@code Table.parameters()} entry, set to {@code true}, that marks an Iceberg table
    * registered through Gravitino from an existing metadata file. Such a table shares its files with
    * the table it was registered from, so Gravitino changes only its Glue parameters.
