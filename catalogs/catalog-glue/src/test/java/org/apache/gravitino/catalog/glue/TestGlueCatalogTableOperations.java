@@ -21,6 +21,7 @@ package org.apache.gravitino.catalog.glue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -30,6 +31,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +43,7 @@ import org.apache.gravitino.catalog.hive.HiveStorageConstants;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
+import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
@@ -77,6 +80,8 @@ import software.amazon.awssdk.services.glue.model.GetTableRequest;
 import software.amazon.awssdk.services.glue.model.GetTableResponse;
 import software.amazon.awssdk.services.glue.model.GetTablesRequest;
 import software.amazon.awssdk.services.glue.model.GetTablesResponse;
+import software.amazon.awssdk.services.glue.model.InternalServiceException;
+import software.amazon.awssdk.services.glue.model.OperationTimeoutException;
 import software.amazon.awssdk.services.glue.model.Order;
 import software.amazon.awssdk.services.glue.model.SerDeInfo;
 import software.amazon.awssdk.services.glue.model.SkewedInfo;
@@ -390,6 +395,26 @@ class TestGlueCatalogTableOperations {
     assertThrows(NoSuchTableException.class, () -> ops.loadTable(ident));
   }
 
+  @Test
+  void testLoadTableMapsTransientGlueFailureToServiceUnavailable() {
+    NameIdentifier ident = NameIdentifier.of("metalake", "catalog", "mydb", "hive_tbl");
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenThrow(
+            InternalServiceException.builder()
+                .message("Internal service error")
+                .awsErrorDetails(
+                    AwsErrorDetails.builder()
+                        .errorCode("InternalServiceException")
+                        .errorMessage("Internal service error")
+                        .build())
+                .build());
+
+    ServiceUnavailableException ex =
+        assertThrows(ServiceUnavailableException.class, () -> ops.loadTable(ident));
+
+    assertTrue(ex.getMessage().contains("can be retried"), ex.getMessage());
+  }
+
   // -------------------------------------------------------------------------
   // createTable
   // -------------------------------------------------------------------------
@@ -421,6 +446,45 @@ class TestGlueCatalogTableOperations {
     assertEquals("mytable", result.name());
     assertEquals("my comment", result.comment());
     assertEquals(2, result.columns().length);
+  }
+
+  @Test
+  void testMissingAndAlreadyExistingKeepTheirMeaningWithAServerErrorStatus() {
+    NameIdentifier ident = NameIdentifier.of("metalake", "catalog", "mydb", "mytable");
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenThrow(EntityNotFoundException.builder().message("not found").statusCode(500).build());
+    when(mockClient.createTable(any(CreateTableRequest.class)))
+        .thenThrow(AlreadyExistsException.builder().message("exists").statusCode(500).build());
+
+    assertThrows(NoSuchTableException.class, () -> ops.loadTable(ident));
+    assertThrows(
+        TableAlreadyExistsException.class,
+        () ->
+            createHive(
+                ABC,
+                Collections.emptyMap(),
+                Transforms.EMPTY_TRANSFORM,
+                Distributions.NONE,
+                SortOrders.NONE));
+  }
+
+  @Test
+  void testCreateReturnsSubmittedDefinitionWhenReadBackMeetsTransientFailure() {
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenThrow(InternalServiceException.builder().message("Internal service error").build());
+
+    GlueTable created =
+        createHive(
+            ABC,
+            Collections.emptyMap(),
+            Transforms.EMPTY_TRANSFORM,
+            Distributions.NONE,
+            SortOrders.NONE);
+
+    verify(mockClient).createTable(any(CreateTableRequest.class));
+    assertEquals("hive_tbl", created.name());
+    assertEquals(
+        List.of("a", "b", "c"), Arrays.stream(created.columns()).map(Column::name).toList());
   }
 
   @Test
@@ -743,6 +807,33 @@ class TestGlueCatalogTableOperations {
 
     assertEquals(2, result.columns().length);
     assertEquals("email", result.columns()[1].name());
+  }
+
+  @Test
+  void testAlterTableDoesNotAdvertiseRetryAfterGlueWriteTimesOut() {
+    NameIdentifier ident = NameIdentifier.of("metalake", "catalog", "mydb", "t");
+    Table table =
+        Table.builder()
+            .name("t")
+            .parameters(Map.of(GlueConstants.FORMAT, "parquet"))
+            .storageDescriptor(StorageDescriptor.builder().build())
+            .build();
+    when(mockClient.getTable(any(GetTableRequest.class)))
+        .thenReturn(GetTableResponse.builder().table(table).build());
+    OperationTimeoutException timeout =
+        OperationTimeoutException.builder().message("The operation timed out").build();
+    when(mockClient.updateTable(any(UpdateTableRequest.class))).thenThrow(timeout);
+
+    RuntimeException error =
+        assertThrows(
+            RuntimeException.class,
+            () ->
+                ops.alterTable(
+                    ident, TableChange.addColumn(new String[] {"email"}, Types.StringType.get())));
+
+    assertEquals(RuntimeException.class, error.getClass());
+    assertSame(timeout, error.getCause());
+    verify(mockClient).updateTable(any(UpdateTableRequest.class));
   }
 
   @Test

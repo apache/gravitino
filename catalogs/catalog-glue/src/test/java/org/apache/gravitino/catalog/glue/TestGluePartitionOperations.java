@@ -36,6 +36,7 @@ import org.apache.gravitino.catalog.hive.HiveStorageConstants;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NoSuchPartitionException;
 import org.apache.gravitino.exceptions.PartitionAlreadyExistsException;
+import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.rel.expressions.literals.Literals;
 import org.apache.gravitino.rel.partitions.IdentityPartition;
 import org.apache.gravitino.rel.partitions.Partition;
@@ -55,6 +56,7 @@ import software.amazon.awssdk.services.glue.model.GetPartitionsRequest;
 import software.amazon.awssdk.services.glue.model.GetPartitionsResponse;
 import software.amazon.awssdk.services.glue.model.GetTableRequest;
 import software.amazon.awssdk.services.glue.model.GetTableResponse;
+import software.amazon.awssdk.services.glue.model.InternalServiceException;
 import software.amazon.awssdk.services.glue.model.InvalidInputException;
 import software.amazon.awssdk.services.glue.model.PartitionInput;
 import software.amazon.awssdk.services.glue.model.SerDeInfo;
@@ -105,6 +107,17 @@ class TestGluePartitionOperations {
   // -------------------------------------------------------------------------
   // listPartitionNames
   // -------------------------------------------------------------------------
+
+  @Test
+  void testListPartitionNamesMapsTransientGlueFailureToServiceUnavailable() {
+    when(mockClient.getPartitions(any(GetPartitionsRequest.class)))
+        .thenThrow(InternalServiceException.builder().message("Internal service error").build());
+
+    ServiceUnavailableException ex =
+        assertThrows(ServiceUnavailableException.class, () -> ops.listPartitionNames());
+
+    assertTrue(ex.getMessage().contains("can be retried"), ex.getMessage());
+  }
 
   @Test
   void testListPartitionNames() {
