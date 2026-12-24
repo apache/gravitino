@@ -73,6 +73,38 @@ public class TestOrphanedMetadataObjectRelationService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  public void testSoftDeleteOrphanedRelationsInBatchesOfObjects() throws Exception {
+    long secondOrphanId = ORPHAN_ID + 1;
+    insertRelations("TABLE", ORPHAN_ID, secondOrphanId);
+    insertRelations("TABLE", ORPHAN_ID + 2, ORPHAN_ID + 3);
+    // One orphan object with a second relation, a relation retired earlier, and a relation of
+    // another type that shares the orphan id.
+    insertTagRelation(1L, ORPHAN_ID, "TABLE", 0L);
+    insertTagRelation(2L, ORPHAN_ID, "TABLE", 5L);
+    insertTagRelation(3L, ORPHAN_ID, "FILESET", 0L);
+
+    OrphanedMetadataObjectRelationService service =
+        OrphanedMetadataObjectRelationService.getInstance();
+    // None of the TABLE objects exist, and every batch takes two objects per relation table.
+    int batches = 0;
+    int rows = 0;
+    int batch = service.softDeleteOrphanedRelations(MetadataObject.Type.TABLE, 2);
+    while (batch > 0) {
+      batches++;
+      rows += batch;
+      batch = service.softDeleteOrphanedRelations(MetadataObject.Type.TABLE, 2);
+    }
+
+    // Four objects with one row in each of four tables, plus the second tag relation. The limit
+    // counts distinct objects rather than rows, so two batches cover all of them.
+    Assertions.assertEquals(17, rows);
+    Assertions.assertEquals(2, batches);
+    Assertions.assertEquals(1, countActiveRelations(ORPHAN_ID));
+    Assertions.assertEquals(0, countActiveRelations(secondOrphanId));
+    Assertions.assertEquals(1, countTagRelations(ORPHAN_ID, 5L));
+  }
+
+  @TestTemplate
   public void testSoftDeleteRelationsOfDroppedColumns() throws Exception {
     String metalake = "metalake_for_orphan_column_test";
     String catalog = "catalog_for_orphan_column_test";
@@ -276,6 +308,42 @@ public class TestOrphanedMetadataObjectRelationService extends TestJDBCBackend {
                 + type
                 + "', 'SELECT_TABLE', '', 0, 0, 0)");
       }
+    }
+  }
+
+  private void insertTagRelation(long tagId, long objectId, String type, long deletedAt)
+      throws SQLException {
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        Connection connection = session.getConnection();
+        Statement statement = connection.createStatement()) {
+      statement.executeUpdate(
+          "INSERT INTO tag_relation_meta (tag_id, metadata_object_id, metadata_object_type,"
+              + " audit_info, current_version, last_version, deleted_at) VALUES ("
+              + tagId
+              + ", "
+              + objectId
+              + ", '"
+              + type
+              + "', '{}', 0, 0, "
+              + deletedAt
+              + ")");
+    }
+  }
+
+  private int countTagRelations(long objectId, long deletedAt) throws SQLException {
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        Connection connection = session.getConnection();
+        Statement statement = connection.createStatement();
+        ResultSet resultSet =
+            statement.executeQuery(
+                "SELECT COUNT(*) FROM tag_relation_meta WHERE metadata_object_id = "
+                    + objectId
+                    + " AND deleted_at = "
+                    + deletedAt)) {
+      Assertions.assertTrue(resultSet.next());
+      return resultSet.getInt(1);
     }
   }
 
