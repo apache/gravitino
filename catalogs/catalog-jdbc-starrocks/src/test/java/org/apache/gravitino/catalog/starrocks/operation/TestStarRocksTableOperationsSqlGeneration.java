@@ -179,6 +179,14 @@ public class TestStarRocksTableOperationsSqlGeneration {
   }
 
   @Test
+  void testUnsupportedPropertyChanges() {
+    TestableStarRocksTableOperations ops = new TestableStarRocksTableOperations();
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () -> ops.alterTableSql("test_table", TableChange.removeProperty("key")));
+  }
+
+  @Test
   void testPurgeIsRejectedWithoutExecutingSql() {
     ConnectionCountingDataSource connections = new ConnectionCountingDataSource();
     TestableStarRocksTableOperations ops = new TestableStarRocksTableOperations(connections);

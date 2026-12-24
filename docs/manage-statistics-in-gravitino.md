@@ -279,10 +279,10 @@ psql -U postgres -d gravitino -f scripts/postgresql/schema-${GRAVITINO_VERSION}-
 
 #### Lance Storage (Alternative)
 
-If you use [Lance](https://lancedb.github.io/lance/) as the partition statistics storage, you can set the options below, if you have other lance storage options, you can pass it by adding prefix `gravitino.stats.partition.storageOption.`.
+If you use [Lance](https://lance.org/) as the partition statistics storage, you can set the options below, if you have other lance storage options, you can pass it by adding prefix `gravitino.stats.partition.storageOption.`.
 For example, if you set an extra property `foo` to `bar` for Lance storage option, you can add a configuration item `gravitino.stats.partition.storageOption.foo` with value `bar`.
 
-For Lance remote storage, you can refer to the document [here](https://lancedb.github.io/lance/usage/storage/).
+For Lance remote storage, you can refer to the document [here](https://lance.org/guide/object_store/).
 
 
 | Configuration item                                                   | Description                                               | Default value                        | Required |

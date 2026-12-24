@@ -33,9 +33,6 @@ Use only the JARs from the matching table row. Mixing Iceberg JARs from differen
 ### DML and DDL Operations
 
 - `CREATE TABLE`
-
-Doesn't support distribution and sort orders.
-
 - `DROP TABLE`
 - `ALTER TABLE`
 - `INSERT INTO&OVERWRITE`
@@ -47,16 +44,28 @@ Doesn't support distribution and sort orders.
 - `TIME TRAVEL QUERY`
 - `DESCRIBE TABLE`
 
+### Partitioning, write order, branches and tags
+
+In `CREATE TABLE`, Spark's `CLUSTERED BY (id) INTO 4 BUCKETS` creates an Iceberg
+bucket partition on `id`. The table starts without a sort order. The connector
+rejects a `SORTED BY` clause on the bucket definition. To set the table's write
+order after creation, use `ALTER TABLE ... WRITE ORDERED BY`.
+
+The following Iceberg extensions operate on an existing table. The branch and tag
+examples reference the current snapshot, so run them after writing data to the table.
+
+```sql
+ALTER TABLE prod.db.sample ADD PARTITION FIELD department;
+ALTER TABLE prod.db.sample WRITE ORDERED BY id DESC;
+ALTER TABLE prod.db.sample CREATE BRANCH audit;
+ALTER TABLE prod.db.sample CREATE TAG baseline;
+```
+
 ### Unsupported Operations
 
 - View operations.
 - Metadata tables, like:
   - `{iceberg_catalog}.{iceberg_database}.{iceberg_table}.snapshots`
-- Other Iceberg extension SQLs, like:
-  - `ALTER TABLE prod.db.sample ADD PARTITION FIELD xx`
-  - `ALTER TABLE ... WRITE ORDERED BY`
-  - `ALTER TABLE prod.db.sample CREATE BRANCH branchName`
-  - `ALTER TABLE prod.db.sample CREATE TAG tagName`
 - AtomicCreateTableAsSelect&AtomicReplaceTableAsSelect
 
 ## SQL Example
@@ -169,9 +178,10 @@ of the Gravitino Spark plugin, not per `SparkSession` — and is not re-checked 
   native Hive/JDBC backend instead.
 - A catalog whose warehouse uses a scheme with a native Iceberg FileIO (`s3://`, `gs://`, `abfs://`, etc.)
   must have [credential vending](../security/credential-vending.md) configured (`credential-providers`)
-  before it can be routed: routing replaces any static storage credentials for that FileIO with vended
-  ones, and without credential vending the catalog would lose storage access. Catalog initialization
-  fails with an actionable error if this is not configured. Set `rest-routing-enabled=false` for that
+  for the warehouse storage before it can be routed. For example, an S3 warehouse can use
+  `s3-token` or `s3-secret-key`. The `jdbc-user-password` provider authenticates to the metadata
+  database only. Catalog initialization fails if the configured built-in providers cannot supply
+  credentials for the warehouse. Set `rest-routing-enabled=false` for that
   catalog to keep using the legacy Hive/JDBC backend instead.
 
 To force a specific endpoint instead of relying on auto-discovery, set:
@@ -179,6 +189,11 @@ To force a specific endpoint instead of relying on auto-discovery, set:
 ```properties
 spark.sql.gravitino.iceberg.rest-uri    http://<gravitino-host>:9001/iceberg
 ```
+
+When setting the endpoint explicitly, make sure its
+`gravitino.iceberg-rest.gravitino-metalake` matches the Spark application's
+`spark.sql.gravitino.metalake`. The dynamic configuration provider looks up catalog
+names in the metalake configured on the REST server.
 
 To retain the legacy Hive/JDBC translation and skip endpoint discovery, disable routing explicitly:
 

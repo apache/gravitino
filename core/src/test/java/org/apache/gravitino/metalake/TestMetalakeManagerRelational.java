@@ -33,6 +33,7 @@ import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.cache.NoOpsCache;
+import org.apache.gravitino.catalog.CatalogDispatcher;
 import org.apache.gravitino.exceptions.NonEmptyEntityException;
 import org.apache.gravitino.exceptions.NonEmptyMetalakeException;
 import org.apache.gravitino.lock.LockManager;
@@ -107,6 +108,31 @@ public class TestMetalakeManagerRelational extends TestJDBCBackend {
     assertEquals(metalake.id(), backend.<BaseMetalake>get(ident, EntityType.METALAKE).id());
     assertEquals(catalog, backend.<CatalogEntity>get(catalog.nameIdentifier(), EntityType.CATALOG));
     assertFalse(MetalakeManager.metalakeInUse(store, ident));
+  }
+
+  @TestTemplate
+  void testForceDropPreservesCatalogCommittedAfterLastCheck() throws Exception {
+    BaseMetalake metalake = createAndInsertMakeLake(METALAKE);
+    NameIdentifier ident = metalake.nameIdentifier();
+    CatalogEntity late =
+        createCatalog(
+            RandomIdGenerator.INSTANCE.nextId(), Namespace.of(METALAKE), "concurrent", AUDIT_INFO);
+    CatalogDispatcher catalogs = Mockito.mock(CatalogDispatcher.class);
+    MetalakeManager forceDrop = new MetalakeManager(store, new RandomIdGenerator(), catalogs);
+    Mockito.doAnswer(
+            call -> {
+              // A peer commits after the last list but before the parent row is locked.
+              backend.insert(late, false);
+              return call.callRealMethod();
+            })
+        .when(store)
+        .delete(Mockito.eq(ident), Mockito.eq(EntityType.METALAKE), Mockito.anyBoolean());
+    NonEmptyMetalakeException failure =
+        assertThrows(NonEmptyMetalakeException.class, () -> forceDrop.dropMetalake(ident, true));
+    assertInstanceOf(NonEmptyEntityException.class, failure.getCause());
+    assertEquals(metalake.id(), backend.<BaseMetalake>get(ident, EntityType.METALAKE).id());
+    assertEquals(late, backend.<CatalogEntity>get(late.nameIdentifier(), EntityType.CATALOG));
+    Mockito.verifyNoInteractions(catalogs);
   }
 
   @TestTemplate

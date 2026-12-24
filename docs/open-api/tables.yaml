@@ -441,6 +441,10 @@ components:
             or alter is not supported yet; it is exposed on load when the catalog
             provides it. For example, for Iceberg format-version 3 this maps to
             initial-default.
+        generated:
+          type: boolean
+          readOnly: true
+          description: True when the source computes the column from a generation expression. Omitted when false or unknown.
         autoIncrement:
           type: boolean
           description: Whether the column is auto increment

@@ -402,7 +402,15 @@ class TestCronJobClient extends TestJDBCBackend {
                 null,
                 true,
                 null,
-                Map.of("spark_executor_memory", "4g"),
+                Map.of(
+                    "spark_executor_memory",
+                    "4g",
+                    "catalog_type",
+                    "rest",
+                    "catalog_uri",
+                    "http://localhost:9001/iceberg",
+                    "warehouse_location",
+                    "iceberg"),
                 Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
@@ -416,7 +424,22 @@ class TestCronJobClient extends TestJDBCBackend {
         .withNamespace(NamespaceUtil.ofPolicy("ml"))
         .withPolicyType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
         .withEnabled(true)
-        .withContent(PolicyContents.icebergSnapshotExpiration())
+        .withContent(
+            PolicyContents.icebergSnapshotExpiration(
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                Map.of(
+                    "catalog_type",
+                    "rest",
+                    "catalog_uri",
+                    "http://localhost:9001/iceberg",
+                    "warehouse_location",
+                    "iceberg"),
+                Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
         .build();
@@ -430,7 +453,21 @@ class TestCronJobClient extends TestJDBCBackend {
         .withPolicyType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
         .withEnabled(true)
         .withContent(
-            PolicyContents.icebergSnapshotExpiration(null, null, null, null, updaterOptions))
+            PolicyContents.icebergSnapshotExpiration(
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                Map.of(
+                    "catalog_type",
+                    "rest",
+                    "catalog_uri",
+                    "http://localhost:9001/iceberg",
+                    "warehouse_location",
+                    "iceberg"),
+                updaterOptions))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
         .build();

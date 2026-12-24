@@ -33,6 +33,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import javax.servlet.http.HttpServletRequest;
@@ -276,6 +277,12 @@ public class TestBulkOperations extends BaseOperationsTest {
               .post(
                   Entity.json("{\"roles\":[{\"name\":\"duplicate\"},{\"name\":\"duplicate\"}]}"))) {
         Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+        Assertions.assertEquals(
+            String.format(
+                "Failed to operate object [catalog.schema.table] operation [%s], "
+                    + "reason [Role names must be nonblank and unique]",
+                operation.toUpperCase(Locale.ROOT)),
+            response.readEntity(ErrorResponse.class).getMessage());
       }
     }
   }

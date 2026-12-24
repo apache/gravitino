@@ -32,8 +32,21 @@ import java.util.stream.Stream;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergPropertiesUtils;
+import org.apache.gravitino.credential.ADLSTokenCredential;
+import org.apache.gravitino.credential.AwsIrsaCredential;
+import org.apache.gravitino.credential.AwsSecretKeyCredential;
+import org.apache.gravitino.credential.AzureAccountKeyCredential;
+import org.apache.gravitino.credential.COSSecretKeyCredential;
+import org.apache.gravitino.credential.COSTokenCredential;
 import org.apache.gravitino.credential.CredentialConstants;
 import org.apache.gravitino.credential.CredentialPropertyUtils;
+import org.apache.gravitino.credential.DlfSecretKeyCredential;
+import org.apache.gravitino.credential.GCSTokenCredential;
+import org.apache.gravitino.credential.JdbcCredential;
+import org.apache.gravitino.credential.OSSSecretKeyCredential;
+import org.apache.gravitino.credential.OSSTokenCredential;
+import org.apache.gravitino.credential.S3SecretKeyCredential;
+import org.apache.gravitino.credential.S3TokenCredential;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.spark.connector.GravitinoSparkConfig;
 import org.apache.gravitino.spark.connector.PropertiesConverter;
@@ -126,10 +139,10 @@ public class GravitinoIcebergCatalog extends BaseCatalog
    * at all.
    *
    * <p>An eligible catalog whose warehouse has a native Iceberg FileIO (s3/gs/abfs-family schemes)
-   * fails immediately unless {@code credential-providers} is configured: routing replaces any
-   * static storage credentials for that FileIO with vended ones, so such a catalog would silently
-   * lose storage access once routed. A warehouse scheme with no native FileIO (e.g. {@code
-   * hdfs://}, {@code file://}) carries no such risk and is unaffected.
+   * requires a provider for the warehouse storage: routing replaces any static storage credentials
+   * for that FileIO with vended ones, so such a catalog would silently lose storage access once
+   * routed. A warehouse scheme with no native FileIO (e.g. {@code hdfs://}, {@code file://})
+   * carries no such risk and is unaffected.
    */
   static Optional<String> resolveIcebergRestUri(
       Map<String, String> properties,
@@ -162,16 +175,19 @@ public class GravitinoIcebergCatalog extends BaseCatalog
       return Optional.empty();
     }
 
-    boolean warehouseHasNativeFileIo =
-        IcebergPropertiesConverter.deriveFileIoImpl(properties.get(IcebergConstants.WAREHOUSE))
-            != null;
-    if (warehouseHasNativeFileIo
-        && StringUtils.isBlank(properties.get(CredentialConstants.CREDENTIAL_PROVIDERS))) {
+    String fileIo =
+        IcebergPropertiesConverter.deriveFileIoImpl(properties.get(IcebergConstants.WAREHOUSE));
+    String providers =
+        StringUtils.defaultString(properties.get(CredentialConstants.CREDENTIAL_PROVIDERS));
+    if (fileIo != null
+        && Stream.of(providers.split(","))
+            .map(String::trim)
+            .filter(StringUtils::isNotEmpty)
+            .noneMatch(provider -> supportsFileIo(provider, fileIo))) {
       throw new IllegalStateException(
-          "Catalog's warehouse has a native Iceberg FileIO but no credential-providers "
-              + "configured; routing through the Iceberg REST server replaces any static storage "
-              + "credentials for that FileIO with vended ones, so this catalog would lose storage "
-              + "access once routed. Configure credential-providers on the catalog, or set "
+          "No credential-providers configured for the warehouse FileIO "
+              + fileIo
+              + ". Configure a storage credential provider for the warehouse, or set "
               + GravitinoSparkConfig.GRAVITINO_ICEBERG_REST_ROUTING_ENABLED
               + "=false to use legacy Hive/JDBC backend translation.");
     }
@@ -386,6 +402,32 @@ public class GravitinoIcebergCatalog extends BaseCatalog
               "Failed to load the real sparkTable: %s",
               String.join(".", getDatabase(ident), ident.name())),
           e);
+    }
+  }
+
+  private static boolean supportsFileIo(String provider, String fileIo) {
+    switch (provider.toLowerCase(Locale.ROOT)) {
+      case S3TokenCredential.S3_TOKEN_CREDENTIAL_TYPE:
+      case S3SecretKeyCredential.S3_SECRET_KEY_CREDENTIAL_TYPE:
+      case AwsIrsaCredential.AWS_IRSA_CREDENTIAL_TYPE:
+        return IcebergPropertiesConstants.ICEBERG_S3_FILE_IO_IMPL.equals(fileIo);
+      case GCSTokenCredential.GCS_TOKEN_CREDENTIAL_TYPE:
+        return IcebergPropertiesConstants.ICEBERG_GCS_FILE_IO_IMPL.equals(fileIo);
+      case ADLSTokenCredential.ADLS_TOKEN_CREDENTIAL_TYPE:
+      case AzureAccountKeyCredential.AZURE_ACCOUNT_KEY_CREDENTIAL_TYPE:
+        return IcebergPropertiesConstants.ICEBERG_ADLS_FILE_IO_IMPL.equals(fileIo);
+      case OSSTokenCredential.OSS_TOKEN_CREDENTIAL_TYPE:
+      case OSSSecretKeyCredential.OSS_SECRET_KEY_CREDENTIAL_TYPE:
+        return IcebergPropertiesConstants.ICEBERG_OSS_FILE_IO_IMPL.equals(fileIo);
+      case JdbcCredential.JDBC_CREDENTIAL_TYPE:
+      case AwsSecretKeyCredential.AWS_SECRET_KEY_CREDENTIAL_TYPE:
+      case DlfSecretKeyCredential.DLF_SECRET_KEY_CREDENTIAL_TYPE:
+      case COSTokenCredential.COS_TOKEN_CREDENTIAL_TYPE:
+      case COSSecretKeyCredential.COS_SECRET_KEY_CREDENTIAL_TYPE:
+        return false;
+      default:
+        // Custom providers are installed on the REST server. Only it can check their schemes.
+        return true;
     }
   }
 }
