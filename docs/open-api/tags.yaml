@@ -358,6 +358,11 @@ paths:
       tags:
         - tag
       summary: list metadata objects for tag
+      description: >-
+        Returns the list of metadata objects directly associated with the specified tag that the
+        caller can access. Never-published Semantic Model drafts are omitted for callers who cannot
+        view their drafts (by default, only callers with modify access or callers permitted by
+        `SemanticModelDraftVisibilityPolicy`).
       operationId: listTagObjects
       parameters:
         - $ref: "#/components/parameters/tagValue"

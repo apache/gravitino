@@ -747,7 +747,9 @@ model.supports_tags().associate_tags([], ["finance"])
 
 List the accessible objects that directly carry the backing tag of the domain or its visible
 children. A directly tagged schema and a directly tagged table under it both appear. Each matching
-object occurs once with all applicable direct and subdomain relations.
+object occurs once with all applicable direct and subdomain relations. With authorization enabled,
+never-published Semantic Model drafts are omitted for callers who cannot view their drafts (by
+default, callers with modify access or callers allowed by `SemanticModelDraftVisibilityPolicy`).
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
