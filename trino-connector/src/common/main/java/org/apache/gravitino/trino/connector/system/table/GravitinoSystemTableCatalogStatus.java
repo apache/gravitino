@@ -98,7 +98,10 @@ public class GravitinoSystemTableCatalogStatus extends GravitinoSystemTable {
       VARCHAR.writeString(trinoCatalogNameColumnBuilder, state.getTrinoCatalogName());
       writeNullableString(providerColumnBuilder, state.getProvider());
       VARCHAR.writeString(statusColumnBuilder, state.getStatus().name());
-      writeNullableString(lastErrorColumnBuilder, state.getLastError());
+      // A collision error can identify a different metalake the caller cannot see.
+      writeNullableString(
+          lastErrorColumnBuilder,
+          catalogConnectorManager.isUserForwardingEnabled() ? null : state.getLastError());
       writeTime(lastAttemptTimeColumnBuilder, state.getLastAttemptTimeMs());
       writeTime(lastSuccessTimeColumnBuilder, state.getLastSuccessTimeMs());
       BIGINT.writeLong(failureCountColumnBuilder, state.getFailureCount());
