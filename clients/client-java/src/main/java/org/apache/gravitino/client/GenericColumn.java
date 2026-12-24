@@ -121,6 +121,11 @@ public class GenericColumn implements Column, SupportsTags {
   }
 
   @Override
+  public boolean generated() {
+    return internalColumn.generated();
+  }
+
+  @Override
   public Expression defaultValue() {
     return internalColumn.defaultValue();
   }
