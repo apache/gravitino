@@ -30,6 +30,7 @@ import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.authorization.OwnerDispatcher;
 import org.apache.gravitino.catalog.CatalogDispatcher;
+import org.apache.gravitino.exceptions.AuthorizationPluginException;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -99,7 +100,7 @@ public class TestCatalogHookDispatcher {
     Catalog catalog = Mockito.mock(Catalog.class);
     NameIdentifier ident = NameIdentifier.of("metalake", "catalog");
     RuntimeException postHookException = new RuntimeException("post-hook failed");
-    RuntimeException rollbackException = new RuntimeException("rollback failed");
+    RuntimeException rollbackException = new AuthorizationPluginException("catalog cleanup failed");
 
     OwnerDispatcher ownerDispatcher = Mockito.mock(OwnerDispatcher.class);
     Mockito.doThrow(postHookException)
