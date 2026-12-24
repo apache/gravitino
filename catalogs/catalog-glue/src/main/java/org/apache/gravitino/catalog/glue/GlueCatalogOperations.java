@@ -20,6 +20,7 @@ package org.apache.gravitino.catalog.glue;
 
 import static org.apache.gravitino.catalog.glue.GlueConstants.LOCATION;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableSet;
@@ -69,7 +70,11 @@ import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.utils.PrincipalUtils;
+import org.apache.iceberg.Schema;
+import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.RuntimeIOException;
+import org.apache.iceberg.exceptions.ValidationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.core.exception.SdkException;
@@ -105,6 +110,9 @@ import software.amazon.awssdk.services.glue.model.UpdateTableRequest;
 public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas, TableCatalog {
 
   private static final Logger LOG = LoggerFactory.getLogger(GlueCatalogOperations.class);
+
+  // Iceberg reads a file as table metadata only if its location contains this.
+  private static final String ICEBERG_METADATA_FILE_SUFFIX = ".metadata.json";
 
   // The Glue Column structure has no nullable field, so a Hive-format column cannot be NOT NULL.
   // See https://docs.aws.amazon.com/glue/latest/webapi/API_Column.html
@@ -1014,10 +1022,13 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
   }
 
   /**
-   * Registers an existing Iceberg table from its metadata file. Iceberg reads the file before the
-   * Glue table is created, and takes the Glue columns and location from it. The Glue table is then
-   * marked as registered, so that later changes through Gravitino touch only its Glue parameters
-   * and never write into the files it shares with the table it was registered from.
+   * Registers an existing Iceberg table from its metadata file. The file is read once, and the
+   * request is checked against it before anything is created in Glue, so that a request that does
+   * not match the file, or whose file cannot be read, is refused before anything is written. The
+   * Glue entry is created from the metadata that was checked, and takes its columns and location
+   * from it. The Glue table is then marked as registered, so that later changes through Gravitino
+   * touch only its Glue parameters and never write into the files it shares with the table it was
+   * registered from.
    */
   private GlueTable registerIcebergTable(
       NameIdentifier ident,
@@ -1033,6 +1044,14 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         StringUtils.isNotBlank(metadataLocation),
         "Property %s cannot be blank",
         GlueConstants.METADATA_LOCATION);
+    // Iceberg's parser refuses any other location before reading the file; checked here so the
+    // request is told why, rather than that the file is not valid metadata.
+    Preconditions.checkArgument(
+        metadataLocation.contains(ICEBERG_METADATA_FILE_SUFFIX),
+        "Property %s must be an Iceberg metadata file location, which must contain %s: %s",
+        GlueConstants.METADATA_LOCATION,
+        ICEBERG_METADATA_FILE_SUFFIX,
+        metadataLocation);
     Preconditions.checkArgument(
         !props.containsKey(GlueConstants.LOCATION),
         "A registered Iceberg table takes its location from %s; do not set %s",
@@ -1047,9 +1066,36 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         GlueConstants.METADATA_LOCATION);
 
     TableIdentifier tableId = TableIdentifier.of(dbName, ident.name());
-    org.apache.iceberg.Table registered;
+    String readContext =
+        String.format("reading the metadata of table %s from %s", ident.name(), metadataLocation);
+
+    // Read the metadata file once, check the request against it before anything is created in
+    // Glue, and register exactly the metadata that was checked.
+    GravitinoGlueCatalog.Registration registration;
     try {
-      registered = icebergGlueCatalog.registerTable(tableId, metadataLocation);
+      registration = icebergGlueCatalog.openRegistration(tableId, metadataLocation);
+    } catch (RuntimeException e) {
+      throw GlueExceptionConverter.toIcebergException(e, readContext);
+    }
+    TableMetadata metadata;
+    try {
+      metadata = registration.readMetadata();
+    } catch (IllegalArgumentException | ValidationException e) {
+      // Both come from the parser; a ValidationException names schema fields of the file.
+      throw notIcebergMetadata(e, readContext);
+    } catch (RuntimeIOException e) {
+      if (e.getCause() instanceof JsonProcessingException) {
+        throw notIcebergMetadata(e, readContext);
+      }
+      throw GlueExceptionConverter.toIcebergException(e, readContext);
+    } catch (RuntimeException e) {
+      throw GlueExceptionConverter.toIcebergException(e, readContext);
+    }
+    checkRegisteredColumns(columns, metadata.schema(), metadataLocation);
+    checkRegisteredProperties(props, metadata.properties(), metadataLocation);
+
+    try {
+      icebergGlueCatalog.register(registration, metadata);
     } catch (RuntimeException e) {
       throw GlueExceptionConverter.toIcebergException(
           e, String.format("registering table %s from %s", ident.name(), metadataLocation));
@@ -1059,8 +1105,6 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     // update. A process stopped between the two leaves an unmarked table, which has to be marked by
     // hand.
     try {
-      checkRegisteredColumns(columns, registered.schema(), metadataLocation);
-      checkRegisteredProperties(props, registered.properties(), metadataLocation);
       Table raw = getRawTable(dbName, ident.name());
       Map<String, String> params = new HashMap<>(raw.parameters());
       props.forEach(params::putIfAbsent);
@@ -1090,9 +1134,21 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     return loadTable(ident);
   }
 
+  /**
+   * Reports a metadata file that the parser rejected. The parser can quote the file content, so
+   * neither the returned exception, whose stack trace ErrorResponse sends to the client, nor the
+   * server log carries the parser's message.
+   */
+  private static IllegalArgumentException notIcebergMetadata(
+      RuntimeException parseFailure, String readContext) {
+    LOG.warn(
+        "{}: the parser rejected the file ({})", readContext, parseFailure.getClass().getName());
+    return new IllegalArgumentException(readContext + ": the file is not valid Iceberg metadata");
+  }
+
   /** Request columns of a registration are optional, and must match the metadata file if given. */
   private static void checkRegisteredColumns(
-      Column[] columns, org.apache.iceberg.Schema schema, String metadataLocation) {
+      Column[] columns, Schema schema, String metadataLocation) {
     if (columns == null || columns.length == 0) {
       return;
     }
@@ -1106,10 +1162,9 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
             .collect(Collectors.toList());
     Preconditions.checkArgument(
         requested.equals(stored),
-        "Columns %s differ from the columns %s in %s; pass an empty column list to take them from"
-            + " the metadata file",
+        "The requested columns %s differ from the columns in %s; pass an empty column list to take"
+            + " them from the metadata file",
         requested,
-        stored,
         metadataLocation);
   }
 
@@ -1122,9 +1177,8 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         (key, value) ->
             Preconditions.checkArgument(
                 !metadataProps.containsKey(key) || metadataProps.get(key).equals(value),
-                "Property %s is set to '%s' in %s and cannot be given another value",
+                "Property %s has a different value in %s, which a registration cannot change",
                 key,
-                metadataProps.get(key),
                 metadataLocation));
   }
 
