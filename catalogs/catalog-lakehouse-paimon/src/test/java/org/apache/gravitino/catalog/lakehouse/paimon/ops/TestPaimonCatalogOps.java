@@ -45,6 +45,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -54,6 +56,7 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.catalog.lakehouse.paimon.PaimonCatalogPropertiesMetadata;
 import org.apache.gravitino.catalog.lakehouse.paimon.PaimonConfig;
 import org.apache.gravitino.catalog.lakehouse.paimon.utils.PaimonViewTestCatalogHelper;
+import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.TableChange.ColumnPosition;
 import org.apache.gravitino.rel.TableChange.UpdateColumnComment;
@@ -86,6 +89,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Tests for {@link org.apache.gravitino.catalog.lakehouse.paimon.ops.PaimonCatalogOps}. */
 public class TestPaimonCatalogOps {
@@ -118,6 +123,83 @@ public class TestPaimonCatalogOps {
     if (paimonCatalogOps != null) {
       paimonCatalogOps.close();
     }
+  }
+
+  @Test
+  void testDatabaseRemovedByAnotherCatalogIsNotReimported() throws Exception {
+    PaimonConfig config =
+        new PaimonConfig(
+            Map.of(
+                PaimonCatalogPropertiesMetadata.WAREHOUSE,
+                warehouse.getPath(),
+                "cache-enabled",
+                "true"));
+    try (PaimonCatalogOps reader = new PaimonCatalogOps(config)) {
+      String name = "external_db";
+      paimonCatalogOps.createDatabase(name, Map.of());
+      assertNotNull(reader.loadDatabase(name));
+      paimonCatalogOps.dropDatabase(name, false);
+      assertThrows(DatabaseNotExistException.class, () -> reader.loadDatabase(name));
+      paimonCatalogOps.createDatabase(name, Map.of());
+      assertNotNull(reader.loadDatabase(name));
+      paimonCatalogOps.dropDatabase(name, false);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testPendingFastForwardReservesNameAndProtectsBothRenameEndpoints(boolean hidden)
+      throws Exception {
+    String name = IDENTIFIER.toString();
+    Path root = warehouse.toPath().resolve(DATABASE + ".db").resolve(TABLE);
+    Path backup = Files.createDirectories(root.resolve(".rest-forward"));
+    Path marker = backup.resolve("target");
+    // A backup alone is not a pending operation. The marker is published last.
+    assertEquals(TABLE, paimonCatalogOps.loadTable(name).name());
+    Files.writeString(marker, hidden ? "main" : "preview");
+    if (hidden) {
+      Files.move(root.resolve("schema"), backup.resolve("schema"));
+    }
+    try {
+      assertEquals(List.of(TABLE), paimonCatalogOps.listTables(DATABASE));
+      for (boolean cascade : List.of(false, true)) {
+        assertThrows(
+            Catalog.DatabaseNotEmptyException.class,
+            () -> paimonCatalogOps.dropDatabase(DATABASE, cascade));
+      }
+      assertThrows(TableAlreadyExistException.class, this::createTable);
+      assertThrows(
+          TableAlreadyExistException.class,
+          () -> paimonCatalogOps.renameTable(DATABASE + ".source", name));
+      assertThrows(ServiceUnavailableException.class, () -> paimonCatalogOps.loadTable(name));
+      assertThrows(ServiceUnavailableException.class, () -> paimonCatalogOps.purgeTable(name));
+      assertThrows(
+          ServiceUnavailableException.class,
+          () -> paimonCatalogOps.alterTable(name, setProperty("audit", "unexpected")));
+      assertThrows(
+          ServiceUnavailableException.class,
+          () -> paimonCatalogOps.renameTable(name, DATABASE + ".destination"));
+      assertTrue(Files.exists(marker));
+      assertEquals(hidden, Files.exists(backup.resolve("schema/schema-0")));
+    } finally {
+      if (hidden) {
+        Files.move(backup.resolve("schema"), root.resolve("schema"));
+      }
+      Files.delete(marker);
+    }
+    assertEquals(TABLE, paimonCatalogOps.loadTable(name).name());
+    paimonCatalogOps.alterTable(name, setProperty("audit", "ok"));
+    assertEquals("ok", paimonCatalogOps.loadTable(name).options().get("audit"));
+  }
+
+  @Test
+  void testEmptyDatabaseIgnoresDirectoriesWithoutRecoveryMarker() throws Exception {
+    String name = "empty_db";
+    paimonCatalogOps.createDatabase(name, Map.of());
+    Files.createDirectories(warehouse.toPath().resolve(name + ".db/unrelated/.rest-forward"));
+    assertTrue(paimonCatalogOps.listTables(name).isEmpty());
+    paimonCatalogOps.dropDatabase(name, false);
+    assertThrows(DatabaseNotExistException.class, () -> paimonCatalogOps.dropDatabase(name, false));
   }
 
   @Test

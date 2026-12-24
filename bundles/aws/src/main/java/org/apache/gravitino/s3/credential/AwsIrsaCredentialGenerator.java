@@ -20,7 +20,6 @@ package org.apache.gravitino.s3.credential;
 
 import java.io.IOException;
 import java.net.URI;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -123,7 +122,7 @@ public class AwsIrsaCredentialGenerator implements CredentialGenerator<AwsIrsaCr
         credentials.expiration().toEpochMilli());
   }
 
-  private IamPolicy createSessionPolicy(
+  IamPolicy createSessionPolicy(
       Set<String> readLocations, Set<String> writeLocations, String region) {
     IamPolicy.Builder policyBuilder = IamPolicy.builder();
     String arnPrefix = getArnPrefix(region);
@@ -155,6 +154,14 @@ public class AwsIrsaCredentialGenerator implements CredentialGenerator<AwsIrsaCr
               URI uri = URI.create(location);
               allowGetObjectStatementBuilder.addResource(
                   IamResource.create(getS3UriWithArn(arnPrefix, uri)));
+              String rawPath = trimLeadingSlash(uri.getPath());
+              if (listLocationPrefix && !rawPath.isEmpty()) {
+                // Hadoop probes the location itself before looking for a directory marker.
+                String locationKey =
+                    rawPath.endsWith("/") ? rawPath.substring(0, rawPath.length() - 1) : rawPath;
+                allowGetObjectStatementBuilder.addResource(
+                    IamResource.create(arnPrefix + getBucketName(uri) + "/" + locationKey));
+              }
             });
 
     policyBuilder.addStatement(allowGetObjectStatementBuilder.build());
@@ -262,11 +269,7 @@ public class AwsIrsaCredentialGenerator implements CredentialGenerator<AwsIrsaCr
    * @return the allowed {@code s3:prefix} values
    */
   static List<String> listPrefixes(String rawPath, boolean includeLocationPrefix) {
-    String dirPrefix = rawPath.isEmpty() || rawPath.endsWith("/") ? rawPath : rawPath + "/";
-    if (includeLocationPrefix && !rawPath.equals(dirPrefix)) {
-      return Arrays.asList(rawPath, dirPrefix, addWildcardToPath(rawPath));
-    }
-    return Arrays.asList(dirPrefix, addWildcardToPath(rawPath));
+    return S3TokenGenerator.listPrefixes(rawPath, includeLocationPrefix);
   }
 
   private static String removeSchemaFromS3Uri(URI uri) {
