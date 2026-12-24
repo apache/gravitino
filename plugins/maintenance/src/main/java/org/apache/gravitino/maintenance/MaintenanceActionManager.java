@@ -32,9 +32,10 @@ import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMe
  * terminal state ({@code CANCELLED}, {@code FAILED}, {@code SUCCEEDED}). The driver can no longer
  * call back once the job is terminal, so a row whose job finished at least {@code claimTimeoutMs}
  * ago does not occupy; {@link TableMaintenanceActionMetaService#tryAcquireInFlight} closes it. The
- * grace period lets a driver that is still exiting after a cancel finish first. A job cancelled
- * before it started has no driver, so the slot is released immediately. Cooldown is measured on the
- * database clock. This manager only reads, and it does not acquire or release the slot.
+ * grace period lets a driver that is still exiting after a cancel or failure finish first. A {@code
+ * CANCELLED} or {@code FAILED} job that never started has no driver, so the slot is released
+ * immediately. Cooldown is measured on the database clock. This manager only reads, and it does not
+ * acquire or release the slot.
  */
 public final class MaintenanceActionManager {
 

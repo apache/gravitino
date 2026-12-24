@@ -226,8 +226,8 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
   }
 
   @TestTemplate
-  void testQueuedCancelReleasesSlotImmediately() throws Exception {
-    String metalakeName = "maint_occ_ml_queued_cancel";
+  void testNeverStartedTerminalJobReleasesSlotImmediately() throws Exception {
+    String metalakeName = "maint_occ_ml_never_started";
     createAndInsertMakeLake(metalakeName);
     createAndInsertCatalog(metalakeName, "cat");
     createAndInsertSchema(metalakeName, "cat", "sch");
@@ -238,18 +238,58 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
     TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
     long claimTimeoutMs = TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS;
     MaintenanceActionManager actionManager = new MaintenanceActionManager(actions, claimTimeoutMs);
-    long policyId = insertPolicy(metalakeName, "occ-policy-queued-cancel").id();
+
+    // Cancelled or failed before STARTED: no driver is exiting, so the slot must not wait for
+    // grace.
+    for (JobHandle.Status terminal :
+        new JobHandle.Status[] {JobHandle.Status.CANCELLED, JobHandle.Status.FAILED}) {
+      long policyId = insertPolicy(metalakeName, "occ-policy-never-started-" + terminal).id();
+      JobEntity job = insertJob(metalakeName, template.name());
+      OccupancyClaim claim =
+          actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).orElseThrow();
+      actions.bindJobId(claim, job.id());
+
+      setJobStartedAt(job.id(), 0L);
+      setJobRunStatus(job.id(), terminal.name());
+      setJobFinishedAt(job.id(), System.currentTimeMillis());
+      Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId), terminal.name());
+      Assertions.assertTrue(actionManager.canStart(table.id(), policyId, 0L), terminal.name());
+      Assertions.assertTrue(
+          actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).isPresent(),
+          terminal.name());
+      Assertions.assertTrue(actions.getById(claim.actionId()).finishedAt() > 0L, terminal.name());
+    }
+  }
+
+  @TestTemplate
+  void testSucceededJobWithoutStartedAtHoldsSlotDuringClaimTimeout() throws Exception {
+    String metalakeName = "maint_occ_ml_succeeded_no_start";
+    createAndInsertMakeLake(metalakeName);
+    createAndInsertCatalog(metalakeName, "cat");
+    createAndInsertSchema(metalakeName, "cat", "sch");
+    TableEntity table = createAndInsertTableEntity(Namespace.of(metalakeName, "cat", "sch"), "tbl");
+    JobTemplateEntity template =
+        createAndInsertShellJobTemplateEntity("maint-template", "comment", metalakeName);
+
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    long claimTimeoutMs = TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS;
+    MaintenanceActionManager actionManager = new MaintenanceActionManager(actions, claimTimeoutMs);
+    long policyId = insertPolicy(metalakeName, "occ-policy-succeeded-no-start").id();
     JobEntity job = insertJob(metalakeName, template.name());
     OccupancyClaim claim =
         actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).orElseThrow();
     actions.bindJobId(claim, job.id());
 
-    // Cancelled before STARTED: no driver is exiting, so the slot must not wait for grace.
+    // A succeeded job ran a driver even when STARTED was never recorded, so grace still applies.
     setJobStartedAt(job.id(), 0L);
-    setJobRunStatus(job.id(), JobHandle.Status.CANCELLED.name());
+    setJobRunStatus(job.id(), JobHandle.Status.SUCCEEDED.name());
     setJobFinishedAt(job.id(), System.currentTimeMillis());
+    Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertTrue(
+        actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).isEmpty());
+
+    setJobFinishedAt(job.id(), System.currentTimeMillis() - 2 * claimTimeoutMs);
     Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId));
-    Assertions.assertTrue(actionManager.canStart(table.id(), policyId, 0L));
     Assertions.assertTrue(
         actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).isPresent());
     Assertions.assertTrue(actions.getById(claim.actionId()).finishedAt() > 0L);

@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.maintenance.storage.mapper.provider.base;
 
+import static org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper.NEVER_STARTED_TERMINAL_JOB_RUN_STATUSES;
 import static org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper.TABLE_NAME;
 import static org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper.TERMINAL_JOB_RUN_STATUSES;
 
@@ -382,8 +383,8 @@ public class TableMaintenanceActionBaseSQLProvider {
    *   <li>terminal ({@code CANCELLED}, {@code FAILED}, {@code SUCCEEDED}) and finished at least
    *       {@code claimTimeoutMs} ago; a terminal job without a finish time counts as finished long
    *       ago;
-   *   <li>{@code CANCELLED} with {@code job_started_at = 0}: the job never started, so there is no
-   *       driver to wait for and the slot is released at once;
+   *   <li>{@code CANCELLED} or {@code FAILED} with {@code job_started_at = 0}: the job never
+   *       started, so there is no driver to wait for and the slot is released at once;
    *   <li>soft-deleted, for example by a template or metalake drop, and deleted at least {@code
    *       claimTimeoutMs} ago; a running driver of such a job may outlive the grace period;
    *   <li>missing from {@code job_run_meta} altogether; there is no timestamp to start the grace
@@ -407,8 +408,9 @@ public class TableMaintenanceActionBaseSQLProvider {
         + ") - #{claimTimeoutMs})"
         + " OR job_id IN (SELECT job_run_id FROM "
         + JobMetaMapper.TABLE_NAME
-        + " WHERE deleted_at = 0 AND job_run_status = 'CANCELLED'"
-        + " AND COALESCE(job_started_at, 0) = 0)"
+        + " WHERE deleted_at = 0 AND job_run_status IN ("
+        + NEVER_STARTED_TERMINAL_JOB_RUN_STATUSES
+        + ") AND COALESCE(job_started_at, 0) = 0)"
         + " OR job_id IN (SELECT job_run_id FROM "
         + JobMetaMapper.TABLE_NAME
         + " WHERE deleted_at > 0 AND deleted_at <= ("

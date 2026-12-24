@@ -92,7 +92,7 @@ public final class TableMaintenanceActionTestUtils {
 
   /**
    * Sets the job's {@code job_started_at}. {@code 0} means a {@code STARTED} transition was never
-   * observed, as for a job cancelled while still queued.
+   * observed, as for a job cancelled or failed before it started.
    *
    * @param jobId the {@code job_run_meta.job_run_id}
    * @param startedAt the start time in epoch millis, or {@code 0} when never started

@@ -42,6 +42,12 @@ public interface TableMaintenanceActionMapper {
   String TERMINAL_JOB_RUN_STATUSES = "'CANCELLED', 'FAILED', 'SUCCEEDED'";
 
   /**
+   * Terminal statuses that can be reached without a driver ever starting. A {@code SUCCEEDED} job
+   * without {@code job_started_at} still ran, so it is excluded from immediate occupancy release.
+   */
+  String NEVER_STARTED_TERMINAL_JOB_RUN_STATUSES = "'CANCELLED', 'FAILED'";
+
+  /**
    * Inserts an unbound occupancy claim and fills in the generated action id.
    *
    * @param actionMeta row to insert
@@ -94,8 +100,8 @@ public interface TableMaintenanceActionMapper {
 
   /**
    * Returns the open row for the table and policy while its bound job has not reached a terminal
-   * state, or reached one less than {@code claimTimeoutMs} ago. A job cancelled before it started
-   * does not occupy.
+   * state, or reached one less than {@code claimTimeoutMs} ago. A {@code CANCELLED} or {@code
+   * FAILED} job that never started does not occupy.
    *
    * @param tableId table entity id
    * @param policyId policy entity id
