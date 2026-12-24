@@ -446,6 +446,36 @@ tests:
             operator: Exists
             effect: NoSchedule
 
+  - it: does not render priorityClassName on the Job by default
+    template: schema-migrate-job.yaml
+    release:
+      name: gravitino
+    set:
+      schema:
+        migrate:
+          enabled: true
+      postgresql:
+        enabled: true
+    asserts:
+      - notExists:
+          path: spec.template.spec.priorityClassName
+
+  - it: inherits Deployment priorityClassName on the Job
+    template: schema-migrate-job.yaml
+    release:
+      name: gravitino
+    set:
+      schema:
+        migrate:
+          enabled: true
+      postgresql:
+        enabled: true
+      priorityClassName: high-priority
+    asserts:
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: high-priority
+
   - it: fails when schema migrate enabled without relational target
     template: schema-migrate-job.yaml
     release:
