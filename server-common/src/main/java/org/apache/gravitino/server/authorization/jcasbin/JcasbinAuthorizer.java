@@ -591,17 +591,19 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
             metalake, () -> hasEnabledAccessPolicies(metalake))) {
       return Optional.empty();
     }
-    String rawKey = JcasbinAuthorizationCacheKeys.metadataIdCacheKey(metalake, target);
-    MetadataObject canonicalTarget;
-    try {
-      canonicalTarget =
-          requestContext.computeNormalizedMetadataObjectIfAbsent(
-              rawKey,
-              NameIdentifierUtil.getCatalogIdentifier(
-                  MetadataObjectUtil.toEntityIdent(metalake, target)),
-              ignored -> MetadataIdConverter.normalizeMetadataObject(target, metalake));
-    } catch (NotFoundException e) {
-      return Optional.empty();
+    MetadataObject canonicalTarget = target;
+    if (!requestContext.usesStoredMetadata(metalake)) {
+      String rawKey = JcasbinAuthorizationCacheKeys.metadataIdCacheKey(metalake, target);
+      try {
+        canonicalTarget =
+            requestContext.computeNormalizedMetadataObjectIfAbsent(
+                rawKey,
+                NameIdentifierUtil.getCatalogIdentifier(
+                    MetadataObjectUtil.toEntityIdent(metalake, target)),
+                ignored -> MetadataIdConverter.normalizeMetadataObject(target, metalake));
+      } catch (NotFoundException e) {
+        return Optional.empty();
+      }
     }
     return TagPolicyMatcher.match(
         privilege,
@@ -2350,7 +2352,13 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
 
     for (SecurableObject securableObject : securableObjects) {
       JcasbinAuthorizationLookups.MetadataIdResolution resolution =
-          lookups.resolveMetadataIdResult(securableObject, metalake, requestContext);
+          roleEntity
+              .storedScopeId(securableObject)
+              .map(
+                  id ->
+                      new JcasbinAuthorizationLookups.MetadataIdResolution(Optional.of(id), false))
+              .orElseGet(
+                  () -> lookups.resolveRoleScopeId(securableObject, metalake, requestContext));
       Optional<Long> metadataId = resolution.metadataId();
       if (!metadataId.isPresent()) {
         unresolvedObjects.add(securableObject.type().name() + ":" + securableObject.fullName());

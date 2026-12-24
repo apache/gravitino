@@ -112,3 +112,42 @@ it.each([[[]], [['sales_model', 'other_model']]])(
     expect(defHttp.get.mock.calls.some(([request]) => request.url.endsWith('/tables'))).toBe(true)
   }
 )
+
+it('prefetches tag details on table navigation', async () => {
+  navigation.params = new URLSearchParams({
+    metalake: 'demo',
+    catalog: 'sales',
+    catalogType: 'relational',
+    schema: 'mart',
+    table: 'Orders'
+  })
+  const catalog = { name: 'sales', type: 'relational', provider: 'hive', properties: {}, audit: {} }
+  const tags = [{ name: 'tier' }]
+  defHttp.get.mockImplementation(({ url, params }) => {
+    if (url.endsWith('/catalogs')) return Promise.resolve({ catalogs: [catalog] })
+    if (url.endsWith('/schemas')) return Promise.resolve({ identifiers: [{ name: 'mart' }] })
+    if (url.endsWith('/tables')) return Promise.resolve({ identifiers: [{ name: 'orders' }] })
+    if (url.endsWith('/tables/Orders'))
+      return Promise.resolve({ table: { name: 'orders', distribution: { strategy: 'none', funcArgs: [] } } })
+    if (url.endsWith('/objects/table/sales.mart.Orders/tags')) {
+      return Promise.resolve(params?.details ? { tags } : { names: ['tier'] })
+    }
+    if (url.endsWith('/policies')) return Promise.resolve({ policies: [] })
+
+    return Promise.resolve({ identifiers: [] })
+  })
+
+  await act(async () =>
+    root.render(
+      <Provider store={store}>
+        <CatalogsListPage />
+      </Provider>
+    )
+  )
+  await act(async () => new Promise(resolve => setTimeout(resolve, 1100)))
+  expect(defHttp.get).toHaveBeenCalledWith({
+    url: '/api/metalakes/demo/objects/table/sales.mart.Orders/tags',
+    params: { details: true }
+  })
+  expect(store.getState().metalakes.currentEntityTags).toEqual(tags)
+})

@@ -25,6 +25,9 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -46,11 +49,14 @@ import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.UserGroup;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.auth.ActiveRoles;
+import org.apache.gravitino.auth.AuthConstants;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.GravitinoAuthorizer;
@@ -66,9 +72,12 @@ import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.connector.capability.CapabilityResult;
+import org.apache.gravitino.dto.requests.BulkMetadataObjectsRequest;
 import org.apache.gravitino.dto.requests.TagValuesAssociateRequest;
 import org.apache.gravitino.dto.requests.TagsAssociateRequest;
+import org.apache.gravitino.dto.responses.BulkMetadataObjectTagListResponse;
 import org.apache.gravitino.dto.responses.TagResponse;
+import org.apache.gravitino.dto.tag.MetadataObjectDTO;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.meta.ColumnEntity;
 import org.apache.gravitino.meta.GroupEntity;
@@ -86,10 +95,12 @@ import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
 import org.apache.gravitino.server.authorization.PassThroughAuthorizer;
 import org.apache.gravitino.server.authorization.jcasbin.JcasbinAuthorizer;
+import org.apache.gravitino.server.web.rest.BulkMetadataObjectTagOperations;
 import org.apache.gravitino.server.web.rest.MetadataObjectTagOperations;
 import org.apache.gravitino.server.web.rest.TagOperations;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.storage.relational.EntityChangeLogListener;
+import org.apache.gravitino.storage.relational.EntityChangeLogPoller;
 import org.apache.gravitino.storage.relational.RelationalEntityStore;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.service.OwnerMetaService;
@@ -985,6 +996,174 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
                   new TagsAssociateRequest(new String[] {"label"}, new String[] {"missing"}))
               .getStatus());
       assertEquals(1, tags.listMetadataObjectsForTag(metalake, "label").length);
+    }
+  }
+
+  @TestTemplate
+  void testBulkTagsAuthorizeStoredScopesWhenConnectorIsUnavailable() throws Throwable {
+    String metalake = "bulk_table_auth_h2";
+    createAndInsertMakeLake(metalake);
+    createAndInsertCatalog(metalake, "catalog");
+    createAndInsertSchema(metalake, "catalog", "schema");
+    TableEntity table =
+        createAndInsertTableEntity(Namespace.of(metalake, "catalog", "schema"), "table");
+    createAndInsertTagEntity("visible", "", metalake);
+    RelationalEntityStore store = newStore();
+    FieldUtils.writeField(store, "entityChangeLogPoller", mock(EntityChangeLogPoller.class), true);
+    long roleId =
+        putRole(
+            store,
+            metalake,
+            READER_ROLE,
+            List.of(
+                SecurableObjects.ofMetalake(
+                    metalake,
+                    List.of(Privileges.UseCatalog.allow(), Privileges.UseSchema.allow()))));
+    for (String user : List.of("tableOwner", "nonOwner")) {
+      putUser(store, metalake, user, List.of(roleId), List.of(READER_ROLE));
+    }
+    SecurableObject schema =
+        SecurableObjects.ofSchema(
+            SecurableObjects.ofCatalog("catalog", List.of()), "schema", List.of());
+    long tableGrant =
+        putRole(
+            store,
+            metalake,
+            "tableGrant",
+            List.of(
+                SecurableObjects.ofTable(
+                    schema, "table", List.of(Privileges.SelectTable.allow()))));
+    long tableDeny =
+        putRole(
+            store,
+            metalake,
+            "tableDeny",
+            List.of(
+                SecurableObjects.ofTable(schema, "table", List.of(Privileges.SelectTable.deny()))));
+    long tagGrant = putRole(store, metalake, "tagGrant", List.of());
+    putUser(
+        store,
+        metalake,
+        "tableReader",
+        List.of(roleId, tableGrant),
+        List.of(READER_ROLE, "tableGrant"));
+    putUser(
+        store,
+        metalake,
+        "deniedReader",
+        List.of(roleId, tableGrant, tableDeny),
+        List.of(READER_ROLE, "tableGrant", "tableDeny"));
+    putUser(
+        store, metalake, "tagReader", List.of(roleId, tagGrant), List.of(READER_ROLE, "tagGrant"));
+    putUser(
+        store,
+        metalake,
+        "deniedTagReader",
+        List.of(roleId, tagGrant, tableDeny),
+        List.of(READER_ROLE, "tagGrant", "tableDeny"));
+    setOwner(metalake, table.nameIdentifier(), Entity.EntityType.TABLE, "tableOwner");
+    TagManager tags = new TagManager(RandomIdGenerator.INSTANCE, store);
+    putPolicy(
+        store,
+        metalake,
+        "policy",
+        Policy.BuiltInType.ACCESS_CONTROL,
+        PolicyContents.accessControl(List.of(Privilege.Name.SELECT_TABLE), List.of("tagGrant")));
+    tags.addPolicyForTag(metalake, "visible", "policy", AllValuesSelector.get());
+    store
+        .relationOperations()
+        .updateEntityRelations(
+            SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
+            table.nameIdentifier(),
+            Entity.EntityType.TABLE,
+            new NameIdentifier[] {NameIdentifierUtil.ofTag(metalake, "visible")},
+            new NameIdentifier[0]);
+    new PolicyManager(RandomIdGenerator.INSTANCE, store).enablePolicy(metalake, "policy");
+
+    Config config = new Config(false) {};
+    config.set(Configs.ENABLE_AUTHORIZATION, true);
+    config.set(Configs.ENABLE_TAG_BASED_AUTHORIZATION, true);
+    CatalogManager unavailableConnector = mock(CatalogManager.class);
+    when(unavailableConnector.doWithCatalog(any(), any()))
+        .thenThrow(new IllegalStateException("Connector initialization failed"));
+    try (EnvOverride overrides = new EnvOverride("config", "entityStore", "catalogManager");
+        JcasbinAuthorizer authorizer = new JcasbinAuthorizer();
+        MockedStatic<GravitinoAuthorizerProvider> providers =
+            mockStatic(GravitinoAuthorizerProvider.class)) {
+      overrides
+          .set("config", config)
+          .set("entityStore", store)
+          .set("catalogManager", unavailableConnector)
+          .set("gravitinoAuthorizer", authorizer)
+          .set("eventBus", mock(EventBus.class));
+      authorizer.initialize();
+      GravitinoAuthorizerProvider provider = mock(GravitinoAuthorizerProvider.class);
+      providers.when(GravitinoAuthorizerProvider::getInstance).thenReturn(provider);
+      when(provider.getGravitinoAuthorizer()).thenReturn(authorizer);
+
+      BulkMetadataObjectTagOperations operations = new BulkMetadataObjectTagOperations(tags);
+      HttpServletRequest httpRequest = mock(HttpServletRequest.class);
+      FieldUtils.writeField(operations, "httpRequest", httpRequest, true);
+      MetadataObjectDTO target =
+          MetadataObjectDTO.builder()
+              .withType(MetadataObject.Type.TABLE)
+              .withParent("catalog.schema")
+              .withName("table")
+              .build();
+      BulkMetadataObjectsRequest request =
+          new BulkMetadataObjectsRequest(new MetadataObjectDTO[] {target});
+      UserPrincipal tableReader = new UserPrincipal("tableReader");
+      assertTrue(
+          PrincipalUtils.doAs(
+              tableReader,
+              () ->
+                  authorizer.authorize(
+                      tableReader,
+                      metalake,
+                      MetadataObjects.parse(metalake, MetadataObject.Type.METALAKE),
+                      Privilege.Name.USE_CATALOG,
+                      new AuthorizationRequestContext())));
+      for (String user :
+          List.of(
+              "tableReader",
+              "deniedReader",
+              "tagReader",
+              "deniedTagReader",
+              "tableOwner",
+              "nonOwner")) {
+        when(httpRequest.getAttribute(AuthConstants.AUTHENTICATED_PRINCIPAL_ATTRIBUTE_NAME))
+            .thenReturn(new UserPrincipal(user));
+        try (Response response = operations.listTags(metalake, request)) {
+          assertEquals(200, response.getStatus());
+          BulkMetadataObjectTagListResponse body =
+              (BulkMetadataObjectTagListResponse) response.getEntity();
+          body.validate();
+          boolean allowed = List.of("tableReader", "tagReader", "tableOwner").contains(user);
+          assertEquals(allowed ? 1 : 0, body.getResults().length, user);
+          assertEquals(allowed ? 0 : 1, body.getErrors().length, user);
+        }
+      }
+      Method route =
+          BulkMetadataObjectTagOperations.class.getMethod(
+              "listTags", String.class, BulkMetadataObjectsRequest.class);
+      UserPrincipal outsider = new UserPrincipal("outsider");
+      for (String lake : List.of(metalake, "missing_bulk_metalake")) {
+        MethodInvocation call = invocation(route, new Object[] {lake, request});
+        try (Response response =
+            PrincipalUtils.doAs(
+                outsider,
+                () -> {
+                  try {
+                    return intercept(route, call);
+                  } catch (Throwable failure) {
+                    throw new AssertionError(failure);
+                  }
+                })) {
+          assertEquals(403, response.getStatus(), lake);
+        }
+        verify(call, never()).proceed();
+      }
+      verifyNoInteractions(unavailableConnector);
     }
   }
 

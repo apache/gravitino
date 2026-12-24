@@ -24,6 +24,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import org.apache.gravitino.Auditable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityFieldLimits;
@@ -58,6 +59,7 @@ public class RoleEntity implements Role, Entity, Auditable, HasIdentifier {
   private AuditInfo auditInfo;
   private Namespace namespace;
   private List<SecurableObject> securableObjects;
+  private Map<SecurableObject, Long> storedScopeIds = Collections.emptyMap();
 
   /**
    * The name of the role.
@@ -97,6 +99,16 @@ public class RoleEntity implements Role, Entity, Auditable, HasIdentifier {
   @Override
   public List<SecurableObject> securableObjects() {
     return securableObjects;
+  }
+
+  /**
+   * Returns the object ID stored with a role privilege.
+   *
+   * @param scope the securable object in this role
+   * @return the persisted object ID, if supplied by the entity store
+   */
+  public Optional<Long> storedScopeId(SecurableObject scope) {
+    return Optional.ofNullable(storedScopeIds.get(scope));
   }
 
   /**
@@ -232,6 +244,17 @@ public class RoleEntity implements Role, Entity, Auditable, HasIdentifier {
     public Builder withSecurableObjects(List<SecurableObject> securableObjects) {
       securableObjects.forEach(object -> SecurableObjects.checkGrantScope(object.type()));
       roleEntity.securableObjects = ImmutableList.copyOf(securableObjects);
+      return this;
+    }
+
+    /**
+     * Records the object IDs read with persisted privileges.
+     *
+     * @param storedScopeIds object IDs keyed by their securable objects
+     * @return the builder instance
+     */
+    public Builder withStoredScopeIds(Map<SecurableObject, Long> storedScopeIds) {
+      roleEntity.storedScopeIds = Map.copyOf(storedScopeIds);
       return this;
     }
 

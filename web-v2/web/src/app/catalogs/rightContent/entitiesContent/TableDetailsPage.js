@@ -104,6 +104,16 @@ export default function TableDetailsPage({ ...props }) {
   const [tabKey, setTabKey] = useState('Columns')
   const { ref, width } = useResizeObserver()
   const store = useAppSelector(state => state.metalakes)
+
+  // Bulk lookups match stored names exactly, so prefer the loaded schema name over the URL spelling.
+  // Only trust schemas loaded for this catalog, and only an unambiguous case-insensitive match.
+  const catalogSchemas = store.schemas.filter(item =>
+    item.key?.startsWith(`{{${currentMetalake}}}{{${catalog}}}{{${catalogType}}}{{`)
+  )
+  const caseMatches = catalogSchemas.filter(item => item.name.toLowerCase() === schema?.toLowerCase())
+
+  const loadedSchemaName =
+    catalogSchemas.find(item => item.name === schema)?.name || (caseMatches.length === 1 ? caseMatches[0].name : schema)
   const dispatch = useAppDispatch()
   const [catalogData, setCatalogData] = useState(null)
   const [ownerData, setOwnerData] = useState(null)
@@ -171,7 +181,7 @@ export default function TableDetailsPage({ ...props }) {
 
   const tagContent = (
     <div>
-      <Tags readOnly={true} metadataObjectType={'table'} metadataObjectFullName={`${catalog}.${schema}.${table}`} />
+      <Tags readOnly={true} tags={store.currentEntityTags} />
     </div>
   )
 
@@ -452,7 +462,7 @@ export default function TableDetailsPage({ ...props }) {
             record?.node === 'tableColumn' ? (
               <Tags
                 metadataObjectType={'column'}
-                metadataObjectFullName={`${catalog}.${schema}.${table}.${record.name}`}
+                metadataObjectFullName={`${catalog}.${loadedSchemaName}.${store.activatedDetails.name}.${record.name}`}
               />
             ) : null
         },
@@ -498,7 +508,7 @@ export default function TableDetailsPage({ ...props }) {
           render: value => value || '-'
         }
       ].filter(column => !column.metadataKey || visibleMetadataColumns.includes(column.metadataKey)),
-    [store.activatedDetails, visibleMetadataColumns]
+    [store.activatedDetails, loadedSchemaName, visibleMetadataColumns]
   )
 
   const { resizableColumns, components, tableWidth } = useAntdColumnResize(() => {

@@ -1382,6 +1382,23 @@ public class POConverters {
 
   public static RoleEntity fromRolePO(
       RolePO rolePO, List<SecurableObject> securableObjects, Namespace namespace) {
+    return fromRolePO(rolePO, securableObjects, namespace, Collections.emptyMap());
+  }
+
+  /**
+   * Converts a stored role and retains the object IDs read with its privileges.
+   *
+   * @param rolePO the stored role
+   * @param securableObjects the role's privileges grouped by scope
+   * @param namespace the role namespace
+   * @param storedScopeIds the stored object IDs corresponding to the scopes
+   * @return the converted role
+   */
+  public static RoleEntity fromRolePO(
+      RolePO rolePO,
+      List<SecurableObject> securableObjects,
+      Namespace namespace,
+      Map<SecurableObject, Long> storedScopeIds) {
     try {
       return RoleEntity.builder()
           .withId(rolePO.getRoleId())
@@ -1389,6 +1406,7 @@ public class POConverters {
           .withNamespace(namespace)
           .withProperties(JsonUtils.anyFieldMapper().readValue(rolePO.getProperties(), Map.class))
           .withSecurableObjects(securableObjects)
+          .withStoredScopeIds(storedScopeIds)
           .withAuditInfo(
               JsonUtils.anyFieldMapper().readValue(rolePO.getAuditInfo(), AuditInfo.class))
           .build();
