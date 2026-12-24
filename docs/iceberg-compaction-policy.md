@@ -65,7 +65,7 @@ Derived properties:
 
 Derived rules:
 
-- `trigger-expr=(custom-data-file-mse >= minDataFileMse && (custom-data-file-number >= minInputFiles || custom-data-file-size > targetFileSizeBytes)) || custom-delete-file-number >= minDeleteFileNumber`
+- `trigger-expr=(custom-data-file-mse >= minDataFileMse && (custom-data-file-number >= minInputFiles || custom-data-total-size > targetFileSizeBytes)) || custom-delete-file-number >= minDeleteFileNumber`
 - `trigger-expr=true` when `rewriteOptions.rewrite-all` is `true`
 - `minInputFiles=<min-input-files or 5>`
 - `score-expr=custom-data-file-mse * dataFileMseWeight + custom-delete-file-number * deleteFileNumberWeight`
@@ -97,10 +97,10 @@ Default values use:
 ### Trigger Behavior
 
 The trigger expression uses `>=` for the MSE, file-count, and delete-file thresholds.
-The data-file-size check uses `>`.
+The data-total-size check uses `>`.
 
 The MSE branch uses data files only. It fires when `custom-data-file-number >= minInputFiles`,
-or when `custom-data-file-size > targetFileSizeBytes` so a small group can still compact once
+or when `custom-data-total-size > targetFileSizeBytes` so a small group can still compact once
 the combined data size already exceeds the target.
 `minInputFiles` defaults to 5, matching Iceberg `rewrite_data_files`.
 When `rewriteOptions` sets `min-input-files`, that value is used instead.
@@ -116,7 +116,7 @@ Partitioned tables evaluate each partition separately and fire when any partitio
 The optimizer then selects up to `maxPartitionNum` matching partitions for rewrite.
 TMS re-evaluates the same trigger in the Spark job and rewrites the table when any partition matches.
 
-The default trigger needs `custom-data-file-number` and `custom-data-file-size`. After upgrading,
+The default trigger needs `custom-data-file-number` and `custom-data-total-size`. After upgrading,
 re-run `builtin-iceberg-update-stats` so those statistics are present. If they are missing, the
 compaction trigger skips, including the delete-file branch.
 

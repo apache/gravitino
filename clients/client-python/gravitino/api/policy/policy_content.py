@@ -482,7 +482,7 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     DATA_FILE_MSE_METRIC: ClassVar[str] = "custom-data-file-mse"
     DELETE_FILE_NUMBER_METRIC: ClassVar[str] = "custom-delete-file-number"
     DATA_FILE_NUMBER_METRIC: ClassVar[str] = "custom-data-file-number"
-    DATA_FILE_SIZE_METRIC: ClassVar[str] = "custom-data-file-size"
+    DATA_TOTAL_SIZE_METRIC: ClassVar[str] = "custom-data-total-size"
     FILE_NUMBER_METRIC: ClassVar[str] = "custom-file-number"
 
     DEFAULT_TARGET_FILE_SIZE_BYTES: ClassVar[int] = 134217728
@@ -559,7 +559,7 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
         + " >= "
         + MIN_INPUT_FILES_KEY
         + " || "
-        + DATA_FILE_SIZE_METRIC
+        + DATA_TOTAL_SIZE_METRIC
         + " > "
         + TARGET_FILE_SIZE_BYTES_KEY
         + ")) || "
@@ -747,8 +747,7 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
             raise IllegalArgumentException("minDeleteFileNumber must be >= 0")
         if self._min_input_files < self.MIN_ALLOWED_MIN_INPUT_FILES:
             raise IllegalArgumentException(
-                "minInputFiles must be >= "
-                f"{self.MIN_ALLOWED_MIN_INPUT_FILES}"
+                "minInputFiles must be >= " f"{self.MIN_ALLOWED_MIN_INPUT_FILES}"
             )
         if self._data_file_mse_weight < 0:
             raise IllegalArgumentException("dataFileMseWeight must be >= 0")

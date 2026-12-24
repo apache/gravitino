@@ -312,7 +312,7 @@ such as the namespace, the image, the service account, Secrets, and volumes: who
 
 ## Update Statistics
 
-`builtin-iceberg-update-stats` reads a table and writes back the statistics and metrics that policies evaluate. Compaction policies read `custom-data-file-mse`, `custom-data-file-number`, `custom-data-file-size`, and `custom-delete-file-number`, so nothing else will fire until this job has run at least once.
+`builtin-iceberg-update-stats` reads a table and writes back the statistics and metrics that policies evaluate. Compaction policies read `custom-data-file-mse`, `custom-data-file-number`, `custom-data-total-size`, and `custom-delete-file-number`, so nothing else will fire until this job has run at least once.
 
 `updater_options` must include `gravitino_uri` for every `update_mode` (including `metrics`): the job
 loads `gravitino.schema.separator` from that server's `GET /configs` and maps Spark

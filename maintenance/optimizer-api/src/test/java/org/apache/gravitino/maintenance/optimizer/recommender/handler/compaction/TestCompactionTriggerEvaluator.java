@@ -180,7 +180,7 @@ public class TestCompactionTriggerEvaluator {
     metrics.put(IcebergDataCompactionContent.DATA_FILE_MSE_METRIC, dataFileMse);
     metrics.put(IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC, deleteFileNumber);
     metrics.put(IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC, dataFileNumber);
-    metrics.put(IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC, dataFileSize);
+    metrics.put(IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC, dataFileSize);
     return metrics;
   }
 }

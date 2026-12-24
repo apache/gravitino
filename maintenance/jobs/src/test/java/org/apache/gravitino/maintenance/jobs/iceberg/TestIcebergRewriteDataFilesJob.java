@@ -559,7 +559,8 @@ public class TestIcebergRewriteDataFilesJob {
         0L,
         ((Number) metrics.get(IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC)).longValue());
     assertEquals(
-        0L, ((Number) metrics.get(IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC)).longValue());
+        0L,
+        ((Number) metrics.get(IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC)).longValue());
     assertEquals(
         0D,
         ((Number) metrics.get(IcebergDataCompactionContent.AVG_FILE_SIZE_METRIC)).doubleValue());
@@ -581,7 +582,7 @@ public class TestIcebergRewriteDataFilesJob {
             .add("data-file-mse", DataTypes.DoubleType)
             .add("delete-file-number", DataTypes.LongType)
             .add("data-file-number", DataTypes.LongType)
-            .add("data-file-size", DataTypes.LongType)
+            .add("data-total-size", DataTypes.LongType)
             .add("avg-file-size", DataTypes.DoubleType)
             .add("total-file-size", DataTypes.LongType)
             .add("file-number", DataTypes.LongType)
@@ -607,7 +608,7 @@ public class TestIcebergRewriteDataFilesJob {
         ((Number) metrics.get(IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC)).longValue());
     assertEquals(
         300L,
-        ((Number) metrics.get(IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC)).longValue());
+        ((Number) metrics.get(IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC)).longValue());
     assertEquals(
         70.0D,
         ((Number) metrics.get(IcebergDataCompactionContent.AVG_FILE_SIZE_METRIC)).doubleValue());
@@ -629,7 +630,7 @@ public class TestIcebergRewriteDataFilesJob {
             .add("data-file-mse", DataTypes.DoubleType)
             .add("delete-file-number", DataTypes.LongType)
             .add("data-file-number", DataTypes.LongType)
-            .add("data-file-size", DataTypes.LongType)
+            .add("data-total-size", DataTypes.LongType)
             .add("avg-file-size", DataTypes.DoubleType)
             .add("total-file-size", DataTypes.LongType)
             .add("file-number", DataTypes.LongType)
@@ -652,7 +653,7 @@ public class TestIcebergRewriteDataFilesJob {
             .longValue());
     assertEquals(
         1024L,
-        ((Number) metrics.get(0).get(IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC))
+        ((Number) metrics.get(0).get(IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC))
             .longValue());
     assertEquals(
         1L,
@@ -660,7 +661,7 @@ public class TestIcebergRewriteDataFilesJob {
             .longValue());
     assertEquals(
         2048L,
-        ((Number) metrics.get(1).get(IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC))
+        ((Number) metrics.get(1).get(IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC))
             .longValue());
   }
 }

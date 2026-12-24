@@ -114,7 +114,7 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
    * Metric name for total data file size in bytes. Used by the default compaction {@code
    * trigger-expr}.
    */
-  public static final String DATA_FILE_SIZE_METRIC = "custom-data-file-size";
+  public static final String DATA_TOTAL_SIZE_METRIC = "custom-data-total-size";
 
   /** TMS S0/S1 metric: average data file size in bytes. */
   public static final String AVG_FILE_SIZE_METRIC = "custom-avg-file-size";
@@ -279,7 +279,7 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
           + " >= "
           + MIN_INPUT_FILES_KEY
           + " || "
-          + DATA_FILE_SIZE_METRIC
+          + DATA_TOTAL_SIZE_METRIC
           + " > "
           + TARGET_FILE_SIZE_BYTES_KEY
           + ")) || "

@@ -54,7 +54,7 @@ public class TestMaintenanceTriggerGate {
     String mse = IcebergDataCompactionContent.DATA_FILE_MSE_METRIC;
     String dels = IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC;
     String dataFiles = IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC;
-    String dataSize = IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC;
+    String dataSize = IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC;
     assertFalse(
         MaintenanceTriggerGate.shouldMaintain(
             Policy.BuiltInType.ICEBERG_COMPACTION,
@@ -192,7 +192,7 @@ public class TestMaintenanceTriggerGate {
     metrics.put(IcebergDataCompactionContent.DATA_FILE_MSE_METRIC, Double.parseDouble(mse));
     metrics.put(IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC, deleteFiles);
     metrics.put(IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC, dataFiles);
-    metrics.put(IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC, dataFileSize);
+    metrics.put(IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC, dataFileSize);
     return metrics;
   }
 
@@ -205,7 +205,7 @@ public class TestMaintenanceTriggerGate {
         deleteFiles,
         IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC,
         dataFiles,
-        IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC,
+        IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC,
         dataFileSize);
   }
 

@@ -185,7 +185,7 @@ If `trigger-expr` is false, the job skips rewrite and does not report after-metr
 | Before and After | `custom-data-file-mse`      | File inventory (also drives `trigger-expr`) |
 | Before and After | `custom-delete-file-number` | File inventory (also drives `trigger-expr`) |
 | Before and After | `custom-data-file-number`   | File inventory (also drives `trigger-expr`) |
-| Before and After | `custom-data-file-size`     | File inventory (also drives `trigger-expr`) |
+| Before and After | `custom-data-total-size`    | File inventory (also drives `trigger-expr`) |
 | Before and After | `custom-avg-file-size`      | File inventory                              |
 | Before and After | `custom-total-file-size`    | File inventory                              |
 | Before and After | `custom-file-number`        | File inventory                              |

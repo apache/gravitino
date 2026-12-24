@@ -286,7 +286,7 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
     return "SELECT "
         + "COUNT(*) AS `file-number`, "
         + "SUM(CASE WHEN content = 0 THEN 1 ELSE 0 END) AS `data-file-number`, "
-        + "SUM(CASE WHEN content = 0 THEN file_size_in_bytes ELSE 0 END) AS `data-file-size`, "
+        + "SUM(CASE WHEN content = 0 THEN file_size_in_bytes ELSE 0 END) AS `data-total-size`, "
         + "SUM(CASE WHEN content = 1 THEN 1 ELSE 0 END) AS `position-delete-file-number`, "
         + "SUM(CASE WHEN content = 2 THEN 1 ELSE 0 END) AS `equality-delete-file-number`, "
         + "SUM(CASE WHEN content IN (1, 2) THEN 1 ELSE 0 END) AS `delete-file-number`, "
@@ -318,7 +318,7 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
         + "partition, "
         + "COUNT(*) AS `file-number`, "
         + "SUM(CASE WHEN content = 0 THEN 1 ELSE 0 END) AS `data-file-number`, "
-        + "SUM(CASE WHEN content = 0 THEN file_size_in_bytes ELSE 0 END) AS `data-file-size`, "
+        + "SUM(CASE WHEN content = 0 THEN file_size_in_bytes ELSE 0 END) AS `data-total-size`, "
         + "SUM(CASE WHEN content = 1 THEN 1 ELSE 0 END) AS `position-delete-file-number`, "
         + "SUM(CASE WHEN content = 2 THEN 1 ELSE 0 END) AS `equality-delete-file-number`, "
         + "SUM(CASE WHEN content IN (1, 2) THEN 1 ELSE 0 END) AS `delete-file-number`, "
@@ -365,8 +365,8 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
             StatisticValues.longValue(toLongValue(row, "data-file-number"))));
     statistics.add(
         new StatisticEntryImpl<>(
-            CUSTOM_STAT_PREFIX + "data-file-size",
-            StatisticValues.longValue(toLongValue(row, "data-file-size"))));
+            CUSTOM_STAT_PREFIX + "data-total-size",
+            StatisticValues.longValue(toLongValue(row, "data-total-size"))));
     statistics.add(
         new StatisticEntryImpl<>(
             CUSTOM_STAT_PREFIX + "position-delete-file-number",

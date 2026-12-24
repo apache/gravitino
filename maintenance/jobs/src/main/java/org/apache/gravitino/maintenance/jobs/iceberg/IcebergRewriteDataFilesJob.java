@@ -533,7 +533,7 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
       maxMse = Math.max(maxMse, numberAsDouble(row, "data-file-mse"));
       deleteFiles += numberAsLong(row, "delete-file-number");
       dataFileNumber += numberAsLong(row, "data-file-number");
-      dataFileSize += numberAsLong(row, "data-file-size");
+      dataFileSize += numberAsLong(row, "data-total-size");
       long partitionFiles = numberAsLong(row, "file-number");
       fileNumber += partitionFiles;
       smallFileNumber += numberAsLong(row, "small-file-number");
@@ -557,7 +557,7 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
         numberAsDouble(row, "data-file-mse"),
         numberAsLong(row, "delete-file-number"),
         numberAsLong(row, "data-file-number"),
-        numberAsLong(row, "data-file-size"),
+        numberAsLong(row, "data-total-size"),
         numberAsDouble(row, "avg-file-size"),
         numberAsLong(row, "total-file-size"),
         numberAsLong(row, "file-number"),
@@ -577,7 +577,7 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
     metrics.put(IcebergDataCompactionContent.DATA_FILE_MSE_METRIC, dataFileMse);
     metrics.put(IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC, deleteFileNumber);
     metrics.put(IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC, dataFileNumber);
-    metrics.put(IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC, dataFileSize);
+    metrics.put(IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC, dataFileSize);
     metrics.put(IcebergDataCompactionContent.AVG_FILE_SIZE_METRIC, avgFileSize);
     metrics.put(IcebergDataCompactionContent.TOTAL_FILE_SIZE_METRIC, totalFileSize);
     metrics.put(IcebergDataCompactionContent.FILE_NUMBER_METRIC, fileNumber);

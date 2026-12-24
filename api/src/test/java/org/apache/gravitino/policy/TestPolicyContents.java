@@ -165,7 +165,7 @@ public class TestPolicyContents {
     Assertions.assertEquals(50L, content.rules().get("max-partition-num"));
     Assertions.assertEquals(
         "(custom-data-file-mse >= minDataFileMse && (custom-data-file-number >= minInputFiles"
-            + " || custom-data-file-size > targetFileSizeBytes))"
+            + " || custom-data-total-size > targetFileSizeBytes))"
             + " || custom-delete-file-number >= minDeleteFileNumber",
         content.rules().get("trigger-expr"));
     Assertions.assertEquals(

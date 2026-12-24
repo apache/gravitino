@@ -74,7 +74,7 @@ final class MaintenanceTriggerGate {
             IcebergDataCompactionContent.DATA_FILE_MSE_METRIC,
             IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC,
             IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC,
-            IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC);
+            IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC);
       case ICEBERG_REWRITE_MANIFESTS:
         return evaluateTrigger(
             policyType,
@@ -111,7 +111,7 @@ final class MaintenanceTriggerGate {
               IcebergDataCompactionContent.DATA_FILE_MSE_METRIC,
               IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC,
               IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC,
-              IcebergDataCompactionContent.DATA_FILE_SIZE_METRIC)) {
+              IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC)) {
         continue;
       }
       if (TriggerExprEvaluator.evaluate(effectiveRules, metrics)) {

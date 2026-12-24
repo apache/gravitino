@@ -92,7 +92,7 @@ public class TestIcebergUpdateStatsJobWithSpark {
           Arrays.asList(
               "custom-file-number",
               "custom-data-file-number",
-              "custom-data-file-size",
+              "custom-data-total-size",
               "custom-position-delete-file-number",
               "custom-equality-delete-file-number",
               "custom-delete-file-number",
