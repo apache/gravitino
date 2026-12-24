@@ -20,8 +20,13 @@
 package org.apache.gravitino.s3.credential;
 
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.apache.gravitino.credential.CredentialConstants;
+import org.apache.gravitino.credential.config.S3CredentialConfig;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.policybuilder.iam.IamPolicy;
 
 /**
  * Verifies the {@code s3:prefix} condition for {@code ListBucket} statements. By default it is
@@ -72,11 +77,41 @@ public class TestS3PolicyPrefix {
 
   @Test
   void testListPrefixesForBucketRoot() {
-    // For the bucket root the empty prefix must be preserved so listing the whole bucket still
-    // works; "/*" alone would not match the empty list prefix.
-    List<String> prefixes = S3TokenGenerator.listPrefixes("", true);
-    Assertions.assertEquals(2, prefixes.size());
-    Assertions.assertTrue(prefixes.contains(""));
-    Assertions.assertTrue(prefixes.contains("/*"));
+    for (boolean includeLocation : List.of(false, true)) {
+      List<String> prefixes = S3TokenGenerator.listPrefixes("", includeLocation);
+      Assertions.assertEquals(List.of("", "*"), prefixes);
+      Assertions.assertEquals(
+          prefixes, AwsIrsaCredentialGenerator.listPrefixes("", includeLocation));
+    }
+  }
+
+  @Test
+  void testIrsaReadPolicyHonorsListLocationPrefix() {
+    AwsIrsaCredentialGenerator withPrefix = new AwsIrsaCredentialGenerator();
+    withPrefix.initialize(
+        Map.of(
+            S3CredentialConfig.S3_ROLE_ARN.getKey(),
+            "arn:aws:iam::123456789012:role/test",
+            CredentialConstants.S3_CREDENTIAL_LIST_LOCATION_PREFIX,
+            "true",
+            "s3-web-identity-token-file",
+            "/tmp/token"));
+    IamPolicy allowBarePolicy =
+        withPrefix.createSessionPolicy(Set.of("s3a://bucket/path/to/table"), Set.of(), "us-east-1");
+    Assertions.assertTrue(allowBarePolicy.toJson().contains("arn:aws:s3:::bucket/path/to/table\""));
+
+    AwsIrsaCredentialGenerator withoutPrefix = new AwsIrsaCredentialGenerator();
+    withoutPrefix.initialize(
+        Map.of(
+            S3CredentialConfig.S3_ROLE_ARN.getKey(),
+            "arn:aws:iam::123456789012:role/test",
+            CredentialConstants.S3_CREDENTIAL_LIST_LOCATION_PREFIX,
+            "false",
+            "s3-web-identity-token-file",
+            "/tmp/token"));
+    IamPolicy strictPolicy =
+        withoutPrefix.createSessionPolicy(
+            Set.of("s3a://bucket/path/to/table"), Set.of(), "us-east-1");
+    Assertions.assertFalse(strictPolicy.toJson().contains("arn:aws:s3:::bucket/path/to/table\""));
   }
 }

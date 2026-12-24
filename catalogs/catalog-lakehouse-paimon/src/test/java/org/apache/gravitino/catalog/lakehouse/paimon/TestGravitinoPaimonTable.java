@@ -461,6 +461,25 @@ public class TestGravitinoPaimonTable {
   }
 
   @Test
+  void testRestIdentityIsReservedForCreateSetAndRemove() {
+    PaimonTablePropertiesMetadata metadata = new PaimonTablePropertiesMetadata();
+    Map<String, String> identity = Map.of("rest.uuid", "untrusted");
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> PropertiesMetadataHelpers.validatePropertyForCreate(metadata, identity));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> PropertiesMetadataHelpers.validatePropertyForAlter(metadata, identity, Map.of()));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> PropertiesMetadataHelpers.validatePropertyForAlter(metadata, Map.of(), identity));
+    Assertions.assertDoesNotThrow(
+        () ->
+            PropertiesMetadataHelpers.validatePropertyForAlter(
+                metadata, Map.of("custom", "ok"), Map.of()));
+  }
+
+  @Test
   void testTableProperty() {
     CatalogEntity entity = createDefaultCatalogEntity();
     try (PaimonCatalogOperations ops = new PaimonCatalogOperations()) {
