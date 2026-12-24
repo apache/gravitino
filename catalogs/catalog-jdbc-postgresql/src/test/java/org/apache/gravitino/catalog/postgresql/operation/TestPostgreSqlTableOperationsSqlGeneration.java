@@ -162,6 +162,27 @@ public class TestPostgreSqlTableOperationsSqlGeneration {
     var add = TableChange.addColumn(name, Types.IntegerType.get());
     Assertions.assertTrue(
         ops.alterTableSql("numbers", narrow, drop, add, set).contains("SET DEFAULT 32768"));
+    var dropRenamedIfExists = TableChange.deleteColumn(new String[] {"renamed"}, true);
+    Assertions.assertTrue(
+        ops.alterTableSql("numbers", rename, dropRenamedIfExists)
+            .contains("DROP COLUMN \"renamed\";"));
+    Assertions.assertThrows(
+        NoSuchColumnException.class,
+        () -> ops.alterTableSql("numbers", rename, dropRenamedIfExists, setRenamed));
+    var addNew = TableChange.addColumn(new String[] {"added"}, Types.IntegerType.get());
+    var dropAddedIfExists = TableChange.deleteColumn(new String[] {"added"}, true);
+    var setAdded =
+        TableChange.updateColumnDefaultValue(new String[] {"added"}, Literals.integerLiteral(1));
+    Assertions.assertTrue(
+        ops.alterTableSql("numbers", addNew, dropAddedIfExists).contains("DROP COLUMN \"added\";"));
+    Assertions.assertThrows(
+        NoSuchColumnException.class,
+        () -> ops.alterTableSql("numbers", addNew, dropAddedIfExists, setAdded));
+    var dropOriginalIfExists = TableChange.deleteColumn(name, true);
+    String renameAndSkipOldDrop =
+        ops.alterTableSql("numbers", rename, dropOriginalIfExists, setRenamed);
+    Assertions.assertFalse(renameAndSkipOldDrop.contains("DROP COLUMN \"col1\";"));
+    Assertions.assertTrue(renameAndSkipOldDrop.contains("SET DEFAULT 32768"));
   }
 
   @Test

@@ -451,9 +451,14 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
       String schemaName, String tableName, TableChange... changes) {
     // Not all operations require the original table information, so lazy loading is used here
     JdbcTable lazyLoadTable = null;
-    // SET DEFAULT sees the schema at its position in the batch, not the final schema.
+    // SET DEFAULT and DROP COLUMN see the schema at their position in the batch, not the original
+    // or final schema.
     Map<String, Type> columnTypes = new HashMap<>();
-    if (Arrays.stream(changes).anyMatch(TableChange.UpdateColumnDefaultValue.class::isInstance)) {
+    if (Arrays.stream(changes)
+        .anyMatch(
+            change ->
+                change instanceof TableChange.UpdateColumnDefaultValue
+                    || change instanceof TableChange.DeleteColumn)) {
       lazyLoadTable = getOrCreateTable(schemaName, tableName, lazyLoadTable);
       for (Column column : lazyLoadTable.columns()) {
         columnTypes.put(column.name(), column.dataType());
@@ -497,9 +502,8 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
       } else if (change instanceof TableChange.UpdateColumnPosition) {
         throw new IllegalArgumentException("PostgreSQL does not support column position.");
       } else if (change instanceof TableChange.DeleteColumn) {
-        lazyLoadTable = getOrCreateTable(schemaName, tableName, lazyLoadTable);
         TableChange.DeleteColumn deleteColumn = (TableChange.DeleteColumn) change;
-        String deleteColSql = deleteColumnFieldDefinition(deleteColumn, lazyLoadTable);
+        String deleteColSql = deleteColumnFieldDefinition(deleteColumn, tableName, columnTypes);
         if (StringUtils.isNotEmpty(deleteColSql)) {
           alterSql.add(deleteColSql);
           columnTypes.remove(deleteColumn.fieldName()[0]);
@@ -664,14 +668,12 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
   }
 
   private String deleteColumnFieldDefinition(
-      TableChange.DeleteColumn deleteColumn, JdbcTable table) {
+      TableChange.DeleteColumn deleteColumn, String tableName, Map<String, Type> columnTypes) {
     if (deleteColumn.fieldName().length > 1) {
       throw new UnsupportedOperationException(POSTGRESQL_NOT_SUPPORT_NESTED_COLUMN_MSG);
     }
     String col = deleteColumn.fieldName()[0];
-    boolean colExists =
-        Arrays.stream(table.columns()).anyMatch(s -> StringUtils.equals(col, s.name()));
-    if (!colExists) {
+    if (!columnTypes.containsKey(col)) {
       if (BooleanUtils.isTrue(deleteColumn.getIfExists())) {
         return "";
       } else {
@@ -679,9 +681,9 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
       }
     }
     return ALTER_TABLE
-        + quotedIdentifier(table.name())
+        + quotedIdentifier(tableName)
         + " DROP COLUMN "
-        + quotedIdentifier(deleteColumn.fieldName()[0])
+        + quotedIdentifier(col)
         + ";";
   }
 
