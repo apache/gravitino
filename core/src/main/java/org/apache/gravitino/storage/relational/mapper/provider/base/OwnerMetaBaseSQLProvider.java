@@ -339,9 +339,22 @@ public class OwnerMetaBaseSQLProvider {
   }
 
   public String softDeleteOwnerRelOfJobsByTemplateId(@Param("jobTemplateId") Long jobTemplateId) {
-    String now = currentTimestampMillisExpression();
     // No deleted_at filter on the job rows: the template delete soft-deletes its jobs earlier in
     // the same transaction, and filtering them out would make this a no-op.
+    return softDeleteOwnerRelOfJobs(
+        " SELECT job_run_id FROM "
+            + JobMetaMapper.TABLE_NAME
+            + " WHERE job_template_id = #{jobTemplateId}");
+  }
+
+  /**
+   * Builds the statement retiring the active owner rows of the jobs a subquery selects.
+   *
+   * @param jobRunIds subquery selecting the job run IDs
+   * @return the SQL statement
+   */
+  protected String softDeleteOwnerRelOfJobs(String jobRunIds) {
+    String now = currentTimestampMillisExpression();
     return "UPDATE "
         + OWNER_TABLE_NAME
         + " SET deleted_at = "
@@ -349,9 +362,8 @@ public class OwnerMetaBaseSQLProvider {
         + ", updated_at = "
         + now
         + " WHERE deleted_at = 0 AND metadata_object_type = 'JOB' AND metadata_object_id IN ("
-        + " SELECT job_run_id FROM "
-        + JobMetaMapper.TABLE_NAME
-        + " WHERE job_template_id = #{jobTemplateId})";
+        + jobRunIds
+        + ")";
   }
 
   public String softDeleteOwnerRelBySchemaIds(

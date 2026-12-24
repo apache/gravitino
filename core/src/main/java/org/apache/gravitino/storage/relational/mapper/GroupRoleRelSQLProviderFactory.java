@@ -22,7 +22,9 @@ import com.google.common.collect.ImmutableMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.storage.relational.JDBCBackend.JDBCBackendType;
+import org.apache.gravitino.storage.relational.mapper.provider.DatabaseTimeSQL;
 import org.apache.gravitino.storage.relational.mapper.provider.base.GroupRoleRelBaseSQLProvider;
+import org.apache.gravitino.storage.relational.mapper.provider.h2.H2SubqueryStatements;
 import org.apache.gravitino.storage.relational.mapper.provider.postgresql.GroupRoleRelPostgreSQLProvider;
 import org.apache.gravitino.storage.relational.po.GroupRoleRelPO;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
@@ -50,7 +52,16 @@ public class GroupRoleRelSQLProviderFactory {
 
   static class GroupRoleRelMySQLProvider extends GroupRoleRelBaseSQLProvider {}
 
-  static class GroupRoleRelH2Provider extends GroupRoleRelBaseSQLProvider {}
+  static class GroupRoleRelH2Provider extends GroupRoleRelBaseSQLProvider {
+    @Override
+    protected String softDeleteByGroupIds(String groupIds) {
+      return H2SubqueryStatements.softDelete(
+          GroupRoleRelMapper.GROUP_ROLE_RELATION_TABLE_NAME,
+          "group_id",
+          groupIds,
+          DatabaseTimeSQL.MYSQL);
+    }
+  }
 
   public static String batchInsertGroupRoleRel(
       @Param("groupRoleRels") List<GroupRoleRelPO> groupRoleRelPOS) {

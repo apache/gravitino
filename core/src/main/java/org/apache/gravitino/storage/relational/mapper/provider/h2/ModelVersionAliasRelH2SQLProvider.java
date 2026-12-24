@@ -18,6 +18,14 @@
  */
 package org.apache.gravitino.storage.relational.mapper.provider.h2;
 
+import org.apache.gravitino.storage.relational.mapper.ModelVersionAliasRelMapper;
+import org.apache.gravitino.storage.relational.mapper.provider.DatabaseTimeSQL;
 import org.apache.gravitino.storage.relational.mapper.provider.base.ModelVersionAliasRelBaseSQLProvider;
 
-public class ModelVersionAliasRelH2SQLProvider extends ModelVersionAliasRelBaseSQLProvider {}
+public class ModelVersionAliasRelH2SQLProvider extends ModelVersionAliasRelBaseSQLProvider {
+  @Override
+  protected String softDeleteByModelIds(String modelIds) {
+    return H2SubqueryStatements.softDelete(
+        ModelVersionAliasRelMapper.TABLE_NAME, "model_id", modelIds, DatabaseTimeSQL.MYSQL);
+  }
+}

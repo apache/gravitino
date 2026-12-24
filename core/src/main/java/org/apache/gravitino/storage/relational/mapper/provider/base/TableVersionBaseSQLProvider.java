@@ -99,19 +99,16 @@ public class TableVersionBaseSQLProvider {
    */
   public String softDeleteTableVersionsBySchemaIds(@Param("schemaIds") List<Long> schemaIds) {
     return "<script>"
-        + "UPDATE "
-        + TABLE_NAME
-        + " SET deleted_at = "
-        + DatabaseTimeSQL.MYSQL
-        + " WHERE table_id IN (SELECT tm.table_id FROM "
-        + TableMetaMapper.TABLE_NAME
-        + " tm WHERE tm.schema_id IN ("
-        + "<foreach collection='schemaIds' item='schemaId' separator=','>"
-        + "#{schemaId}"
-        + "</foreach>"
-        + ")"
-        + MetadataObjectSQL.excludeOtherActiveSchemas(TableMetaMapper.TABLE_NAME, "table_id", "tm")
-        + ") AND deleted_at = 0"
+        + softDeleteByTableIds(
+            "SELECT tm.table_id FROM "
+                + TableMetaMapper.TABLE_NAME
+                + " tm WHERE tm.schema_id IN ("
+                + "<foreach collection='schemaIds' item='schemaId' separator=','>"
+                + "#{schemaId}"
+                + "</foreach>"
+                + ")"
+                + MetadataObjectSQL.excludeOtherActiveSchemas(
+                    TableMetaMapper.TABLE_NAME, "table_id", "tm"))
         + "</script>";
   }
 
@@ -122,15 +119,12 @@ public class TableVersionBaseSQLProvider {
    * filter table_meta.deleted_at. IDs with an active registration in another catalog are excluded.
    */
   public String softDeleteTableVersionsByCatalogId(@Param("catalogId") Long catalogId) {
-    return "UPDATE "
-        + TABLE_NAME
-        + " SET deleted_at = "
-        + DatabaseTimeSQL.MYSQL
-        + " WHERE table_id IN (SELECT tm.table_id FROM "
-        + TableMetaMapper.TABLE_NAME
-        + " tm WHERE tm.catalog_id = #{catalogId}"
-        + MetadataObjectSQL.excludeOtherActiveCatalogs(TableMetaMapper.TABLE_NAME, "table_id", "tm")
-        + ") AND deleted_at = 0";
+    return softDeleteByTableIds(
+        "SELECT tm.table_id FROM "
+            + TableMetaMapper.TABLE_NAME
+            + " tm WHERE tm.catalog_id = #{catalogId}"
+            + MetadataObjectSQL.excludeOtherActiveCatalogs(
+                TableMetaMapper.TABLE_NAME, "table_id", "tm"));
   }
 
   /**
@@ -140,16 +134,12 @@ public class TableVersionBaseSQLProvider {
    * filter table_meta.deleted_at. IDs with an active registration in another metalake are excluded.
    */
   public String softDeleteTableVersionsByMetalakeId(@Param("metalakeId") Long metalakeId) {
-    return "UPDATE "
-        + TABLE_NAME
-        + " SET deleted_at = "
-        + DatabaseTimeSQL.MYSQL
-        + " WHERE table_id IN (SELECT tm.table_id FROM "
-        + TableMetaMapper.TABLE_NAME
-        + " tm WHERE tm.metalake_id = #{metalakeId}"
-        + MetadataObjectSQL.excludeOtherActiveMetalakes(
-            TableMetaMapper.TABLE_NAME, "table_id", "tm")
-        + ") AND deleted_at = 0";
+    return softDeleteByTableIds(
+        "SELECT tm.table_id FROM "
+            + TableMetaMapper.TABLE_NAME
+            + " tm WHERE tm.metalake_id = #{metalakeId}"
+            + MetadataObjectSQL.excludeOtherActiveMetalakes(
+                TableMetaMapper.TABLE_NAME, "table_id", "tm"));
   }
 
   public String deleteTableVersionByLegacyTimeline(
@@ -157,5 +147,21 @@ public class TableVersionBaseSQLProvider {
     return "DELETE FROM "
         + TABLE_NAME
         + " WHERE deleted_at > 0 AND deleted_at < #{legacyTimeline} LIMIT #{limit}";
+  }
+
+  /**
+   * Builds the statement soft-deleting the live rows of the tables a subquery selects.
+   *
+   * @param tableIds subquery selecting the IDs
+   * @return the SQL statement
+   */
+  protected String softDeleteByTableIds(String tableIds) {
+    return "UPDATE "
+        + TABLE_NAME
+        + " SET deleted_at = "
+        + DatabaseTimeSQL.MYSQL
+        + " WHERE table_id IN ("
+        + tableIds
+        + ") AND deleted_at = 0";
   }
 }
