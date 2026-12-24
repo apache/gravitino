@@ -585,7 +585,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
             partitions,
             sortOrders);
       } catch (RuntimeException e) {
-        throw GlueExceptionConverter.toIcebergException(e, "table " + ident.name());
+        throw GlueExceptionConverter.toIcebergCreateException(e, "table " + ident.name());
       }
       LOG.info("Created Iceberg table {}.{} via Iceberg SDK", dbName, ident.name());
       return loadTable(ident);
@@ -1051,7 +1051,7 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
     try {
       registered = icebergGlueCatalog.registerTable(tableId, metadataLocation);
     } catch (RuntimeException e) {
-      throw GlueExceptionConverter.toIcebergException(
+      throw GlueExceptionConverter.toIcebergCreateException(
           e, String.format("registering table %s from %s", ident.name(), metadataLocation));
     }
 
