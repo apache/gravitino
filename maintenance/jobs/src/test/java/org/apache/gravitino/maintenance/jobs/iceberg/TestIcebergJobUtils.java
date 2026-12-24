@@ -144,6 +144,26 @@ public class TestIcebergJobUtils {
   }
 
   @Test
+  public void testToSparkTableIdentifierExpandsHierarchicalSchema() {
+    assertEquals("db.t", IcebergJobUtils.toSparkTableIdentifier("db.t"));
+    assertEquals("db.x-y", IcebergJobUtils.toSparkTableIdentifier("db.x-y"));
+    assertEquals(
+        "finance.reporting.daily.t_nested",
+        IcebergJobUtils.toSparkTableIdentifier("finance:reporting:daily.t_nested"));
+    assertEquals("a.b.c.events", IcebergJobUtils.toSparkTableIdentifier("a.b.c.events"));
+  }
+
+  @Test
+  public void testQualifyCatalogTableSqlQuotesHyphenAndNestedSchema() {
+    assertEquals(
+        "`lake_local`.`tm10`.`x-y`",
+        IcebergJobUtils.qualifyCatalogTableSql("lake_local", "tm10.x-y"));
+    assertEquals(
+        "`lake`.`finance`.`reporting`.`daily`.`t_nested`",
+        IcebergJobUtils.qualifyCatalogTableSql("lake", "finance:reporting:daily.t_nested"));
+  }
+
+  @Test
   public void testFormatCliUsageIncludesSharedSparkConfNote() {
     String usage =
         IcebergJobUtils.formatCliUsage(

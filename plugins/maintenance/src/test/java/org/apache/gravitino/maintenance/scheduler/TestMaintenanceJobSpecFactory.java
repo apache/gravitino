@@ -26,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.Config;
+import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.maintenance.model.TableCandidate;
 import org.apache.gravitino.maintenance.policy.MaintenanceAuthConfigs;
@@ -42,6 +43,22 @@ import org.junit.jupiter.api.Test;
 class TestMaintenanceJobSpecFactory {
 
   private static final String GRAVITINO_URI = "http://localhost:8090";
+
+  @Test
+  void testSparkTableIdentifierKeepsHyphenAndExpandsNestedSchema() {
+    Assertions.assertEquals(
+        "tm10.x-y",
+        MaintenanceJobSpecFactory.sparkTableIdentifier(
+            NameIdentifier.of("ml", "lake_local", "tm10", "x-y")));
+    Assertions.assertEquals(
+        "finance.reporting.daily.t_nested",
+        MaintenanceJobSpecFactory.sparkTableIdentifier(
+            NameIdentifier.of("ml", "lake", "finance:reporting:daily", "t_nested")));
+    Assertions.assertEquals(
+        "finance.reporting.daily.t_nested",
+        MaintenanceJobSpecFactory.sparkTableIdentifierFromFullName(
+            "lake.finance:reporting:daily.t_nested"));
+  }
 
   @Test
   void testForCronBuildsTasksAndSharedBags() {

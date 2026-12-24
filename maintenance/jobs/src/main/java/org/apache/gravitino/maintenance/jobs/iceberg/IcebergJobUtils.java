@@ -263,10 +263,40 @@ public final class IcebergJobUtils {
     Preconditions.checkArgument(
         StringUtils.isNotBlank(catalogName), "catalogName must not be blank");
     StringBuilder sql = new StringBuilder(escapeSqlIdentifier(catalogName.trim()));
-    for (String level : IdentifierUtils.sparkTableIdentifierLevels(sparkTableIdentifier)) {
+    for (String level :
+        IdentifierUtils.sparkTableIdentifierLevels(toSparkTableIdentifier(sparkTableIdentifier))) {
       sql.append('.').append(escapeSqlIdentifier(level));
     }
     return sql.toString();
+  }
+
+  /**
+   * Converts a Gravitino hierarchical schema in {@code schema.table} form into a Spark dotted
+   * identifier. The schema may still use {@link IdentifierUtils#DEFAULT_SCHEMA_SEPARATOR} ({@code
+   * :}); Spark SQL cannot parse that separator.
+   *
+   * @param tableIdentifier schema.table or already-dotted Spark identifier
+   * @return Spark identifier with nested namespace levels joined by {@code .}
+   */
+  public static String toSparkTableIdentifier(String tableIdentifier) {
+    IdentifierUtils.sparkTableIdentifierLevels(tableIdentifier);
+    int lastDot = tableIdentifier.lastIndexOf('.');
+    String schema = tableIdentifier.substring(0, lastDot).trim();
+    String table = tableIdentifier.substring(lastDot + 1).trim();
+    String[] segments = schema.split(Pattern.quote(IdentifierUtils.DEFAULT_SCHEMA_SEPARATOR), -1);
+    StringBuilder sparkId = new StringBuilder();
+    for (String segment : segments) {
+      Preconditions.checkArgument(
+          StringUtils.isNotBlank(segment),
+          "hierarchical schema '%s' contains an empty segment",
+          schema);
+      if (sparkId.length() > 0) {
+        sparkId.append('.');
+      }
+      sparkId.append(segment.trim());
+    }
+    sparkId.append('.').append(table);
+    return sparkId.toString();
   }
 
   /**
@@ -293,7 +323,7 @@ public final class IcebergJobUtils {
    * @return the split levels
    */
   public static String[] requireSparkTableIdentifier(String sparkTableIdentifier) {
-    return IdentifierUtils.sparkTableIdentifierLevels(sparkTableIdentifier);
+    return IdentifierUtils.sparkTableIdentifierLevels(toSparkTableIdentifier(sparkTableIdentifier));
   }
 
   /**
@@ -321,7 +351,9 @@ public final class IcebergJobUtils {
    * @param sparkTableIdentifier Spark table id
    */
   public static void appendSqlStringTableArg(StringBuilder sql, String sparkTableIdentifier) {
-    sql.append("table => '").append(escapeSqlString(sparkTableIdentifier)).append("'");
+    sql.append("table => '")
+        .append(escapeSqlString(toSparkTableIdentifier(sparkTableIdentifier)))
+        .append("'");
   }
 
   /**
@@ -332,7 +364,9 @@ public final class IcebergJobUtils {
    * @param sparkTableIdentifier Spark table id
    */
   public static void appendSparkCallStringTableArg(StringBuilder sql, String sparkTableIdentifier) {
-    sql.append("table => '").append(escapeSparkCallStringArg(sparkTableIdentifier)).append("'");
+    sql.append("table => '")
+        .append(escapeSparkCallStringArg(toSparkTableIdentifier(sparkTableIdentifier)))
+        .append("'");
   }
 
   /**
@@ -530,7 +564,7 @@ public final class IcebergJobUtils {
    *
    * @param spark active Spark session
    * @param catalogName Iceberg catalog name
-   * @param tableIdentifier fully qualified table name
+   * @param tableIdentifier schema.table identifier; hierarchical schemas may still use {@code :}
    * @return loaded Iceberg table
    */
   public static Table loadIcebergTable(
@@ -541,7 +575,7 @@ public final class IcebergJobUtils {
       // fails with REQUIRES_SINGLE_PART_NAMESPACE and hides the real REST/config error.
       spark.sessionState().catalogManager().catalog(catalogName);
       return Spark3Util.loadIcebergTable(
-          spark, String.format("%s.%s", catalogName, tableIdentifier));
+          spark, qualifyCatalogTableSql(catalogName, tableIdentifier));
     } catch (RuntimeException e) {
       throw e;
     } catch (Exception e) {
