@@ -77,6 +77,21 @@ public class TestCompactionTriggerEvaluator {
   }
 
   @Test
+  public void testMseTriggerIgnoresFilesIcebergWouldSkip() {
+    IcebergDataCompactionContent content =
+        (IcebergDataCompactionContent) PolicyContents.icebergDataCompaction();
+    Map<String, Object> metrics =
+        mseMetrics(
+            IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+            0L,
+            5L,
+            IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES * 5);
+    metrics.put(IcebergDataCompactionContent.REWRITE_FILE_NUMBER_METRIC, 0L);
+    metrics.put(IcebergDataCompactionContent.REWRITE_TOTAL_SIZE_METRIC, 0L);
+    Assertions.assertFalse(CompactionTriggerEvaluator.shouldMaintain(content, metrics));
+  }
+
+  @Test
   public void testMseTriggerWhenDataFileSizeExceedsTarget() {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent) PolicyContents.icebergDataCompaction();
@@ -181,6 +196,8 @@ public class TestCompactionTriggerEvaluator {
     metrics.put(IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC, deleteFileNumber);
     metrics.put(IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC, dataFileNumber);
     metrics.put(IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC, dataFileSize);
+    metrics.put(IcebergDataCompactionContent.REWRITE_FILE_NUMBER_METRIC, dataFileNumber);
+    metrics.put(IcebergDataCompactionContent.REWRITE_TOTAL_SIZE_METRIC, dataFileSize);
     return metrics;
   }
 }

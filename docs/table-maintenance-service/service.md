@@ -187,17 +187,19 @@ A partitioned table evaluates each partition separately and rewrites when any pa
 Before and after metrics stay table-level.
 If `trigger-expr` is false, the job skips rewrite and does not report after-metrics.
 
-| Phase            | Key                         | Source                                      |
-| ---------------- | --------------------------- | ------------------------------------------- |
-| Before and After | `custom-data-file-mse`      | File inventory (also drives `trigger-expr`) |
-| Before and After | `custom-delete-file-number` | File inventory (also drives `trigger-expr`) |
-| Before and After | `custom-data-file-number`   | File inventory (also drives `trigger-expr`) |
-| Before and After | `custom-data-total-size`    | File inventory (also drives `trigger-expr`) |
-| Before and After | `custom-avg-file-size`      | File inventory                              |
-| Before and After | `custom-total-file-size`    | File inventory                              |
-| Before and After | `custom-file-number`        | File inventory                              |
-| Before and After | `custom-small-file-number`  | File inventory (files smaller than 32 MiB)  |
-| Before and After | `custom-data-mse-ratio`     | `custom-data-file-mse / minDataFileMse`     |
+| Phase            | Key                          | Source                                                    |
+| ---------------- | ---------------------------- | --------------------------------------------------------- |
+| Before and After | `custom-data-file-mse`       | File inventory (also drives `trigger-expr`)               |
+| Before and After | `custom-delete-file-number`  | File inventory (also drives `trigger-expr`)               |
+| Before and After | `custom-data-file-number`    | Data file inventory                                       |
+| Before and After | `custom-data-total-size`     | Data file inventory                                       |
+| Before and After | `custom-rewrite-file-number` | Rewrite-eligible data files (also drives `trigger-expr`)  |
+| Before and After | `custom-rewrite-total-size`  | Rewrite-eligible data size (also drives `trigger-expr`)   |
+| Before and After | `custom-avg-file-size`       | File inventory                                            |
+| Before and After | `custom-total-file-size`     | File inventory                                            |
+| Before and After | `custom-file-number`         | File inventory                                            |
+| Before and After | `custom-small-file-number`   | File inventory (files smaller than 32 MiB)                |
+| Before and After | `custom-data-mse-ratio`      | `custom-data-file-mse / minDataFileMse`                   |
 
 #### Manifest rewrite (`system_iceberg_rewrite_manifests`)
 

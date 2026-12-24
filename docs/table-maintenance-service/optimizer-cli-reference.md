@@ -312,7 +312,7 @@ such as the namespace, the image, the service account, Secrets, and volumes: who
 
 ## Update Statistics
 
-`builtin-iceberg-update-stats` reads a table and writes back the statistics and metrics that policies evaluate. Compaction policies read `custom-data-file-mse`, `custom-data-file-number`, `custom-data-total-size`, and `custom-delete-file-number`, so nothing else will fire until this job has run at least once.
+`builtin-iceberg-update-stats` reads a table and writes back the statistics and metrics that policies evaluate. Compaction policies read `custom-data-file-mse`, `custom-rewrite-file-number`, `custom-rewrite-total-size`, and `custom-delete-file-number`, so nothing else will fire until this job has run at least once.
 
 `updater_options` must include `gravitino_uri` for every `update_mode` (including `metrics`): the job
 loads `gravitino.schema.separator` from that server's `GET /configs` and maps Spark
@@ -324,6 +324,9 @@ may be empty). Metrics are written over JDBC to that repository; there is no emb
 Optional jobConf `options` is the same Iceberg rewrite options JSON used by
 `builtin-iceberg-rewrite-data-files`. The job reads `target-file-size-bytes` from that map when
 computing `custom-data-file-mse`. If the key is absent, the default is `134217728`.
+It also reads `min-file-size-bytes` and `max-file-size-bytes` when computing
+`custom-rewrite-file-number` and `custom-rewrite-total-size`. Missing values use Iceberg's
+defaults: `0.75` and `1.8` times the target file size.
 
 Its `jobConf` is documented in [Configuration](./optimizer-configuration.md#job-submission-configuration).
 

@@ -77,6 +77,9 @@ class TestGravitinoPolicyCompactionStrategy {
             new StatisticEntryImpl("custom-delete-file-number", StatisticValues.longValue(5L)),
             new StatisticEntryImpl("custom-data-file-number", StatisticValues.longValue(4L)),
             new StatisticEntryImpl("custom-data-total-size", StatisticValues.longValue(1048576L)),
+            new StatisticEntryImpl("custom-rewrite-file-number", StatisticValues.longValue(4L)),
+            new StatisticEntryImpl(
+                "custom-rewrite-total-size", StatisticValues.longValue(1048576L)),
             new StatisticEntryImpl("custom-file-number", StatisticValues.longValue(4L)));
 
     StrategyHandlerContext context =
@@ -137,6 +140,9 @@ class TestGravitinoPolicyCompactionStrategy {
             new StatisticEntryImpl("custom-delete-file-number", StatisticValues.longValue(5L)),
             new StatisticEntryImpl("custom-data-file-number", StatisticValues.longValue(5L)),
             new StatisticEntryImpl("custom-data-total-size", StatisticValues.longValue(1048576L)),
+            new StatisticEntryImpl("custom-rewrite-file-number", StatisticValues.longValue(5L)),
+            new StatisticEntryImpl(
+                "custom-rewrite-total-size", StatisticValues.longValue(1048576L)),
             new StatisticEntryImpl("custom-file-number", StatisticValues.longValue(5L)));
 
     StrategyHandlerContext context =

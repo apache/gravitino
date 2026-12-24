@@ -53,8 +53,8 @@ public class TestMaintenanceTriggerGate {
     rules.put("minDataFileMse", 10);
     String mse = IcebergDataCompactionContent.DATA_FILE_MSE_METRIC;
     String dels = IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC;
-    String dataFiles = IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC;
-    String dataSize = IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC;
+    String dataFiles = IcebergDataCompactionContent.REWRITE_FILE_NUMBER_METRIC;
+    String dataSize = IcebergDataCompactionContent.REWRITE_TOTAL_SIZE_METRIC;
     assertFalse(
         MaintenanceTriggerGate.shouldMaintain(
             Policy.BuiltInType.ICEBERG_COMPACTION,
@@ -191,8 +191,8 @@ public class TestMaintenanceTriggerGate {
     Map<String, Object> metrics = new HashMap<>();
     metrics.put(IcebergDataCompactionContent.DATA_FILE_MSE_METRIC, Double.parseDouble(mse));
     metrics.put(IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC, deleteFiles);
-    metrics.put(IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC, dataFiles);
-    metrics.put(IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC, dataFileSize);
+    metrics.put(IcebergDataCompactionContent.REWRITE_FILE_NUMBER_METRIC, dataFiles);
+    metrics.put(IcebergDataCompactionContent.REWRITE_TOTAL_SIZE_METRIC, dataFileSize);
     return metrics;
   }
 
@@ -203,9 +203,9 @@ public class TestMaintenanceTriggerGate {
         mse,
         IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC,
         deleteFiles,
-        IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC,
+        IcebergDataCompactionContent.REWRITE_FILE_NUMBER_METRIC,
         dataFiles,
-        IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC,
+        IcebergDataCompactionContent.REWRITE_TOTAL_SIZE_METRIC,
         dataFileSize);
   }
 

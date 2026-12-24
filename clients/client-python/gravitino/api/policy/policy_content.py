@@ -483,6 +483,8 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     DELETE_FILE_NUMBER_METRIC: ClassVar[str] = "custom-delete-file-number"
     DATA_FILE_NUMBER_METRIC: ClassVar[str] = "custom-data-file-number"
     DATA_TOTAL_SIZE_METRIC: ClassVar[str] = "custom-data-total-size"
+    REWRITE_FILE_NUMBER_METRIC: ClassVar[str] = "custom-rewrite-file-number"
+    REWRITE_TOTAL_SIZE_METRIC: ClassVar[str] = "custom-rewrite-total-size"
     FILE_NUMBER_METRIC: ClassVar[str] = "custom-file-number"
 
     DEFAULT_TARGET_FILE_SIZE_BYTES: ClassVar[int] = 134217728
@@ -555,11 +557,11 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
         + " >= "
         + MIN_DATA_FILE_MSE_KEY
         + " && ("
-        + DATA_FILE_NUMBER_METRIC
+        + REWRITE_FILE_NUMBER_METRIC
         + " >= "
         + MIN_INPUT_FILES_KEY
         + " || "
-        + DATA_TOTAL_SIZE_METRIC
+        + REWRITE_TOTAL_SIZE_METRIC
         + " > "
         + TARGET_FILE_SIZE_BYTES_KEY
         + ")) || "

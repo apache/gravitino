@@ -43,7 +43,7 @@ public class TestIcebergUpdateStatsJob {
     assertNotNull(template);
     assertEquals("builtin-iceberg-update-stats", template.name());
     assertTrue(template.name().matches(JobTemplateProvider.BUILTIN_NAME_PATTERN));
-    assertEquals("v6", template.customFields().get(JobTemplateProvider.PROPERTY_VERSION_KEY));
+    assertEquals("v7", template.customFields().get(JobTemplateProvider.PROPERTY_VERSION_KEY));
   }
 
   @Test
@@ -119,19 +119,33 @@ public class TestIcebergUpdateStatsJob {
     assertTrue(tableSql.contains("AS `data-file-mse`"));
     assertTrue(tableSql.contains("AS `data-file-number`"));
     assertTrue(tableSql.contains("AS `data-total-size`"));
+    assertTrue(tableSql.contains("AS `rewrite-file-number`"));
+    assertTrue(tableSql.contains("AS `rewrite-total-size`"));
     assertTrue(tableSql.contains("AS `delete-file-number`"));
     assertTrue(tableSql.contains("CASE WHEN content = 0 THEN POWER("));
     assertTrue(tableSql.contains("file_size_in_bytes < 33554432"));
     assertTrue(tableSql.contains("134217728 - LEAST(134217728, file_size_in_bytes)"));
+    assertTrue(tableSql.contains("file_size_in_bytes < 100663296"));
+    assertTrue(tableSql.contains("file_size_in_bytes > 241591910"));
     assertTrue(partitionSql.contains("FROM `cat`.`db`.`tbl`.`files`"));
     assertTrue(partitionSql.contains("GROUP BY partition"));
     assertTrue(partitionSql.startsWith("SELECT partition"));
     assertTrue(partitionSql.contains("file_size_in_bytes < 33554432"));
     assertTrue(partitionSql.contains("134217728 - LEAST(134217728, file_size_in_bytes)"));
+    assertTrue(partitionSql.contains("AS `rewrite-file-number`"));
+    assertTrue(partitionSql.contains("file_size_in_bytes < 100663296"));
+    assertTrue(partitionSql.contains("file_size_in_bytes > 241591910"));
 
     String customSql =
         IcebergUpdateStatsAndMetricsJob.buildTableStatsSql("cat", "db.tbl", 268435456L);
     assertTrue(customSql.contains("268435456 - LEAST(268435456, file_size_in_bytes)"));
+    assertTrue(customSql.contains("file_size_in_bytes < 201326592"));
+    assertTrue(customSql.contains("file_size_in_bytes > 483183820"));
+    String customRangeSql =
+        IcebergUpdateStatsAndMetricsJob.buildTableStatsSql(
+            "cat", "db.tbl", 268435456L, 1048576L, 2097152L);
+    assertTrue(customRangeSql.contains("file_size_in_bytes < 1048576"));
+    assertTrue(customRangeSql.contains("file_size_in_bytes > 2097152"));
     assertEquals(134217728L, IcebergJobUtils.resolveTargetFileSizeBytes(null));
     assertEquals(
         268435456L,

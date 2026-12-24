@@ -88,6 +88,20 @@ public class TestPolicyContents {
         IcebergDataCompactionContent.computeMinDataFileMse(268435456L, 0.2D),
         content.minDataFileMse());
     Assertions.assertEquals(
+        (long) (IcebergDataCompactionContent.DEFAULT_MIN_FILE_SIZE_RATIO * 268435456L),
+        IcebergDataCompactionContent.defaultMinFileSizeBytes(268435456L));
+    Assertions.assertEquals(
+        (long) (IcebergDataCompactionContent.DEFAULT_MAX_FILE_SIZE_RATIO * 268435456L),
+        IcebergDataCompactionContent.defaultMaxFileSizeBytes(268435456L));
+    Assertions.assertEquals(
+        100663296L,
+        IcebergDataCompactionContent.defaultMinFileSizeBytes(
+            IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES));
+    Assertions.assertEquals(
+        241591910L,
+        IcebergDataCompactionContent.defaultMaxFileSizeBytes(
+            IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES));
+    Assertions.assertEquals(
         "268435456",
         content.rewriteOptions().get(IcebergDataCompactionContent.TARGET_FILE_SIZE_OPTION));
     Assertions.assertDoesNotThrow(content::validate);
@@ -164,8 +178,8 @@ public class TestPolicyContents {
     Assertions.assertEquals(100L, content.rules().get("deleteFileNumberWeight"));
     Assertions.assertEquals(50L, content.rules().get("max-partition-num"));
     Assertions.assertEquals(
-        "(custom-data-file-mse >= minDataFileMse && (custom-data-file-number >= minInputFiles"
-            + " || custom-data-total-size > targetFileSizeBytes))"
+        "(custom-data-file-mse >= minDataFileMse && (custom-rewrite-file-number >= minInputFiles"
+            + " || custom-rewrite-total-size > targetFileSizeBytes))"
             + " || custom-delete-file-number >= minDeleteFileNumber",
         content.rules().get("trigger-expr"));
     Assertions.assertEquals(

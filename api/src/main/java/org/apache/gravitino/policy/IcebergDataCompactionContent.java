@@ -107,14 +107,26 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   /** Metric name for delete file number. */
   public static final String DELETE_FILE_NUMBER_METRIC = "custom-delete-file-number";
 
-  /** Metric name for data file count. Used by the default compaction {@code trigger-expr}. */
+  /** Metric name for data file count. Inventory metric; not used by the default trigger. */
   public static final String DATA_FILE_NUMBER_METRIC = "custom-data-file-number";
 
   /**
-   * Metric name for total data file size in bytes. Used by the default compaction {@code
-   * trigger-expr}.
+   * Metric name for total data file size in bytes. Inventory metric; not used by the default
+   * trigger.
    */
   public static final String DATA_TOTAL_SIZE_METRIC = "custom-data-total-size";
+
+  /**
+   * Metric name for data files Iceberg {@code rewrite_data_files} would select by size. Used by the
+   * default compaction {@code trigger-expr}.
+   */
+  public static final String REWRITE_FILE_NUMBER_METRIC = "custom-rewrite-file-number";
+
+  /**
+   * Metric name for the total size of rewrite-eligible data files. Used by the default compaction
+   * {@code trigger-expr}.
+   */
+  public static final String REWRITE_TOTAL_SIZE_METRIC = "custom-rewrite-total-size";
 
   /** TMS S0/S1 metric: average data file size in bytes. */
   public static final String AVG_FILE_SIZE_METRIC = "custom-avg-file-size";
@@ -137,6 +149,18 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
 
   /** Default compaction target file size: 128 MiB. */
   public static final long DEFAULT_TARGET_FILE_SIZE_BYTES = 128L * 1024 * 1024;
+
+  /**
+   * Iceberg {@code rewrite_data_files} default {@code min-file-size-bytes} as a fraction of the
+   * target file size.
+   */
+  public static final double DEFAULT_MIN_FILE_SIZE_RATIO = 0.75D;
+
+  /**
+   * Iceberg {@code rewrite_data_files} default {@code max-file-size-bytes} as a fraction of the
+   * target file size.
+   */
+  public static final double DEFAULT_MAX_FILE_SIZE_RATIO = 1.8D;
 
   /** Default MSE tolerance as a fraction of {@link #DEFAULT_TARGET_FILE_SIZE_BYTES}. */
   public static final double DEFAULT_TOLERANCE = 0.15D;
@@ -178,6 +202,12 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
 
   /** Iceberg {@code rewrite_data_files} option for the rewrite target file size. */
   public static final String TARGET_FILE_SIZE_OPTION = "target-file-size-bytes";
+
+  /** Iceberg rewrite option for the minimum file size selected for rewrite. */
+  public static final String MIN_FILE_SIZE_BYTES_OPTION = "min-file-size-bytes";
+
+  /** Iceberg rewrite option for the maximum file size selected for rewrite. */
+  public static final String MAX_FILE_SIZE_BYTES_OPTION = "max-file-size-bytes";
 
   /**
    * Iceberg {@code rewrite_data_files} option that requires a minimum number of input files before
@@ -233,8 +263,6 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   private static final Set<String> REWRITE_JOB_ORDERS =
       ImmutableSet.of("bytes-asc", "bytes-desc", "files-asc", "files-desc", "none");
   // Names mirror Iceberg RewriteDataFiles / SizeBasedFileRewriter / SizeBasedDataRewriter.
-  private static final String MIN_FILE_SIZE_BYTES_OPTION = "min-file-size-bytes";
-  private static final String MAX_FILE_SIZE_BYTES_OPTION = "max-file-size-bytes";
   private static final String MAX_FILE_GROUP_SIZE_BYTES_OPTION = "max-file-group-size-bytes";
   private static final String MAX_CONCURRENT_FILE_GROUP_REWRITES_OPTION =
       "max-concurrent-file-group-rewrites";
@@ -275,11 +303,11 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
           + " >= "
           + MIN_DATA_FILE_MSE_KEY
           + " && ("
-          + DATA_FILE_NUMBER_METRIC
+          + REWRITE_FILE_NUMBER_METRIC
           + " >= "
           + MIN_INPUT_FILES_KEY
           + " || "
-          + DATA_TOTAL_SIZE_METRIC
+          + REWRITE_TOTAL_SIZE_METRIC
           + " > "
           + TARGET_FILE_SIZE_BYTES_KEY
           + ")) || "
@@ -395,6 +423,26 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   }
 
   /**
+   * Default Iceberg {@code min-file-size-bytes} for {@code targetFileSizeBytes}.
+   *
+   * @param targetFileSizeBytes compaction target file size in bytes
+   * @return minimum file size Iceberg selects for rewrite
+   */
+  public static long defaultMinFileSizeBytes(long targetFileSizeBytes) {
+    return (long) (DEFAULT_MIN_FILE_SIZE_RATIO * targetFileSizeBytes);
+  }
+
+  /**
+   * Default Iceberg {@code max-file-size-bytes} for {@code targetFileSizeBytes}.
+   *
+   * @param targetFileSizeBytes compaction target file size in bytes
+   * @return maximum file size Iceberg selects for rewrite when exceeded
+   */
+  public static long defaultMaxFileSizeBytes(long targetFileSizeBytes) {
+    return (long) (DEFAULT_MAX_FILE_SIZE_RATIO * targetFileSizeBytes);
+  }
+
+  /**
    * Fills missing rewrite options from {@link #DEFAULT_REWRITE_OPTIONS}.
    *
    * <p>Caller entries win. Defaults (today only {@value DELETE_FILE_THRESHOLD_OPTION}) are applied
@@ -451,7 +499,7 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   }
 
   /**
-   * Returns the minimum {@value DATA_FILE_NUMBER_METRIC} required by the MSE trigger branch.
+   * Returns the minimum {@value REWRITE_FILE_NUMBER_METRIC} required by the MSE trigger branch.
    *
    * @return minimum input file count
    */

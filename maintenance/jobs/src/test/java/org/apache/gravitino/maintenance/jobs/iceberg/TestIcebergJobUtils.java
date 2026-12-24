@@ -30,6 +30,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.spark.SparkConf;
 import org.junit.jupiter.api.Test;
 
@@ -160,6 +161,27 @@ public class TestIcebergJobUtils {
     assertThrows(
         IllegalArgumentException.class,
         () -> IcebergJobUtils.resolveTargetFileSizeBytes("{\"target-file-size-bytes\":\"-1\"}"));
+    assertEquals(
+        IcebergDataCompactionContent.defaultMinFileSizeBytes(
+            IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES),
+        IcebergJobUtils.resolveMinFileSizeBytes(null));
+    assertEquals(
+        IcebergDataCompactionContent.defaultMaxFileSizeBytes(
+            IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES),
+        IcebergJobUtils.resolveMaxFileSizeBytes(null));
+    assertEquals(
+        IcebergDataCompactionContent.defaultMinFileSizeBytes(536870912L),
+        IcebergJobUtils.resolveMinFileSizeBytes("{\"target-file-size-bytes\":\"536870912\"}"));
+    assertEquals(
+        1048576L, IcebergJobUtils.resolveMinFileSizeBytes("{\"min-file-size-bytes\":\"1048576\"}"));
+    assertEquals(
+        2097152L, IcebergJobUtils.resolveMaxFileSizeBytes("{\"max-file-size-bytes\":\"2097152\"}"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> IcebergJobUtils.resolveMinFileSizeBytes("{\"min-file-size-bytes\":\"0\"}"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> IcebergJobUtils.resolveMaxFileSizeBytes("{\"max-file-size-bytes\":\"-1\"}"));
   }
 
   @Test

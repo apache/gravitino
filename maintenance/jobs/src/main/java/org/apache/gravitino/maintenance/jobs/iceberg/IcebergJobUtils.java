@@ -28,6 +28,7 @@ import java.time.DateTimeException;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -467,6 +468,66 @@ public final class IcebergJobUtils {
       return parsed;
     } catch (NumberFormatException e) {
       throw new IllegalArgumentException("target-file-size-bytes must be a positive long", e);
+    }
+  }
+
+  /**
+   * Resolves Iceberg {@code min-file-size-bytes} from shared {@code options}.
+   *
+   * <p>When the option is absent, uses Iceberg's default {@code 0.75 * target-file-size-bytes}.
+   *
+   * @param optionsJson rewrite/update-stats {@code options} JSON, or {@code null} when unset
+   * @return minimum file size selected for rewrite
+   */
+  public static long resolveMinFileSizeBytes(@Nullable String optionsJson) {
+    Map<String, String> options = parseResolvedOptions(optionsJson);
+    long targetFileSizeBytes =
+        parseTargetFileSizeBytes(options.get(IcebergDataCompactionContent.TARGET_FILE_SIZE_OPTION));
+    return parsePositiveLongOption(
+        options.get(IcebergDataCompactionContent.MIN_FILE_SIZE_BYTES_OPTION),
+        IcebergDataCompactionContent.defaultMinFileSizeBytes(targetFileSizeBytes),
+        IcebergDataCompactionContent.MIN_FILE_SIZE_BYTES_OPTION);
+  }
+
+  /**
+   * Resolves Iceberg {@code max-file-size-bytes} from shared {@code options}.
+   *
+   * <p>When the option is absent, uses Iceberg's default {@code 1.8 * target-file-size-bytes}.
+   *
+   * @param optionsJson rewrite/update-stats {@code options} JSON, or {@code null} when unset
+   * @return maximum file size selected for rewrite when exceeded
+   */
+  public static long resolveMaxFileSizeBytes(@Nullable String optionsJson) {
+    Map<String, String> options = parseResolvedOptions(optionsJson);
+    long targetFileSizeBytes =
+        parseTargetFileSizeBytes(options.get(IcebergDataCompactionContent.TARGET_FILE_SIZE_OPTION));
+    return parsePositiveLongOption(
+        options.get(IcebergDataCompactionContent.MAX_FILE_SIZE_BYTES_OPTION),
+        IcebergDataCompactionContent.defaultMaxFileSizeBytes(targetFileSizeBytes),
+        IcebergDataCompactionContent.MAX_FILE_SIZE_BYTES_OPTION);
+  }
+
+  private static Map<String, String> parseResolvedOptions(@Nullable String optionsJson) {
+    String resolved = nullIfUnresolvedPlaceholder(optionsJson);
+    if (StringUtils.isBlank(resolved)) {
+      return Collections.emptyMap();
+    }
+    return parseOptionsJson(resolved);
+  }
+
+  private static long parsePositiveLongOption(
+      @Nullable String value, long defaultValue, String optionName) {
+    if (StringUtils.isBlank(value)) {
+      return defaultValue;
+    }
+    try {
+      long parsed = Long.parseLong(value.trim());
+      if (parsed <= 0) {
+        throw new IllegalArgumentException(optionName + " must be a positive long");
+      }
+      return parsed;
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException(optionName + " must be a positive long", e);
     }
   }
 
