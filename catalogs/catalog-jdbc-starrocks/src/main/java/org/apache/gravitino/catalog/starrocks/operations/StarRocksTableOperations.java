@@ -45,8 +45,8 @@ import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcColumnDefaultValueConverter;
-import org.apache.gravitino.catalog.jdbc.operation.JdbcTableOperations;
 import org.apache.gravitino.catalog.jdbc.operation.JdbcTablePartitionOperations;
+import org.apache.gravitino.catalog.jdbc.operation.MysqlCompatibleTableOperations;
 import org.apache.gravitino.catalog.starrocks.utils.StarRocksUtils;
 import org.apache.gravitino.exceptions.NoSuchColumnException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
@@ -65,7 +65,7 @@ import org.apache.gravitino.rel.partitions.ListPartition;
 import org.apache.gravitino.rel.partitions.RangePartition;
 
 /** Table operations for StarRocks. */
-public class StarRocksTableOperations extends JdbcTableOperations {
+public class StarRocksTableOperations extends MysqlCompatibleTableOperations {
 
   private static final String AUTO_INCREMENT = "AUTO_INCREMENT";
   private static final String NEW_LINE = "\n";
@@ -168,7 +168,7 @@ public class StarRocksTableOperations extends JdbcTableOperations {
           alterSql.add(deleteColSql);
         }
       } else if (change instanceof TableChange.RemoveProperty) {
-        throw new IllegalArgumentException("Remove property is not supported yet.");
+        throw new UnsupportedOperationException("Remove property is not supported yet.");
       } else if (change instanceof TableChange.RenameColumn) {
         TableChange.RenameColumn renameColumn = (TableChange.RenameColumn) change;
         lazyLoadTable = getOrCreateTable(databaseName, tableName, lazyLoadTable);

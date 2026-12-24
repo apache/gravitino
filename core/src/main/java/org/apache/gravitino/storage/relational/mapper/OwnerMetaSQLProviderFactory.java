@@ -24,6 +24,7 @@ import java.util.Map;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.storage.relational.JDBCBackend.JDBCBackendType;
 import org.apache.gravitino.storage.relational.mapper.provider.base.OwnerMetaBaseSQLProvider;
+import org.apache.gravitino.storage.relational.mapper.provider.h2.OwnerMetaH2Provider;
 import org.apache.gravitino.storage.relational.mapper.provider.postgresql.OwnerMetaPostgreSQLProvider;
 import org.apache.gravitino.storage.relational.po.OwnerRelForDeletion;
 import org.apache.gravitino.storage.relational.po.OwnerRelPO;
@@ -50,8 +51,6 @@ public class OwnerMetaSQLProviderFactory {
   }
 
   static class OwnerMetaMySQLProvider extends OwnerMetaBaseSQLProvider {}
-
-  static class OwnerMetaH2Provider extends OwnerMetaBaseSQLProvider {}
 
   /** Returns SQL that locks an active metadata object before assigning its owner. */
   public static String selectMetadataObjectIdForUpdate(

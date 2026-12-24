@@ -158,6 +158,20 @@ public class IcebergCleanupJobStore {
   }
 
   /**
+   * Returns an owned job to the queue without changing its failure history.
+   *
+   * @param id job id
+   * @param heartbeat the caller's last heartbeat
+   * @return true if the job was still RUNNING and owned by the caller
+   */
+  public boolean releaseJob(long id, long heartbeat) {
+    long now = System.currentTimeMillis();
+    return SessionUtils.doWithCommitAndFetchResult(
+            IcebergCleanupJobMapper.class, mapper -> mapper.releaseJob(id, heartbeat, now))
+        > 0;
+  }
+
+  /**
    * Refreshes a heartbeat with compare-and-swap ownership check.
    *
    * @param id job id

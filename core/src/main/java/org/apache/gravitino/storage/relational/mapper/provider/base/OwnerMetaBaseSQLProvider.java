@@ -47,6 +47,27 @@ public class OwnerMetaBaseSQLProvider {
     return DatabaseTimeSQL.MYSQL;
   }
 
+  /**
+   * Returns a deleted_at that is newer than every retired owner row of the same object. A
+   * millisecond clock can repeat a value when owner changes happen in quick succession, which would
+   * break the owner_meta unique key. Owner writes on one object are serialized by its row lock, so
+   * reading the maximum here cannot race another owner change.
+   *
+   * @param now the current-time expression for this database
+   * @return an expression for a deleted_at newer than any retired row of the same object
+   */
+  protected String newerRetiredAtExpression(String now) {
+    return "GREATEST("
+        + now
+        + ", (SELECT COALESCE(MAX(retired.deleted_at), 0) + 1 FROM "
+        + OWNER_TABLE_NAME
+        + " retired WHERE retired.metadata_object_id = "
+        + OWNER_TABLE_NAME
+        + ".metadata_object_id AND retired.metadata_object_type = "
+        + OWNER_TABLE_NAME
+        + ".metadata_object_type))";
+  }
+
   public String selectUserOwnerMetaByMetadataObjectIdAndType(
       @Param("metadataObjectId") Long metadataObjectId,
       @Param("metadataObjectType") String metadataObjectType) {
