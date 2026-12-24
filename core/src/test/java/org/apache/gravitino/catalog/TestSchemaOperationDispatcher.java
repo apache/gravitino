@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.catalog;
 
+import static org.apache.gravitino.Entity.EntityType.FUNCTION;
 import static org.apache.gravitino.Entity.EntityType.SCHEMA;
 import static org.apache.gravitino.StringIdentifier.ID_KEY;
 import static org.apache.gravitino.TestBasePropertiesMetadata.COMMENT_KEY;
@@ -31,6 +32,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 
 import com.google.common.base.Throwables;
@@ -65,10 +67,12 @@ import org.apache.gravitino.connector.TestCatalogOperations;
 import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
+import org.apache.gravitino.exceptions.NonEmptySchemaException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.meta.AuditInfo;
+import org.apache.gravitino.meta.FunctionEntity;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.secret.SecretBinding;
 import org.apache.gravitino.secret.SecretConstants;
@@ -690,6 +694,79 @@ public class TestSchemaOperationDispatcher extends TestOperationDispatcher {
         RuntimeException.class, () -> dispatcher.dropSchema(schemaIdent, false));
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"function", "draft"})
+  void testDropSchemaWithGravitinoOnlyObjects(String kind) throws Exception {
+    NameIdentifier ident = NameIdentifier.of(metalake, catalog, "schema_with_" + kind);
+    dispatcher.createSchema(ident, "comment", Map.of("k1", "v1", "k2", "v2"));
+    TestCatalog base =
+        (TestCatalog)
+            catalogManager.loadCatalogAndWrap(NameIdentifier.of(metalake, catalog)).catalog();
+    TestCatalogOperations original = (TestCatalogOperations) base.ops();
+    TestCatalogOperations source = spy(original);
+    FieldUtils.writeField(base, "ops", source, true);
+    try {
+      stubGravitinoOnlyObject(ident, kind);
+      Assertions.assertThrows(
+          NonEmptySchemaException.class, () -> dispatcher.dropSchema(ident, false));
+      Assertions.assertTrue(source.schemaExists(ident));
+      Assertions.assertTrue(entityStore.exists(ident, SCHEMA));
+      verify(source, never()).dropSchema(eq(ident), anyBoolean());
+      verify(entityStore, never()).delete(eq(ident), eq(SCHEMA), anyBoolean());
+      Namespace schemaNs = Namespace.of(metalake, catalog, ident.name());
+      if ("function".equals(kind)) {
+        verify(entityStore).list(schemaNs, FunctionEntity.class, FUNCTION);
+      } else {
+        verify(entityStore).listSemanticModelIdentifiers(schemaNs);
+      }
+
+      clearInvocations(entityStore);
+      Assertions.assertTrue(dispatcher.dropSchema(ident, true));
+      Assertions.assertFalse(source.schemaExists(ident));
+      Assertions.assertFalse(entityStore.exists(ident, SCHEMA));
+      verify(entityStore, never()).list(any(), eq(FunctionEntity.class), eq(FUNCTION));
+      verify(entityStore, never()).listSemanticModelIdentifiers(any());
+    } finally {
+      FieldUtils.writeField(base, "ops", original, true);
+      dispatcher.dropSchema(ident, true);
+    }
+  }
+
+  @Test
+  void testDropSchemaFailsSafelyOnStoreReadError() throws Exception {
+    NameIdentifier ident = NameIdentifier.of(metalake, catalog, "schema_read_failure");
+    Namespace schemaNs = Namespace.of(metalake, catalog, ident.name());
+    dispatcher.createSchema(ident, "comment", Map.of("k1", "v1", "k2", "v2"));
+    IOException failure = new IOException("Store unavailable");
+    doThrow(failure).when(entityStore).listSemanticModelIdentifiers(schemaNs);
+    try {
+      RuntimeException error =
+          Assertions.assertThrows(
+              RuntimeException.class, () -> dispatcher.dropSchema(ident, false));
+      Assertions.assertSame(failure, error.getCause());
+      Assertions.assertTrue(entityStore.exists(ident, SCHEMA));
+      boolean exists =
+          catalogManager.doWithCatalogWrapper(
+              NameIdentifier.of(metalake, catalog),
+              wrapper -> wrapper.doWithSchemaOps(ops -> ops.schemaExists(ident)));
+      Assertions.assertTrue(exists);
+    } finally {
+      dispatcher.dropSchema(ident, true);
+    }
+  }
+
+  @Test
+  void testDropSchemaWithoutLocalRegistration() throws Exception {
+    NameIdentifier ident = NameIdentifier.of(metalake, catalog, "unregistered_schema");
+    Namespace schemaNs = Namespace.of(metalake, catalog, ident.name());
+    dispatcher.createSchema(ident, "comment", Map.of("k1", "v1", "k2", "v2"));
+    entityStore.delete(ident, SCHEMA);
+    doThrow(new NoSuchEntityException("Missing schema %s", ident))
+        .when(entityStore)
+        .list(schemaNs, FunctionEntity.class, FUNCTION);
+    Assertions.assertTrue(dispatcher.dropSchema(ident, false));
+  }
+
   @Test
   public void testImportSchemaPropagatesOptimisticLockConflict() throws IOException {
     NameIdentifier schemaIdent = NameIdentifier.of(metalake, catalog, "schema_import_occ");
@@ -729,10 +806,10 @@ public class TestSchemaOperationDispatcher extends TestOperationDispatcher {
     }
   }
 
-  @Test
-  public void testDropMissingSchemaPreservesStoredEntity() throws IOException {
-    reset(entityStore);
-    NameIdentifier schemaIdent = NameIdentifier.of(metalake, catalog, "schema_renamed_out_of_band");
+  @ParameterizedTest
+  @ValueSource(strings = {"empty", "function", "draft"})
+  void testDropMissingSchemaPreservesStoredEntity(String kind) throws IOException {
+    NameIdentifier schemaIdent = NameIdentifier.of(metalake, catalog, "missing_with_" + kind);
     Map<String, String> props = ImmutableMap.of("k1", "v1", "k2", "v2");
     dispatcher.createSchema(schemaIdent, "comment", props);
 
@@ -744,8 +821,32 @@ public class TestSchemaOperationDispatcher extends TestOperationDispatcher {
           return null;
         });
 
-    Assertions.assertFalse(dispatcher.dropSchema(schemaIdent, false));
-    Assertions.assertTrue(entityStore.exists(schemaIdent, SCHEMA));
+    try {
+      if (!"empty".equals(kind)) {
+        stubGravitinoOnlyObject(schemaIdent, kind);
+      }
+      Assertions.assertFalse(dispatcher.dropSchema(schemaIdent, false));
+      Assertions.assertTrue(entityStore.exists(schemaIdent, SCHEMA));
+      verify(entityStore, never()).delete(eq(schemaIdent), eq(SCHEMA), anyBoolean());
+    } finally {
+      dispatcher.dropSchema(schemaIdent, true);
+    }
+  }
+
+  @Test
+  void testMissingSchemaWithFunctionSurvivesOrphanCleanup() throws IOException {
+    NameIdentifier parent = NameIdentifier.of(metalake, catalog, "missing_parent");
+    NameIdentifier leaf = NameIdentifier.of(metalake, catalog, "missing_parent:leaf");
+    putSchemaEntity(parent);
+    putSchemaEntity(leaf);
+    try {
+      stubGravitinoOnlyObject(leaf, "function");
+      Assertions.assertFalse(dispatcher.dropSchema(leaf, false));
+      Assertions.assertTrue(entityStore.exists(leaf, SCHEMA));
+      Assertions.assertTrue(entityStore.exists(parent, SCHEMA));
+    } finally {
+      dispatcher.dropSchema(parent, true);
+    }
   }
 
   @Test
@@ -1225,6 +1326,20 @@ public class TestSchemaOperationDispatcher extends TestOperationDispatcher {
             dispatcher.alterSchema(
                 schemaIdent, SchemaChange.setProperty("k3", HiddenPropertyMaskUtils.MASKED_VALUE)),
         "k3");
+  }
+
+  private void stubGravitinoOnlyObject(NameIdentifier ident, String kind) throws IOException {
+    Namespace schemaNs = Namespace.of(metalake, catalog, ident.name());
+    if ("function".equals(kind)) {
+      doReturn(List.of(mock(FunctionEntity.class)))
+          .when(entityStore)
+          .list(schemaNs, FunctionEntity.class, FUNCTION);
+    } else {
+      // Unpublished drafts appear in the identifier listing even without a published model.
+      doReturn(List.of(NameIdentifier.of(schemaNs, "model")))
+          .when(entityStore)
+          .listSemanticModelIdentifiers(schemaNs);
+    }
   }
 
   private static SecretManager memorySecretManager() {
