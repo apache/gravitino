@@ -107,9 +107,13 @@ checks for overlaps when data is about to be deleted and when an overlap is abou
 
 Dropping a managed fileset, dropping a schema with cascade, and force dropping a catalog are refused
 with an in-use error (HTTP 409, code 1010) if one of the locations to be deleted overlaps the
-location of a fileset that is not part of the drop, whatever its type. Nothing is deleted. The
-message names the filesets you are allowed to load and counts the others; ask the metalake owner
-about those.
+location of a fileset that is not part of the drop, whatever its type. The message names the
+filesets you are allowed to load and counts the others; ask the metalake owner about those.
+
+The whole drop is checked before anything is deleted, so nothing is deleted if that check refuses it.
+A cascading or force drop then checks each fileset again right before deleting its files. If an
+overlapping fileset was registered in the meantime, the drop is refused partway: the filesets dropped
+before that stay deleted, and the others are kept. Resolve the overlap and retry the drop.
 
 Depending on which data should survive, resolve a refused drop as follows:
 
@@ -145,6 +149,11 @@ These checks do not make it safe to share storage between unrelated data:
 - Locations are compared as written, after normalizing equivalent schemes such as `s3` and `s3a`,
   and default ports. Different names for the same storage are not recognized, for example an HDFS
   nameservice and the host name of a NameNode.
+- Endpoints and other connection settings are not compared, because different endpoints often address
+  the same storage. If two independent storage systems use the same bucket name or nameservice and
+  overlapping paths, for example two MinIO services that both have `s3a://warehouse/data`, a drop that
+  would be safe is refused. To drop such a managed fileset, convert it to `EXTERNAL`, drop it, and
+  remove its files by hand.
 - A drop does not block new filesets. A fileset registered after the drop's last check and before
   its files are deleted is not protected if its creation is not checked: in the default mode, or in
   a catalog with `disable-filesystem-ops=true`. In a cascading drop, this also applies to a fileset
