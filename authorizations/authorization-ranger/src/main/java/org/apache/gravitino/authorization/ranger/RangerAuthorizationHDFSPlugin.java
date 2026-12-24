@@ -757,7 +757,7 @@ public class RangerAuthorizationHDFSPlugin extends RangerAuthorizationPlugin {
         "Missing catalog warehouse location");
     String warehouse = warehousePath(removal.getLocations().get(0));
     if (peerLocations.getOrDefault(locationService, Set.of()).stream()
-        .map(RangerAuthorizationHDFSPlugin::warehousePath)
+        .map(RangerAuthorizationHDFSPlugin::normalizePeerPath)
         .anyMatch(warehouse::equals)) {
       return true;
     }
@@ -803,6 +803,21 @@ public class RangerAuthorizationHDFSPlugin extends RangerAuthorizationPlugin {
     String path = HDFS_PATTERN.matcher(location).replaceFirst("");
     Preconditions.checkArgument(!path.isBlank(), "Missing warehouse path");
     return path.equals("/") ? path : path.replaceFirst("/+$", "");
+  }
+
+  private static String normalizePeerPath(String location) {
+    if (location == null || location.isBlank()) {
+      return null;
+    }
+    String path = HDFS_PATTERN.matcher(location).replaceFirst("");
+    if (path.isEmpty()) {
+      return "/";
+    }
+    if (path.isBlank()) {
+      return null;
+    }
+    String trimmed = path.replaceFirst("/+$", "");
+    return trimmed.isEmpty() ? "/" : trimmed;
   }
 
   @Override

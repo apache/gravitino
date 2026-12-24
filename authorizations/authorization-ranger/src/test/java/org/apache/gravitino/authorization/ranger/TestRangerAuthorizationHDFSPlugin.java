@@ -183,4 +183,48 @@ class TestRangerAuthorizationHDFSPlugin {
     chain.put("authorization.chain.fs.ranger.service.name", "other");
     Assertions.assertTrue(plugin.sharedCatalogLocationServices(chain).isEmpty());
   }
+
+  @Test
+  void testHiveDropPreservesReadFilesetGrantAtSharedWarehouse() throws Exception {
+    RangerAuthorizationHDFSPlugin plugin =
+        Mockito.mock(RangerAuthorizationHDFSPlugin.class, Mockito.CALLS_REAL_METHODS);
+    FieldUtils.writeField(plugin, "locationService", "service", true);
+    RangerClientExtension client = Mockito.mock(RangerClientExtension.class);
+    plugin.setRangerClient(client);
+    plugin.setRangerHelper(new RangerHelper(client, "admin", "service", Set.of(), List.of()));
+
+    RangerPolicy filesetPolicy = new RangerPolicy();
+    filesetPolicy.setId(42L);
+    filesetPolicy.setResource(
+        RangerDefines.PolicyResource.PATH.getName(),
+        new RangerPolicy.RangerPolicyResource("/warehouse", false, false));
+    RangerPolicy.RangerPolicyItem readFilesetItem = new RangerPolicy.RangerPolicyItem();
+    readFilesetItem.addRole("GRAVITINO_fileset_readers");
+    readFilesetItem.addAccess(new RangerPolicy.RangerPolicyItemAccess("read"));
+    readFilesetItem.addAccess(new RangerPolicy.RangerPolicyItemAccess("execute"));
+    filesetPolicy.setPolicyItems(new ArrayList<>(List.of(readFilesetItem)));
+    Mockito.when(client.findPolicies(Mockito.any())).thenReturn(List.of(filesetPolicy));
+
+    MetadataObjectChange.RemoveMetadataObject hiveDrop =
+        (MetadataObjectChange.RemoveMetadataObject)
+            MetadataObjectChange.remove(
+                MetadataObjects.of(null, "hive_catalog", MetadataObject.Type.CATALOG),
+                List.of("hdfs://nn/warehouse"));
+
+    // Surviving fileset at the same path retains its READ_FILESET grant after the Hive drop.
+    Assertions.assertTrue(
+        plugin.onWarehouseRemoval(
+            hiveDrop,
+            Map.of("service", Set.of("hdfs://nn:8020", "hdfs://nn/warehouse")),
+            () -> {}));
+    Mockito.verifyNoInteractions(client);
+    Assertions.assertEquals(List.of(readFilesetItem), filesetPolicy.getPolicyItems());
+
+    // An authority-only or all-slash peer location at "/" does not crash cleanup for a non-root
+    // warehouse.
+    Assertions.assertTrue(
+        plugin.onWarehouseRemoval(
+            hiveDrop, Map.of("service", Set.of("hdfs://nn:8020", "hdfs://nn///")), () -> {}));
+    Mockito.verify(client).deletePolicy(42L);
+  }
 }

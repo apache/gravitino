@@ -21,6 +21,7 @@ package org.apache.gravitino.catalog;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -44,6 +45,8 @@ import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.meta.FilesetEntity;
+import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.secret.SecretManager;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.utils.ThrowableFunction;
@@ -380,6 +383,123 @@ class TestHiveCatalogCleanup {
         () -> HiveCatalogCleanup.drop(manager, store, id, target, plugin));
     Mockito.verify(peer, Mockito.times(3)).doWithSchemaOps(any());
     Mockito.verify(peer).close();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"shared", "legacyHadoop", "distinct", "unrelatedFileset", "storeFailure"})
+  void testPluginlessHiveDropWithFilesetCatalogPublisher(String scenario) throws Exception {
+    CatalogWrapper hiveTarget = wrapper("ml", "target", null);
+    CatalogEntity hiveEntity = hiveTarget.catalog().entity();
+    Mockito.when(hiveEntity.getProperties()).thenReturn(Map.of());
+    Mockito.doReturn("hdfs://nn/warehouse").when(hiveTarget).doWithSchemaOps(any());
+
+    AuthorizationPlugin filesPlugin = Mockito.mock(AuthorizationPlugin.class);
+    CatalogWrapper filesWrapper = wrapper("ml", "files", filesPlugin);
+    CatalogEntity filesEntity = filesWrapper.catalog().entity();
+    Mockito.when(filesEntity.getType()).thenReturn(Catalog.Type.FILESET);
+    Mockito.when(filesEntity.getProvider())
+        .thenReturn(scenario.equals("legacyHadoop") ? "hadoop" : "fileset");
+    Mockito.when(filesEntity.withCurrentProvider()).thenReturn(filesEntity);
+    Mockito.when(filesEntity.getProperties())
+        .thenReturn(
+            Map.of(
+                Catalog.AUTHORIZATION_PROVIDER,
+                "ranger",
+                "authorization.ranger.service.type",
+                "HDFS"));
+    Mockito.when(filesPlugin.requiresCatalogLocation()).thenReturn(true);
+    Mockito.when(filesPlugin.sharedCatalogLocationServices(any())).thenReturn(Set.of("service"));
+    Mockito.when(filesPlugin.onWarehouseRemoval(any(), any(), any())).thenCallRealMethod();
+    Mockito.when(manager.createCatalogWrapper(filesEntity, null, false)).thenReturn(filesWrapper);
+
+    SchemaEntity schema = Mockito.mock(SchemaEntity.class);
+    Mockito.when(schema.name()).thenReturn("fs_schema");
+    Mockito.when(schema.properties()).thenReturn(Map.of());
+    FilesetEntity sharedFileset = Mockito.mock(FilesetEntity.class);
+    Mockito.when(sharedFileset.storageLocations())
+        .thenReturn(Map.of("default", "hdfs://nn/warehouse"));
+    FilesetEntity otherFileset = Mockito.mock(FilesetEntity.class);
+    Mockito.when(otherFileset.storageLocations()).thenReturn(Map.of("default", "hdfs://nn/other"));
+
+    Namespace filesCatalogNs = Namespace.of("ml", "files");
+    Namespace filesSchemaNs = Namespace.of("ml", "files", "fs_schema");
+    if (scenario.equals("storeFailure")) {
+      Mockito.when(store.list(filesCatalogNs, SchemaEntity.class, EntityType.SCHEMA))
+          .thenThrow(new IOException("store unavailable"));
+    } else if (scenario.equals("unrelatedFileset")) {
+      Mockito.when(store.list(filesCatalogNs, SchemaEntity.class, EntityType.SCHEMA))
+          .thenReturn(List.of());
+    } else {
+      Mockito.when(store.list(filesCatalogNs, SchemaEntity.class, EntityType.SCHEMA))
+          .thenReturn(List.of(schema));
+    }
+    List<FilesetEntity> filesets =
+        scenario.equals("shared") || scenario.equals("legacyHadoop")
+            ? List.of(sharedFileset)
+            : List.of(otherFileset);
+    Mockito.when(store.list(filesSchemaNs, FilesetEntity.class, EntityType.FILESET))
+        .thenReturn(filesets);
+
+    List<CatalogEntity> snapshot = new ArrayList<>(List.of(hiveEntity, filesEntity));
+    if (scenario.equals("unrelatedFileset")) {
+      CatalogEntity pluginlessFileset = wrapper("ml", "plain_files", null).catalog().entity();
+      Mockito.when(pluginlessFileset.getType()).thenReturn(Catalog.Type.FILESET);
+      Mockito.when(pluginlessFileset.getProvider()).thenReturn("fileset");
+      Mockito.when(pluginlessFileset.getProperties()).thenReturn(Map.of());
+      snapshot.add(pluginlessFileset);
+    }
+
+    BaseMetalake ml = metalake("ml");
+    Mockito.when(store.list(Namespace.empty(), BaseMetalake.class, EntityType.METALAKE))
+        .thenReturn(List.of(ml));
+    Mockito.when(store.list(id.namespace(), CatalogEntity.class, EntityType.CATALOG))
+        .thenReturn(snapshot);
+    Mockito.when(store.deleteCatalogWithCleanup(eq(id), eq(snapshot), any()))
+        .thenAnswer(
+            call -> {
+              call.getArgument(2, Runnable.class).run();
+              return true;
+            });
+
+    AtomicBoolean readFilesetGrantRetained = new AtomicBoolean(true);
+    Mockito.when(filesPlugin.onCatalogRemoval(any(), any(), any()))
+        .thenAnswer(
+            call -> {
+              Map<String, Set<String>> peers = call.getArgument(1);
+              call.getArgument(2, Runnable.class).run();
+              if (!peers.getOrDefault("service", Set.of()).contains("hdfs://nn/warehouse")) {
+                readFilesetGrantRetained.set(false);
+              }
+              return true;
+            });
+
+    if (scenario.equals("storeFailure")) {
+      Assertions.assertThrows(
+          AuthorizationPluginException.class,
+          () -> HiveCatalogCleanup.drop(manager, store, id, hiveTarget, null));
+      Mockito.verify(filesPlugin, Mockito.never()).onCatalogRemoval(any(), any(), any());
+      Assertions.assertTrue(readFilesetGrantRetained.get());
+      Mockito.verify(filesWrapper).close();
+      return;
+    }
+
+    Assertions.assertTrue(HiveCatalogCleanup.drop(manager, store, id, hiveTarget, null));
+    if (scenario.equals("shared") || scenario.equals("legacyHadoop")) {
+      Assertions.assertTrue(readFilesetGrantRetained.get());
+      Mockito.verify(filesPlugin)
+          .onCatalogRemoval(any(), eq(Map.of("service", Set.of("hdfs://nn/warehouse"))), any());
+    } else if (scenario.equals("unrelatedFileset")) {
+      Assertions.assertFalse(readFilesetGrantRetained.get());
+      Mockito.verify(filesPlugin).onCatalogRemoval(any(), eq(Map.of()), any());
+      Mockito.verify(store, Mockito.never())
+          .list(
+              eq(Namespace.of("ml", "plain_files")), eq(SchemaEntity.class), eq(EntityType.SCHEMA));
+    } else {
+      Assertions.assertFalse(readFilesetGrantRetained.get());
+      Mockito.verify(filesPlugin)
+          .onCatalogRemoval(any(), eq(Map.of("service", Set.of("hdfs://nn/other"))), any());
+    }
+    Mockito.verify(filesWrapper).close();
   }
 
   private BaseMetalake metalake(String name) {

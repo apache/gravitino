@@ -40,13 +40,19 @@ import org.apache.gravitino.catalog.hive.HiveConstants;
 import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.apache.gravitino.exceptions.AuthorizationPluginException;
+import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
+import org.apache.gravitino.file.Fileset;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.meta.FilesetEntity;
+import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.secret.SecretPropertyUtils;
 
 /** Resolves Hive locations before locking catalog rows and invoking the authorization chain. */
 final class HiveCatalogCleanup {
+
+  private static final String FILESET_LOCATION_PROPERTY = "location";
 
   private HiveCatalogCleanup() {}
 
@@ -57,6 +63,16 @@ final class HiveCatalogCleanup {
     private PeerReader(Set<String> commonServices, CatalogWrapper reader) {
       this.commonServices = commonServices;
       this.reader = reader;
+    }
+  }
+
+  private static final class FilesetPeer {
+    private final Set<String> commonServices;
+    private final CatalogEntity catalog;
+
+    private FilesetPeer(Set<String> commonServices, CatalogEntity catalog) {
+      this.commonServices = commonServices;
+      this.catalog = catalog;
     }
   }
 
@@ -179,13 +195,28 @@ final class HiveCatalogCleanup {
     // Preflight target warehouse so unreachable HMS fails fast before acquiring database locks.
     warehouse(target);
     // Metalake-wide grants resolve every Hive warehouse, including through an HDFS
-    // plugin on a different catalog (for example, a fileset catalog).
+    // plugin on a different catalog (for example, a fileset catalog). Surviving fileset
+    // catalogs can also publish HDFS grants at the same path on a shared Ranger service.
     Map<Namespace, List<CatalogEntity>> warehouses = new HashMap<>();
+    List<FilesetPeer> filesetPeers = new ArrayList<>();
     for (CatalogEntity peer : snapshot) {
-      if (!peer.nameIdentifier().equals(ident) && "hive".equals(peer.getProvider())) {
+      if (peer.nameIdentifier().equals(ident)) {
+        continue;
+      }
+      if ("hive".equals(peer.getProvider())) {
         warehouses
             .computeIfAbsent(peer.nameIdentifier().namespace(), ignored -> new ArrayList<>())
             .add(peer);
+      } else if (isFilesetCatalog(peer)
+          && peer.getProperties() != null
+          && peer.getProperties().containsKey(Catalog.AUTHORIZATION_PROVIDER)) {
+        Set<String> common = new HashSet<>();
+        for (Publisher owner : publishers) {
+          common.addAll(matchingServices(owner.wrapper, owner.plugin, peer));
+        }
+        if (!common.isEmpty()) {
+          filesetPeers.add(new FilesetPeer(common, peer));
+        }
       }
     }
     Map<Namespace, Set<String>> services = new HashMap<>();
@@ -228,7 +259,13 @@ final class HiveCatalogCleanup {
                 peerReaders.stream()
                     .map(peer -> warehouse(peer.reader))
                     .collect(Collectors.toList());
-            Map<String, Set<String>> currentPeers = peerLocations(peerReaders, paths);
+            // Fileset HDFS grant callbacks are fenced by the metalake lock held by
+            // deleteCatalogWithCleanup, so reading surviving fileset locations once here
+            // captures every fileset path that can hold managed Ranger grants.
+            Map<String, Set<String>> currentPeers =
+                mergePeerLocations(
+                    peerLocations(peerReaders, paths),
+                    filesetLocations(store, ident, filesetPeers));
             Runnable validateLocations =
                 () -> {
                   if (!currentLocation.equals(warehouse(target))
@@ -298,6 +335,116 @@ final class HiveCatalogCleanup {
       }
     }
     return locations;
+  }
+
+  private static Map<String, Set<String>> mergePeerLocations(
+      Map<String, Set<String>> warehouses, Map<String, Set<String>> filesets) {
+    Map<String, Set<String>> merged = new HashMap<>();
+    warehouses.forEach(
+        (service, paths) ->
+            merged.computeIfAbsent(service, ignored -> new HashSet<>()).addAll(paths));
+    filesets.forEach(
+        (service, paths) ->
+            merged.computeIfAbsent(service, ignored -> new HashSet<>()).addAll(paths));
+    return merged;
+  }
+
+  private static boolean isFilesetCatalog(CatalogEntity catalog) {
+    return catalog.getType() == Catalog.Type.FILESET
+        || "fileset".equalsIgnoreCase(catalog.getProvider())
+        || "hadoop".equalsIgnoreCase(catalog.getProvider());
+  }
+
+  private static Map<String, Set<String>> filesetLocations(
+      EntityStore store, NameIdentifier targetIdent, List<FilesetPeer> filesetPeers) {
+    Map<String, Set<String>> locations = new HashMap<>();
+    for (FilesetPeer peer : filesetPeers) {
+      Set<String> catalogLocations = new HashSet<>();
+      collectFilesetCatalogLocations(store, targetIdent, peer.catalog, catalogLocations);
+      if (!catalogLocations.isEmpty()) {
+        for (String service : peer.commonServices) {
+          locations.computeIfAbsent(service, ignored -> new HashSet<>()).addAll(catalogLocations);
+        }
+      }
+    }
+    return locations;
+  }
+
+  private static void collectFilesetCatalogLocations(
+      EntityStore store, NameIdentifier targetIdent, CatalogEntity catalog, Set<String> locations) {
+    Map<String, String> catalogProps = catalog.getProperties();
+    addPropertyLocations(catalogProps, locations);
+    String defaultCatalogLocation =
+        catalogProps == null ? null : catalogProps.get(FILESET_LOCATION_PROPERTY);
+    String metalake = catalog.nameIdentifier().namespace().level(0);
+    String catalogName = catalog.nameIdentifier().name();
+    Namespace catalogNs = Namespace.of(metalake, catalogName);
+    List<SchemaEntity> schemas;
+    try {
+      schemas = store.list(catalogNs, SchemaEntity.class, EntityType.SCHEMA);
+    } catch (NoSuchEntityException e) {
+      throw new OptimisticLockException(
+          "Fileset metadata changed during cleanup for %s. Retry the drop", targetIdent);
+    } catch (IOException e) {
+      throw new AuthorizationPluginException(
+          e, "Cannot list schemas for fileset catalog %s", catalog.nameIdentifier());
+    }
+    if (schemas == null) {
+      return;
+    }
+    for (SchemaEntity schema : schemas) {
+      Map<String, String> schemaProps = schema.properties();
+      addPropertyLocations(schemaProps, locations);
+      String schemaLocation =
+          schemaProps == null ? null : schemaProps.get(FILESET_LOCATION_PROPERTY);
+      if ((schemaLocation == null || schemaLocation.isBlank())
+          && defaultCatalogLocation != null
+          && !defaultCatalogLocation.isBlank()) {
+        String base =
+            defaultCatalogLocation.equals("/")
+                ? ""
+                : defaultCatalogLocation.replaceFirst("/+$", "");
+        locations.add(base + "/" + schema.name());
+      }
+      Namespace schemaNs = Namespace.of(metalake, catalogName, schema.name());
+      List<FilesetEntity> filesets;
+      try {
+        filesets = store.list(schemaNs, FilesetEntity.class, EntityType.FILESET);
+      } catch (NoSuchEntityException e) {
+        throw new OptimisticLockException(
+            "Fileset metadata changed during cleanup for %s. Retry the drop", targetIdent);
+      } catch (IOException e) {
+        throw new AuthorizationPluginException(e, "Cannot list filesets for schema %s", schemaNs);
+      }
+      if (filesets != null) {
+        for (FilesetEntity fileset : filesets) {
+          Map<String, String> storageLocations = fileset.storageLocations();
+          if (storageLocations != null) {
+            for (String path : storageLocations.values()) {
+              if (path != null && !path.isBlank()) {
+                locations.add(path);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private static void addPropertyLocations(
+      @Nullable Map<String, String> properties, Set<String> locations) {
+    if (properties == null) {
+      return;
+    }
+    properties.forEach(
+        (key, value) -> {
+          if ((FILESET_LOCATION_PROPERTY.equals(key)
+                  || key.startsWith(Fileset.PROPERTY_MULTIPLE_LOCATIONS_PREFIX))
+              && value != null
+              && !value.isBlank()) {
+            locations.add(value);
+          }
+        });
   }
 
   private static List<CatalogEntity> listAllCatalogs(
