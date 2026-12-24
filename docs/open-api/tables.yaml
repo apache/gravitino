@@ -565,7 +565,7 @@ components:
             - "updateComment"
         newComment:
           type: string
-          description: The new table comment. Omit it or pass null to clear the comment.
+          description: The new table comment. Catalogs that support clearing a comment do so when it is omitted or null; see the catalog documentation.
           nullable: true
       example: {
         "@type": "updateComment",

@@ -47,6 +47,7 @@ import org.apache.gravitino.connector.CatalogInfo;
 import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.connector.SupportsSchemas;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
@@ -54,7 +55,6 @@ import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NonEmptySchemaException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
-import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.rel.Column;
@@ -1023,6 +1023,14 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
         clearCommentLeftInGlue(finalIdent, newDbName, rawGlueTable);
       } catch (OptimisticLockException e) {
         throw new OptimisticLockException(e, cleanupFailure, finalIdent.name());
+      } catch (NoSuchTableException e) {
+        throw new NoSuchTableException(
+            e,
+            "altering table %s: the alter was committed, but the table was gone before the"
+                + " comment Glue kept could be cleared",
+            finalIdent.name());
+      } catch (ForbiddenException e) {
+        throw new ForbiddenException(e, cleanupFailure, finalIdent.name());
       } catch (RuntimeException e) {
         throw new GravitinoRuntimeException(e, cleanupFailure, finalIdent.name());
       }
@@ -1033,14 +1041,21 @@ public class GlueCatalogOperations implements CatalogOperations, SupportsSchemas
   }
 
   private GlueTable loadTableAfterCommentAlter(NameIdentifier ident) {
+    String reloadFailure =
+        "altering table %s: the alter was committed, but reloading the table failed;"
+            + " reload the table to get its current definition";
     try {
       return loadTable(ident);
-    } catch (ServiceUnavailableException e) {
-      throw new GravitinoRuntimeException(
+    } catch (NoSuchTableException e) {
+      throw new NoSuchTableException(
           e,
-          "altering table %s: the alter was committed, but reloading the table failed;"
-              + " reload the table to get its current definition",
+          "altering table %s: the alter was committed, but the table was gone when it was"
+              + " reloaded",
           ident.name());
+    } catch (ForbiddenException e) {
+      throw new ForbiddenException(e, reloadFailure, ident.name());
+    } catch (RuntimeException e) {
+      throw new GravitinoRuntimeException(e, reloadFailure, ident.name());
     }
   }
 
