@@ -68,6 +68,65 @@ public class OwnerMetaBaseSQLProvider {
         + ".metadata_object_type))";
   }
 
+  /**
+   * Returns whether the newest deleted_at has to be read by its own statement, because this
+   * database cannot read the table it updates in a subquery.
+   *
+   * @return false if {@link #newerRetiredAtExpression(String)} can be used
+   */
+  public boolean requiresRetiredAtLookup() {
+    return false;
+  }
+
+  /**
+   * Builds SQL that reads the newest deleted_at among the owner rows of the given objects that are
+   * not older than the current time. Older rows cannot collide with a new retirement, and skipping
+   * them keeps the lookup small however long the owner history is.
+   *
+   * @param deletions the objects whose owner rows are read
+   * @return the SQL
+   */
+  public String selectLatestOwnerRetiredAt(
+      @Param("deletions") List<OwnerRelForDeletion> deletions) {
+    return "<script>"
+        + "SELECT COALESCE(MAX(deleted_at), 0) FROM "
+        + OWNER_TABLE_NAME
+        + " WHERE deleted_at &gt;= "
+        + currentTimestampMillisExpression()
+        + " AND ("
+        + "<foreach collection='deletions' item='t' separator=' OR '>"
+        + "(metadata_object_id = #{t.metadataObjectId} AND metadata_object_type = #{t.metadataObjectType})"
+        + "</foreach>"
+        + ")"
+        + "</script>";
+  }
+
+  /**
+   * Builds SQL that retires live owner rows with a deleted_at not older than the given value.
+   *
+   * @param deletions the objects whose live owner rows are retired
+   * @param earliestRetiredAt the smallest deleted_at the retired rows may get
+   * @return the SQL
+   */
+  public String retireOwnerRelsNotBefore(
+      @Param("deletions") List<OwnerRelForDeletion> deletions,
+      @Param("earliestRetiredAt") long earliestRetiredAt) {
+    String now = currentTimestampMillisExpression();
+    return "<script>"
+        + "UPDATE "
+        + OWNER_TABLE_NAME
+        + " SET deleted_at = GREATEST("
+        + now
+        + ", #{earliestRetiredAt}), updated_at = "
+        + now
+        + " WHERE deleted_at = 0 AND ("
+        + "<foreach collection='deletions' item='t' separator=' OR '>"
+        + "(metadata_object_id = #{t.metadataObjectId} AND metadata_object_type = #{t.metadataObjectType})"
+        + "</foreach>"
+        + ")"
+        + "</script>";
+  }
+
   public String selectUserOwnerMetaByMetadataObjectIdAndType(
       @Param("metadataObjectId") Long metadataObjectId,
       @Param("metadataObjectType") String metadataObjectType) {
