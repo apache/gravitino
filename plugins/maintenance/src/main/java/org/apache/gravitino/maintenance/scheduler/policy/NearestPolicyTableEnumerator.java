@@ -46,6 +46,7 @@ import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.maintenance.MaintenanceActionManager;
 import org.apache.gravitino.maintenance.model.TableCandidate;
+import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpecFactory;
 import org.apache.gravitino.maintenance.scheduler.job.cron.CronJobClient;
 import org.apache.gravitino.meta.GenericEntity;
 import org.apache.gravitino.meta.PolicyEntity;
@@ -559,7 +560,7 @@ public final class NearestPolicyTableEnumerator {
         new TableCandidate(
             tableId,
             fullName.substring(0, dot),
-            fullName.substring(dot + 1),
+            MaintenanceJobSpecFactory.sparkTableIdentifierFromFullName(fullName),
             List.of(scan.policy)));
   }
 
