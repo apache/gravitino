@@ -213,7 +213,9 @@ Paimon does not support auto increment column.
 - DeleteColumn
 - RenameColumn
 - UpdateColumnComment
-- UpdateColumnNullability
+- UpdateColumnNullability. By default, Paimon rejects changes from nullable to `NOT NULL`.
+  To allow this change, first verify that the column contains no nulls, then set the table
+  option `alter-column-null-to-not-null.disabled` to `false`.
 - UpdateColumnPosition
 - UpdateColumnType
 - UpdateComment
@@ -266,8 +268,8 @@ Paimon Table primary key constraint should not be same with partition fields, th
 | `FixedChar`       | `Char`                       |
 | `Date`            | `Date`                       |
 | `Time(p)`         | `Time(p)`                    |
-| `Timestamp(p)`    | `LocalZonedTimestamp(p)`     |
-| `Timestamp_tz(p)` | `Timestamp(p)`               |
+| `Timestamp(p)`    | `Timestamp(p)`               |
+| `Timestamp_tz(p)` | `LocalZonedTimestamp(p)`     |
 | `Fixed`           | `Binary`                     |
 | `Binary`          | `VarBinary`                  |
 
@@ -312,7 +314,8 @@ Refer to [Manage Relational Metadata Using Gravitino](./manage-relational-metada
 - Each view must include exactly one SQL representation with dialect `query`, which serves as the canonical view definition. At most one representation per dialect is allowed.
 - Additional dialect-specific SQL representations (for example, `flink`, `spark`) can be provided alongside the required `query` representation.
 - The `defaultCatalog` and `defaultSchema` fields are stored as Paimon view options and can be used to resolve unqualified identifiers in the SQL text.
-- View support depends on the selected Paimon backend and requires backend view API support.
+- View support depends on the Paimon backend. The filesystem backend
+  (`catalog-backend=filesystem`) does not support creating views.
 
 :::note
 Rename cannot be combined with other changes in a single `alterView` call. Submit rename as a standalone request.
