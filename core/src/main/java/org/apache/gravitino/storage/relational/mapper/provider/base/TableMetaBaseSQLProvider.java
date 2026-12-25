@@ -467,19 +467,57 @@ public class TableMetaBaseSQLProvider {
         selectTableByFullQualifiedName(metalakeName, catalogName, schemaName, tableName));
   }
 
+  /**
+   * Builds a single-statement table and column snapshot for several tables of one schema.
+   *
+   * @param schemaId the parent schema ID
+   * @param tableNames the table names
+   * @return the aggregate select SQL
+   */
+  public String batchSelectTableWithColumnsByIdentifier(
+      @Param("schemaId") Long schemaId, @Param("tableNames") List<String> tableNames) {
+    // The aggregate repeats the root SQL, and this root carries a <foreach>, so the complete
+    // statement has to be one outer <script>: MyBatis only parses a script when it starts the
+    // statement, an embedded one is sent to the database verbatim.
+    return "<script>"
+        + aggregateWithColumns(stripScriptTags(batchSelectTableByIdentifier(schemaId, tableNames)))
+        + "</script>";
+  }
+
   private String withColumns(String tableSql) {
+    Preconditions.checkArgument(
+        !tableSql.stripLeading().startsWith("<script>"),
+        "Aggregate table reads require static root SQL, not a MyBatis <script>");
+    return aggregateWithColumns(tableSql.strip().replaceFirst(";\\s*$", ""));
+  }
+
+  /** Drops the MyBatis script wrapper so the root can be embedded in a larger statement. */
+  private static String stripScriptTags(String scriptSql) {
+    String sql = scriptSql.strip();
+    if (sql.startsWith("<script>")) {
+      sql = sql.substring("<script>".length());
+    }
+    if (sql.endsWith("</script>")) {
+      sql = sql.substring(0, sql.length() - "</script>".length());
+    }
+    return sql.strip();
+  }
+
+  private String aggregateWithColumns(String rootSql) {
     // One statement gives the root, version and columns a common snapshot. Overwrite retires old
     // columns, so a second SELECT cannot reconstruct them. Aggregate history once and join by the
     // existing (table_id, table_version, column_id, deleted_at) unique key. Correlated scans for
     // each column would be quadratic for long histories. Root subqueries have independent bound
     // parameters on all supported backends. Exclude DELETE markers only after resolving history,
-    // otherwise a dropped column would reappear through its earlier CREATE/UPDATE row.
-    // Derived tables accept static SELECTs only. MyBatis handles <script> only at the start of
-    // the complete statement, so a dynamic provider cannot be embedded here.
-    Preconditions.checkArgument(
-        !tableSql.stripLeading().startsWith("<script>"),
-        "Aggregate table reads require static root SQL, not a MyBatis <script>");
-    String rootSql = tableSql.strip().replaceFirst(";\\s*$", "");
+    // otherwise a dropped column would reappear through its earlier CREATE/UPDATE row. Joining the
+    // resolved rows to the live column snapshot inside the derived table, then left-joining that
+    // result to the table, keeps a dropped column from transferring a null-column copy of the
+    // table metadata while still returning a row for a table with no columns.
+    //
+    // Two constraints keep this SQL usable as both a static statement and the body of a
+    // <script>: the version comparison is written with >= because a MyBatis script is parsed as
+    // XML, where a bare '<' is not valid text; and the root must not carry its own <script>.
+    // Rows come back ordered by position, so a table's columns have a stable order.
     return "SELECT t.*, "
         + "c.column_id AS col_columnId, "
         + "c.column_name AS col_columnName, "
@@ -500,20 +538,24 @@ public class TableMetaBaseSQLProvider {
         + "FROM ("
         + rootSql
         + ") t LEFT JOIN ("
+        + " SELECT col.* FROM ("
         + " SELECT history.table_id, history.column_id, MAX(history.table_version) AS max_version"
         + " FROM "
         + TableColumnMapper.COLUMN_TABLE_NAME
         + " history JOIN ("
         + rootSql
         + ") observed"
-        + " ON history.table_id = observed.tableId AND history.table_version <= observed.currentVersion"
+        + " ON history.table_id = observed.tableId"
+        + " AND observed.currentVersion >= history.table_version"
         + " WHERE history.deleted_at = 0 GROUP BY history.table_id, history.column_id"
-        + ") latest ON latest.table_id = t.tableId LEFT JOIN "
+        + ") latest JOIN "
         + TableColumnMapper.COLUMN_TABLE_NAME
-        + " c"
-        + " ON c.table_id = latest.table_id AND c.column_id = latest.column_id"
-        + " AND c.table_version = latest.max_version AND c.deleted_at = 0"
-        + " AND c.column_op_type != "
-        + ColumnPO.ColumnOpType.DELETE.value();
+        + " col"
+        + " ON col.table_id = latest.table_id AND col.column_id = latest.column_id"
+        + " AND col.table_version = latest.max_version AND col.deleted_at = 0"
+        + " AND col.column_op_type != "
+        + ColumnPO.ColumnOpType.DELETE.value()
+        + ") c ON c.table_id = t.tableId"
+        + " ORDER BY t.tableId, c.column_position";
   }
 }

@@ -20,6 +20,7 @@ package org.apache.gravitino.storage.relational.mapper.provider.base;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -97,5 +98,39 @@ class TestTableMetaBaseSQLProvider {
     Assertions.assertTrue(sql.startsWith("SELECT t.*"));
     Assertions.assertFalse(sql.contains(";)"));
     Assertions.assertFalse(sql.contains("<script>"));
+  }
+
+  @Test
+  void testBatchAggregateReadWrapsDynamicRootInOneScript() {
+    String sql = PROVIDER.batchSelectTableWithColumnsByIdentifier(1L, List.of("t1", "t2"));
+
+    Assertions.assertTrue(sql.startsWith("<script>"));
+    Assertions.assertTrue(sql.endsWith("</script>"));
+    // MyBatis parses a script only when it starts the statement, and the aggregate repeats the root
+    // sub-query, so the statement must carry exactly one wrapper and one foreach per copy.
+    Assertions.assertEquals(1, countOccurrences(sql, "<script>"));
+    Assertions.assertEquals(2, countOccurrences(sql, "<foreach"));
+    // A script is parsed as XML, where a bare '<' is not valid text: the version comparison is
+    // written the other way round on purpose.
+    Assertions.assertFalse(sql.contains("<="));
+    Assertions.assertTrue(sql.contains("observed.currentVersion >= history.table_version"));
+    Assertions.assertTrue(sql.endsWith("ORDER BY t.tableId, c.column_position</script>"));
+  }
+
+  @Test
+  void testSingleTableAggregateReadStaysStaticSql() {
+    String sql = PROVIDER.selectTableWithColumnsByFullQualifiedName("ml", "cat", "schema", "table");
+
+    Assertions.assertFalse(sql.contains("<script>"));
+    Assertions.assertFalse(sql.contains("<="));
+    Assertions.assertTrue(sql.contains("observed.currentVersion >= history.table_version"));
+  }
+
+  private static int countOccurrences(String text, String token) {
+    int count = 0;
+    for (int i = text.indexOf(token); i >= 0; i = text.indexOf(token, i + token.length())) {
+      count++;
+    }
+    return count;
   }
 }
