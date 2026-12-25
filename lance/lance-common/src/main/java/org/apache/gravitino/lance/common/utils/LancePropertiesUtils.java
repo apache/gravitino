@@ -106,12 +106,15 @@ public final class LancePropertiesUtils {
   }
 
   /**
-   * Resolves the effective Lance storage options. A key set in the catalog properties keeps the
-   * catalog value; table properties can only add keys that the catalog does not set.
+   * Resolves the effective Lance storage options. If the table sets any {@code lance.storage.*}
+   * properties, only the table storage options are used; otherwise, the catalog storage options are
+   * inherited.
    *
-   * <p>Table properties come from the table creator, while catalog storage options usually hold the
-   * server's credentials. If a table could override a catalog key such as the endpoint, the server
-   * would send requests signed with the catalog credentials to a location the table creator chose.
+   * <p>Catalog and table storage options are never merged key-by-key. Table properties come from
+   * the table creator, while catalog storage options usually hold the server's credentials. Merging
+   * them would allow a table to combine catalog credentials with table-supplied routing or network
+   * options (such as {@code endpoint} or proxy settings), causing the server to send signed
+   * requests with catalog credentials to a location the table creator chose.
    *
    * @param catalogProperties the catalog properties
    * @param tableProperties the table properties
@@ -119,10 +122,11 @@ public final class LancePropertiesUtils {
    */
   public static Map<String, String> resolveLanceStorageOptions(
       Map<String, String> catalogProperties, Map<String, String> tableProperties) {
-    Map<String, String> effectiveStorageOptions =
-        new LinkedHashMap<>(getLanceStorageOptions(catalogProperties));
-    getLanceStorageOptions(tableProperties).forEach(effectiveStorageOptions::putIfAbsent);
-    return effectiveStorageOptions;
+    Map<String, String> tableStorageOptions = getLanceStorageOptions(tableProperties);
+    if (!tableStorageOptions.isEmpty()) {
+      return new LinkedHashMap<>(tableStorageOptions);
+    }
+    return new LinkedHashMap<>(getLanceStorageOptions(catalogProperties));
   }
 
   /**
