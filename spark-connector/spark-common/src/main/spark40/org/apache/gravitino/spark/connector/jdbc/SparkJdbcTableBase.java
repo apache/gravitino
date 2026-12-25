@@ -20,7 +20,9 @@
 package org.apache.gravitino.spark.connector.jdbc;
 
 import org.apache.spark.sql.connector.catalog.Identifier;
+import org.apache.spark.sql.execution.datasources.jdbc.JDBCOptions;
 import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCTable;
+import org.apache.spark.sql.types.StructType;
 
 /**
  * Carries the {@code JDBCTable} constructor call for {@link SparkJdbcTable}. Spark 4.1 added a
@@ -37,5 +39,9 @@ public abstract class SparkJdbcTableBase extends JDBCTable {
    */
   protected SparkJdbcTableBase(Identifier identifier, JDBCTable jdbcTable) {
     super(identifier, jdbcTable.schema(), jdbcTable.jdbcOptions());
+  }
+
+  static JDBCTable withReaderSchema(Identifier identifier, StructType schema, JDBCOptions options) {
+    return new JDBCTable(identifier, schema, options);
   }
 }

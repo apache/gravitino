@@ -35,12 +35,16 @@ import org.apache.gravitino.Catalog;
 import org.apache.gravitino.credential.Credential;
 import org.apache.gravitino.credential.JdbcCredential;
 import org.apache.gravitino.credential.SupportsCredentials;
+import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Table;
+import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.spark.connector.catalog.GravitinoCatalogManager;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
 import org.apache.spark.sql.execution.datasources.jdbc.JDBCOptions;
 import org.apache.spark.sql.execution.datasources.jdbc.JDBCRDD;
+import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCTable;
+import org.apache.spark.sql.types.DataTypes;
 import org.apache.spark.sql.util.CaseInsensitiveStringMap;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
@@ -76,6 +80,30 @@ public class TestGravitinoJdbcCatalogSourceError {
     try (Statement statement = keepAlive.createStatement()) {
       statement.execute("SHUTDOWN");
     }
+  }
+
+  @Test
+  void testExternalNumericReaderSchema() throws SQLException {
+    try (Statement statement = keepAlive.createStatement()) {
+      statement.execute(
+          "CREATE TABLE S.NUMS (ID INT, \"a\"\"b\" NUMERIC(42,10), AMT NUMERIC(38,18), N NUMERIC)");
+    }
+    Column[] columns = {
+      Column.of("ID", Types.IntegerType.get()),
+      Column.of("a\"b", Types.ExternalType.of("numeric(42,10)")),
+      Column.of("AMT", Types.DecimalType.of(38, 18)),
+      Column.of("N", Types.ExternalType.of("numeric"))
+    };
+    Map<String, String> options = options(ADMIN, "");
+    Identifier ident = Identifier.of(new String[] {"S"}, "NUMS");
+    JDBCTable table = GravitinoJdbcCatalog.loadPostgresNumericTable(options, ident, columns);
+    Assertions.assertEquals(DataTypes.IntegerType, table.schema().apply("ID").dataType());
+    Assertions.assertEquals(DataTypes.StringType, table.schema().apply("a\"b").dataType());
+    Assertions.assertEquals(
+        DataTypes.createDecimalType(38, 18), table.schema().apply("AMT").dataType());
+    Assertions.assertEquals(DataTypes.StringType, table.schema().apply("N").dataType());
+    Assertions.assertEquals("\"S\".\"NUMS\"", table.jdbcOptions().tableOrQuery());
+    Assertions.assertFalse(options.containsKey("dbtable"));
   }
 
   @Test

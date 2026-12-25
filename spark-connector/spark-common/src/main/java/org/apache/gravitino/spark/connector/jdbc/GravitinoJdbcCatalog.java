@@ -39,6 +39,8 @@ import org.apache.gravitino.Catalog;
 import org.apache.gravitino.credential.Credential;
 import org.apache.gravitino.credential.CredentialInfos;
 import org.apache.gravitino.credential.JdbcCredential;
+import org.apache.gravitino.rel.Column;
+import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.spark.connector.PropertiesConverter;
 import org.apache.gravitino.spark.connector.SparkTransformConverter;
 import org.apache.gravitino.spark.connector.SparkTypeConverter;
@@ -135,6 +137,12 @@ public class GravitinoJdbcCatalog extends BaseCatalog {
   @Override
   protected Table loadSparkTable(Identifier ident, org.apache.gravitino.rel.Table gravitinoTable) {
     verifyJdbcConnectionUnchanged();
+    if ("jdbc-postgresql".equalsIgnoreCase(gravitinoCatalog().provider())) {
+      Column[] columns = gravitinoTable.columns();
+      if (Arrays.stream(columns).anyMatch(GravitinoJdbcCatalog::isExternalNumeric)) {
+        return loadPostgresNumericTable(jdbcOptions, ident, columns);
+      }
+    }
     return loadJdbcTable(ident);
   }
 
@@ -219,6 +227,52 @@ public class GravitinoJdbcCatalog extends BaseCatalog {
     return catalog.auditInfo() == null ? null : catalog.auditInfo().createTime();
   }
 
+  private static boolean isExternalNumeric(Column column) {
+    if (!(column.dataType() instanceof Types.ExternalType)) {
+      return false;
+    }
+    String declaration = ((Types.ExternalType) column.dataType()).catalogString();
+    return declaration.equals("numeric") || declaration.startsWith("numeric(");
+  }
+
+  // Spark inspects every column before projection, even for SELECT id. Infer the JDBC reader
+  // schema with text in place of external NUMERIC so it matches SparkJdbcTypeConverter. Keep
+  // the original table for scans and DML. Spark's string reader uses ResultSet.getString.
+  @VisibleForTesting
+  static JDBCTable loadPostgresNumericTable(
+      Map<String, String> options, Identifier ident, Column[] columns) {
+    JdbcDialect dialect = JdbcDialects.get(options.get(JDBCOptions.JDBC_URL()));
+    String table = quotedTable(options, ident, dialect);
+    String projection =
+        Arrays.stream(columns)
+            .map(
+                column -> {
+                  String name =
+                      dialect.quoteIdentifier(
+                          needsQuoteEscaping(dialect)
+                              ? escapeQuotes(column.name())
+                              : column.name());
+                  return isExternalNumeric(column) ? "CAST(" + name + " AS TEXT) AS " + name : name;
+                })
+            .collect(Collectors.joining(", "));
+    Map<String, String> tableOptions = new HashMap<>(options);
+    tableOptions.put(JDBCOptions.JDBC_TABLE_NAME(), table);
+    JDBCOptions physical = new JDBCOptions(toScalaMap(tableOptions));
+    tableOptions.put(
+        JDBCOptions.JDBC_TABLE_NAME(),
+        "(SELECT " + projection + " FROM " + table + ") AS gravitino_schema");
+    return SparkJdbcTableBase.withReaderSchema(
+        ident, JDBCRDD.resolveTable(new JDBCOptions(toScalaMap(tableOptions))), physical);
+  }
+
+  private static String quotedTable(
+      Map<String, String> options, Identifier ident, JdbcDialect dialect) {
+    Identifier reader = readerIdentifier(options, ident);
+    return Stream.concat(Arrays.stream(reader.namespace()), Stream.of(reader.name()))
+        .map(dialect::quoteIdentifier)
+        .collect(Collectors.joining("."));
+  }
+
   // Older Spark dialects wrap names in double quotes without escaping embedded quotes.
   // Check the dialect to avoid double escaping when Spark already handles them.
   static boolean needsQuoteEscaping(JdbcDialect dialect) {
@@ -256,11 +310,7 @@ public class GravitinoJdbcCatalog extends BaseCatalog {
       return null;
     }
     JdbcDialect dialect = JdbcDialects.get(url);
-    Identifier reader = readerIdentifier(options, ident);
-    String table =
-        Stream.concat(Arrays.stream(reader.namespace()), Stream.of(reader.name()))
-            .map(dialect::quoteIdentifier)
-            .collect(Collectors.joining("."));
+    String table = quotedTable(options, ident, dialect);
     Map<String, String> tableOptions = new HashMap<>(options);
     tableOptions.put(JDBCOptions.JDBC_TABLE_NAME(), table);
     try {
