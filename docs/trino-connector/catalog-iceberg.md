@@ -441,16 +441,18 @@ ALTER TABLE iceberg_test.database_01.table_01 RENAME TO iceberg_test.database_01
 
 ### Drop
 
-Drop a schema:
+To drop an individual table and then its empty schema:
 
 ```sql
+DROP TABLE iceberg_test.database_01.table_02;
 DROP SCHEMA iceberg_test.database_01;
 ```
 
-Drop a table:
+To drop a schema together with its Iceberg tables and views, use `CASCADE`.
+Drop any child schemas first.
 
 ```sql
-DROP TABLE iceberg_test.database_01.table_01;
+DROP SCHEMA iceberg_test.database_01 CASCADE;
 ```
 
 ## HDFS Username and Permissions

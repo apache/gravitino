@@ -418,12 +418,7 @@ public abstract class CatalogIcebergBaseIT extends BaseIT {
                 null,
                 Distributions.NONE,
                 null));
-    // drop schema failed check.
-    Throwable excep =
-        Assertions.assertThrows(
-            IllegalArgumentException.class, () -> schemas.dropSchema(schemaIdent.name(), true));
-    Assertions.assertTrue(
-        excep.getMessage().contains("Iceberg does not support cascading delete operations."));
+    Assertions.assertFalse(schemas.dropSchema(schemaIdent.name(), true));
 
     Assertions.assertFalse(schemas.dropSchema(schemaIdent.name(), false));
     Assertions.assertFalse(tableCatalog.dropTable(table));

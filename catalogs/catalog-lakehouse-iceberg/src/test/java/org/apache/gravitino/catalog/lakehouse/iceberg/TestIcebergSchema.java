@@ -142,11 +142,10 @@ public class TestIcebergSchema {
 
     Assertions.assertFalse(catalogOperations.dropSchema(ident, false));
 
-    Throwable exception =
-        Assertions.assertThrows(
-            IllegalArgumentException.class, () -> catalogOperations.dropSchema(ident, true));
-    Assertions.assertTrue(
-        exception.getMessage().contains("Iceberg does not support cascading delete operations"));
+    Assertions.assertFalse(catalogOperations.dropSchema(ident, true));
+    catalogOperations.createSchema(ident, COMMENT_VALUE, properties);
+    Assertions.assertTrue(catalogOperations.dropSchema(ident, true));
+    Assertions.assertFalse(catalogOperations.schemaExists(ident));
   }
 
   @Test
