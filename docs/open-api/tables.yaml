@@ -562,7 +562,6 @@ components:
       type: object
       required:
         - "@type"
-        - newComment
       properties:
         "@type":
           type: string
@@ -570,7 +569,8 @@ components:
             - "updateComment"
         newComment:
           type: string
-          description: The new comment of the table
+          description: The new table comment. Catalogs that support clearing a comment do so when it is omitted or null; see the catalog documentation.
+          nullable: true
       example: {
         "@type": "updateComment",
         "newComment": "This is my Hive table new comment"
