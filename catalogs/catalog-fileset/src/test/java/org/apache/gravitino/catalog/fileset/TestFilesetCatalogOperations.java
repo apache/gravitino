@@ -2048,6 +2048,7 @@ public class TestFilesetCatalogOperations {
       Assertions.assertTrue(fileNames.contains("test_file2.txt"));
       Assertions.assertTrue(fileNames.contains("test_subdir"));
 
+      String root = "/fileset/c1/" + schemaName + "/" + filesetName;
       for (FileInfo file : files) {
         // verify file type related properties
         if (file.name().equals("test_file1.txt") || file.name().equals("test_file2.txt")) {
@@ -2059,9 +2060,18 @@ public class TestFilesetCatalogOperations {
         }
         // verify other properties
         Assertions.assertNotNull(file.name(), "File name should not be null");
-        Assertions.assertNotNull(file.path(), "File path should not be null");
+        Assertions.assertEquals(root + "/" + file.name(), file.path());
         Assertions.assertTrue(file.lastModified() > 0, "Last modified time should be positive");
       }
+
+      fs.create(new Path(testDir, "test_subdir/a b.txt")).close();
+      FileInfo[] children = ops.listFiles(filesetIdent, null, " /test_subdir/ ");
+      Assertions.assertEquals(1, children.length);
+      Assertions.assertEquals(root + "/test_subdir/a b.txt", children[0].path());
+
+      FileInfo[] single = ops.listFiles(filesetIdent, null, "/test_file1.txt");
+      Assertions.assertEquals(1, single.length);
+      Assertions.assertEquals(root + "/test_file1.txt", single[0].path());
     }
   }
 
