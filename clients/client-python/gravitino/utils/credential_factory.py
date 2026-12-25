@@ -21,6 +21,7 @@ from gravitino.api.credential.aws_secret_key_credential import AwsSecretKeyCrede
 from gravitino.api.credential.credential import Credential
 from gravitino.api.credential.dlf_secret_key_credential import DlfSecretKeyCredential
 from gravitino.api.credential.gcs_token_credential import GCSTokenCredential
+from gravitino.api.credential.jdbc_credential import JdbcCredential
 from gravitino.api.credential.oss_token_credential import OSSTokenCredential
 from gravitino.api.credential.s3_secret_key_credential import S3SecretKeyCredential
 from gravitino.api.credential.s3_token_credential import S3TokenCredential
@@ -59,6 +60,8 @@ class CredentialFactory:
             credential = AwsSecretKeyCredential(credential_info, expire_time_in_ms)
         elif credential_type == DlfSecretKeyCredential.DLF_SECRET_KEY_CREDENTIAL_TYPE:
             credential = DlfSecretKeyCredential(credential_info, expire_time_in_ms)
+        elif credential_type == JdbcCredential.JDBC_CREDENTIAL_TYPE:
+            credential = JdbcCredential(credential_info, expire_time_in_ms)
         else:
             raise NotImplementedError(
                 f"Credential type {credential_type} is not supported"
