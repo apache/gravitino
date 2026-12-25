@@ -18,6 +18,7 @@
 from gravitino.constants.error import ErrorConstants
 from gravitino.exceptions.base import (
     IllegalArgumentException,
+    InUseException,
     MetalakeNotInUseException,
     NoSuchMetalakeException,
     NoSuchPolicyException,
@@ -51,6 +52,7 @@ class TagErrorHandler(CodeMappingErrorHandler):
                 PolicyAlreadyAssociatedException
             ),
         },
+        ErrorConstants.IN_USE_CODE: InUseException,
         ErrorConstants.NOT_IN_USE_CODE: MetalakeNotInUseException,
         ErrorConstants.INTERNAL_ERROR_CODE: RuntimeError,
     }

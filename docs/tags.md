@@ -157,9 +157,9 @@ tag to a catalog takes effect immediately for tables created afterward.
 The tag list holds every tag in the metalake with its comment and creation time, and can be
 searched. A tag can be renamed and its comment and properties edited from there.
 
-Deleting a tag removes it from every object it was attached to. There is no warning about how many
-objects that affects and no way to recover the attachments, so check where a tag is used before
-deleting one.
+Before deleting a tag, detach it from all objects and unbind all policies, including disabled
+policies. Otherwise deletion returns a conflict. The [delete API](./manage-tags-in-gravitino.md#delete-a-tag)
+also supports forced deletion for callers who can remove every association.
 
 ### Attaching and Detaching
 

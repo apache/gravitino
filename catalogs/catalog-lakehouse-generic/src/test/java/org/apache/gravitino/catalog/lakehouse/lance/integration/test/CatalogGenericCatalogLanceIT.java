@@ -629,7 +629,7 @@ public class CatalogGenericCatalogLanceIT extends BaseIT {
       Assertions.assertEquals(
           0, findColumn(refreshed, LANCE_COL_NAME3).supportsTags().listTags().length);
     } finally {
-      metalake.deleteTag(tagName);
+      metalake.deleteTag(tagName, true);
       metalake.dropCatalog(refreshCatalogName, true);
     }
   }

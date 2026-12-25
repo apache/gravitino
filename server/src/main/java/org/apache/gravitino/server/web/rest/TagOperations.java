@@ -285,7 +285,8 @@ public class TagOperations {
   public Response deleteTag(
       @PathParam("metalake") @AuthorizationMetadata(type = Entity.EntityType.METALAKE)
           String metalake,
-      @PathParam("tag") @AuthorizationMetadata(type = Entity.EntityType.TAG) String name) {
+      @PathParam("tag") @AuthorizationMetadata(type = Entity.EntityType.TAG) String name,
+      @QueryParam("force") @DefaultValue("false") boolean force) {
     LOG.info("Received delete tag request for tag: {} under metalake: {}", name, metalake);
 
     try {
@@ -293,7 +294,11 @@ public class TagOperations {
           httpRequest,
           () -> {
             checkVisibleTag(metalake, name);
-            boolean deleted = tagDispatcher.deleteTag(metalake, name);
+            boolean deleted =
+                tagDispatcher.deleteTag(
+                    metalake,
+                    name,
+                    new AssociationDeletionCheck(metalake, Entity.EntityType.TAG, name, force));
             if (!deleted) {
               LOG.warn("Cannot find to be deleted tag {} under metalake {}", name, metalake);
             } else {
@@ -448,8 +453,7 @@ public class TagOperations {
   @Timed(name = "remove-policy-from-tag." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
   @ResponseMetered(name = "remove-policy-from-tag", absolute = true)
   @AuthorizationExpression(
-      expression =
-          "METALAKE::OWNER || ((TAG::OWNER || ANY_APPLY_TAG) && (POLICY::OWNER || ANY_APPLY_POLICY))")
+      expression = AuthorizationExpressionConstants.UNBIND_TAG_POLICY_AUTHORIZATION_EXPRESSION)
   public Response removePolicyFromTag(
       @PathParam("metalake") @AuthorizationMetadata(type = Entity.EntityType.METALAKE)
           String metalake,

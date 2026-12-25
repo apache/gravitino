@@ -41,6 +41,7 @@ import org.apache.gravitino.authorization.SecurableObjects;
 import org.apache.gravitino.client.GravitinoMetalake;
 import org.apache.gravitino.dto.MetalakeDTO;
 import org.apache.gravitino.exceptions.ForbiddenException;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.integration.test.container.ContainerSuite;
 import org.apache.gravitino.integration.test.container.HiveContainer;
 import org.apache.gravitino.rel.Column;
@@ -504,9 +505,13 @@ public class TagOperationsAuthorizationIT extends BaseRestApiAuthorizationIT {
         () -> {
           gravitinoMetalakeLoadByNormalUser.deleteTag("tag1");
         });
-    gravitinoMetalakeLoadByNormalUser.deleteTag("tag2");
+    assertThrows(InUseException.class, () -> gravitinoMetalakeLoadByNormalUser.deleteTag("tag2"));
+    // The tag owner lost access to the assigned table in testListObjForTag.
+    assertThrows(
+        ForbiddenException.class, () -> gravitinoMetalakeLoadByNormalUser.deleteTag("tag2", true));
     GravitinoMetalake gravitinoMetalake = client.loadMetalake(METALAKE);
-    gravitinoMetalake.deleteTag("tag1");
+    Assertions.assertTrue(gravitinoMetalake.deleteTag("tag2", true));
+    Assertions.assertTrue(gravitinoMetalake.deleteTag("tag1", true));
   }
 
   private Column[] createColumns() {

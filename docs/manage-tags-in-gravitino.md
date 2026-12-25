@@ -271,7 +271,14 @@ tag = client.alter_tag(
 
 ### Delete a Tag
 
-Deleting a tag also removes it from every object it was attached to.
+Deletion returns HTTP 409 (`InUseException`) if the tag is assigned to an object or linked to any policy, including a disabled one.
+The error shows the number of visible dependencies and up to three names per category.
+It indicates when other dependencies are hidden.
+
+Remove the associations first or use `?force=true` in REST, `client.deleteTag("pii", true)`
+in Java, or `client.delete_tag("pii", force=True)` in Python. Forced deletion requires
+permission to remove every association. If any check fails, the server returns HTTP 403 and
+leaves the tag and all its associations intact.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">

@@ -29,6 +29,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
@@ -555,7 +556,8 @@ public class TestPolicyEvent {
     when(dispatcher.alterPolicy(any(String.class), any(String.class), any(PolicyChange[].class)))
         .thenReturn(policy);
     when(dispatcher.getPolicy(any(String.class), any(String.class))).thenReturn(policy);
-    when(dispatcher.deletePolicy(metalake, policy.name())).thenReturn(true);
+    when(dispatcher.deletePolicy(metalake, policy.name(), AssociationCheck.RESTRICT))
+        .thenReturn(true);
     when(dispatcher.listPolicyInfosForMetadataObject(any(String.class), any(MetadataObject.class)))
         .thenReturn(new PolicyEntity[] {policy, policy});
 

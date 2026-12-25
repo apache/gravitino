@@ -218,11 +218,28 @@ paths:
         - policy
       summary: Delete policy
       operationId: deletePolicy
+      description: >
+        Returns a conflict if the policy is linked to a user tag.
+        With force=true, deletion removes the associations only if the caller can remove each one.
+      parameters:
+        - $ref: "./openapi.yaml#/components/parameters/force"
       responses:
         "200":
           $ref: "./openapi.yaml#/components/responses/DropResponse"
         "400":
           $ref: "./openapi.yaml#/components/responses/BadRequestErrorResponse"
+        "403":
+          $ref: "./openapi.yaml#/components/responses/ForbiddenErrorResponse"
+        "409":
+          description: The policy is in use. The error includes visible dependency counts and up to three names per category.
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "./openapi.yaml#/components/schemas/ErrorModel"
+              example:
+                code: 1010
+                type: InUseException
+                message: "Policy retention_30d is in use (tags: 1 [pii]). Remove the associations first or retry with force=true."
         "5xx":
           $ref: "./openapi.yaml#/components/responses/ServerErrorResponse"
 

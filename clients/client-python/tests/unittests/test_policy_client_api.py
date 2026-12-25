@@ -179,7 +179,7 @@ class TestPolicyClientAPI(unittest.TestCase):
             def alter_tag(self, tag_name, *changes):
                 return None
 
-            def delete_tag(self, tag_name):
+            def delete_tag(self, tag_name, force=False):
                 return False
 
         operations = BareTagOperations()
@@ -329,8 +329,11 @@ class TestPolicyClientAPI(unittest.TestCase):
         with patch(
             "gravitino.utils.http_client.HTTPClient.delete",
             return_value=mock_resp,
-        ):
+        ) as delete:
             self.assertTrue(client.delete_policy("policyA"))
+            self.assertIsNone(delete.call_args.kwargs["params"])
+            self.assertTrue(client.delete_policy("policyA", force=True))
+            self.assertEqual({"force": "true"}, delete.call_args.kwargs["params"])
 
     def test_gravitino_list_tag_associations_for_policy(self, *mock_method) -> None:
         policy = mock_base.build_policy_dto()

@@ -225,7 +225,7 @@ public class PolicyIT extends BaseIT {
   public void cleanUp() {
     String[] policies = metalake.listPolicies();
     for (String policy : policies) {
-      metalake.deletePolicy(policy);
+      metalake.deletePolicy(policy, true);
     }
   }
 

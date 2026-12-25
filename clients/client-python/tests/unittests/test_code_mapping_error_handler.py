@@ -51,6 +51,7 @@ from gravitino.exceptions.base import (
 from gravitino.exceptions.handlers.function_error_handler import FUNCTION_ERROR_HANDLER
 from gravitino.exceptions.handlers.job_error_handler import JOB_ERROR_HANDLER
 from gravitino.exceptions.handlers.model_error_handler import MODEL_ERROR_HANDLER
+from gravitino.exceptions.handlers.policy_error_handler import POLICY_ERROR_HANDLER
 from gravitino.exceptions.handlers.secret_error_handler import SECRET_ERROR_HANDLER
 from gravitino.exceptions.handlers.tag_error_handler import TAG_ERROR_HANDLER
 from gravitino.utils.http_client import HTTPClient
@@ -239,6 +240,7 @@ class TestCodeMappingErrorHandler(unittest.TestCase):
                     "PolicyAlreadyAssociatedException",
                     PolicyAlreadyAssociatedException,
                 ),
+                (ErrorConstants.IN_USE_CODE, "InUseException", InUseException),
                 (
                     ErrorConstants.NOT_IN_USE_CODE,
                     "AnyType",
@@ -246,6 +248,12 @@ class TestCodeMappingErrorHandler(unittest.TestCase):
                 ),
                 (ErrorConstants.INTERNAL_ERROR_CODE, "AnyType", RuntimeError),
             ],
+        )
+
+    def test_policy_in_use(self):
+        self._assert_code_exception_map(
+            POLICY_ERROR_HANDLER,
+            [(ErrorConstants.IN_USE_CODE, "InUseException", InUseException)],
         )
 
     def test_secret_error_handler_specialized_mappings(self):

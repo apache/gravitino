@@ -445,21 +445,23 @@ class GravitinoClient(
         """
         return self.get_metalake().alter_tag(tag_name, *changes)
 
-    def delete_tag(self, tag_name) -> bool:
+    def delete_tag(self, tag_name, force: bool = False) -> bool:
         """
         Delete a tag under a metalake.
 
         Args:
             tag_name (str): The name of the tag.
+            force (bool): Remove existing associations if authorized.
 
         Returns:
             bool: True if the tag was deleted, False otherwise.
 
         Raises:
+            InUseException: If the tag has associations and force is False.
             NoSuchTagException: If the tag does not exist.
             NoSuchMetalakeException: If the metalake does not exist.
         """
-        return self.get_metalake().delete_tag(tag_name)
+        return self.get_metalake().delete_tag(tag_name, force=force)
 
     def list_policy_associations_for_tag(self, tag_name) -> list[PolicyTagAssociation]:
         """
@@ -608,21 +610,23 @@ class GravitinoClient(
         """
         return self.get_metalake().alter_policy(policy_name, *changes)
 
-    def delete_policy(self, policy_name) -> bool:
+    def delete_policy(self, policy_name, force: bool = False) -> bool:
         """
         Delete a policy under a metalake.
 
         Args:
             policy_name (str): The name of the policy.
+            force (bool): Remove existing associations if authorized.
 
         Returns:
             bool: True if the policy was deleted, False otherwise.
 
         Raises:
+            InUseException: If the policy has tag associations and force is False.
             NoSuchPolicyException: If the policy does not exist.
             NoSuchMetalakeException: If the metalake does not exist.
         """
-        return self.get_metalake().delete_policy(policy_name)
+        return self.get_metalake().delete_policy(policy_name, force=force)
 
     def list_tag_associations_for_policy(
         self, policy_name

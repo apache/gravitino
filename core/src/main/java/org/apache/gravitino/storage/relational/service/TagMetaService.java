@@ -46,11 +46,13 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.Audit;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.RelationEdgeTarget;
@@ -66,6 +68,7 @@ import org.apache.gravitino.meta.GenericEntity;
 import org.apache.gravitino.meta.NamespacedEntityId;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.metrics.Monitored;
+import org.apache.gravitino.policy.HiddenPolicyTag;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.PolicyTagRelMapper;
@@ -74,6 +77,7 @@ import org.apache.gravitino.storage.relational.mapper.TagMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper;
 import org.apache.gravitino.storage.relational.po.DomainAssignmentPO;
 import org.apache.gravitino.storage.relational.po.MetalakePO;
+import org.apache.gravitino.storage.relational.po.PolicyTagRelPO;
 import org.apache.gravitino.storage.relational.po.TagMetadataObjectRelPO;
 import org.apache.gravitino.storage.relational.po.TagPO;
 import org.apache.gravitino.storage.relational.po.TagRelationTagPO;
@@ -195,15 +199,21 @@ public class TagMetaService {
     }
   }
 
-  @Monitored(metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME, baseMetricName = "deleteTag")
+  /** Deletes an unassociated tag. */
   public boolean deleteTag(NameIdentifier identifier) {
+    return deleteTag(identifier, AssociationCheck.RESTRICT);
+  }
+
+  /** Checks associations while holding the row lock before deleting the tag. */
+  @Monitored(metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME, baseMetricName = "deleteTag")
+  public boolean deleteTag(NameIdentifier identifier, AssociationCheck check) {
     TagPO tagPO;
     try {
       tagPO = getTagPOByMetalakeAndName(identifier.namespace().level(0), identifier.name());
     } catch (NoSuchEntityException e) {
       return false;
     }
-    return deleteTag(identifier, tagPO);
+    return deleteTag(identifier, tagPO, check);
   }
 
   @Monitored(
@@ -880,16 +890,52 @@ public class TagMetaService {
    * {@link #deleteTag(NameIdentifier)}, which reads it first.
    */
   boolean deleteTag(NameIdentifier identifier, TagPO tagPO) {
-    long tagId = tagPO.getTagId();
+    return deleteTag(identifier, tagPO, AssociationCheck.RESTRICT);
+  }
 
-    // The version-checked delete of the tag row must stay first: it is what decides whether this
-    // delete wins, and a losing delete throws there and rolls the transaction back before any
-    // dependent row is touched. The cleanups that follow are blanket soft deletes for this tag ID,
-    // so their row counts carry no information -- a tag with no assignments, no policies, no owner
-    // and no securable object legitimately clears zero rows -- and only the delete above is
-    // checked.
+  /** Removes the already locked internal tag as part of deleting its owning policy. */
+  boolean deleteHiddenTag(NameIdentifier identifier, TagPO tagPO, long policyId) {
+    Preconditions.checkArgument(HiddenPolicyTag.name(policyId).equals(tagPO.getTagName()));
+    return deleteLockedTag(identifier, tagPO, () -> {});
+  }
+
+  private boolean deleteTag(NameIdentifier identifier, TagPO tagPO, AssociationCheck check) {
+    return deleteLockedTag(identifier, tagPO, () -> checkAssociations(identifier, tagPO, check));
+  }
+
+  private void checkAssociations(NameIdentifier identifier, TagPO tagPO, AssociationCheck check) {
+    long tagId = tagPO.getTagId();
+    // Binding and assignment writers take this same row lock before changing relations.
+    TagPO locked = lockTags(Collections.singletonList(tagPO)).get(tagPO.getTagId());
+    if (!Objects.equals(locked.getCurrentVersion(), tagPO.getCurrentVersion())) {
+      throw tagWriteFailure(identifier, tagPO);
+    }
+    SessionUtils.clearSessionCache();
+    String metalake = identifier.namespace().level(0);
+    List<PolicyTagRelPO> bindings =
+        SessionUtils.getWithoutCommit(
+            PolicyTagRelMapper.class,
+            mapper ->
+                mapper.listByTagNames(metalake, Collections.singletonList(identifier.name())));
+    List<TagMetadataObjectRelPO> assignments =
+        SessionUtils.getWithoutCommit(
+            TagMetadataObjectRelMapper.class,
+            mapper -> mapper.listTagMetadataObjectRelsByTagId(metalake, tagId, null));
+    check.check(
+        bindings.stream().map(PolicyTagRelPO::getPolicyName).collect(Collectors.toList()),
+        metadataObjectsForRelations(assignments).stream()
+            .map(
+                object ->
+                    MetadataObjects.parse(
+                        object.name(), MetadataObject.Type.valueOf(object.type().name())))
+            .collect(Collectors.toList()));
+  }
+
+  private boolean deleteLockedTag(NameIdentifier identifier, TagPO tagPO, Runnable beforeDelete) {
+    long tagId = tagPO.getTagId();
     try {
       SessionUtils.doMultipleWithCommit(
+          beforeDelete,
           () -> deleteTagWithVersion(identifier, tagPO),
           () ->
               SessionUtils.doWithoutCommit(

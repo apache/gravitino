@@ -20,6 +20,7 @@ package org.apache.gravitino.hook;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
@@ -105,8 +106,8 @@ public class PolicyHookDispatcher implements PolicyDispatcher {
   }
 
   @Override
-  public boolean deletePolicy(String metalake, String policyName) {
-    boolean deleted = dispatcher.deletePolicy(metalake, policyName);
+  public boolean deletePolicy(String metalake, String policyName, AssociationCheck check) {
+    boolean deleted = dispatcher.deletePolicy(metalake, policyName, check);
     if (deleted) {
       // A policy created later under the same name gets a new id, so drop the cached mapping.
       AuthorizationUtils.notifyEntityNameIdMappingChange(

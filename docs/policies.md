@@ -388,7 +388,9 @@ validation applies when creating associations and does not rewrite existing asso
 
 A selector cannot be changed in place. Remove the policy-to-tag association and add it again with
 the new selector. Removing an association leaves the policy, tag, and tag assignments intact.
-Deleting a policy removes its associations.
+A policy linked to a user tag cannot be deleted by default. Unbind the tags first or use
+[forced deletion](./manage-policies-in-gravitino.md#delete-a-policy) with permission to remove
+every association.
 
 Object policy lookup covers `CATALOG`, `SCHEMA`, `TABLE`, `VIEW`, `COLUMN`, `FILESET`, `TOPIC`,
 `MODEL`, `MODEL_VERSION`, `SEMANTIC_MODEL`, and `FUNCTION`. A model version cannot carry a tag directly,

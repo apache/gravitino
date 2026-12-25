@@ -1075,17 +1075,19 @@ class GravitinoMetalake(
             self.rest_client,
         )
 
-    def delete_tag(self, tag_name) -> bool:
+    def delete_tag(self, tag_name, force: bool = False) -> bool:
         """
         Delete a tag under a metalake.
 
         Args:
             tag_name (str): The name of the tag.
+            force (bool): Remove existing associations if authorized.
 
         Returns:
             bool: True if the tag was deleted, False otherwise.
 
         Raises:
+            InUseException: If the tag has associations and force is False.
             NoSuchTagException: If the tag does not exist.
             NoSuchMetalakeException: If the metalake does not exist.
         """
@@ -1099,6 +1101,7 @@ class GravitinoMetalake(
         )
         response = self.rest_client.delete(
             url,
+            params={"force": "true"} if force else None,
             error_handler=TAG_ERROR_HANDLER,
         )
         drop_response = DropResponse.from_json(response.body, infer_missing=True)
@@ -1406,17 +1409,19 @@ class GravitinoMetalake(
         policy_resp.validate()
         return GenericPolicy(policy_resp.policy())
 
-    def delete_policy(self, policy_name) -> bool:
+    def delete_policy(self, policy_name, force: bool = False) -> bool:
         """
         Delete a policy under a metalake.
 
         Args:
             policy_name (str): The name of the policy.
+            force (bool): Remove existing associations if authorized.
 
         Returns:
             bool: True if the policy was deleted, False otherwise.
 
         Raises:
+            InUseException: If the policy has tag associations and force is False.
             NoSuchPolicyException: If the policy does not exist.
             NoSuchMetalakeException: If the metalake does not exist.
         """
@@ -1430,6 +1435,7 @@ class GravitinoMetalake(
         )
         response = self.rest_client.delete(
             url,
+            params={"force": "true"} if force else None,
             error_handler=POLICY_ERROR_HANDLER,
         )
         drop_response = DropResponse.from_json(response.body, infer_missing=True)

@@ -169,11 +169,28 @@ paths:
         - tag
       summary: Delete tag
       operationId: deleteTag
+      description: >
+        Returns a conflict if the tag is assigned to an object or linked to any policy, including a disabled one.
+        With force=true, deletion removes the associations only if the caller can remove each one.
+      parameters:
+        - $ref: "./openapi.yaml#/components/parameters/force"
       responses:
         "200":
           $ref: "./openapi.yaml#/components/responses/DropResponse"
         "400":
           $ref: "./openapi.yaml#/components/responses/BadRequestErrorResponse"
+        "403":
+          $ref: "./openapi.yaml#/components/responses/ForbiddenErrorResponse"
+        "409":
+          description: The tag is in use. The error includes visible dependency counts and up to three names per category.
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "./openapi.yaml#/components/schemas/ErrorModel"
+              example:
+                code: 1010
+                type: InUseException
+                message: "Tag pii is in use (policies: 1 [mask_email], objects: 1 [hr.users.email]). Remove the associations first or retry with force=true."
         "5xx":
           $ref: "./openapi.yaml#/components/responses/ServerErrorResponse"
 

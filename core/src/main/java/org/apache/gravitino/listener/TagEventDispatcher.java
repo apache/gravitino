@@ -19,6 +19,7 @@
 package org.apache.gravitino.listener;
 
 import java.util.Map;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.exceptions.NoSuchTagException;
@@ -188,13 +189,13 @@ public class TagEventDispatcher implements TagDispatcher {
   }
 
   @Override
-  public boolean deleteTag(String metalake, String name) {
+  public boolean deleteTag(String metalake, String name, AssociationCheck check) {
     DeleteTagPreEvent preEvent =
         new DeleteTagPreEvent(PrincipalUtils.getCurrentUserName(), metalake, name);
 
     eventBus.dispatchEvent(preEvent);
     try {
-      boolean isExists = dispatcher.deleteTag(metalake, name);
+      boolean isExists = dispatcher.deleteTag(metalake, name, check);
       eventBus.dispatchEvent(
           new DeleteTagEvent(PrincipalUtils.getCurrentUserName(), metalake, name, isExists));
       return isExists;

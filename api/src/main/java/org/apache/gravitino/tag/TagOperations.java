@@ -21,6 +21,7 @@ package org.apache.gravitino.tag;
 
 import java.util.Map;
 import org.apache.gravitino.annotation.Evolving;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.PolicyAlreadyAssociatedException;
@@ -117,8 +118,26 @@ public interface TagOperations {
    *
    * @param name The name of the tag.
    * @return True if the tag is deleted, false if the tag does not exist.
+   * @throws InUseException If the tag has policy bindings or object assignments.
    */
   boolean deleteTag(String name);
+
+  /**
+   * Deletes a tag, optionally removing its associations.
+   *
+   * @param name The tag name.
+   * @param force Whether to remove policy bindings or object assignments after checking
+   *     permissions.
+   * @return True if deleted, false if absent.
+   * @throws InUseException If associations remain and force is false.
+   * @throws UnsupportedOperationException If the implementation does not support forced deletion.
+   */
+  default boolean deleteTag(String name, boolean force) {
+    if (force) {
+      throw new UnsupportedOperationException("Forced tag deletion is not supported");
+    }
+    return deleteTag(name);
+  }
 
   /**
    * Lists all direct policy associations for a tag.

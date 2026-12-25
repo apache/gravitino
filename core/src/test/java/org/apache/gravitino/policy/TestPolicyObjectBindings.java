@@ -160,7 +160,7 @@ public class TestPolicyObjectBindings extends TestJDBCBackend {
   /** A missing tag is reported without creating a replacement or any relations. */
   @TestTemplate
   public void testRejectsMissingHiddenTag() throws Exception {
-    store.delete(tag.nameIdentifier(), Entity.EntityType.TAG);
+    store.delete(tag.nameIdentifier(), Entity.EntityType.TAG, (bindings, objects) -> {});
     assertThrows(
         NoSuchEntityException.class, () -> addPolicy(policy.name(), catalog.name(), AUDIT_INFO));
     assertCounts(0, 0, 0);

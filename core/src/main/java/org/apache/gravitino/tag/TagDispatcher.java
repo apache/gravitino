@@ -21,8 +21,10 @@ package org.apache.gravitino.tag;
 import java.util.Arrays;
 import java.util.Map;
 import javax.annotation.Nullable;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.RelationalEntity;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
@@ -107,8 +109,14 @@ public interface TagDispatcher {
    * @param metalake The name of the metalake.
    * @param name The name of the tag.
    * @return True if the tag was successfully deleted, false otherwise
+   * @throws InUseException If any policy binding or object assignment remains.
    */
-  boolean deleteTag(String metalake, String name);
+  default boolean deleteTag(String metalake, String name) {
+    return deleteTag(metalake, name, AssociationCheck.RESTRICT);
+  }
+
+  /** Deletes the tag subject to a transactional check of its associations. */
+  boolean deleteTag(String metalake, String name, AssociationCheck check);
 
   /**
    * List all metadata objects associated with the specified tag.

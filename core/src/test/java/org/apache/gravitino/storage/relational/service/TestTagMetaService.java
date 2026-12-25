@@ -325,7 +325,7 @@ public class TestTagMetaService extends TestJDBCBackend {
               }
               Assertions.assertTrue(
                   deleteTag
-                      ? service.deleteTag(tag.nameIdentifier())
+                      ? service.deleteTag(tag.nameIdentifier(), (bindings, objects) -> {})
                       : backend.delete(catalog.nameIdentifier(), catalog.type(), true));
             } catch (IOException e) {
               throw new UncheckedIOException(e);
@@ -920,7 +920,7 @@ public class TestTagMetaService extends TestJDBCBackend {
         backend.listDirectTagsByObjectIds("other", MetadataObject.Type.CATALOG, ids).isEmpty());
     assertTrue(
         backend.listDirectTagsByObjectIds(METALAKE_NAME, MetadataObject.Type.TABLE, ids).isEmpty());
-    backend.delete(tag.nameIdentifier(), Entity.EntityType.TAG, false);
+    backend.delete(tag.nameIdentifier(), Entity.EntityType.TAG, (bindings, assigned) -> {});
     TagEntity recreated =
         TagEntity.builder()
             .withId(RandomIdGenerator.INSTANCE.nextId())
@@ -1810,7 +1810,8 @@ public class TestTagMetaService extends TestJDBCBackend {
     Assertions.assertEquals(1, countActiveTagRel(tag.id()));
     Assertions.assertTrue(backend.exists(tag.nameIdentifier(), Entity.EntityType.TAG));
 
-    Assertions.assertTrue(tagMetaService.deleteTag(tag.nameIdentifier()));
+    Assertions.assertTrue(
+        tagMetaService.deleteTag(tag.nameIdentifier(), (bindings, objects) -> {}));
     Assertions.assertEquals(0, countActiveTagRel(tag.id()));
   }
 
@@ -1929,7 +1930,7 @@ public class TestTagMetaService extends TestJDBCBackend {
     assertEquals(1, countActiveRows("owner_meta", tagAsMetadataObject));
     assertEquals(1, countActiveRows("role_meta_securable_object", tagAsSecurableObject));
 
-    assertTrue(tagMetaService.deleteTag(tag.nameIdentifier()));
+    assertTrue(tagMetaService.deleteTag(tag.nameIdentifier(), (bindings, objects) -> {}));
 
     assertEquals(0, countActiveTagRel(tag.id()));
     assertEquals(0, countActiveRows("policy_tag_relation_meta", "tag_id = " + tag.id()));

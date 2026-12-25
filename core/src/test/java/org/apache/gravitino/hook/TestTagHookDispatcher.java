@@ -27,6 +27,7 @@ import static org.mockito.Mockito.when;
 
 import java.util.Collections;
 import org.apache.commons.lang3.reflect.FieldUtils;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.authorization.GravitinoAuthorizer;
@@ -92,7 +93,8 @@ public class TestTagHookDispatcher {
 
   @Test
   public void testDeleteTagInvalidatesNameIdMapping() {
-    when(mockDispatcher.deleteTag("test_metalake", "test_tag")).thenReturn(true);
+    when(mockDispatcher.deleteTag("test_metalake", "test_tag", AssociationCheck.RESTRICT))
+        .thenReturn(true);
 
     Assertions.assertTrue(hookDispatcher.deleteTag("test_metalake", "test_tag"));
     verify(mockAuthorizer)
@@ -104,7 +106,8 @@ public class TestTagHookDispatcher {
 
   @Test
   public void testDeleteMissingTagDoesNotInvalidateNameIdMapping() {
-    when(mockDispatcher.deleteTag("test_metalake", "test_tag")).thenReturn(false);
+    when(mockDispatcher.deleteTag("test_metalake", "test_tag", AssociationCheck.RESTRICT))
+        .thenReturn(false);
 
     Assertions.assertFalse(hookDispatcher.deleteTag("test_metalake", "test_tag"));
     verify(mockAuthorizer, never()).handleEntityNameIdMappingChange(any(), any(), any());

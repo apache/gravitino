@@ -70,6 +70,7 @@ import org.apache.gravitino.dto.responses.TagResponse;
 import org.apache.gravitino.dto.tag.TagDTO;
 import org.apache.gravitino.dto.tag.TagForPolicyAssociationDTO;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
@@ -774,6 +775,15 @@ public class TestGravitinoMetalake extends TestBase {
     boolean dropped = gravitinoClient.deleteTag(tagName);
     Assertions.assertTrue(dropped);
 
+    buildMockResource(
+        Method.DELETE,
+        path,
+        Collections.singletonMap("force", "true"),
+        null,
+        resp,
+        HttpStatus.SC_OK);
+    Assertions.assertTrue(gravitinoClient.deleteTag(tagName, true));
+
     // Test return false
     DropResponse resp1 = new DropResponse(false);
     buildMockResource(Method.DELETE, path, null, resp1, HttpStatus.SC_OK);
@@ -788,6 +798,11 @@ public class TestGravitinoMetalake extends TestBase {
         Assertions.assertThrows(
             NoSuchMetalakeException.class, () -> gravitinoClient.deleteTag(tagName));
     Assertions.assertTrue(ex.getMessage().contains("mock error"));
+
+    ErrorResponse inUse =
+        ErrorResponse.inUse(InUseException.class.getSimpleName(), "Tag is in use", null);
+    buildMockResource(Method.DELETE, path, null, inUse, HttpStatus.SC_CONFLICT);
+    Assertions.assertThrows(InUseException.class, () -> gravitinoClient.deleteTag(tagName));
 
     // Test internal error
     ErrorResponse errorResp = ErrorResponse.internalError("mock error");
@@ -1286,6 +1301,15 @@ public class TestGravitinoMetalake extends TestBase {
     boolean dropped = gravitinoClient.deletePolicy(policyName);
     Assertions.assertTrue(dropped);
 
+    buildMockResource(
+        Method.DELETE,
+        path,
+        Collections.singletonMap("force", "true"),
+        null,
+        resp,
+        HttpStatus.SC_OK);
+    Assertions.assertTrue(gravitinoClient.deletePolicy(policyName, true));
+
     // Test return false
     DropResponse resp1 = new DropResponse(false);
     buildMockResource(Method.DELETE, path, null, resp1, HttpStatus.SC_OK);
@@ -1300,6 +1324,11 @@ public class TestGravitinoMetalake extends TestBase {
         Assertions.assertThrows(
             NoSuchMetalakeException.class, () -> gravitinoClient.deletePolicy(policyName));
     Assertions.assertTrue(ex.getMessage().contains("mock error"));
+
+    ErrorResponse inUse =
+        ErrorResponse.inUse(InUseException.class.getSimpleName(), "Policy is in use", null);
+    buildMockResource(Method.DELETE, path, null, inUse, HttpStatus.SC_CONFLICT);
+    Assertions.assertThrows(InUseException.class, () -> gravitinoClient.deletePolicy(policyName));
 
     // Test internal error
     ErrorResponse errorResp = ErrorResponse.internalError("mock error");

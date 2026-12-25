@@ -1513,7 +1513,7 @@ public class TestPolicyMetaService extends TestJDBCBackend {
             "role_meta_securable_object",
             String.format("metadata_object_id = %d AND type = 'POLICY'", policy.id())));
 
-    assertTrue(policyMetaService.deletePolicy(policy.nameIdentifier()));
+    assertTrue(policyMetaService.deletePolicy(policy.nameIdentifier(), (bindings, objects) -> {}));
 
     assertEquals(0, countActiveRows("policy_tag_relation_meta", "policy_id = " + policy.id()));
     assertEquals(0, countActiveRows("tag_relation_meta", policyAsMetadataObject));

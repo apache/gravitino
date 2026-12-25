@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nullable;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.EntityStore;
@@ -202,10 +203,11 @@ public class TagManager implements TagDispatcher {
     }
   }
 
-  public boolean deleteTag(String metalake, String name) {
+  public boolean deleteTag(String metalake, String name, AssociationCheck check) {
     checkMetalake(NameIdentifier.of(metalake), entityStore);
     try {
-      return entityStore.delete(NameIdentifierUtil.ofTag(metalake, name), Entity.EntityType.TAG);
+      return entityStore.delete(
+          NameIdentifierUtil.ofTag(metalake, name), Entity.EntityType.TAG, check);
     } catch (OptimisticLockException ole) {
       LOG.warn(
           "Failed to delete tag {} under metalake {} because of a concurrent operation",

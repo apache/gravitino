@@ -23,6 +23,7 @@ import static org.apache.gravitino.Configs.ENABLE_AUTHORIZATION;
 import static org.apache.gravitino.dto.util.DTOConverters.toDTO;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -992,7 +993,7 @@ public class TestPolicyOperations extends BaseOperationsTest {
 
   @Test
   public void testDeletePolicy() {
-    when(policyManager.deletePolicy(metalake, "policy1")).thenReturn(true);
+    when(policyManager.deletePolicy(eq(metalake), eq("policy1"), any())).thenReturn(true);
 
     Response resp =
         target(policyPath(metalake))
@@ -1008,7 +1009,7 @@ public class TestPolicyOperations extends BaseOperationsTest {
     Assertions.assertEquals(0, dropResp.getCode());
     Assertions.assertTrue(dropResp.dropped());
 
-    when(policyManager.deletePolicy(metalake, "policy1")).thenReturn(false);
+    when(policyManager.deletePolicy(eq(metalake), eq("policy1"), any())).thenReturn(false);
     Response resp1 =
         target(policyPath(metalake))
             .path("policy1")
@@ -1023,7 +1024,9 @@ public class TestPolicyOperations extends BaseOperationsTest {
     Assertions.assertFalse(dropResp1.dropped());
 
     // Test throw RuntimeException
-    doThrow(new RuntimeException("mock error")).when(policyManager).deletePolicy(any(), any());
+    doThrow(new RuntimeException("mock error"))
+        .when(policyManager)
+        .deletePolicy(any(), any(), any());
 
     Response resp2 =
         target(policyPath(metalake))

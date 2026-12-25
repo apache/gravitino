@@ -32,6 +32,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -46,12 +47,15 @@ import org.apache.gravitino.RelationEdgeTarget;
 import org.apache.gravitino.RelationUpdate;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.policy.HiddenPolicyTag;
+import org.apache.gravitino.policy.Policy;
+import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.mapper.PolicyTagRelMapper;
@@ -534,13 +538,68 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
             mapper -> mapper.getByPolicyIdAndTagId(newPolicy.id(), tag.id())));
   }
 
+  /**
+   * A mask protects its tag until unbound, and deleting the policy still cleans up its hidden tag.
+   */
+  @TestTemplate
+  public void testColumnMaskPreventsTagDeletion() throws IOException {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints endpoints = createMaskEndpoints("pii");
+    backend.updateEntityRelations(relationUpdate(endpoints, FINANCE_SELECTOR, true));
+    NameIdentifier tag = endpoints.tag.nameIdentifier();
+    Assertions.assertThrows(
+        InUseException.class, () -> backend.delete(tag, Entity.EntityType.TAG, false));
+    Assertions.assertEquals(FINANCE_SELECTOR, getRelation(endpoints).getSelector());
+
+    backend.updateEntityRelations(relationUpdate(endpoints, null, false));
+    Assertions.assertTrue(backend.delete(tag, Entity.EntityType.TAG, false));
+    Assertions.assertFalse(backend.delete(tag, Entity.EntityType.TAG, false));
+    Assertions.assertTrue(
+        backend.delete(endpoints.policy.nameIdentifier(), Entity.EntityType.POLICY, false));
+  }
+
+  /** The first writer holds the tag lock until commit, so only one operation can succeed. */
+  @TestTemplate
+  public void testConcurrentBindingAndEndpointDeletion() throws Exception {
+    createAndInsertMakeLake(METALAKE);
+    for (Entity.EntityType type : List.of(Entity.EntityType.TAG, Entity.EntityType.POLICY)) {
+      RelationEndpoints bindFirst = createMaskEndpoints("bind_first_" + type);
+      RelationEndpoints deleteFirst = createMaskEndpoints("delete_first_" + type);
+      NameIdentifier bound =
+          type == Entity.EntityType.TAG
+              ? bindFirst.tag.nameIdentifier()
+              : bindFirst.policy.nameIdentifier();
+      NameIdentifier deleted =
+          type == Entity.EntityType.TAG
+              ? deleteFirst.tag.nameIdentifier()
+              : deleteFirst.policy.nameIdentifier();
+      assertConcurrentConflict(
+          () -> backend.updateEntityRelations(relationUpdate(bindFirst, null, true)),
+          () -> backend.delete(bound, type, false),
+          InUseException.class);
+      Assertions.assertNotNull(getRelation(bindFirst));
+
+      assertConcurrentConflict(
+          () -> backend.delete(deleted, type, false),
+          () -> backend.updateEntityRelations(relationUpdate(deleteFirst, null, true)),
+          NoSuchEntityException.class);
+      Assertions.assertFalse(backend.exists(deleted, type));
+    }
+  }
+
   @TestTemplate
   public void testEntityDeletesCascadePolicyTagRelations() throws IOException {
     createAndInsertMakeLake(METALAKE);
     TagEntity policyDeletedTag =
         createAssociation(METALAKE, "policy_deleted_tag", "deleted_policy");
+    NameIdentifier policy = NameIdentifierUtil.ofPolicy(METALAKE, "deleted_policy");
+    Assertions.assertThrows(
+        InUseException.class, () -> backend.delete(policy, Entity.EntityType.POLICY, false));
     backend.delete(
-        NameIdentifierUtil.ofPolicy(METALAKE, "deleted_policy"), Entity.EntityType.POLICY, false);
+        policy,
+        Entity.EntityType.POLICY,
+        (tags, objects) ->
+            Assertions.assertEquals(Collections.singletonList(policyDeletedTag.name()), tags));
     Assertions.assertTrue(
         backend
             .batchListEntitiesByRelation(
@@ -550,7 +609,14 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
             .isEmpty());
 
     TagEntity deletedTag = createAssociation(METALAKE, "deleted_tag", "surviving_policy");
-    backend.delete(deletedTag.nameIdentifier(), Entity.EntityType.TAG, false);
+    Assertions.assertThrows(
+        InUseException.class,
+        () -> backend.delete(deletedTag.nameIdentifier(), Entity.EntityType.TAG, false));
+    backend.delete(
+        deletedTag.nameIdentifier(),
+        Entity.EntityType.TAG,
+        (policies, objects) ->
+            Assertions.assertEquals(Collections.singletonList("surviving_policy"), policies));
     Assertions.assertTrue(
         backend
             .batchListEntitiesByRelation(
@@ -745,6 +811,53 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
                           endpoints.policy.nameIdentifier(), Entity.EntityType.TAG, null)
                     },
                     new RelationEdgeTarget[0])));
+  }
+
+  private RelationEndpoints createMaskEndpoints(String tagName) throws IOException {
+    TagEntity tag = createAndInsertTagEntity(tagName, "", METALAKE);
+    PolicyEntity policy =
+        PolicyEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withNamespace(NamespaceUtil.ofPolicy(METALAKE))
+            .withName(tagName + "_mask")
+            .withPolicyType(Policy.BuiltInType.COLUMN_MASK)
+            .withEnabled(true)
+            .withContent(
+                PolicyContents.columnMask(
+                    "(value INTEGER) RETURNS INTEGER -> replace_with_null(value)"))
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    backend.insert(policy, false);
+    return new RelationEndpoints(tag, policy);
+  }
+
+  private void assertConcurrentConflict(
+      Callable<?> first, Callable<?> second, Class<? extends Exception> expected) throws Exception {
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    CountDownLatch started = new CountDownLatch(1);
+    SessionUtils.beginTransaction();
+    try {
+      first.call();
+      Future<?> waiting =
+          executor.submit(
+              () -> {
+                started.countDown();
+                return second.call();
+              });
+      Assertions.assertTrue(started.await(30, TimeUnit.SECONDS));
+      Assertions.assertThrows(
+          TimeoutException.class, () -> waiting.get(500, TimeUnit.MILLISECONDS));
+      SessionUtils.commitTransaction();
+      ExecutionException failure =
+          Assertions.assertThrows(
+              ExecutionException.class, () -> waiting.get(30, TimeUnit.SECONDS));
+      Assertions.assertInstanceOf(expected, failure.getCause());
+    } finally {
+      if (SessionUtils.isInTransaction()) {
+        SessionUtils.rollbackTransaction();
+      }
+      executor.shutdownNow();
+    }
   }
 
   private TagEntity createAssociation(String metalake, String tagName, String policyName)

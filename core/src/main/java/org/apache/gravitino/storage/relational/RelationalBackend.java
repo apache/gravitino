@@ -26,6 +26,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
@@ -278,6 +279,12 @@ public interface RelationalBackend
    */
   boolean delete(NameIdentifier ident, Entity.EntityType entityType, boolean cascade)
       throws IOException;
+
+  /** Deletes a tag or policy after checking its associations inside the delete transaction. */
+  default boolean delete(NameIdentifier ident, Entity.EntityType entityType, AssociationCheck check)
+      throws IOException {
+    throw new UnsupportedOperationException("Transactional association checks are not supported");
+  }
 
   /**
    * Deletes an entity and returns the snapshot used by that delete.

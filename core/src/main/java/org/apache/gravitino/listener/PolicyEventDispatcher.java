@@ -20,6 +20,7 @@ package org.apache.gravitino.listener;
 
 import java.util.List;
 import java.util.Map;
+import org.apache.gravitino.AssociationCheck;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.RelationalEntity;
@@ -233,14 +234,14 @@ public class PolicyEventDispatcher implements PolicyDispatcher {
   }
 
   @Override
-  public boolean deletePolicy(String metalake, String policyName) {
+  public boolean deletePolicy(String metalake, String policyName, AssociationCheck check) {
     DeletePolicyPreEvent preEvent =
         new DeletePolicyPreEvent(
             PrincipalUtils.getCurrentUserName(), NameIdentifierUtil.ofPolicy(metalake, policyName));
 
     eventBus.dispatchEvent(preEvent);
     try {
-      boolean isExists = dispatcher.deletePolicy(metalake, policyName);
+      boolean isExists = dispatcher.deletePolicy(metalake, policyName, check);
       eventBus.dispatchEvent(
           new DeletePolicyEvent(
               PrincipalUtils.getCurrentUserName(),

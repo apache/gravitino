@@ -1265,6 +1265,9 @@ public class ErrorHandlers {
             throw new AlreadyExistsException(errorMessage);
           }
 
+        case ErrorConstants.IN_USE_CODE:
+          throw new InUseException(errorMessage);
+
         case ErrorConstants.NOT_IN_USE_CODE:
           throw new MetalakeNotInUseException(errorMessage);
 
@@ -1314,6 +1317,9 @@ public class ErrorHandlers {
           } else {
             throw new AlreadyExistsException(errorMessage);
           }
+
+        case ErrorConstants.IN_USE_CODE:
+          throw new InUseException(errorMessage);
 
         case ErrorConstants.NOT_IN_USE_CODE:
           throw new MetalakeNotInUseException(errorMessage);

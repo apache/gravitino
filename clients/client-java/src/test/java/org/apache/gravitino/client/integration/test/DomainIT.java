@@ -669,7 +669,7 @@ public class DomainIT extends BaseIT {
     metalake.alterTag("first-tag", TagChange.rename("renamed-first-tag"));
     assertEquals("renamed-first-tag", metalake.getDomain(first.name()).backingTag().orElseThrow());
     assertTableRelations(parent, table, DomainRelation.viaSubdomain(first.name()));
-    metalake.deleteTag("renamed-first-tag");
+    metalake.deleteTag("renamed-first-tag", true);
     assertTrue(metalake.getDomain(first.name()).backingTag().isEmpty());
     assertTableRelations(parent, table);
     metalake.createTag("renamed-first-tag", null, Collections.emptyMap());

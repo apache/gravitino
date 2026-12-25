@@ -350,9 +350,11 @@ public class TestPolicyManager {
     Mockito.doReturn(null).when(backendCatalog).ops();
     when(tableDispatcher.tableExists(any())).thenReturn(true);
     Arrays.stream(policyManager.listPolicies(METALAKE))
-        .forEach(policyName -> policyManager.deletePolicy(METALAKE, policyName));
+        .forEach(
+            policyName ->
+                policyManager.deletePolicy(METALAKE, policyName, (bindings, objects) -> {}));
     Arrays.stream(tagManager.listTags(METALAKE))
-        .forEach(tagName -> tagManager.deleteTag(METALAKE, tagName));
+        .forEach(tagName -> tagManager.deleteTag(METALAKE, tagName, (bindings, objects) -> {}));
   }
 
   /** Internal policy bindings accept columns using the shared tag object types. */

@@ -329,6 +329,12 @@ public interface EntityStore extends Closeable {
    */
   boolean delete(NameIdentifier ident, EntityType entityType, boolean cascade) throws IOException;
 
+  /** Deletes a tag or policy after checking its associations inside the delete transaction. */
+  default boolean delete(NameIdentifier ident, EntityType entityType, AssociationCheck check)
+      throws IOException {
+    throw new UnsupportedOperationException("Transactional association checks are not supported");
+  }
+
   /**
    * Runs warehouse policy changes under a barrier shared with catalog cleanup. Stores that do not
    * support shared cleanup retain their existing callback behavior. Stores implementing
