@@ -81,6 +81,7 @@ import org.apache.iceberg.SnapshotRef;
 import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.NoSuchTableException;
 import org.apache.iceberg.metrics.MetricsReport;
 import org.apache.iceberg.rest.RESTUtil;
 import org.apache.iceberg.rest.requests.CreateTableRequest;
@@ -278,6 +279,12 @@ public class IcebergTableOperations {
             IcebergRequestContext context =
                 new IcebergRequestContext(httpServletRequest(), catalogName);
             TableIdentifier tableIdentifier = TableIdentifier.of(icebergNS, tableName);
+            // A commit answers with table metadata, so reject the reader before writing anything.
+            try {
+              checkReadRestrictions(context, tableIdentifier);
+            } catch (NoSuchTableException e) {
+              LOG.debug("No read restrictions to check for new table {}", tableIdentifier, e);
+            }
             LoadTableResponse loadTableResponse =
                 tableOperationDispatcher.updateTable(context, tableIdentifier, updateTableRequest);
             return buildResponseWithETag(loadTableResponse);
@@ -507,6 +514,25 @@ public class IcebergTableOperations {
     }
   }
 
+  /**
+   * Applies the load-table read-restriction checks to endpoints that hand out table data or storage
+   * credentials, so that a reader rejected by load-table cannot read the table another way.
+   */
+  private void checkReadRestrictions(
+      IcebergRequestContext context, TableIdentifier tableIdentifier) {
+    if (!readRestrictionLoader.enabled()) {
+      return;
+    }
+    // ponytail: one extra table load per call, cache the verdict if it shows up in profiles. The
+    // load uses its own context so that it never vends credentials.
+    IcebergRequestContext loadContext =
+        new IcebergRequestContext(httpServletRequest(), context.catalogName());
+    readRestrictionLoader.load(
+        loadContext,
+        tableIdentifier,
+        tableOperationDispatcher.loadTable(loadContext, tableIdentifier));
+  }
+
   // HTTP request is null in Jersey test, override with a mock request when testing.
   @VisibleForTesting
   HttpServletRequest httpServletRequest() {
@@ -553,6 +579,7 @@ public class IcebergTableOperations {
             // First check if the table exists
             IcebergRequestContext context =
                 new IcebergRequestContext(httpServletRequest(), catalogName);
+            checkReadRestrictions(context, tableIdentifier);
             // Get credentials using the table operation dispatcher
             LoadCredentialsResponse credentialsResponse =
                 tableOperationDispatcher.getTableCredentials(context, tableIdentifier);
@@ -614,6 +641,8 @@ public class IcebergTableOperations {
             TableIdentifier tableIdentifier = TableIdentifier.of(icebergNS, tableName);
             IcebergRequestContext context =
                 new IcebergRequestContext(httpServletRequest(), catalogName, isCredentialVending);
+
+            checkReadRestrictions(context, tableIdentifier);
 
             PlanTableScanResponse scanResponse =
                 tableOperationDispatcher.planTableScan(context, tableIdentifier, scanRequest);
@@ -678,6 +707,8 @@ public class IcebergTableOperations {
             IcebergRequestContext context =
                 new IcebergRequestContext(httpServletRequest(), catalogName);
 
+            checkReadRestrictions(context, tableIdentifier);
+
             FetchScanTasksResponse response =
                 tableOperationDispatcher.fetchScanTasks(context, tableIdentifier, request);
 
@@ -733,6 +764,8 @@ public class IcebergTableOperations {
             TableIdentifier tableIdentifier = TableIdentifier.of(icebergNS, tableName);
             IcebergRequestContext context =
                 new IcebergRequestContext(httpServletRequest(), catalogName);
+
+            checkReadRestrictions(context, tableIdentifier);
 
             FetchPlanningResultResponse response =
                 tableOperationDispatcher.fetchPlanningResult(context, tableIdentifier, planId);

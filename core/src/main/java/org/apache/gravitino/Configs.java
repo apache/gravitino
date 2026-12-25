@@ -328,6 +328,17 @@ public class Configs {
           .toSequence()
           .createWithDefault(Collections.emptyList());
 
+  /** OAuth client IDs whose readers may receive Iceberg read restrictions. */
+  public static final ConfigEntry<List<String>> ICEBERG_REST_TRUSTED_CLIENT_IDS =
+      new ConfigBuilder("gravitino.iceberg-rest.read-restrictions.trusted-client-ids")
+          .doc(
+              "Comma-separated OAuth client IDs of readers trusted to enforce Iceberg read"
+                  + " restrictions. Empty means that no reader is trusted.")
+          .version(ConfigConstants.VERSION_2_1_0)
+          .stringConf()
+          .toSequence()
+          .createWithDefault(Collections.emptyList());
+
   public static final ConfigEntry<String> AUTHENTICATOR =
       new ConfigBuilder("gravitino.authenticator")
           .doc(

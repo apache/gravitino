@@ -67,12 +67,16 @@ import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.ForbiddenException;
 import org.apache.iceberg.expressions.BoundLiteralPredicate;
 import org.apache.iceberg.rest.RemoteSigningConfig;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
 import org.apache.iceberg.rest.restrictions.ReadRestrictions;
 import org.apache.iceberg.types.Types;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 /** Tests effective policy resolution into one load-table read restriction. */
@@ -234,7 +238,9 @@ public class TestExperimentalIcebergReadRestrictionLoader {
             .build();
 
     IcebergReadRestrictionLoader.Result result =
-        load(dispatcher, TableIdentifier.of("schema", "table"), response);
+        PrincipalUtils.doAs(
+            reader("portal"),
+            () -> load(dispatcher, TableIdentifier.of("schema", "table"), response));
 
     assertNotNull(result.response().readRestrictions().rowFilter());
     assertEquals(1, result.response().readRestrictions().columnProjections().size());
@@ -244,6 +250,51 @@ public class TestExperimentalIcebergReadRestrictionLoader {
     assertEquals(response.config(), result.response().config());
     assertSame(remoteSigningConfig, result.response().remoteSigningConfig());
     assertSame(labels, result.response().labels());
+  }
+
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(
+      strings = {
+        "read-restrictions.v2",
+        "Read-Restrictions.v1",
+        "read-restrictions.v1,",
+        "read-restrictions.v1,read_restrictions"
+      })
+  void testRestrictedLoadRequiresDeclaredCapability(String header) {
+    UnsupportedOperationException failure =
+        assertThrows(
+            UnsupportedOperationException.class, () -> loadRestricted(reader("portal"), header));
+    assertFalse(failure.getMessage().contains("regional"));
+  }
+
+  @Test
+  void testCapabilityTokensAreTrimmedAndUnknownOnesIgnored() throws Exception {
+    assertTrue(
+        loadRestricted(reader("portal"), " future.v2 ,\tread-restrictions.v1")
+            .etagSeed()
+            .isPresent());
+  }
+
+  @Test
+  void testRestrictedLoadRejectsUntrustedReader() {
+    for (UserPrincipal principal :
+        new UserPrincipal[] {
+          reader("notebook"),
+          new UserPrincipal("alice"),
+          // The client of another subject never vouches for this request.
+          new UserPrincipal("bob").withAttributes(Map.of(), Map.of("client_id", "portal"))
+        }) {
+      assertThrows(
+          ForbiddenException.class, () -> loadRestricted(principal, "read-restrictions.v1"));
+    }
+  }
+
+  @Test
+  void testRestrictionSeedDiffersBetweenTrustedReaders() throws Exception {
+    assertNotEquals(
+        loadRestricted(reader("portal"), "read-restrictions.v1").etagSeed(),
+        loadRestricted(reader("editor"), "read-restrictions.v1").etagSeed());
   }
 
   @Test
@@ -838,7 +889,29 @@ public class TestExperimentalIcebergReadRestrictionLoader {
       TableIdentifier table,
       LoadTableResponse response)
       throws Exception {
+    return load(
+        dispatcher,
+        accessControlDispatcher,
+        metalake,
+        catalog,
+        table,
+        response,
+        "read-restrictions.v1");
+  }
+
+  private static IcebergReadRestrictionLoader.Result load(
+      PolicyDispatcher dispatcher,
+      AccessControlDispatcher accessControlDispatcher,
+      String metalake,
+      String catalog,
+      TableIdentifier table,
+      LoadTableResponse response,
+      String capabilities)
+      throws Exception {
     GravitinoEnv environment = GravitinoEnv.getInstance();
+    Object originalConfig = FieldUtils.readField(environment, "config", true);
+    Config config = new Config(false) {};
+    config.set(Configs.ICEBERG_REST_TRUSTED_CLIENT_IDS, List.of("portal", "editor"));
     PolicyAttributeAllowlists originalAllowlists = environment.policyAttributeAllowlists();
     PolicyDispatcher originalDispatcher = environment.internalPolicyDispatcher();
     AccessControlDispatcher originalAccessControl = environment.internalAccessControlDispatcher();
@@ -846,6 +919,7 @@ public class TestExperimentalIcebergReadRestrictionLoader {
         Class.forName(IcebergRESTServerContext.class.getName() + "$InstanceHolder");
     Object originalContext = FieldUtils.readStaticField(contextHolder, "INSTANCE", true);
     try {
+      FieldUtils.writeField(environment, "config", config, true);
       FieldUtils.writeField(environment, "policyAttributeAllowlists", ALLOWLISTS, true);
       FieldUtils.writeField(environment, "internalPolicyDispatcher", dispatcher, true);
       FieldUtils.writeField(
@@ -856,14 +930,48 @@ public class TestExperimentalIcebergReadRestrictionLoader {
       IcebergRequestContext request = mock(IcebergRequestContext.class);
       when(request.catalogName()).thenReturn(catalog);
       when(request.userName()).thenReturn("alice");
+      when(request.httpHeaders())
+          .thenReturn(
+              capabilities == null
+                  ? Map.of()
+                  : Map.of("x-gravitino-client-capabilities", capabilities));
       return new ExperimentalIcebergReadRestrictionLoader().load(request, table, response);
     } finally {
+      FieldUtils.writeField(environment, "config", originalConfig, true);
       FieldUtils.writeField(environment, "policyAttributeAllowlists", originalAllowlists, true);
       FieldUtils.writeField(environment, "internalPolicyDispatcher", originalDispatcher, true);
       FieldUtils.writeField(
           environment, "internalAccessControlDispatcher", originalAccessControl, true);
       FieldUtils.writeStaticField(contextHolder, "INSTANCE", originalContext, true);
     }
+  }
+
+  private static UserPrincipal reader(String clientId) {
+    return new UserPrincipal("alice").withAttributes(Map.of(), Map.of("client_id", clientId));
+  }
+
+  private static IcebergReadRestrictionLoader.Result loadRestricted(
+      UserPrincipal principal, String capabilities) throws Exception {
+    PolicyDispatcher dispatcher = mock(PolicyDispatcher.class, CALLS_REAL_METHODS);
+    when(dispatcher.listPolicyInfosForMetadataObject(eq(METALAKE), any(MetadataObject.class)))
+        .thenAnswer(
+            invocation ->
+                invocation.<MetadataObject>getArgument(1).type() == MetadataObject.Type.TABLE
+                    ? new PolicyEntity[] {
+                      rowPolicy(1, "regional", "(region STRING) RETURNS BOOLEAN -> region = 'US'")
+                    }
+                    : new PolicyEntity[0]);
+    return PrincipalUtils.doAs(
+        principal,
+        () ->
+            load(
+                dispatcher,
+                mock(AccessControlDispatcher.class),
+                METALAKE,
+                "catalog",
+                TableIdentifier.of("schema", "table"),
+                response(SCHEMA),
+                capabilities));
   }
 
   private static PolicyEntity maskPolicy(long id, String name, String expression) {

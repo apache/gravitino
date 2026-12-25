@@ -793,6 +793,12 @@ authenticated reader identity or mutually authenticated channel to an operator-r
 implementation, and it must carry the effective end user through an authorized delegation
 mechanism. Governed data credentials must not be issued when that trust check fails.
 
+The first implementation binds the reader identity to the verified OAuth client ID of the access
+token (`client_id` or `azp`, see
+[trusted attributes](trusted-attributes-for-read-restrictions.md)). Operators list trusted IDs in
+`gravitino.iceberg-rest.read-restrictions.trusted-client-ids`; the token subject remains the
+effective end user.
+
 The server applies these outcomes:
 
 | Active restriction | `read-restrictions.v1` | Trusted reader | Result                                                            |

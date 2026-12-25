@@ -316,6 +316,42 @@ is available but authorization is disabled, the Iceberg REST service fails to st
 identifying the required configuration, even when no policy applies. In auxiliary mode, this also
 aborts startup of the Gravitino server.
 
+#### Trusted Readers
+
+A table with an active restriction is served only to a reader that both declares support for it and
+is trusted by the operator. A request must send this header:
+
+```http
+X-Gravitino-Client-Capabilities: read-restrictions.v1
+```
+
+For Spark, set
+`spark.sql.catalog.<catalog-name>.header.X-Gravitino-Client-Capabilities=read-restrictions.v1`.
+The header only declares compatibility. Trust comes from the verified OAuth client of the access
+token, so list the client IDs of the readers that enforce restrictions, and allow the claim that
+carries them as a [request attribute](security/how-to-authenticate.md#read-restriction-attributes):
+
+```properties
+gravitino.authenticator.oauth.requestAttributes=client_id
+gravitino.iceberg-rest.read-restrictions.trusted-client-ids=spark-etl,trino-prod
+```
+
+| Active restriction | Capability declared | Trusted client ID | Response                          |
+|--------------------|---------------------|-------------------|-----------------------------------|
+| No                 | Any                 | Any               | Unchanged                         |
+| Yes                | No                  | Any               | `406 Not Acceptable`              |
+| Yes                | Yes                 | No                | `403 Forbidden`                   |
+| Yes                | Yes                 | Yes               | `200 OK` with `read-restrictions` |
+
+The same checks apply to the table's `/credentials`, `/plan` and `/tasks` endpoints, and to table
+commits, which return table metadata. A writer that fails them cannot commit to a restricted table,
+and nothing is written.
+
+The list is empty by default, so no reader is trusted until it is configured. Authenticators that
+supply no verified client ID, including `simple` and Kerberos, cannot read restricted tables.
+A client ID identifies the application that a token was issued to, not the process that presents
+it. Only list confidential clients whose tokens end users cannot obtain for themselves.
+
 `is_group_member` uses group membership supplied by the authenticated principal; enabling
 authorization does not populate these groups. An empty group list is valid and means that the user
 is not a member of any group. Authenticators that do not supply groups, including `simple`, therefore
