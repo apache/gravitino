@@ -200,10 +200,38 @@ class TestTypeSerdes(unittest.TestCase):
             # A valid-looking prefix with trailing characters must not partially parse.
             "geometry(EPSG:4326) trailing",
             "geography(OGC:CRS84,spherical) trailing",
+            "decimal(10,2) trailing",
+            "fixed(10) trailing",
+            "char(10) trailing",
+            "varchar(10) trailing",
+            "time(3) trailing",
+            "timestamp(3) trailing",
+            "timestamp_tz(3) trailing",
         ]
         for data in unparsed_data:
             result = TypeSerdes.deserialize(data=data)
             self.assertIsInstance(result, Types.UnparsedType)
+
+    def test_deserialize_binary_type(self):
+        # "binary" is a primitive type the server sends; it must not degrade
+        # to an unparsed type. Listed explicitly because the primitive-type
+        # cases above are derived from SerdesUtils.TYPES itself.
+        self.assertEqual(
+            TypeSerdes.deserialize(data="binary"), Types.BinaryType.get()
+        )
+        self.assertEqual(
+            TypeSerdes.deserialize(data=TypeSerdes.serialize(Types.BinaryType.get())),
+            Types.BinaryType.get(),
+        )
+        list_type = TypeSerdes.deserialize(
+            data={"type": "list", "elementType": "binary", "containsNull": True}
+        )
+        self.assertEqual(list_type.element_type(), Types.BinaryType.get())
+
+    def test_deserialize_unparsed_type_preserves_case(self):
+        result = TypeSerdes.deserialize(data="MyCustomType")
+        self.assertIsInstance(result, Types.UnparsedType)
+        self.assertEqual(result.unparsed_type(), "MyCustomType")
 
     def test_deserialize_struct_type(self):
         types = self._primitive_and_none_types.values()
