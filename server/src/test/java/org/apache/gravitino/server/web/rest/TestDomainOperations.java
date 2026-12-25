@@ -487,6 +487,35 @@ public class TestDomainOperations extends BaseOperationsTest {
   }
 
   @Test
+  public void testErrorMessageNamesRequestedDomain() {
+    when(dispatcher.createDomain(eq("test"), eq("Finance"), isNull(), isNull(), any(), eq(false)))
+        .thenThrow(new DomainAlreadyExistsException("duplicate"));
+    try (Response response =
+        send("POST", BASE, "{\"name\":\"Finance\",\"backingTag\":{\"name\":\"t\"}}")) {
+      assertErrorMessage(
+          response,
+          "Failed to execute domain operation [CREATE] on [Finance] under metalake [test], reason"
+              + " [duplicate]");
+    }
+
+    // Without a name, the message has no "on [...]" part.
+    for (String json : new String[] {"null", "{\"name\":\" \"}", "{}"}) {
+      try (Response response = send("POST", BASE, json)) {
+        String message = response.readEntity(ErrorResponse.class).getMessage();
+        assertTrue(
+            message.startsWith("Failed to execute domain operation [CREATE] under metalake [test]"),
+            message);
+      }
+    }
+    when(dispatcher.listDomains("test")).thenThrow(new MetalakeNotInUseException("disabled"));
+    try (Response response = target(BASE).request().get()) {
+      assertErrorMessage(
+          response,
+          "Failed to execute domain operation [LIST] under metalake [test], reason [disabled]");
+    }
+  }
+
+  @Test
   public void testInactiveMetalake() {
     when(dispatcher.listDomains("test")).thenThrow(new MetalakeNotInUseException("disabled"));
     try (Response response = target(BASE).request().get()) {
@@ -560,6 +589,10 @@ public class TestDomainOperations extends BaseOperationsTest {
     assertEquals("Finance", result.getDomain().getName());
     assertEquals(status, result.getDomain().getStatus());
     assertEquals(0, result.getDomain().getRelations().length);
+  }
+
+  private static void assertErrorMessage(Response response, String message) {
+    assertEquals(message, response.readEntity(ErrorResponse.class).getMessage());
   }
 
   private static void assertError(Response response, int status) {

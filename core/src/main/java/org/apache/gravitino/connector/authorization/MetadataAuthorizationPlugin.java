@@ -18,6 +18,8 @@
  */
 package org.apache.gravitino.connector.authorization;
 
+import java.util.Map;
+import java.util.Set;
 import org.apache.gravitino.authorization.MetadataObjectChange;
 
 /**
@@ -25,6 +27,57 @@ import org.apache.gravitino.authorization.MetadataObjectChange;
  * system.
  */
 interface MetadataAuthorizationPlugin {
+  /**
+   * @return whether a Hive catalog drop requires a verified warehouse location
+   */
+  default boolean requiresCatalogLocation() {
+    return false;
+  }
+
+  /**
+   * Identifies shared policy services without initializing another catalog's authorization plugins.
+   *
+   * @param identity provider, chain names and service identifiers of another catalog
+   * @return opaque identifiers of services shared with this plugin
+   */
+  default Set<String> sharedCatalogLocationServices(Map<String, String> identity) {
+    return Set.of();
+  }
+
+  /**
+   * Removes a Hive catalog after all required warehouse locations have been resolved.
+   *
+   * @param removal catalog removal with the warehouse location
+   * @param peerLocations other warehouses by policy service across all metalakes
+   * @param validateLocations synchronous check to run after policy lookup and before modifying
+   *     warehouse policies. If it throws, abort the operation and propagate the failure.
+   * @return true on success, including when a shared resource must be retained
+   */
+  default Boolean onCatalogRemoval(
+      MetadataObjectChange.RemoveMetadataObject removal,
+      Map<String, Set<String>> peerLocations,
+      Runnable validateLocations) {
+    return onMetadataUpdated(removal);
+  }
+
+  /**
+   * Removes only warehouse policies published for a different Hive catalog in this metalake. A
+   * composite plugin must skip members that do not publish warehouse grants.
+   *
+   * @param removal the Hive catalog and its warehouse, not the publishing catalog
+   * @param peerLocations remaining warehouses by policy service
+   * @param validateLocations check to run before modifying warehouse policies
+   * @return true on success or when this plugin does not manage warehouse policies
+   */
+  default Boolean onWarehouseRemoval(
+      MetadataObjectChange.RemoveMetadataObject removal,
+      Map<String, Set<String>> peerLocations,
+      Runnable validateLocations) {
+    return requiresCatalogLocation()
+        ? onCatalogRemoval(removal, peerLocations, validateLocations)
+        : Boolean.TRUE;
+  }
+
   /**
    * Updates permissions in the underlying system. Catalog removal runs after drop validation and
    * before Gravitino deletes the catalog. Return true if cleanup succeeded or the privileges are

@@ -60,6 +60,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.containers.Container;
 import scala.collection.JavaConverters;
@@ -832,18 +833,27 @@ public abstract class SparkHiveCatalogIT extends SparkCommonIT {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"TEXTFILE", "PARQUET"})
-  void testDynamicPartitionPruning(String format) {
-    String factTable = "dpp_fact_" + format.toLowerCase(Locale.ROOT);
-    String dimTable = "dpp_dim_" + format.toLowerCase(Locale.ROOT);
-    // Parquet tables are read by Spark's native ParquetScan unless the conversion is disabled,
-    // and only the Kyuubi HiveScan supports runtime filtering.
-    String convertParquetConf = "spark.sql.kyuubi.hive.connector.read.convertMetastoreParquet";
-    getSparkSession().conf().set(convertParquetConf, "false");
+  @CsvSource({
+    "TEXTFILE, true, HiveScan",
+    "PARQUET, true, KyuubiParquetScan",
+    "ORC, true, KyuubiOrcScan",
+    "PARQUET, false, HiveScan",
+    "ORC, false, HiveScan"
+  })
+  void testDynamicPartitionPruning(String format, boolean useDefaultReader, String expectedScan) {
+    String suffix = format.toLowerCase(Locale.ROOT) + (useDefaultReader ? "" : "_serde");
+    String factTable = "dpp_fact_" + suffix;
+    String dimTable = "dpp_dim_" + suffix;
+    String conversionConf =
+        "spark.sql.kyuubi.hive.connector.read.convertMetastore"
+            + (format.equals("PARQUET") ? "Parquet" : "Orc");
 
     dropTableIfExists(factTable);
     dropTableIfExists(dimTable);
     try {
+      if (!useDefaultReader) {
+        getSparkSession().conf().set(conversionConf, "false");
+      }
       sql(
           String.format(
               "CREATE TABLE %s (id INT, amount INT) PARTITIONED BY (dt STRING) STORED AS %s",
@@ -880,6 +890,7 @@ public abstract class SparkHiveCatalogIT extends SparkCommonIT {
       // re-planning the executed scan returns only the files of the pruned partitions.
       BatchScanExec factScan = findBatchScan(df.queryExecution().executedPlan(), factTable);
       Assertions.assertNotNull(factScan, "No BatchScanExec for " + factTable + " in:\n" + plan);
+      Assertions.assertEquals(expectedScan, factScan.scan().getClass().getSimpleName());
       Set<String> scannedPartitions = new HashSet<>();
       for (InputPartition partition : factScan.scan().toBatch().planInputPartitions()) {
         for (PartitionedFile file : ((FilePartition) partition).files()) {
@@ -888,7 +899,9 @@ public abstract class SparkHiveCatalogIT extends SparkCommonIT {
       }
       Assertions.assertEquals(ImmutableSet.of("2026-01-02"), scannedPartitions);
     } finally {
-      getSparkSession().conf().unset(convertParquetConf);
+      if (!useDefaultReader) {
+        getSparkSession().conf().unset(conversionConf);
+      }
       dropTableIfExists(factTable);
       dropTableIfExists(dimTable);
     }

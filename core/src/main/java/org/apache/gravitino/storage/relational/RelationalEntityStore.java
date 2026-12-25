@@ -39,6 +39,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.Config;
@@ -74,6 +75,7 @@ import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.meta.AuditInfo;
+import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.DomainEntity;
 import org.apache.gravitino.meta.GenericEntity;
 import org.apache.gravitino.meta.RoleEntity;
@@ -86,6 +88,7 @@ import org.apache.gravitino.metrics.source.EntityChangeLogMetricsSource;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.storage.relational.service.CatalogMetaService;
 import org.apache.gravitino.storage.relational.service.EntityIdService;
 import org.apache.gravitino.storage.relational.service.RoleMetaService;
 import org.apache.gravitino.storage.relational.session.SqlSessions;
@@ -605,6 +608,59 @@ public class RelationalEntityStore
       allEntities.add(entity);
     }
     return allEntities;
+  }
+
+  @Override
+  public <T> T withWarehouseChange(CatalogEntity catalog, Supplier<T> change) {
+    return CatalogMetaService.getInstance().withWarehouseChange(catalog, change, false);
+  }
+
+  @Override
+  public <T> T withWarehouseSchemaChange(CatalogEntity catalog, Supplier<T> mutation) {
+    return CatalogMetaService.getInstance().withWarehouseChange(catalog, mutation, true);
+  }
+
+  @Override
+  public boolean deleteCatalogIfUnchanged(
+      NameIdentifier ident, List<CatalogEntity> local, Runnable cleanup) throws IOException {
+    return deleteLockedCatalog(
+        ident,
+        () -> {
+          CatalogMetaService.getInstance().lockLocalCatalogSnapshot(ident, local);
+          cleanup.run();
+        });
+  }
+
+  @Override
+  public boolean deleteCatalogWithCleanup(
+      NameIdentifier ident, List<CatalogEntity> snapshot, Runnable cleanup) throws IOException {
+    return deleteLockedCatalog(
+        ident,
+        () -> {
+          CatalogMetaService.getInstance().lockCatalogSnapshot(ident, snapshot);
+          cleanup.run();
+        });
+  }
+
+  private boolean deleteLockedCatalog(NameIdentifier ident, Runnable beforeDelete)
+      throws IOException {
+    SessionUtils.beginTransaction();
+    boolean committed = false;
+    try {
+      beforeDelete.run();
+      if (!delete(ident, Entity.EntityType.CATALOG, true)) {
+        throw new OptimisticLockException("Catalog %s changed during cleanup", ident);
+      }
+      SessionUtils.commitTransaction();
+      committed = true;
+      return true;
+    } catch (RuntimeException e) {
+      throw ExceptionUtils.lockWaitTimeoutAsConflict(e, Entity.EntityType.CATALOG, ident);
+    } finally {
+      if (!committed) {
+        SessionUtils.rollbackTransaction();
+      }
+    }
   }
 
   @Override

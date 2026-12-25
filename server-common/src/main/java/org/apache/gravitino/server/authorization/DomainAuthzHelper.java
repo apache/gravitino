@@ -173,11 +173,16 @@ public final class DomainAuthzHelper {
    */
   public static void requireManage(String metalake, @Nullable DomainEntity domain) {
     if (!allowed(metalake, domain, Privilege.Name.MANAGE_DOMAIN)) {
-      if (domain != null && domain.status() == Domain.Status.DRAFT) {
+      if (domain == null) {
+        throw new ForbiddenException(
+            "Creating a domain requires MANAGE_DOMAIN on metalake %s", metalake);
+      }
+      if (domain.status() == Domain.Status.DRAFT) {
         throw new NoSuchDomainException(
             "Domain %s under metalake %s does not exist", domain.name(), metalake);
       }
-      throw new ForbiddenException("Cannot manage domains in metalake %s", metalake);
+      throw new ForbiddenException(
+          "Managing domain %s requires MANAGE_DOMAIN or ownership", domain.name());
     }
   }
 
@@ -221,7 +226,13 @@ public final class DomainAuthzHelper {
                         MetadataObjects.of(null, name, MetadataObject.Type.TAG),
                         context));
     if (!allowed) {
-      throw new ForbiddenException("Cannot bind backing tag %s", name);
+      if (create) {
+        throw new ForbiddenException(
+            "Creating backing tag %s requires CREATE_TAG on metalake %s", name, metalake);
+      }
+      throw new ForbiddenException(
+          "Using tag %s as a backing tag requires ownership of the tag or metalake %s",
+          name, metalake);
     }
   }
 

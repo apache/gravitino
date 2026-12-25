@@ -67,7 +67,7 @@ DomainRel { parentId, childId, audit_info }      // one edge per subdomain
 Each domain has **at most one** backing tag, identified by name in the API and applied with no value. Creating a domain always sets one; a domain has none only after its backing tag is removed or deleted, until a new one is set.
 
 - **Explicit at creation**: every create request names the backing tag; there is no default name derived from the domain. The caller either
-  - creates a new tag: a tag without values (`NO_VALUE`) with the given name, owned by the caller, which needs `CREATE_TAG`. If a tag with that name exists, creation fails with 409 `TagAlreadyExistsException`; an existing tag is never adopted implicitly; or
+  - creates a new tag: a tag without values (`NO_VALUE`) with the given name, owned by the caller, which needs `CREATE_TAG`. If a tag with that name exists, creation fails with 409: `BackingTagAlreadyBoundException`, naming the domain, if the tag already backs one, or `TagAlreadyExistsException` otherwise; an existing tag is never adopted implicitly; or
   - binds an existing tag that accepts an assignment without a value (`ANY_VALUE` or `NO_VALUE`). The caller must own the tag or the metalake; a missing tag fails with 404.
 
   A create request without a backing tag fails with 400.
@@ -117,7 +117,7 @@ Domain operations use the store's existing locking primitives, in one global ord
 - Every name-addressed operation resolves the name to an ID, locks the row, then re-checks that the row still has that name and is not deleted; otherwise it fails with 404.
 - The parent is read before locking, so it may change before the locks are held. After locking, the operation re-reads the parent edge from `DomainRel`; if it changed, it rolls back and retries with the new lock set (a bounded number of times). C6, the status checks and the inherited authorization are evaluated against this locked relation.
 - A tag named in a request is re-checked after locking; a missing tag fails with 404 instead of being skipped.
-- A new backing tag has no row to lock yet; its name is protected by the tag name's unique key, so a concurrent create with the same name fails with 409.
+- A new backing tag has no row to lock yet; its name is protected by the tag name's unique key, so a concurrent create with the same name fails with 409. If the tag already backs a domain by then, the error names that domain, as when binding an existing tag.
 - The unique index on `DomainRel` and the domain row's own version (optimistic locking, never exposed to callers) remain as backstops.
 
 ### Status
@@ -245,7 +245,7 @@ DomainMemberDTO { object: MetadataObjectDTO, relations: [{relation, source?}] }
   - No paging in Phase 1, like the other core list APIs; paging and counts come in Phase 2.
 - **Errors**:
   - 404: `NoSuchDomainException` (missing, or a `DRAFT` domain the caller cannot see); `NoSuchTagException` (a backing tag to bind that does not exist).
-  - 409: `DomainAlreadyExistsException` (create, or rename to an existing name); `NonEmptyDomainException` (dropping a draft with subdomains, glossary terms or Knowledge Base Articles); `TagAlreadyExistsException` (a new backing tag whose name exists); `BackingTagAlreadyBoundException` (a binding that conflicts with another domain).
+  - 409: `DomainAlreadyExistsException` (create, or rename to an existing name); `NonEmptyDomainException` (dropping a draft with subdomains, glossary terms or Knowledge Base Articles); `TagAlreadyExistsException` (a new backing tag whose name exists and that backs no domain); `BackingTagAlreadyBoundException` (a binding, or a new backing tag whose name exists, that conflicts with another domain).
   - 400: `IllegalArgumentException` (C1–C6, status consistency, a create request without a backing tag, a `DOMAIN` target on the generic tag association API).
   - 403: `ForbiddenException` (binding a tag the caller does not own, nor the metalake; creating a new tag without `CREATE_TAG`).
 - **Encoding**: tag and domain names may contain `/`, which must be URL-encoded (`%2F`) in every path segment: `{tag}`, and `{domain}` in `/domains/{domain}`, `/objects/domain/{domain}/...`, `/owners/domain/{domain}` and `/permissions/roles/{role}/domain/{domain}/grant|revoke`. The Java, Python and MCP clients already encode path segments, and Gravitino's Jetty 9.4 / Jersey stack decodes them into the path parameters. An end-to-end test through the real server, with authentication and authorization enabled, will cover these paths, including filters that read the decoded path. Deployments behind a reverse proxy must pass `%2F` through without decoding it (for example, nginx `proxy_pass` without a URI part), and a later Jetty upgrade must keep ambiguous path separators allowed.

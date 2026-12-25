@@ -31,6 +31,7 @@ import javax.ws.rs.ext.Provider;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NotFoundException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.UnauthorizedException;
 import org.apache.gravitino.server.web.JettyServerConfig;
 import org.apache.gravitino.server.web.ServerHealth;
@@ -192,6 +193,9 @@ public class LanceExceptionMapper implements ExceptionMapper<Throwable> {
 
     } else if (ex instanceof org.apache.gravitino.exceptions.TableAlreadyExistsException) {
       return new TableAlreadyExistsException(ex.getMessage(), errorDetail(ex), instance);
+
+    } else if (ex instanceof OptimisticLockException) {
+      return new ConcurrentModificationException(ex.getMessage(), errorDetail(ex), instance);
 
     } else if (ex instanceof UnsupportedOperationException) {
       return new org.lance.namespace.errors.UnsupportedOperationException(

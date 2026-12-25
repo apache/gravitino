@@ -812,7 +812,7 @@ public class CatalogGenericCatalogLanceIT extends BaseIT {
 
   protected void createCatalog() {
     Map<String, String> properties = Maps.newHashMap();
-    // This suite exercises explicit data deletion, including purge and create-overwrite.
+    // This suite exercises external table purge and overwrite.
     properties.put("lance.allow-external-table-purge", "true");
     metalake.createCatalog(catalogName, Catalog.Type.RELATIONAL, provider, "comment", properties);
 
@@ -949,25 +949,20 @@ public class CatalogGenericCatalogLanceIT extends BaseIT {
     overwriteProperties.put(LANCE_CREATION_MODE, "OVERWRITE");
     overwriteProperties.put(Table.PROPERTY_EXTERNAL, "true");
 
+    TableCatalog tables = catalog.asTableCatalog();
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> tables.createTable(tableIdentifier, newColumns, TABLE_COMMENT, overwriteProperties));
+    Assertions.assertEquals(2, tables.loadTable(tableIdentifier).columns().length);
+    String replacement = location + "_replacement/";
+    overwriteProperties.put(Table.PROPERTY_LOCATION, replacement);
     Table overwrittenTable =
-        catalog
-            .asTableCatalog()
-            .createTable(
-                tableIdentifier,
-                newColumns,
-                TABLE_COMMENT,
-                overwriteProperties,
-                Transforms.EMPTY_TRANSFORM,
-                Distributions.NONE,
-                new SortOrder[0]);
-
-    // Should create a new table
-    Assertions.assertNotNull(overwrittenTable);
+        tables.createTable(tableIdentifier, newColumns, TABLE_COMMENT, overwriteProperties);
     Assertions.assertEquals(3, overwrittenTable.columns().length);
-
-    // Verify the table exists on disk
-    File tableDir = new File(location);
-    Assertions.assertTrue(tableDir.exists());
+    Assertions.assertEquals(
+        replacement, tables.loadTable(tableIdentifier).properties().get(Table.PROPERTY_LOCATION));
+    Assertions.assertTrue(new File(location).exists());
+    Assertions.assertTrue(new File(replacement).exists());
   }
 
   @Test

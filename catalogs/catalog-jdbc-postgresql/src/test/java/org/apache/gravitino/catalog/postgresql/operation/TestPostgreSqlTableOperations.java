@@ -27,12 +27,14 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Collectors;
 import javax.sql.DataSource;
 import org.apache.commons.dbcp2.BasicDataSource;
@@ -58,11 +60,13 @@ import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.expressions.FunctionExpression;
 import org.apache.gravitino.rel.expressions.UnparsedExpression;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
+import org.apache.gravitino.rel.expressions.literals.Literal;
 import org.apache.gravitino.rel.expressions.literals.Literals;
 import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.indexes.Index.IndexType;
 import org.apache.gravitino.rel.indexes.Indexes;
+import org.apache.gravitino.rel.types.Decimal;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.utils.RandomNameUtils;
@@ -166,6 +170,140 @@ public class TestPostgreSqlTableOperations extends TestPostgreSql {
       } finally {
         ops.drop(TEST_DB_NAME, table);
       }
+    }
+  }
+
+  @Test
+  void testAlterDefaultUsesCurrentTypeAndRejectsEntireInvalidBatch() throws SQLException {
+    String table = RandomNameUtils.genRandomName("alter_defaults_");
+    String[] name = {"n"};
+    var set = TableChange.updateColumnDefaultValue(name, Literals.integerLiteral(32768));
+    try (Connection connection = DATA_SOURCE.getConnection();
+        Statement statement = connection.createStatement()) {
+      statement.execute("CREATE TABLE " + TEST_DB_NAME + "." + table + " (n smallint)");
+      try {
+        TABLE_OPERATIONS.alterTable(
+            TEST_DB_NAME, table, TableChange.updateColumnType(name, INT), set);
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                TABLE_OPERATIONS.alterTable(
+                    TEST_DB_NAME,
+                    table,
+                    TableChange.updateColumnType(name, Types.ShortType.get()),
+                    set));
+        Column column = TABLE_OPERATIONS.load(TEST_DB_NAME, table).columns()[0];
+        Assertions.assertEquals(INT, column.dataType());
+        Assertions.assertEquals(Literals.integerLiteral(32768), column.defaultValue());
+      } finally {
+        TABLE_OPERATIONS.drop(TEST_DB_NAME, table);
+      }
+    }
+  }
+
+  @Test
+  void testPostgresRoundsNumericDefaultsOnAssignment() throws SQLException {
+    String table = RandomNameUtils.genRandomName("round_defaults_");
+    String qualified = TEST_DB_NAME + "." + table;
+    JdbcColumn n =
+        JdbcColumn.builder()
+            .withName("n")
+            .withType(INT)
+            .withDefaultValue(Literals.decimalLiteral(Decimal.of("1.5")))
+            .build();
+    TABLE_OPERATIONS.create(
+        TEST_DB_NAME,
+        table,
+        new JdbcColumn[] {n},
+        null,
+        Map.of(),
+        null,
+        Distributions.NONE,
+        Indexes.EMPTY_INDEXES);
+    try (Connection connection = DATA_SOURCE.getConnection();
+        Statement statement = connection.createStatement()) {
+      TABLE_OPERATIONS.alterTable(
+          TEST_DB_NAME,
+          table,
+          TableChange.addColumn(
+              new String[] {"s"},
+              Types.ShortType.get(),
+              Literals.decimalLiteral(Decimal.of("-32768.49"))),
+          TableChange.addColumn(new String[] {"m"}, INT),
+          TableChange.updateColumnDefaultValue(new String[] {"m"}, Literals.doubleLiteral(-1.5)));
+      try (ResultSet row =
+          statement.executeQuery(
+              "INSERT INTO " + qualified + " DEFAULT VALUES RETURNING n, s, m")) {
+        Assertions.assertTrue(row.next());
+        Assertions.assertEquals(2, row.getInt("n"));
+        Assertions.assertEquals(-32768, row.getInt("s"));
+        Assertions.assertEquals(-2, row.getInt("m"));
+      }
+    } finally {
+      TABLE_OPERATIONS.drop(TEST_DB_NAME, table);
+    }
+  }
+
+  @Test
+  void testTypedDefaultsAndIntegerBounds() {
+    String table = RandomNameUtils.genRandomName("typed_defaults_");
+    UUID id = UUID.randomUUID();
+    OffsetDateTime time = OffsetDateTime.parse("2024-01-02T03:04:05.123+05:30");
+    Types.TimestampType zoned = Types.TimestampType.withTimeZone(3);
+    JdbcColumn[] columns = {
+      JdbcColumn.builder()
+          .withName("u")
+          .withType(Types.UUIDType.get())
+          .withDefaultValue(Literals.of(id.toString(), Types.UUIDType.get()))
+          .build(),
+      JdbcColumn.builder()
+          .withName("t")
+          .withType(zoned)
+          .withDefaultValue(Literals.of(time.toString(), zoned))
+          .build(),
+      JdbcColumn.builder()
+          .withName("n")
+          .withType(Types.IntegerType.get())
+          .withDefaultValue(Literals.integerLiteral(Integer.MAX_VALUE))
+          .build()
+    };
+    TABLE_OPERATIONS.create(
+        TEST_DB_NAME,
+        table,
+        columns,
+        null,
+        Map.of(),
+        null,
+        Distributions.NONE,
+        Indexes.EMPTY_INDEXES);
+    try {
+      Column[] loaded = TABLE_OPERATIONS.load(TEST_DB_NAME, table).columns();
+      Assertions.assertEquals(Literals.of(id, Types.UUIDType.get()), loaded[0].defaultValue());
+      Literal<?> timestamp = Assertions.assertInstanceOf(Literal.class, loaded[1].defaultValue());
+      Assertions.assertEquals(zoned, timestamp.dataType());
+      Assertions.assertEquals(time.toInstant(), ((OffsetDateTime) timestamp.value()).toInstant());
+      UUID next = UUID.randomUUID();
+      TABLE_OPERATIONS.alterTable(
+          TEST_DB_NAME,
+          table,
+          TableChange.updateColumnDefaultValue(
+              new String[] {"u"}, Literals.of(next, Types.UUIDType.get())));
+      Assertions.assertEquals(
+          Literals.of(next, Types.UUIDType.get()),
+          TABLE_OPERATIONS.load(TEST_DB_NAME, table).columns()[0].defaultValue());
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              TABLE_OPERATIONS.alterTable(
+                  TEST_DB_NAME,
+                  table,
+                  TableChange.updateColumnDefaultValue(
+                      new String[] {"n"}, Literals.of("2147483648", Types.IntegerType.get()))));
+      Assertions.assertEquals(
+          Literals.integerLiteral(Integer.MAX_VALUE),
+          TABLE_OPERATIONS.load(TEST_DB_NAME, table).columns()[2].defaultValue());
+    } finally {
+      TABLE_OPERATIONS.drop(TEST_DB_NAME, table);
     }
   }
 
@@ -2274,6 +2412,30 @@ public class TestPostgreSqlTableOperations extends TestPostgreSql {
 
     JdbcTable load = TABLE_OPERATIONS.load(TEST_DB_NAME, table_2);
     Assertions.assertEquals(table_2, load.name());
+  }
+
+  @Test
+  void testGeneratedColumnMetadata() throws Exception {
+    String table = RandomNameUtils.genRandomName("computed_");
+    String qualified = TEST_DB_NAME + "." + table;
+    try (Connection connection = DATA_SOURCE.getConnection();
+        Statement statement = connection.createStatement()) {
+      statement.executeUpdate(
+          "CREATE TABLE "
+              + qualified
+              + " (id int GENERATED ALWAYS AS IDENTITY, a int DEFAULT 7, g int GENERATED ALWAYS AS (a * 2) STORED)");
+      try {
+        Column[] columns = TABLE_OPERATIONS.load(TEST_DB_NAME, table).columns();
+        Assertions.assertTrue(columns[0].autoIncrement());
+        Assertions.assertFalse(columns[0].generated());
+        Assertions.assertFalse(columns[1].generated());
+        Assertions.assertNotEquals(Column.DEFAULT_VALUE_NOT_SET, columns[1].defaultValue());
+        Assertions.assertTrue(columns[2].generated());
+        Assertions.assertEquals(Column.DEFAULT_VALUE_NOT_SET, columns[2].defaultValue());
+      } finally {
+        statement.executeUpdate("DROP TABLE " + qualified);
+      }
+    }
   }
 
   @Test

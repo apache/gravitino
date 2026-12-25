@@ -105,6 +105,7 @@ public class JdbcCatalogOperations
   private final TableOperation tableOperation;
 
   private DataSource dataSource;
+  private DataSource connections;
   private String jdbcUrl;
   private JdbcConfig jdbcConfig;
 
@@ -177,10 +178,15 @@ public class JdbcCatalogOperations
       throw e;
     }
 
+    this.connections = new JdbcStartupDataSource(dataSource);
     checkJDBCDriverVersion();
-    this.databaseOperation.initialize(dataSource, exceptionConverter, resultConf);
+    this.databaseOperation.initialize(connections, exceptionConverter, resultConf);
     this.tableOperation.initialize(
-        dataSource, exceptionConverter, jdbcTypeConverter, columnDefaultValueConverter, resultConf);
+        connections,
+        exceptionConverter,
+        jdbcTypeConverter,
+        columnDefaultValueConverter,
+        resultConf);
     if (tableOperation instanceof RequireDatabaseOperation) {
       ((RequireDatabaseOperation) tableOperation).setDatabaseOperation(databaseOperation);
     }
@@ -763,7 +769,7 @@ public class JdbcCatalogOperations
    * @return Returns the JDBC driver info
    */
   public JDBCDriverInfo getDiverInfo() {
-    try (Connection conn = dataSource.getConnection()) {
+    try (Connection conn = connections.getConnection()) {
       DatabaseMetaData metaData = conn.getMetaData();
       return new JDBCDriverInfo(
           metaData.getDriverName(),

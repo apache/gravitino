@@ -26,7 +26,9 @@ import com.google.common.io.BaseEncoding;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
@@ -36,13 +38,14 @@ import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.UnparsedExpression;
 import org.apache.gravitino.rel.expressions.literals.Literals;
 import org.apache.gravitino.rel.types.Decimal;
+import org.apache.gravitino.rel.types.Types;
 
 public class PostgreSqlColumnDefaultValueConverter extends JdbcColumnDefaultValueConverter {
   private static final String TYPE_MODIFIER = "(?:\\(\\d++(?:,\\s*\\d++)?\\))?";
   // Only constant casts that the literal conversion below understands. An arbitrary suffix would
   // also match operators, COLLATE clauses, or another cast and silently change their semantics.
   private static final String LITERAL_TYPE =
-      "(?:(?:text|bpchar|varchar|character(?: varying)?|boolean|bool|smallint|int2|integer|int4|bigint|int8|real|float4|double precision|float8|numeric|decimal|date)"
+      "(?:(?:uuid|text|bpchar|varchar|character(?: varying)?|boolean|bool|smallint|int2|integer|int4|bigint|int8|real|float4|double precision|float8|numeric|decimal|date)"
           + TYPE_MODIFIER
           + "|(?:timestamp|time)"
           + TYPE_MODIFIER
@@ -201,9 +204,19 @@ public class PostgreSqlColumnDefaultValueConverter extends JdbcColumnDefaultValu
       case JdbcTypeConverter.TIME:
         return Literals.timeLiteral(LocalTime.parse(columnDefaultValue, TIME_FORMATTER));
       case JdbcTypeConverter.TIMESTAMP:
-      case PostgreSqlTypeConverter.TIMESTAMP_TZ:
         return Literals.timestampLiteral(
             LocalDateTime.parse(columnDefaultValue, DATE_TIME_FORMATTER));
+      case PostgreSqlTypeConverter.TIMESTAMP_TZ:
+        // PostgreSQL prints the session offset (including whole-hour offsets such as +00).
+        OffsetDateTime timestamp = OffsetDateTime.parse(columnDefaultValue.replace(' ', 'T'));
+        Integer precision = type.getDatetimePrecision();
+        return Literals.of(
+            timestamp,
+            precision == null
+                ? Types.TimestampType.withTimeZone()
+                : Types.TimestampType.withTimeZone(precision));
+      case PostgreSqlTypeConverter.UUID:
+        return Literals.of(UUID.fromString(columnDefaultValue), Types.UUIDType.get());
       case VARCHAR:
         if (!quoted && !STRING_COLUMN_CONSTANT.matcher(expression).matches()) {
           return UnparsedExpression.of(expression);
