@@ -56,6 +56,7 @@ public class TestHiveCatalogPropertyConverter {
     Map<String, String> properties =
         ImmutableMap.<String, String>builder()
             .put("trino.bypass.hive.security", "skip_value")
+            .put("trino.bypass.bootstrap.quiet", "false")
             .put("metastore.uris", "thrift://localhost:9083")
             .put("unknown-key", "1")
             .put("trino.bypass.hive.unknown-key", "1")
@@ -74,6 +75,7 @@ public class TestHiveCatalogPropertyConverter {
     Assertions.assertEquals(config.get("hive.metastore.uri"), "thrift://localhost:9083");
 
     // test fixed properties
+    Assertions.assertEquals("true", config.get("bootstrap.quiet"));
     Assertions.assertEquals(config.get("hive.security"), "allow-all");
 
     // test trino passing properties

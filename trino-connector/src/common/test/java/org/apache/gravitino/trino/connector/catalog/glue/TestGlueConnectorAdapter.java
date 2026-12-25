@@ -76,6 +76,7 @@ class TestGlueConnectorAdapter {
             new GravitinoCatalog("test", mockCatalog), credentials);
 
     Assertions.assertEquals("123456789", config.get("hive.metastore.glue.catalogid"));
+    Assertions.assertEquals("true", config.get("bootstrap.quiet"));
     Assertions.assertEquals("test-access-key", config.get("hive.metastore.glue.aws-access-key"));
     Assertions.assertEquals("test-secret-key", config.get("hive.metastore.glue.aws-secret-key"));
     Assertions.assertEquals("test-access-key", config.get("hive.s3.aws-access-key"));
