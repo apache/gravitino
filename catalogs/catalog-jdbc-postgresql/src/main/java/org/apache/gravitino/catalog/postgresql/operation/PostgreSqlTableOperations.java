@@ -23,6 +23,8 @@ import static org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils.escapeS
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Lists;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
@@ -31,6 +33,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -65,8 +68,10 @@ import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.distributions.Distribution;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
+import org.apache.gravitino.rel.expressions.literals.Literal;
 import org.apache.gravitino.rel.expressions.literals.Literals;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
@@ -216,6 +221,42 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
       builder = getBasicJdbcColumnInfo(columnsResult);
     }
     return builder;
+  }
+
+  /** Checks the target integer range before PostgreSQL can defer a failing cast until INSERT. */
+  @Override
+  protected String renderDefaultValue(Type type, Expression defaultValue) {
+    // PostgreSQL validates quoted strings at DDL time using version-specific input syntax.
+    if (type instanceof Type.IntegralType
+        && defaultValue instanceof Literal<?> literal
+        && literal.dataType() instanceof Type.NumericType) {
+      try {
+        BigDecimal number = new BigDecimal(literal.value().toString().trim());
+        // Numeric literals are emitted unquoted. PostgreSQL rounds their assignment casts to
+        // the nearest integer, with ties away from zero. Keep the original SQL literal.
+        if (number.scale() > 0) {
+          // Values below 0.1 in magnitude round to zero without expanding a large exponent.
+          number =
+              number.scale() > number.precision()
+                  ? BigDecimal.ZERO
+                  : number.setScale(0, RoundingMode.HALF_UP);
+        }
+        if (type instanceof Types.ShortType) {
+          number.shortValueExact();
+        } else if (type instanceof Types.IntegerType) {
+          number.intValueExact();
+        } else if (type instanceof Types.LongType) {
+          number.longValueExact();
+        }
+      } catch (ArithmeticException | NumberFormatException e) {
+        throw new IllegalArgumentException(
+            "Invalid PostgreSQL default for "
+                + type.simpleString()
+                + ": value must fit the target integer range",
+            e);
+      }
+    }
+    return super.renderDefaultValue(type, defaultValue);
   }
 
   @Override
@@ -410,6 +451,19 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
       String schemaName, String tableName, TableChange... changes) {
     // Not all operations require the original table information, so lazy loading is used here
     JdbcTable lazyLoadTable = null;
+    // SET DEFAULT and DROP COLUMN see the schema at their position in the batch, not the original
+    // or final schema.
+    Map<String, Type> columnTypes = new HashMap<>();
+    if (Arrays.stream(changes)
+        .anyMatch(
+            change ->
+                change instanceof TableChange.UpdateColumnDefaultValue
+                    || change instanceof TableChange.DeleteColumn)) {
+      lazyLoadTable = getOrCreateTable(schemaName, tableName, lazyLoadTable);
+      for (Column column : lazyLoadTable.columns()) {
+        columnTypes.put(column.name(), column.dataType());
+      }
+    }
     List<String> alterSql = new ArrayList<>();
     for (TableChange change : changes) {
       if (change instanceof TableChange.UpdateComment) {
@@ -424,19 +478,23 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
         TableChange.AddColumn addColumn = (TableChange.AddColumn) change;
         lazyLoadTable = getOrCreateTable(schemaName, tableName, lazyLoadTable);
         alterSql.addAll(addColumnFieldDefinition(addColumn, lazyLoadTable));
+        columnTypes.put(addColumn.fieldName()[0], addColumn.getDataType());
       } else if (change instanceof TableChange.RenameColumn) {
         TableChange.RenameColumn renameColumn = (TableChange.RenameColumn) change;
         alterSql.add(renameColumnFieldDefinition(renameColumn, tableName));
+        Type renamedType = columnTypes.remove(renameColumn.fieldName()[0]);
+        if (renamedType != null) {
+          columnTypes.put(renameColumn.getNewName(), renamedType);
+        }
       } else if (change instanceof TableChange.UpdateColumnDefaultValue) {
-        lazyLoadTable = getOrCreateTable(schemaName, tableName, lazyLoadTable);
-        TableChange.UpdateColumnDefaultValue updateColumnDefaultValue =
-            (TableChange.UpdateColumnDefaultValue) change;
         alterSql.add(
-            updateColumnDefaultValueFieldDefinition(updateColumnDefaultValue, lazyLoadTable));
+            updateColumnDefaultValueFieldDefinition(
+                (TableChange.UpdateColumnDefaultValue) change, tableName, columnTypes));
       } else if (change instanceof TableChange.UpdateColumnType) {
         lazyLoadTable = getOrCreateTable(schemaName, tableName, lazyLoadTable);
         TableChange.UpdateColumnType updateColumnType = (TableChange.UpdateColumnType) change;
         alterSql.add(updateColumnTypeFieldDefinition(schemaName, updateColumnType, lazyLoadTable));
+        columnTypes.put(updateColumnType.fieldName()[0], updateColumnType.getNewDataType());
       } else if (change instanceof TableChange.UpdateColumnComment) {
         alterSql.add(
             updateColumnCommentFieldDefinition(
@@ -444,11 +502,11 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
       } else if (change instanceof TableChange.UpdateColumnPosition) {
         throw new IllegalArgumentException("PostgreSQL does not support column position.");
       } else if (change instanceof TableChange.DeleteColumn) {
-        lazyLoadTable = getOrCreateTable(schemaName, tableName, lazyLoadTable);
         TableChange.DeleteColumn deleteColumn = (TableChange.DeleteColumn) change;
-        String deleteColSql = deleteColumnFieldDefinition(deleteColumn, lazyLoadTable);
+        String deleteColSql = deleteColumnFieldDefinition(deleteColumn, tableName, columnTypes);
         if (StringUtils.isNotEmpty(deleteColSql)) {
           alterSql.add(deleteColSql);
+          columnTypes.remove(deleteColumn.fieldName()[0]);
         }
       } else if (change instanceof TableChange.UpdateColumnNullability) {
         TableChange.UpdateColumnNullability updateColumnNullability =
@@ -610,14 +668,12 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
   }
 
   private String deleteColumnFieldDefinition(
-      TableChange.DeleteColumn deleteColumn, JdbcTable table) {
+      TableChange.DeleteColumn deleteColumn, String tableName, Map<String, Type> columnTypes) {
     if (deleteColumn.fieldName().length > 1) {
       throw new UnsupportedOperationException(POSTGRESQL_NOT_SUPPORT_NESTED_COLUMN_MSG);
     }
     String col = deleteColumn.fieldName()[0];
-    boolean colExists =
-        Arrays.stream(table.columns()).anyMatch(s -> StringUtils.equals(col, s.name()));
-    if (!colExists) {
+    if (!columnTypes.containsKey(col)) {
       if (BooleanUtils.isTrue(deleteColumn.getIfExists())) {
         return "";
       } else {
@@ -625,38 +681,32 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
       }
     }
     return ALTER_TABLE
-        + quotedIdentifier(table.name())
+        + quotedIdentifier(tableName)
         + " DROP COLUMN "
-        + quotedIdentifier(deleteColumn.fieldName()[0])
+        + quotedIdentifier(col)
         + ";";
   }
 
   private String updateColumnDefaultValueFieldDefinition(
-      TableChange.UpdateColumnDefaultValue updateColumnDefaultValue, JdbcTable jdbcTable) {
-    if (updateColumnDefaultValue.fieldName().length > 1) {
+      TableChange.UpdateColumnDefaultValue change,
+      String tableName,
+      Map<String, Type> columnTypes) {
+    if (change.fieldName().length > 1) {
       throw new UnsupportedOperationException(POSTGRESQL_NOT_SUPPORT_NESTED_COLUMN_MSG);
     }
-    String col = updateColumnDefaultValue.fieldName()[0];
-    JdbcColumn column =
-        (JdbcColumn)
-            Arrays.stream(jdbcTable.columns())
-                .filter(c -> c.name().equals(col))
-                .findFirst()
-                .orElse(null);
-    if (null == column) {
+    String col = change.fieldName()[0];
+    Type type = columnTypes.get(col);
+    if (type == null) {
       throw new NoSuchColumnException("Column %s does not exist.", col);
     }
-
-    StringBuilder sqlBuilder = new StringBuilder(ALTER_TABLE + quotedIdentifier(jdbcTable.name()));
-    sqlBuilder
-        .append("\n")
-        .append(ALTER_COLUMN)
-        .append(quotedIdentifier(col))
-        .append(" SET DEFAULT ")
-        .append(
-            columnDefaultValueConverter.fromGravitino(
-                updateColumnDefaultValue.getNewDefaultValue()));
-    return sqlBuilder.append(";").toString();
+    return ALTER_TABLE
+        + quotedIdentifier(tableName)
+        + "\n"
+        + ALTER_COLUMN
+        + quotedIdentifier(col)
+        + " SET DEFAULT "
+        + renderDefaultValue(type, change.getNewDefaultValue())
+        + ";";
   }
 
   private String updateColumnTypeFieldDefinition(
@@ -805,7 +855,7 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
     if (!Column.DEFAULT_VALUE_NOT_SET.equals(addColumn.getDefaultValue())) {
       columnDefinition
           .append("DEFAULT ")
-          .append(columnDefaultValueConverter.fromGravitino(addColumn.getDefaultValue()))
+          .append(renderDefaultValue(addColumn.getDataType(), addColumn.getDefaultValue()))
           .append(SPACE);
     }
 
