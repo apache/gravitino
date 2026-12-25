@@ -51,6 +51,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -81,6 +82,7 @@ import org.apache.gravitino.auth.AuthConstants;
 import org.apache.gravitino.authorization.OwnerDispatcher;
 import org.apache.gravitino.connector.GenericTable;
 import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
+import org.apache.gravitino.connector.SupportsTableSourceIdentity;
 import org.apache.gravitino.connector.TestCatalogOperations;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.connector.capability.CapabilityResult;
@@ -3457,6 +3459,371 @@ public class TestTableOperationDispatcher extends TestOperationDispatcher {
         TreeLockTestSupport.HeldLock.acquire(NameIdentifier.of(metalake, catalog), LockType.WRITE);
     TreeLockTestSupport.assertWaitsFor(
         catalogWriter, () -> createTable(NameIdentifier.of(tableNs, "table1")));
+  }
+
+  /**
+   * A connector without the source identity capability keeps matching a recreated table to the
+   * stored registration by name, as before.
+   */
+  @Test
+  public void testNativeRecreateWithoutSourceIdentityReusesRegistration() throws Exception {
+    NameIdentifier ident = createSchemaAndTableIdent("native_recreate_no_capability");
+    createTable(ident);
+    TableEntity before = entityStore.get(ident, TABLE, TableEntity.class);
+    Assertions.assertNull(
+        before.properties().get(TableOperationDispatcher.SOURCE_IDENTITY_PROPERTY));
+    TestCatalog base = loadTestCatalog();
+    TestCatalogOperations original = (TestCatalogOperations) base.ops();
+
+    recreateNatively(original, ident);
+
+    Table loaded = tableOperationDispatcher.loadTable(ident);
+    TableEntity after = entityStore.get(ident, TABLE, TableEntity.class);
+    Assertions.assertEquals(before.id(), after.id());
+    Assertions.assertEquals(before.auditInfo().creator(), after.auditInfo().creator());
+    Assertions.assertEquals("native", loaded.comment());
+  }
+
+  /** A table that is created again in the source is imported as a new table. */
+  @Test
+  public void testNativeRecreateWithSourceIdentityImportsNewRegistration() throws Exception {
+    NameIdentifier ident = createSchemaAndTableIdent("native_recreate_new_generation");
+    Map<String, String> identities = new ConcurrentHashMap<>();
+    identities.put(ident.name(), "generation-1");
+    try (IdentitySource source = IdentitySource.install(loadTestCatalog(), identities)) {
+      createTable(ident);
+      TableEntity before = entityStore.get(ident, TABLE, TableEntity.class);
+      Assertions.assertEquals(
+          "generation-1",
+          before.properties().get(TableOperationDispatcher.SOURCE_IDENTITY_PROPERTY));
+
+      // The table is dropped and created again in the source, without the Gravitino identifier.
+      recreateNatively(source.original, ident);
+      identities.put(ident.name(), "generation-2");
+
+      Table loaded = tableOperationDispatcher.loadTable(ident);
+      TableEntity after = entityStore.get(ident, TABLE, TableEntity.class);
+      Assertions.assertEquals("native", loaded.comment());
+      Assertions.assertNotEquals(before.id(), after.id());
+      // The creator comes from the source, not from the registration of the previous table.
+      Assertions.assertEquals("test", after.auditInfo().creator());
+      Assertions.assertEquals(
+          "generation-2",
+          after.properties().get(TableOperationDispatcher.SOURCE_IDENTITY_PROPERTY));
+      Assertions.assertTrue(
+          after.columns().stream()
+              .noneMatch(c -> before.columns().stream().anyMatch(b -> b.id().equals(c.id()))));
+
+      // A second load is a plain load of the new registration.
+      tableOperationDispatcher.loadTable(ident);
+      Assertions.assertEquals(after.id(), entityStore.get(ident, TABLE, TableEntity.class).id());
+    }
+  }
+
+  /** The bindings of the previous table are removed with its registration. */
+  @Test
+  public void testNativeRecreateRemovesBindingsOfPreviousRegistration() throws Exception {
+    NameIdentifier ident = createSchemaAndTableIdent("native_recreate_bindings");
+    Map<String, String> identities = new ConcurrentHashMap<>();
+    identities.put(ident.name(), "generation-1");
+    try (IdentitySource source = IdentitySource.install(loadTestCatalog(), identities)) {
+      createTable(ident);
+      TableEntity before = entityStore.get(ident, TABLE, TableEntity.class);
+      recreateNatively(source.original, ident);
+      identities.put(ident.name(), "generation-2");
+
+      tableOperationDispatcher.loadTable(ident);
+
+      TableEntity after = entityStore.get(ident, TABLE, TableEntity.class);
+      Assertions.assertNotEquals(before.id(), after.id());
+      // Nothing is stored under the previous ID any more, so nothing bound to it can apply.
+      Assertions.assertTrue(
+          entityStore.list(ident.namespace(), TableEntity.class, TABLE).stream()
+              .noneMatch(t -> t.id().equals(before.id())));
+    }
+  }
+
+  /** The same physical table, altered in the source, keeps its registration. */
+  @Test
+  public void testNativeAlterWithSameSourceIdentityKeepsRegistration() throws Exception {
+    NameIdentifier ident = createSchemaAndTableIdent("native_alter_same_generation");
+    Map<String, String> identities = new ConcurrentHashMap<>();
+    identities.put(ident.name(), "generation-1");
+    try (IdentitySource source = IdentitySource.install(loadTestCatalog(), identities)) {
+      createTable(ident);
+      TableEntity before = entityStore.get(ident, TABLE, TableEntity.class);
+      // Simulate a source where the identifier is lost but the table is the same physical table.
+      Table table = source.original.loadTable(ident);
+      Map<String, String> withoutId = new HashMap<>(table.properties());
+      withoutId.remove(ID_KEY);
+      source.original.dropTable(ident);
+      source.original.createTable(
+          ident,
+          table.columns(),
+          table.comment(),
+          withoutId,
+          table.partitioning(),
+          table.distribution(),
+          table.sortOrder(),
+          table.index());
+
+      tableOperationDispatcher.loadTable(ident);
+
+      TableEntity after = entityStore.get(ident, TABLE, TableEntity.class);
+      Assertions.assertEquals(before.id(), after.id());
+      Assertions.assertEquals(before.auditInfo().creator(), after.auditInfo().creator());
+    }
+  }
+
+  /** Altering through Gravitino keeps the recorded identity, so a later recreate is detected. */
+  @Test
+  public void testAlterKeepsSourceIdentityAndLaterRecreateIsDetected() throws Exception {
+    NameIdentifier ident = createSchemaAndTableIdent("alter_keeps_identity");
+    Map<String, String> identities = new ConcurrentHashMap<>();
+    identities.put(ident.name(), "generation-1");
+    try (IdentitySource source = IdentitySource.install(loadTestCatalog(), identities)) {
+      createTable(ident);
+      TableEntity created = entityStore.get(ident, TABLE, TableEntity.class);
+
+      tableOperationDispatcher.alterTable(ident, TableChange.updateComment("new comment"));
+
+      TableEntity altered = entityStore.get(ident, TABLE, TableEntity.class);
+      Assertions.assertEquals(created.id(), altered.id());
+      Assertions.assertEquals(
+          "generation-1",
+          altered.properties().get(TableOperationDispatcher.SOURCE_IDENTITY_PROPERTY));
+
+      recreateNatively(source.original, ident);
+      identities.put(ident.name(), "generation-2");
+      tableOperationDispatcher.loadTable(ident);
+      Assertions.assertNotEquals(
+          created.id(), entityStore.get(ident, TABLE, TableEntity.class).id());
+    }
+  }
+
+  /**
+   * A registration that has no identity yet, such as one made before the connector reported
+   * identities, records the current identity on load. Later recreates are then detected.
+   */
+  @Test
+  public void testLoadRecordsMissingSourceIdentity() throws Exception {
+    NameIdentifier ident = createSchemaAndTableIdent("load_records_identity");
+    createTable(ident);
+    TableEntity legacy = entityStore.get(ident, TABLE, TableEntity.class);
+    Assertions.assertNull(
+        legacy.properties().get(TableOperationDispatcher.SOURCE_IDENTITY_PROPERTY));
+
+    Map<String, String> identities = new ConcurrentHashMap<>();
+    identities.put(ident.name(), "generation-1");
+    try (IdentitySource source = IdentitySource.install(loadTestCatalog(), identities)) {
+      tableOperationDispatcher.loadTable(ident);
+      TableEntity recorded = entityStore.get(ident, TABLE, TableEntity.class);
+      Assertions.assertEquals(legacy.id(), recorded.id());
+      Assertions.assertEquals(
+          "generation-1",
+          recorded.properties().get(TableOperationDispatcher.SOURCE_IDENTITY_PROPERTY));
+      // Recording does not claim a modification of the table.
+      Assertions.assertEquals(
+          legacy.auditInfo().lastModifier(), recorded.auditInfo().lastModifier());
+      Assertions.assertEquals(legacy.columns().size(), recorded.columns().size());
+
+      recreateNatively(source.original, ident);
+      identities.put(ident.name(), "generation-2");
+      tableOperationDispatcher.loadTable(ident);
+      Assertions.assertNotEquals(
+          legacy.id(), entityStore.get(ident, TABLE, TableEntity.class).id());
+    }
+  }
+
+  /** A registration without identity adopts the identity of a table that has no Gravitino ID. */
+  @Test
+  public void testRegistrationWithoutIdentityAdoptsNativeTable() throws Exception {
+    NameIdentifier ident = createSchemaAndTableIdent("adopt_native_table");
+    createTable(ident);
+    TableEntity legacy = entityStore.get(ident, TABLE, TableEntity.class);
+    Map<String, String> identities = new ConcurrentHashMap<>();
+    identities.put(ident.name(), "generation-2");
+    try (IdentitySource source = IdentitySource.install(loadTestCatalog(), identities)) {
+      recreateNatively(source.original, ident);
+
+      tableOperationDispatcher.loadTable(ident);
+
+      // Nothing can tell the generations apart, so the name-based match applies, and the identity
+      // is recorded from now on.
+      TableEntity after = entityStore.get(ident, TABLE, TableEntity.class);
+      Assertions.assertEquals(legacy.id(), after.id());
+      Assertions.assertEquals(
+          "generation-2",
+          after.properties().get(TableOperationDispatcher.SOURCE_IDENTITY_PROPERTY));
+    }
+  }
+
+  /** A source that reports no identity, or a blank one, keeps the name-based behavior. */
+  @ParameterizedTest
+  @ValueSource(strings = {"null", "blank"})
+  public void testSourceWithoutIdentityKeepsNameBasedMatch(String reported) throws Exception {
+    NameIdentifier ident = createSchemaAndTableIdent("no_identity_" + reported);
+    Map<String, String> identities = new ConcurrentHashMap<>();
+    if ("blank".equals(reported)) {
+      identities.put(ident.name(), "  ");
+    }
+    try (IdentitySource source = IdentitySource.install(loadTestCatalog(), identities)) {
+      createTable(ident);
+      TableEntity before = entityStore.get(ident, TABLE, TableEntity.class);
+      Assertions.assertNull(
+          before.properties().get(TableOperationDispatcher.SOURCE_IDENTITY_PROPERTY));
+
+      recreateNatively(source.original, ident);
+      tableOperationDispatcher.loadTable(ident);
+
+      Assertions.assertEquals(before.id(), entityStore.get(ident, TABLE, TableEntity.class).id());
+    }
+  }
+
+  /**
+   * A source that cannot answer fails the load of a table without Gravitino ID, and keeps the
+   * stored registration, instead of falling back to name matching.
+   */
+  @Test
+  public void testSourceIdentityFailureFailsLoadAndKeepsRegistration() throws Exception {
+    NameIdentifier ident = createSchemaAndTableIdent("identity_failure_on_load");
+    Map<String, String> identities = new ConcurrentHashMap<>();
+    identities.put(ident.name(), "generation-1");
+    try (IdentitySource source = IdentitySource.install(loadTestCatalog(), identities)) {
+      createTable(ident);
+      TableEntity before = entityStore.get(ident, TABLE, TableEntity.class);
+      recreateNatively(source.original, ident);
+      doThrow(new IllegalStateException("source unavailable"))
+          .when((SupportsTableSourceIdentity) source.mock)
+          .loadTableSourceIdentity(ident);
+
+      Assertions.assertThrows(
+          IllegalStateException.class, () -> tableOperationDispatcher.loadTable(ident));
+      Assertions.assertEquals(before.id(), entityStore.get(ident, TABLE, TableEntity.class).id());
+    }
+  }
+
+  /** A failure to read the identity at create time does not fail the create. */
+  @Test
+  public void testSourceIdentityFailureDoesNotFailCreateOrLoadOfRegisteredTable() throws Exception {
+    NameIdentifier ident = createSchemaAndTableIdent("identity_failure_on_create");
+    Map<String, String> identities = new ConcurrentHashMap<>();
+    try (IdentitySource source = IdentitySource.install(loadTestCatalog(), identities)) {
+      doThrow(new IllegalStateException("source unavailable"))
+          .when((SupportsTableSourceIdentity) source.mock)
+          .loadTableSourceIdentity(ident);
+
+      Table created = createTable(ident);
+
+      Assertions.assertNotNull(created);
+      TableEntity stored = entityStore.get(ident, TABLE, TableEntity.class);
+      Assertions.assertNull(
+          stored.properties().get(TableOperationDispatcher.SOURCE_IDENTITY_PROPERTY));
+      // The table carries its Gravitino ID, so loading it needs no comparison.
+      Assertions.assertNotNull(tableOperationDispatcher.loadTable(ident));
+      Assertions.assertEquals(stored.id(), entityStore.get(ident, TABLE, TableEntity.class).id());
+    }
+  }
+
+  /** A cold native table is imported with its identity. */
+  @Test
+  public void testImportRecordsSourceIdentity() throws Exception {
+    NameIdentifier ident = createSchemaAndTableIdent("import_records_identity");
+    Map<String, String> identities = new ConcurrentHashMap<>();
+    identities.put(ident.name(), "generation-1");
+    try (IdentitySource source = IdentitySource.install(loadTestCatalog(), identities)) {
+      recreateNatively(source.original, ident);
+
+      tableOperationDispatcher.loadTable(ident);
+
+      TableEntity stored = entityStore.get(ident, TABLE, TableEntity.class);
+      Assertions.assertEquals(
+          "generation-1",
+          stored.properties().get(TableOperationDispatcher.SOURCE_IDENTITY_PROPERTY));
+    }
+  }
+
+  /**
+   * The identity is internal. Properties reported to clients come from the source and never include
+   * it.
+   */
+  @Test
+  public void testSourceIdentityIsNotExposedAsTableProperty() throws Exception {
+    NameIdentifier ident = createSchemaAndTableIdent("identity_not_exposed");
+    Map<String, String> identities = new ConcurrentHashMap<>();
+    identities.put(ident.name(), "generation-1");
+    try (IdentitySource source = IdentitySource.install(loadTestCatalog(), identities)) {
+      createTable(ident);
+      Table loaded = tableOperationDispatcher.loadTable(ident);
+      Assertions.assertFalse(
+          loaded.properties().containsKey(TableOperationDispatcher.SOURCE_IDENTITY_PROPERTY));
+    }
+  }
+
+  private NameIdentifier createSchemaAndTableIdent(String schemaName) {
+    NameIdentifier schema = NameIdentifier.of(metalake, catalog, schemaName);
+    schemaOperationDispatcher.createSchema(schema, "comment", Map.of("k1", "v1", "k2", "v2"));
+    return NameIdentifier.of(metalake, catalog, schemaName, "t");
+  }
+
+  private static TestCatalog loadTestCatalog() {
+    return (TestCatalog)
+        catalogManager.loadCatalogAndWrap(NameIdentifier.of(metalake, catalog)).catalog();
+  }
+
+  /** Drops the table in the source and creates it again, without the Gravitino identifier. */
+  private static void recreateNatively(TestCatalogOperations ops, NameIdentifier ident) {
+    ops.dropTable(ident);
+    ops.createTable(
+        ident,
+        new Column[] {
+          TestColumn.builder()
+              .withName("native_col")
+              .withPosition(0)
+              .withType(Types.StringType.get())
+              .build()
+        },
+        "native",
+        ImmutableMap.of("k1", "v1", "k2", "v2"),
+        new Transform[0],
+        Distributions.NONE,
+        new SortOrder[0],
+        Indexes.EMPTY_INDEXES);
+  }
+
+  /** Replaces the operations of the test catalog with ones that report source identities. */
+  private static final class IdentitySource implements AutoCloseable {
+    private final TestCatalog catalog;
+    private final TestCatalogOperations original;
+    private final TestCatalogOperations mock;
+
+    private IdentitySource(
+        TestCatalog catalog, TestCatalogOperations original, TestCatalogOperations mock) {
+      this.catalog = catalog;
+      this.original = original;
+      this.mock = mock;
+    }
+
+    static IdentitySource install(TestCatalog catalog, Map<String, String> identities)
+        throws Exception {
+      TestCatalogOperations original = (TestCatalogOperations) catalog.ops();
+      TestCatalogOperations mock =
+          mock(
+              TestCatalogOperations.class,
+              withSettings()
+                  .extraInterfaces(SupportsTableSourceIdentity.class)
+                  .defaultAnswer(delegatesTo(original)));
+      doAnswer(invocation -> identities.get(((NameIdentifier) invocation.getArgument(0)).name()))
+          .when((SupportsTableSourceIdentity) mock)
+          .loadTableSourceIdentity(any());
+      FieldUtils.writeField(catalog, "ops", mock, true);
+      return new IdentitySource(catalog, original, mock);
+    }
+
+    @Override
+    public void close() throws Exception {
+      FieldUtils.writeField(catalog, "ops", original, true);
+    }
   }
 
   private static Table createTable(NameIdentifier ident) {

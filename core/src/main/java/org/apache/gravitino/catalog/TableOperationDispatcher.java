@@ -28,6 +28,7 @@ import static org.apache.gravitino.utils.NameIdentifierUtil.getSchemaIdentifier;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Objects;
 import com.google.common.base.Preconditions;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
 import java.io.IOException;
 import java.time.Instant;
@@ -46,6 +47,7 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import javax.annotation.Nullable;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.Audit;
 import org.apache.gravitino.EntityAlreadyExistsException;
@@ -56,6 +58,7 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.connector.MaskAndOmitKeys;
+import org.apache.gravitino.connector.SupportsTableSourceIdentity;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.dto.rel.expressions.FunctionArg;
 import org.apache.gravitino.dto.util.DTOConverters;
@@ -93,6 +96,14 @@ import org.slf4j.LoggerFactory;
 public class TableOperationDispatcher extends OperationDispatcher implements TableDispatcher {
 
   private static final Logger LOG = LoggerFactory.getLogger(TableOperationDispatcher.class);
+
+  /**
+   * The key under which the physical identity that the source reported for a table is stored in the
+   * properties of its {@link TableEntity}. Only tables of connectors that implement {@link
+   * SupportsTableSourceIdentity} have it. It is never returned to clients, because the properties
+   * of a loaded table come from the source.
+   */
+  static final String SOURCE_IDENTITY_PROPERTY = "gravitino.internal.source-identity";
 
   private final Supplier<SchemaDispatcher> schemaDispatcherSupplier;
 
@@ -401,6 +412,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
                                 .withName(alteredTable.name())
                                 .withNamespace(newNamespace)
                                 .withColumns(columnsUpdateResult.getRight())
+                                .withProperties(tableEntity.properties())
                                 .withAuditInfo(
                                     AuditInfo.builder()
                                         .withCreator(tableEntity.auditInfo().creator())
@@ -672,6 +684,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
       }
     }
 
+    entityCombinedTable = recordSourceIdentityIfMissing(ident, entityCombinedTable);
     // Update the column entities in Gravitino store if the columns are different from the ones
     // fetching from the underlying source.
     TableEntity updatedEntity = updateColumnsIfNecessaryWhenLoad(ident, entityCombinedTable);
@@ -751,6 +764,9 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
       LOG.warn(FormattedErrorMessages.STRING_ID_PARSE_ERROR, ie.getMessage());
     }
 
+    if (table.replacedEntity() != null) {
+      deleteReplacedEntity(identifier, table.replacedEntity());
+    }
     long uid;
     if (stringId != null) {
       // An external identifier may already be stored under another Gravitino path because the
@@ -782,12 +798,17 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     }
     List<ColumnEntity> columnEntityList =
         toColumnEntities(table.tableFromCatalog().columns(), audit);
+    String sourceIdentity =
+        table.sourceIdentity() != null
+            ? table.sourceIdentity()
+            : loadSourceIdentityBestEffort(identifier);
     TableEntity tableEntity =
         TableEntity.builder()
             .withId(uid)
             .withName(identifier.name())
             .withNamespace(identifier.namespace())
             .withColumns(columnEntityList)
+            .withProperties(sourceIdentityProperties(sourceIdentity))
             .withAuditInfo(audit)
             .build();
     try {
@@ -807,6 +828,157 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
 
     return EntityCombinedTable.of(table.tableFromCatalog(), tableEntity)
         .withHiddenProperties(table.hiddenProperties());
+  }
+
+  /**
+   * Reads the physical identity of a table from the source, if the connector can report it.
+   *
+   * <p>Failures are propagated: the caller decides between the stored and the reported identity and
+   * must not fall back to matching by name when the source cannot answer.
+   *
+   * @param ident the table identifier
+   * @return the identity, or null if the connector does not support it or reports none
+   */
+  @Nullable
+  private String loadSourceIdentity(NameIdentifier ident) {
+    String identity =
+        doWithCatalog(
+            getCatalogIdentifier(ident),
+            catalog ->
+                catalog.doWithTableOps(
+                    ops ->
+                        ops instanceof SupportsTableSourceIdentity
+                            ? ((SupportsTableSourceIdentity) ops).loadTableSourceIdentity(ident)
+                            : null),
+            NoSuchTableException.class,
+            NoSuchSchemaException.class);
+    return StringUtils.isBlank(identity) ? null : identity;
+  }
+
+  /**
+   * Reads the physical identity for recording it with a registration. A failure only means the
+   * registration has no identity yet, and the next load records it.
+   */
+  @Nullable
+  private String loadSourceIdentityBestEffort(NameIdentifier ident) {
+    try {
+      return loadSourceIdentity(ident);
+    } catch (RuntimeException e) {
+      LOG.warn(
+          "Failed to read the source identity of table {}. It will not be recorded for now.",
+          ident,
+          e);
+      return null;
+    }
+  }
+
+  @Nullable
+  private static String storedSourceIdentity(TableEntity entity) {
+    Map<String, String> properties = entity.properties();
+    return properties == null ? null : properties.get(SOURCE_IDENTITY_PROPERTY);
+  }
+
+  private static Map<String, String> sourceIdentityProperties(@Nullable String sourceIdentity) {
+    return sourceIdentity == null
+        ? Collections.emptyMap()
+        : ImmutableMap.of(SOURCE_IDENTITY_PROPERTY, sourceIdentity);
+  }
+
+  /**
+   * Removes the registration of an earlier table that had the same name, together with everything
+   * bound to it, so the table that now has the name is imported as a new one.
+   */
+  private void deleteReplacedEntity(NameIdentifier ident, TableEntity replaced) {
+    // Another server may have replaced the registration already. Never delete a registration that
+    // is not the one that was found stale.
+    TableEntity current = getEntity(ident, TABLE, TableEntity.class);
+    if (current == null || !current.id().equals(replaced.id())) {
+      return;
+    }
+    try {
+      store.delete(ident, TABLE);
+      LOG.info(
+          "Deleted the registration {} of table {}, because the table was created again in the "
+              + "source",
+          replaced.id(),
+          ident);
+    } catch (NoSuchEntityException e) {
+      LOG.info("The stale registration of table {} was already deleted", ident);
+    } catch (OptimisticLockException e) {
+      throw e;
+    } catch (Exception e) {
+      LOG.error(FormattedErrorMessages.STORE_OP_FAILURE, "delete", ident, e);
+      throw new GravitinoRuntimeException(
+          e,
+          "Table %s was created again in the source, but its previous registration could not be "
+              + "removed. Resolve the entity-store error and load the table again.",
+          ident);
+    }
+  }
+
+  /**
+   * Records the physical identity of an imported table that has none stored yet, which is the case
+   * for tables imported before the connector reported identities. The table is then taken to be the
+   * registered one; only later changes of the identity are detected.
+   */
+  private EntityCombinedTable recordSourceIdentityIfMissing(
+      NameIdentifier ident, EntityCombinedTable combined) {
+    TableEntity entity = combined.tableFromGravitino();
+    if (entity == null || storedSourceIdentity(entity) != null) {
+      return combined;
+    }
+    String sourceIdentity =
+        combined.sourceIdentity() != null
+            ? combined.sourceIdentity()
+            : loadSourceIdentityBestEffort(ident);
+    if (sourceIdentity == null) {
+      return combined;
+    }
+    TableEntity updated =
+        TreeLockUtils.doWithTreeLock(
+            ident,
+            LockType.WRITE,
+            () ->
+                operateOnEntity(
+                    ident,
+                    id ->
+                        store.update(
+                            id,
+                            TableEntity.class,
+                            TABLE,
+                            current -> {
+                              if (storedSourceIdentity(current) != null) {
+                                return current;
+                              }
+                              Map<String, String> properties =
+                                  new HashMap<>(
+                                      current.properties() == null
+                                          ? Collections.emptyMap()
+                                          : current.properties());
+                              properties.put(SOURCE_IDENTITY_PROPERTY, sourceIdentity);
+                              return TableEntity.builder()
+                                  .withId(current.id())
+                                  .withName(current.name())
+                                  .withNamespace(current.namespace())
+                                  .withComment(current.comment())
+                                  .withProperties(properties)
+                                  .withColumns(current.columns())
+                                  .withPartitioning(current.partitioning())
+                                  .withDistribution(current.distribution())
+                                  .withSortOrders(current.sortOrders())
+                                  .withIndexes(current.indexes())
+                                  .withAuditInfo(current.auditInfo())
+                                  .build();
+                            }),
+                    "UPDATE",
+                    entity.id()));
+    if (updated == null) {
+      return combined;
+    }
+    return EntityCombinedTable.of(combined.tableFromCatalog(), updated)
+        .withHiddenProperties(combined.hiddenProperties())
+        .withImported(combined.imported())
+        .withSourceIdentity(sourceIdentity);
   }
 
   private SchemaDispatcher getSchemaDispatcher() {
@@ -853,12 +1025,33 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
             .withImported(false);
       }
 
+      // A connector that reports the physical identity of its tables lets us tell the table that
+      // was registered from a table of the same name that was created again in the source. The
+      // identity is read after the table, so a race with a native recreate can only cause a
+      // needless re-import and never hands the old registration to the new table.
+      String sourceIdentity = loadSourceIdentity(ident);
+      String storedIdentity = storedSourceIdentity(tableEntity);
+      if (sourceIdentity != null
+          && storedIdentity != null
+          && !sourceIdentity.equals(storedIdentity)) {
+        LOG.warn(
+            "Table {} in the source is a different table than the one registered in Gravitino "
+                + "(registered id {}). The registration will be replaced.",
+            ident,
+            tableEntity.id());
+        return EntityCombinedTable.of(table)
+            .withHiddenProperties(catalogResult.hiddenProperties)
+            .withImported(false)
+            .withReplacedEntity(tableEntity)
+            .withSourceIdentity(sourceIdentity);
+      }
       return EntityCombinedTable.of(table, tableEntity)
           .withHiddenProperties(catalogResult.hiddenProperties)
           // For some catalogs like PG, the identifier information is not stored in the table's
           // metadata, we need to check if this table exists in the store, if so we don't
           // need to import.
-          .withImported(true);
+          .withImported(true)
+          .withSourceIdentity(sourceIdentity);
     }
 
     TableEntity tableEntity =
@@ -969,6 +1162,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
             .withName(ident.name())
             .withNamespace(ident.namespace())
             .withColumns(columnEntityList)
+            .withProperties(sourceIdentityProperties(loadSourceIdentityBestEffort(ident)))
             .withAuditInfo(audit)
             .build();
 
