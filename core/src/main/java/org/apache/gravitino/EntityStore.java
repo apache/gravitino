@@ -346,7 +346,8 @@ public interface EntityStore extends Closeable {
    *
    * @param ident the table identifier
    * @param matches condition checked against the registration being deleted
-   * @return true if the expected registration was deleted
+   * @return true if the expected registration was deleted, or false if it is missing or does not
+   *     match
    * @throws IOException if the delete fails
    * @throws UnsupportedOperationException if conditional deletion is unavailable
    */

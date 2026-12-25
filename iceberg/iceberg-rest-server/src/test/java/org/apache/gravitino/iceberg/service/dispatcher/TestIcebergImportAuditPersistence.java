@@ -63,6 +63,7 @@ import org.apache.gravitino.catalog.TableOperationDispatcher;
 import org.apache.gravitino.catalog.ViewOperationDispatcher;
 import org.apache.gravitino.connector.SupportsExternalId;
 import org.apache.gravitino.connector.TestCatalogOperations;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.iceberg.service.IcebergCommitValidation;
 import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerContext;
 import org.apache.gravitino.iceberg.service.provider.IcebergConfigProvider;
@@ -487,6 +488,76 @@ public class TestIcebergImportAuditPersistence extends TestJDBCBackend {
                   METALAKE,
                   MetadataObjects.of(CATALOG + ".recreate.orders", "b", MetadataObject.Type.COLUMN))
               .length);
+    }
+  }
+
+  @TestTemplate
+  void testRenameMovesRegistrationCreatedDuringBackendRename() throws Exception {
+    try (Fixture f = new Fixture()) {
+      NameIdentifier table = f.createDropTestTable();
+      NameIdentifier archived = NameIdentifier.of(table.namespace(), "archived");
+      f.exposeFieldIds(table, singleField(1, "a"));
+      TableIdentifier id = TableIdentifier.of("recreate", table.name());
+      RenameTableRequest rename =
+          RenameTableRequest.builder()
+              .withSource(id)
+              .withDestination(TableIdentifier.of("recreate", archived.name()))
+              .build();
+      IcebergTableOperationDispatcher operations = mock(IcebergTableOperationDispatcher.class);
+      when(operations.tableUuid(f.context, id)).thenReturn("original-uuid");
+      doAnswer(
+              call -> {
+                f.tables.loadTable(table);
+                f.tagColumn(table, "original");
+                Assertions.assertTrue(f.source.dropTable(table));
+                f.createSourceTable(archived);
+                f.exposeFieldIds(archived, singleField(1, "a"));
+                return null;
+              })
+          .when(operations)
+          .renameTable(f.context, rename);
+      new IcebergTableHookDispatcher(
+              operations, mock(IcebergNamespaceOperationDispatcher.class), true)
+          .renameTable(f.context, rename);
+      Assertions.assertFalse(f.store.exists(table, Entity.EntityType.TABLE));
+      f.checkColumnTag(archived, "original", true);
+    }
+  }
+
+  @TestTemplate
+  void testReplacementImportRethrowsConflictWhenPeerHasNotImported() throws Exception {
+    try (Fixture f = new Fixture()) {
+      NameIdentifier table = f.createDropTestTable();
+      f.exposeFieldIds(table, singleField(1, "a"));
+      f.tables.loadTable(table);
+      f.exposeFieldIds(table, "replacement-uuid", singleField(1, "a"));
+      doReturn(false).when(f.store).deleteTableIfMatches(eq(table), any());
+      Assertions.assertThrows(OptimisticLockException.class, () -> f.tables.loadTable(table));
+    }
+  }
+
+  @TestTemplate
+  void testReplacementImportReloadsRegistrationPublishedByPeer() throws Exception {
+    try (Fixture f = new Fixture()) {
+      NameIdentifier table = f.createDropTestTable();
+      f.exposeFieldIds(table, singleField(1, "a"));
+      f.tables.loadTable(table);
+      TableEntity old = f.store.getTableForReconciliation(table);
+      f.exposeFieldIds(table, "replacement-uuid", singleField(1, "a"));
+      f.tables.loadTable(table);
+      TableEntity replacement = f.store.getTableForReconciliation(table);
+      f.store.delete(table, Entity.EntityType.TABLE);
+      f.store.put(old, false);
+      doAnswer(
+              call -> {
+                f.store.delete(table, Entity.EntityType.TABLE);
+                f.store.put(replacement, false);
+                return false;
+              })
+          .when(f.store)
+          .deleteTableIfMatches(eq(table), any());
+      EntityCombinedTable result = (EntityCombinedTable) f.tables.loadTable(table);
+      Assertions.assertEquals(replacement.id(), result.tableFromGravitino().id());
     }
   }
 

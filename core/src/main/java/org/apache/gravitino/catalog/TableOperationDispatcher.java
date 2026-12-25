@@ -664,7 +664,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
         entityCombinedTable =
             TreeLockUtils.doWithTreeLock(
                 ident, LockType.WRITE, () -> importTableFromCatalog(ident, importAudit));
-      } catch (EntityAlreadyExistsException e) {
+      } catch (EntityAlreadyExistsException | OptimisticLockException e) {
         // A create-only import can conflict either because another Gravitino node won an HA race,
         // or because the external identifier is already stored under another Gravitino path.
         // Reload to distinguish a successful concurrent import from an identity conflict.
@@ -676,6 +676,9 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
             TreeLockUtils.doWithTreeLock(
                 ident, LockType.READ, () -> internalLoadTable(ident, null));
         if (!entityCombinedTable.imported()) {
+          if (e instanceof OptimisticLockException) {
+            throw (OptimisticLockException) e;
+          }
           throw retainedExternalIdentifierConflictException(ident, TABLE);
         }
       }
@@ -771,8 +774,6 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
                           .equals(ExternalTableIdentity.storedId(current)))) {
             throw new OptimisticLockException("Registration changed for %s", identifier);
           }
-        } catch (NoSuchEntityException ignored) {
-          // Another node already retired this registration. The import below is create-only.
         } catch (IOException e) {
           throw new GravitinoRuntimeException(e, "Failed to retire replaced table %s", identifier);
         }

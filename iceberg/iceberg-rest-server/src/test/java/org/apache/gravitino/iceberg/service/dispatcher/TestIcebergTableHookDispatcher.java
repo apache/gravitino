@@ -409,6 +409,14 @@ public class TestIcebergTableHookDispatcher {
   }
 
   @Test
+  public void testAuthorizedDropNormalizesRegistrationName() throws IOException {
+    TableIdentifier table = TableIdentifier.of("db", "Orders");
+    NameIdentifier normalized = NameIdentifier.of(TEST_METALAKE, TEST_CATALOG, "db", "orders");
+    hookDispatcher.dropTable(mockContext, table, false);
+    verify(mockEntityStore).delete(normalized, Entity.EntityType.TABLE);
+  }
+
+  @Test
   public void testRenameTableUpdatesEntity() throws IOException {
     TableIdentifier source = TableIdentifier.of("schema1", "old_table");
     TableIdentifier dest = TableIdentifier.of("schema2", "new_table");
@@ -674,6 +682,7 @@ public class TestIcebergTableHookDispatcher {
     order.verify(mockInternalTableDispatcher).loadTable(requested);
     order.verify(mockDispatcher).updateTable(mockContext, table, request);
     order.verify(mockInternalTableDispatcher).importTable(requested, AuditInfo.EMPTY);
+    verify(mockLockManager, never()).createTreeLock(any());
     verifyNoInteractions(mockInternalOwnerDispatcher);
   }
 
@@ -701,7 +710,7 @@ public class TestIcebergTableHookDispatcher {
     Assertions.assertThrows(
         CommitFailedException.class, () -> hookDispatcher.updateTable(mockContext, table, request));
     verify(mockInternalTableDispatcher, never()).importTable(any(), any());
-    verify(mockTreeLock).unlock();
+    verify(mockTreeLock, never()).unlock();
   }
 
   @Test

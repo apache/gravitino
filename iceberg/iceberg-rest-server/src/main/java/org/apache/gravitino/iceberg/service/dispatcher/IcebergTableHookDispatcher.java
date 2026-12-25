@@ -190,11 +190,14 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
     NameIdentifier tableDest =
         normalizedTable(requestedTable(context, renameTableRequest.destination()));
     EntityStore store = GravitinoEnv.getInstance().entityStore();
-    TableEntity before = registeredTablesOnly ? registration(store, tableSource) : null;
+    TableEntity before =
+        registeredTablesOnly && store != null ? registration(store, tableSource) : null;
     String uuid =
-        before == null ? null : dispatcher.tableUuid(context, renameTableRequest.source());
+        registeredTablesOnly && store != null
+            ? dispatcher.tableUuid(context, renameTableRequest.source())
+            : null;
     dispatcher.renameTable(context, renameTableRequest);
-    if (registeredTablesOnly && before == null) {
+    if (registeredTablesOnly && (store == null || (before == null && uuid == null))) {
       return;
     }
     try {
@@ -211,7 +214,7 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
             Entity.EntityType.TABLE,
             tableEntity -> {
               if (registeredTablesOnly
-                  && (!tableEntity.id().equals(before.id())
+                  && ((before != null && !tableEntity.id().equals(before.id()))
                       || !matches(tableEntity, before, uuid))) {
                 throw new NoSuchEntityException("Registration changed for %s", tableSource);
               }
@@ -365,15 +368,10 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
       }
       return response;
     }
-    return TreeLockUtils.doWithTreeLock(
-        ident,
-        LockType.WRITE,
-        () -> {
-          LoadTableResponse response = dispatcher.updateTable(context, table, request);
-          // Reconcile from the latest source snapshot, including commits from other replicas.
-          tables.importTable(requested, AuditInfo.EMPTY);
-          return response;
-        });
+    LoadTableResponse response = dispatcher.updateTable(context, table, request);
+    // Reconcile from the latest source snapshot, including commits from other replicas.
+    tables.importTable(requested, AuditInfo.EMPTY);
+    return response;
   }
 
   @Nullable
@@ -448,8 +446,6 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
     try {
       // Even on a lookup miss, a peer may have registered the original before Iceberg dropped it.
       store.deleteTableIfMatches(ident, current -> matches(current, before, uuid));
-    } catch (NoSuchEntityException missing) {
-      // No registration to retire.
     } catch (IOException | RuntimeException e) {
       // The backend drop succeeded. Retrying it by name could drop a replacement.
       LOG.warn("Failed to retire registration for dropped Iceberg table {}", ident, e);
@@ -467,7 +463,7 @@ public class IcebergTableHookDispatcher implements IcebergTableOperationDispatch
       return;
     }
 
-    deleteTableEntity(requestedTable(context, tableIdentifier));
+    deleteTableEntity(normalizedTable(requestedTable(context, tableIdentifier)));
 
     if (dispatcher.tableExists(context, tableIdentifier)) {
       importTableEntity(context.catalogName(), tableIdentifier.namespace(), tableIdentifier.name());
