@@ -72,11 +72,7 @@ import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.meta.AuditInfo;
-<<<<<<< HEAD
-=======
-import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.FunctionEntity;
->>>>>>> b8fedde18 ([#15960] fix(core): Prevent non-cascading schema drops from deleting functions and Semantic Models (#16045))
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.secret.SecretBinding;
 import org.apache.gravitino.secret.SecretConstants;
