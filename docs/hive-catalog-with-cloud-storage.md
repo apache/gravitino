@@ -112,18 +112,16 @@ The following is an example of how to create a database in S3 using Gravitino:
 <TabItem value="shell" label="Shell">
 
 ```shell
+# Set "location" to match your storage:
+#   S3:                        s3a://bucket-name/path
+#   Azure Blob Storage (ADLS): abfss://container-name@user-account-name.dfs.core.windows.net/path
+#   Google Cloud Storage:      gs://bucket-name/path
 curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
 -H "Content-Type: application/json" -d '{
   "name": "hive_schema",
   "comment": "comment",
   "properties": {
     "location": "s3a://bucket-name/path"
-     
-     # The following line is for Azure Blob Storage(ADLS)
-     # "location": "abfss://container-name@user-account-name.dfs.core.windows.net/path"
-     
-     # The following line is for Google Cloud Storage(GCS)
-     # "location": "gs://bucket-name/path"
   }
 }' http://localhost:8090/api/metalakes/metalake/catalogs/catalog/schemas
 ```
