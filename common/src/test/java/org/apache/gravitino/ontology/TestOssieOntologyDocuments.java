@@ -120,6 +120,51 @@ class TestOssieOntologyDocuments {
   }
 
   @Test
+  void testYamlDecimalExtensionsAndAnnotations() {
+    OssieOntologyDocuments.ParsedMapping parsed =
+        OssieOntologyDocuments.importMapping(
+            OssieDocument.yaml(
+                """
+            version: dev
+            name: sales_mapping
+            ontology_ref: {name: Sales}
+            semantic_model_ref: {name: shop}
+            concept_mappings: []
+            nonportable_extensions:
+              - vendor_name: ACME
+                data: {values: [100.0, 1.0e-8, 1.25e-9, 0.5, 100, "1E+2"]}
+            """),
+            "shop");
+    OntologyMapping mapping =
+        new CurrentMapping(
+            parsed.name(),
+            parsed.comment(),
+            parsed.ontology(),
+            parsed.definition(),
+            parsed.properties());
+    OssieDocument yaml = OssieOntologyDocuments.exportMapping(mapping, "shop", OssieFormat.YAML);
+    // PyYAML requires a decimal point before an exponent to recognize a float.
+    Assertions.assertTrue(yaml.content().contains("1.0E+2"));
+    Assertions.assertTrue(yaml.content().contains("1.0E-8"));
+    Assertions.assertEquals(
+        parsed.definition(), OssieOntologyDocuments.importMapping(yaml, "shop").definition());
+
+    OssieOntologyDocuments.ParsedOntology source =
+        OssieOntologyDocuments.importOntology(
+            OssieDocument.json(
+                """
+            {"version":"dev","name":"Sales","ontology":[{"concept":"Order","type":"EntityType"}],"annotations":{"weight":-1e-8}}
+            """));
+    Ontology ontology =
+        new CurrentOntology(
+            source.name(), source.comment(), source.definition(), source.properties());
+    OssieDocument out = OssieOntologyDocuments.exportOntology(ontology, OssieFormat.YAML);
+    Assertions.assertTrue(out.content().contains("-1.0E-8"));
+    Assertions.assertEquals(
+        source.definition(), OssieOntologyDocuments.importOntology(out).definition());
+  }
+
+  @Test
   void testAnyNonBlankVersionIsAccepted() throws IOException {
     // The vendored schemas relax the upstream root version constraint to minLength 1. Re-vendoring
     // the upstream files without re-applying that change makes this test fail.
