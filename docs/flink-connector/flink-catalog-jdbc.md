@@ -29,9 +29,13 @@ Place the following JAR files in the lib directory of your Flink installation:
 | Flink version | Flink JDBC connector version | Gravitino runtime artifact                                             |
 |---------------|------------------------------|------------------------------------------------------------------------|
 | 1.19          | `3.3.0-1.19`                 | `gravitino-flink-connector-runtime-1.19_2.12-${gravitino-version}.jar` |
-| 1.20          | `3.3.0-1.20`                 | `gravitino-flink-connector-runtime-1.20_2.12-${gravitino-version}.jar` |
+| 1.20          | `3.4.0-1.20`                 | `gravitino-flink-connector-runtime-1.20_2.12-${gravitino-version}.jar` |
 | 2.1           | `4.1.0-2.1`                  | `gravitino-flink-connector-runtime-2.1-${gravitino-version}.jar`       |
 | 2.2           | `4.1.0-2.2`                  | `gravitino-flink-connector-runtime-2.2-${gravitino-version}.jar`       |
+
+For Flink 1.20, use Flink JDBC `3.4.0-1.20` when reading PostgreSQL `NUMERIC` columns that Gravitino exposes as external types.
+Flink reads these columns as strings. The PostgreSQL converter in `3.3.0-1.20` can fail when the driver returns a `BigDecimal`.
+Replace the older Flink JDBC JAR on the runtime classpath and keep the PostgreSQL driver available separately.
 
 For Flink 2.x, `flink-connector-jdbc` is split into core and per-database artifacts. Place all three JARs from the matching row in the classpath instead of a single combined JAR:
 
