@@ -43,6 +43,7 @@ import org.apache.gravitino.integration.test.util.BaseIT;
 import org.apache.gravitino.integration.test.util.ITUtils;
 import org.apache.gravitino.maintenance.TableMaintenanceConfig;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
+import org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils;
 import org.apache.gravitino.maintenance.storage.mapper.provider.MaintenanceMapperPackageProvider;
 import org.apache.gravitino.maintenance.storage.po.TableMaintenanceActionPO;
 import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMetaService;
@@ -129,6 +130,7 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
     long tableId = seedTableUnderMetalake(metalake);
     long policyId = RandomIdGenerator.INSTANCE.nextId();
     long jobId = 88001L;
+    TableMaintenanceActionTestUtils.insertJobRun(jobId, "STARTED");
 
     TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
     OccupancyClaim claim =
@@ -193,6 +195,68 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
             .snapshotId());
   }
 
+  @Test
+  void testCancellingJobRefusesMetricsFinishAndContinue() throws Exception {
+    assumeTrue(
+        ITUtils.EMBEDDED_TEST_MODE.equals(testMode),
+        "Happy-path seeds table_maintenance_action via MetaService in the server JVM");
+
+    long tableId = seedTableUnderMetalake(metalake);
+    long policyId = RandomIdGenerator.INSTANCE.nextId();
+    long jobId = 88002L;
+    TableMaintenanceActionTestUtils.insertJobRun(jobId, "STARTED");
+
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    OccupancyClaim claim =
+        actions
+            .tryAcquireInFlight(
+                tableId,
+                policyId,
+                TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10).claimTimeoutMs())
+            .orElseThrow();
+    actions.bindJobId(claim, jobId);
+    long actionId = claim.actionId();
+
+    HttpResponse<String> continueWhileStarted =
+        getJson(actionContinuePath(actionId, tableId, policyId));
+    assertEquals(200, continueWhileStarted.statusCode(), continueWhileStarted.body());
+    assertTrue(continueWhileStarted.body().contains("\"shouldContinue\":true"));
+
+    TableMaintenanceActionTestUtils.setJobRunStatus(jobId, "CANCELLING");
+
+    HttpResponse<String> continueWhileCancelling =
+        getJson(actionContinuePath(actionId, tableId, policyId));
+    assertEquals(200, continueWhileCancelling.statusCode(), continueWhileCancelling.body());
+    assertTrue(continueWhileCancelling.body().contains("\"shouldContinue\":false"));
+
+    String beforeBody =
+        "{\"tableId\":"
+            + tableId
+            + ",\"policyId\":"
+            + policyId
+            + ",\"snapshotId\":100,\"metricsJson\":\"{\\\"mse\\\":1}\"}";
+    HttpResponse<String> before = postJson(actionPath(actionId, "metrics/before"), beforeBody);
+    assertEquals(404, before.statusCode(), before.body());
+    assertTrue(actions.getById(actionId).beforeMetricsId() == null);
+
+    String finishBody = "{\"tableId\":" + tableId + ",\"policyId\":" + policyId + "}";
+    HttpResponse<String> finish = postJson(actionPath(actionId, "finish"), finishBody);
+    assertEquals(404, finish.statusCode(), finish.body());
+    assertEquals(0L, actions.getById(actionId).finishedAt());
+  }
+
+  private static String actionContinuePath(long actionId, long tableId, long policyId) {
+    return apiBase
+        + "/metalakes/"
+        + metalake
+        + "/maintenance/actions/"
+        + actionId
+        + "?tableId="
+        + tableId
+        + "&policyId="
+        + policyId;
+  }
+
   private static String actionPath(long actionId, String suffix) {
     return apiBase + "/metalakes/" + metalake + "/maintenance/actions/" + actionId + "/" + suffix;
   }
@@ -205,6 +269,12 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
             .build();
+    return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+  }
+
+  private static HttpResponse<String> getJson(String url) throws Exception {
+    HttpRequest request =
+        HttpRequest.newBuilder().uri(URI.create(url)).header("Accept", ACCEPT).GET().build();
     return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
   }
 

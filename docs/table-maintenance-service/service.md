@@ -161,9 +161,12 @@ These endpoints are for the Spark job, not for operators. Schemas are in the [ma
 
 | Callback                    | Method and path                                                                |
 | --------------------------- | ------------------------------------------------------------------------------ |
+| Continue check              | `GET /api/metalakes/{metalake}/maintenance/actions/{actionId}?tableId=&policyId=` |
 | Before-maintenance metrics  | `POST /api/metalakes/{metalake}/maintenance/actions/{actionId}/metrics/before` |
 | After-maintenance metrics   | `POST /api/metalakes/{metalake}/maintenance/actions/{actionId}/metrics/after`  |
 | Finish and release the slot | `POST /api/metalakes/{metalake}/maintenance/actions/{actionId}/finish`         |
+
+The Spark job checks continue at the start of each task, before the Iceberg procedure, and after the procedure before after-metrics. When the bound job is `CANCELLING`, `CANCELLED`, or `FAILED`, TMS returns `shouldContinue=false`, the job skips remaining steps, and it does not finish the soft slot. Metrics and finish callbacks for those statuses return 404. `SUCCEEDED` still accepts writes during the occupancy grace period. `CANCELLED` and `FAILED` release occupancy immediately; `CANCELLING` still occupies the table-policy slot. An in-flight Iceberg `CALL` cannot be interrupted.
 
 ### Validation before and after metrics
 

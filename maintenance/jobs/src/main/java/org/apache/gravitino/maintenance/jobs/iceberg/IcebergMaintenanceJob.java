@@ -49,8 +49,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * TMS Spark job: collect before-metrics → gate → execute procedure → report after-metrics → finish
- * the maintenance action.
+ * TMS Spark job: check continue → collect before-metrics → gate → execute procedure → report
+ * after-metrics → finish the maintenance action. Stops later steps when TMS reports that the bound
+ * job is {@code CANCELLING}, {@code CANCELLED}, or {@code FAILED}. An in-flight Iceberg {@code
+ * CALL} cannot be interrupted.
  *
  * <p>Started only from the built-in template (cron or commit-chain). JobConf carries a {@code
  * tasks} JSON array: each element is one work item with {@code table_id}, {@code policy_type}
@@ -165,13 +167,19 @@ public class IcebergMaintenanceJob implements BuiltInJob {
           MaintenanceActionHttpClient.fromUpdaterOptions(updaterOptions)) {
         Set<String> finishedKeys = new HashSet<>();
         boolean anyFailed = false;
+        boolean jobStopped = false;
         try {
           // One bad task must not abort peers in the same merged Spark job.
           for (MaintenanceTask task : tasks) {
             String key = task.tableId + ":" + task.policyId + ":" + task.actionId;
+            if (jobStopped) {
+              finishedKeys.add(key);
+              continue;
+            }
+            JobControl control = new JobControl();
             try {
               try {
-                runMaintenanceForTask(spark, client, task);
+                runMaintenanceForTask(spark, client, task, control);
               } catch (Exception e) {
                 anyFailed = true;
                 LOG.error(
@@ -182,16 +190,21 @@ public class IcebergMaintenanceJob implements BuiltInJob {
                     e);
               }
             } finally {
-              try {
-                client.finish(
-                    task.actionId, new MaintenanceActionFinishRequest(task.tableId, task.policyId));
-              } catch (Exception e) {
-                LOG.warn(
-                    "Best-effort TMS finish failed for action_id {} table {} policy {}",
-                    task.actionId,
-                    task.tableId,
-                    task.policyId,
-                    e);
+              if (control.refused) {
+                jobStopped = true;
+              } else {
+                try {
+                  client.finish(
+                      task.actionId,
+                      new MaintenanceActionFinishRequest(task.tableId, task.policyId));
+                } catch (Exception e) {
+                  LOG.warn(
+                      "Best-effort TMS finish failed for action_id {} table {} policy {}",
+                      task.actionId,
+                      task.tableId,
+                      task.policyId,
+                      e);
+                }
               }
               finishedKeys.add(key);
             }
@@ -199,7 +212,7 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         } finally {
           for (MaintenanceTask task : tasks) {
             String key = task.tableId + ":" + task.policyId + ":" + task.actionId;
-            if (!finishedKeys.contains(key)) {
+            if (!finishedKeys.contains(key) && !jobStopped) {
               try {
                 client.finish(
                     task.actionId, new MaintenanceActionFinishRequest(task.tableId, task.policyId));
@@ -227,15 +240,23 @@ public class IcebergMaintenanceJob implements BuiltInJob {
    * <p>Early returns (no current snapshot, before-metrics failure, snapshot drift, trigger skip)
    * still {@code finish} the soft-slot in the caller {@code finally} so the action does not stay
    * in-flight; after-metrics are only reported when the procedure actually runs. Types with
-   * before-metrics skip when the table has never been written and HEAD is empty.
+   * before-metrics skip when the table has never been written and HEAD is empty. When TMS reports
+   * that the bound job no longer accepts writes, this method returns without finishing so occupancy
+   * can follow the job system's terminal result.
    */
   private static void runMaintenanceForTask(
-      SparkSession spark, MaintenanceActionHttpClient client, MaintenanceTask task)
+      SparkSession spark,
+      MaintenanceActionHttpClient client,
+      MaintenanceTask task,
+      JobControl control)
       throws Exception {
     // Rewrite-manifests may temporarily pin spec-id after S0; restore so the next table/type
     // does not inherit that resolution.
     String priorSpecId = task.procedureArgs.get("spec-id");
     try {
+      if (!continueIfWritable(client, task, control)) {
+        return;
+      }
       IcebergMaintenanceAction action;
       switch (task.policyType) {
         case ICEBERG_COMPACTION:
@@ -335,6 +356,9 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         return;
       }
 
+      if (!continueIfWritable(client, task, control)) {
+        return;
+      }
       TableSnapshotMetrics afterMetrics =
           action.executeAndCollectAfter(
               spark, task.catalogName, task.tableIdentifier, task.procedureArgs, beforeMetrics);
@@ -353,6 +377,9 @@ public class IcebergMaintenanceJob implements BuiltInJob {
             task.actionId,
             task.tableId,
             task.policyId);
+        return;
+      }
+      if (!continueIfWritable(client, task, control)) {
         return;
       }
       try {
@@ -379,6 +406,21 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         task.procedureArgs.put("spec-id", priorSpecId);
       }
     }
+  }
+
+  private static boolean continueIfWritable(
+      MaintenanceActionHttpClient client, MaintenanceTask task, JobControl control) {
+    if (client.shouldContinue(task.actionId, task.tableId, task.policyId)) {
+      return true;
+    }
+    control.refused = true;
+    LOG.info(
+        "TMS type {} stopped for action_id {} table {} policy {}: job no longer accepts writes",
+        task.policyType.policyType(),
+        task.actionId,
+        task.tableId,
+        task.policyId);
+    return false;
   }
 
   private static boolean missingCurrentSnapshot(@Nullable Long snapshotId, MaintenanceTask task) {
@@ -562,6 +604,11 @@ public class IcebergMaintenanceJob implements BuiltInJob {
       throw new IllegalArgumentException(field + " must not be blank");
     }
     return text;
+  }
+
+  /** Tracks whether TMS refused further work because the bound job no longer accepts writes. */
+  private static final class JobControl {
+    private boolean refused;
   }
 
   /** One ordered maintenance work item inside this Spark job. */

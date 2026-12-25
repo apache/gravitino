@@ -201,6 +201,14 @@ public class TableMaintenanceActionSQLProviderFactory {
 
   /**
    * @param actionId action id
+   * @return SELECT statement
+   */
+  public static String selectWritableBoundAction(@Param("actionId") long actionId) {
+    return getProvider().selectWritableBoundAction(actionId);
+  }
+
+  /**
+   * @param actionId action id
    * @param afterMetricsId S1 metrics row id
    * @return UPDATE statement
    */

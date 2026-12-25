@@ -25,6 +25,7 @@ import javax.inject.Inject;
 import javax.servlet.http.HttpServletRequest;
 import javax.ws.rs.Consumes;
 import javax.ws.rs.DefaultValue;
+import javax.ws.rs.GET;
 import javax.ws.rs.POST;
 import javax.ws.rs.Path;
 import javax.ws.rs.PathParam;
@@ -38,6 +39,7 @@ import org.apache.gravitino.dto.responses.BaseResponse;
 import org.apache.gravitino.maintenance.MaintenanceMetricsManager;
 import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionFinishRequest;
 import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionMetricsRequest;
+import org.apache.gravitino.maintenance.dto.responses.MaintenanceActionContinueResponse;
 import org.apache.gravitino.maintenance.web.TableMaintenanceRESTUtils;
 import org.apache.gravitino.metrics.MetricNames;
 import org.apache.gravitino.rest.RESTRequest;
@@ -45,11 +47,12 @@ import org.apache.gravitino.server.authorization.annotations.AuthorizationExpres
 import org.apache.gravitino.server.authorization.annotations.AuthorizationMetadata;
 
 /**
- * Spark callbacks for before/after snapshot metrics and soft-slot finish on an in-flight
- * maintenance action.
+ * Spark callbacks for continue checks, before/after snapshot metrics, and soft-slot finish on an
+ * in-flight maintenance action.
  *
- * <p>Continue / stop stays in the job. Soft-slot release is via {@code finish=true} query param on
- * metrics, or {@code POST .../finish} when no metrics are written.
+ * <p>Soft-slot release is via {@code finish=true} query param on metrics, or {@code POST
+ * .../finish} when no metrics are written. Metrics, finish, and continue are refused once the bound
+ * job is {@code CANCELLING}, {@code CANCELLED}, or {@code FAILED}.
  */
 @Path("metalakes/{metalake}/maintenance/actions")
 @Consumes({
@@ -73,6 +76,41 @@ public class TableMaintenanceActionOperations {
   @Inject
   public TableMaintenanceActionOperations(MaintenanceMetricsManager metricsManager) {
     this.metricsManager = metricsManager;
+  }
+
+  /**
+   * Returns whether the Spark job may keep running {@code actionId}.
+   *
+   * @param metalake metalake name from the request path
+   * @param actionId maintenance action id injected at submit
+   * @param tableId table entity id that must match the action row
+   * @param policyId policy entity id that must match the action row
+   * @return continue flag for the Spark job
+   */
+  @GET
+  @Path("{actionId}")
+  @Timed(name = "maintenance-action-continue." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "maintenance-action-continue", absolute = true)
+  @AuthorizationExpression(expression = "METALAKE::OWNER || METALAKE::RUN_JOB")
+  public Response shouldContinue(
+      @PathParam("metalake") @AuthorizationMetadata(type = Entity.EntityType.METALAKE)
+          String metalake,
+      @PathParam("actionId") long actionId,
+      @QueryParam("tableId") long tableId,
+      @QueryParam("policyId") long policyId) {
+    return TableMaintenanceRESTUtils.doAs(
+        httpRequest,
+        () -> {
+          requirePositiveId(tableId, "tableId");
+          requirePositiveId(policyId, "policyId");
+          boolean shouldContinue =
+              metricsManager.shouldContinue(metalake, actionId, tableId, policyId);
+          return TableMaintenanceRESTUtils.ok(
+              new MaintenanceActionContinueResponse(shouldContinue));
+        },
+        "should-continue",
+        actionId,
+        metalake);
   }
 
   /**
@@ -178,6 +216,12 @@ public class TableMaintenanceActionOperations {
       throw new IllegalArgumentException("Request body cannot be null");
     }
     request.validate();
+  }
+
+  private static void requirePositiveId(long id, String field) {
+    if (id <= 0L) {
+      throw new IllegalArgumentException(field + " must be a positive long");
+    }
   }
 
   /**

@@ -20,6 +20,7 @@ package org.apache.gravitino.maintenance;
 
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.deleteJobRunRow;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.expireClaim;
+import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.insertJobRun;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobDeletedAt;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobFinishedAt;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobRunStatus;
@@ -101,6 +102,7 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
                 table.id(), policyId, TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS)
             .orElseThrow();
     long jobId = 8001L;
+    insertJobRun(jobId, "STARTED");
     actions.bindJobId(claim, jobId);
     actions.markFinished(claim.actionId());
     // Move the finish 10s into the past on the database clock, so a 500ms window has elapsed.

@@ -20,9 +20,12 @@
 package org.apache.gravitino.maintenance.storage.service;
 
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.expireClaim;
+import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.insertJobRun;
+import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobRunStatus;
 
 import java.util.List;
 import java.util.Optional;
+import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.maintenance.TableMaintenanceConfig;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
@@ -56,6 +59,7 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     long jobId = 999L;
     long tableId = 10L;
     long policyId = 20L;
+    insertStartedJob(jobId);
     actionService.bindJobId(claim, jobId);
     Assertions.assertEquals(jobId, actionService.getByJobIdAndTableId(jobId, tableId).jobId());
     Assertions.assertEquals(0L, actionService.getByJobIdAndTableId(jobId, tableId).finishedAt());
@@ -92,6 +96,7 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
     TableMaintenanceConfig config = TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10);
     long jobId = 777L;
+    insertStartedJob(jobId);
     OccupancyClaim claimA =
         actions.tryAcquireInFlight(101L, 201L, config.claimTimeoutMs()).orElseThrow();
     OccupancyClaim claimB =
@@ -171,6 +176,7 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     long policyA = 46L;
     long policyB = 47L;
     long jobId = 5600L;
+    insertStartedJob(jobId);
     OccupancyClaim claimA =
         actions.tryAcquireInFlight(tableId, policyA, config.claimTimeoutMs()).orElseThrow();
     OccupancyClaim claimB =
@@ -303,6 +309,7 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     Assertions.assertTrue(actions.tryAcquireInFlight(tableId, policyA, timeoutMs).isEmpty());
 
     long jobId = 3100L;
+    insertStartedJob(jobId);
     actions.bindJobIds(batch.get(), jobId);
     Assertions.assertEquals(jobId, actions.getById(batch.get().get(0).actionId()).jobId());
     Assertions.assertEquals(jobId, actions.getById(batch.get().get(1).actionId()).jobId());
@@ -311,5 +318,74 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     actions.markFinished(batch.get().get(1).actionId());
     Assertions.assertTrue(actions.getById(batch.get().get(0).actionId()).finishedAt() > 0);
     Assertions.assertTrue(actions.getById(batch.get().get(1).actionId()).finishedAt() > 0);
+  }
+
+  @TestTemplate
+  void testSucceededJobStillAcceptsCallbackWrites() throws Exception {
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    TableMaintenanceConfig config = TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10);
+    long jobId = 6100L;
+    insertJobRun(jobId, "STARTED");
+    OccupancyClaim claim =
+        actions.tryAcquireInFlight(41L, 51L, config.claimTimeoutMs()).orElseThrow();
+    actions.bindJobId(claim, jobId);
+    setJobRunStatus(jobId, "SUCCEEDED");
+
+    Assertions.assertNotNull(actions.getWritableBoundAction(claim.actionId()));
+    actions.recordBeforeMetrics(claim.actionId(), 71L);
+    actions.markFinished(claim.actionId());
+    Assertions.assertEquals(71L, actions.getById(claim.actionId()).beforeMetricsId());
+    Assertions.assertTrue(actions.getById(claim.actionId()).finishedAt() > 0L);
+  }
+
+  @TestTemplate
+  void testCancellingFailedAndCancelledJobsRefuseCallbackWrites() throws Exception {
+    assertRefusedWrites(6201L, "CANCELLING", 42L, 52L);
+    assertRefusedWrites(6202L, "FAILED", 43L, 53L);
+    assertRefusedWrites(6203L, "CANCELLED", 44L, 54L);
+  }
+
+  @TestTemplate
+  void testIdempotentMetricsRetrySucceedsAfterJobRefusesWrites() throws Exception {
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    TableMaintenanceConfig config = TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10);
+    long jobId = 6300L;
+    insertJobRun(jobId, "STARTED");
+    OccupancyClaim claim =
+        actions.tryAcquireInFlight(45L, 55L, config.claimTimeoutMs()).orElseThrow();
+    actions.bindJobId(claim, jobId);
+    actions.recordBeforeMetrics(claim.actionId(), 81L);
+    setJobRunStatus(jobId, "CANCELLING");
+
+    actions.recordBeforeMetrics(claim.actionId(), 81L);
+    Assertions.assertEquals(81L, actions.getById(claim.actionId()).beforeMetricsId());
+    Assertions.assertEquals(0L, actions.getById(claim.actionId()).finishedAt());
+  }
+
+  private static void assertRefusedWrites(long jobId, String status, long tableId, long policyId)
+      throws Exception {
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    TableMaintenanceConfig config = TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10);
+    insertJobRun(jobId, "STARTED");
+    OccupancyClaim claim =
+        actions.tryAcquireInFlight(tableId, policyId, config.claimTimeoutMs()).orElseThrow();
+    actions.bindJobId(claim, jobId);
+    setJobRunStatus(jobId, status);
+
+    Assertions.assertNull(actions.getWritableBoundAction(claim.actionId()));
+    Assertions.assertThrows(
+        NoSuchEntityException.class, () -> actions.recordBeforeMetrics(claim.actionId(), 91L));
+    Assertions.assertNull(actions.getById(claim.actionId()).beforeMetricsId());
+    Assertions.assertThrows(
+        NoSuchEntityException.class, () -> actions.markFinished(claim.actionId()));
+    Assertions.assertEquals(0L, actions.getById(claim.actionId()).finishedAt());
+  }
+
+  private static void insertStartedJob(long jobId) {
+    try {
+      insertJobRun(jobId, "STARTED");
+    } catch (Exception e) {
+      throw new RuntimeException(e);
+    }
   }
 }

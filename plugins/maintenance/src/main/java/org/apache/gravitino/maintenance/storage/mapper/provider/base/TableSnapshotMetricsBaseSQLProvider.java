@@ -18,8 +18,12 @@
  */
 package org.apache.gravitino.maintenance.storage.mapper.provider.base;
 
+import static org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper.CALLBACK_REFUSED_JOB_RUN_STATUSES;
+
+import org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper;
 import org.apache.gravitino.maintenance.storage.mapper.TableSnapshotMetricsMapper;
 import org.apache.gravitino.maintenance.storage.po.TableSnapshotMetricsPO;
+import org.apache.gravitino.storage.relational.mapper.JobMetaMapper;
 import org.apache.ibatis.annotations.Param;
 
 /** Portable SQL for {@code table_snapshot_metrics}. */
@@ -35,6 +39,31 @@ public class TableSnapshotMetricsBaseSQLProvider {
         + " (table_id, policy_id, snapshot_id, metrics_value, created_at)"
         + " VALUES (#{metricsMeta.tableId}, #{metricsMeta.policyId}, #{metricsMeta.snapshotId},"
         + " #{metricsMeta.metricsValue}, #{metricsMeta.createdAt})";
+  }
+
+  /**
+   * Inserts a metrics row only while {@code actionId} is still a bound in-flight action whose job
+   * accepts callback writes.
+   *
+   * @param metricsMeta metrics row
+   * @param actionId maintenance action id
+   * @return INSERT statement
+   */
+  public String insertMetricsIfWritable(
+      @Param("metricsMeta") TableSnapshotMetricsPO metricsMeta, @Param("actionId") long actionId) {
+    return "INSERT INTO "
+        + TableSnapshotMetricsMapper.TABLE_NAME
+        + " (table_id, policy_id, snapshot_id, metrics_value, created_at)"
+        + " SELECT #{metricsMeta.tableId}, #{metricsMeta.policyId}, #{metricsMeta.snapshotId},"
+        + " #{metricsMeta.metricsValue}, #{metricsMeta.createdAt} FROM "
+        + TableMaintenanceActionMapper.TABLE_NAME
+        + " WHERE action_id = #{actionId} AND table_id = #{metricsMeta.tableId}"
+        + " AND policy_id = #{metricsMeta.policyId} AND job_id IS NOT NULL AND finished_at = 0"
+        + " AND job_id IN (SELECT job_run_id FROM "
+        + JobMetaMapper.TABLE_NAME
+        + " WHERE deleted_at = 0 AND job_run_status NOT IN ("
+        + CALLBACK_REFUSED_JOB_RUN_STATUSES
+        + "))";
   }
 
   /**

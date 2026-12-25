@@ -31,6 +31,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
+import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
 import org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper;
 import org.apache.gravitino.maintenance.storage.po.TableMaintenanceActionPO;
@@ -364,10 +365,26 @@ public class TableMaintenanceActionMetaService {
   }
 
   /**
+   * Returns the open bound action only while its job can still accept metrics and finish writes.
+   *
+   * @param actionId action row id
+   * @return the writable action row, or null
+   */
+  @Nullable
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "getWritableBoundTableMaintenanceAction")
+  public TableMaintenanceActionPO getWritableBoundAction(long actionId) {
+    return SessionUtils.getWithoutCommit(
+        TableMaintenanceActionMapper.class, mapper -> mapper.selectWritableBoundAction(actionId));
+  }
+
+  /**
    * Records the S0 metrics row id for a bound in-flight action.
    *
-   * <p>Requires {@code job_id IS NOT NULL} and {@code finished_at = 0}. Safe to retry with the same
-   * {@code beforeMetricsId}. A different metrics id on an already-set row fails.
+   * <p>Requires {@code job_id IS NOT NULL}, {@code finished_at = 0}, and a job that still accepts
+   * callback writes. Safe to retry with the same {@code beforeMetricsId}. A different metrics id on
+   * an already-set row fails.
    *
    * @param actionId action row id
    * @param beforeMetricsId {@code table_snapshot_metrics.metrics_id} for S0
@@ -384,6 +401,14 @@ public class TableMaintenanceActionMetaService {
       return;
     }
     TableMaintenanceActionPO current = getById(actionId);
+    if (current != null
+        && current.beforeMetricsId() != null
+        && current.beforeMetricsId() == beforeMetricsId
+        && current.finishedAt() != null
+        && current.finishedAt() == 0L) {
+      return;
+    }
+    refuseIfJobNoLongerAcceptsWrites(actionId, current);
     Preconditions.checkState(
         current != null
             && current.jobId() != null
@@ -419,6 +444,14 @@ public class TableMaintenanceActionMetaService {
       return;
     }
     TableMaintenanceActionPO current = getById(actionId);
+    if (current != null
+        && current.afterMetricsId() != null
+        && current.afterMetricsId() == afterMetricsId
+        && current.finishedAt() != null
+        && current.finishedAt() == 0L) {
+      return;
+    }
+    refuseIfJobNoLongerAcceptsWrites(actionId, current);
     Preconditions.checkState(
         current != null
             && current.jobId() != null
@@ -444,6 +477,8 @@ public class TableMaintenanceActionMetaService {
    *
    * <p>Does not write metrics pointers; call {@link #recordBeforeMetrics} / {@link
    * #recordAfterMetrics} separately when sampling. Safe to retry when the row is already finished.
+   * Refuses a new finish while the bound job is {@code CANCELLING}, {@code CANCELLED}, or {@code
+   * FAILED}.
    *
    * @param actionId action row id
    */
@@ -460,11 +495,29 @@ public class TableMaintenanceActionMetaService {
       return;
     }
     TableMaintenanceActionPO current = getById(actionId);
+    if (current != null && current.finishedAt() != null && current.finishedAt() > 0L) {
+      return;
+    }
+    refuseIfJobNoLongerAcceptsWrites(actionId, current);
     Preconditions.checkState(
         current != null && current.finishedAt() != null && current.finishedAt() > 0L,
         "expected finished action for action_id=%s, updated=%s",
         actionId,
         updated);
+  }
+
+  private void refuseIfJobNoLongerAcceptsWrites(
+      long actionId, @Nullable TableMaintenanceActionPO current) {
+    if (current != null
+        && current.jobId() != null
+        && current.finishedAt() != null
+        && current.finishedAt() == 0L
+        && getWritableBoundAction(actionId) == null) {
+      throw new NoSuchEntityException(
+          "maintenance action action_id=%s cannot accept writes while its job is CANCELLING,"
+              + " CANCELLED, or FAILED",
+          actionId);
+    }
   }
 
   /**

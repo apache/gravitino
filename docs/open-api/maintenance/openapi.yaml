@@ -53,6 +53,8 @@ security:
   - KerberosAuth: []
 
 paths:
+  /metalakes/{metalake}/maintenance/actions/{actionId}:
+    $ref: "./maintenance.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1maintenance~1actions~1%7BactionId%7D"
   /metalakes/{metalake}/maintenance/actions/{actionId}/metrics/before:
     $ref: "./maintenance.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1maintenance~1actions~1%7BactionId%7D~1metrics~1before"
   /metalakes/{metalake}/maintenance/actions/{actionId}/metrics/after:

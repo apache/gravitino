@@ -121,6 +121,14 @@ class TestTableMaintenanceActionOperations {
   }
 
   @Test
+  void testShouldContinueDelegatesToManager() {
+    when(metricsManager.shouldContinue(METALAKE, ACTION_ID, TABLE_ID, POLICY_ID)).thenReturn(true);
+    Response response = ops.shouldContinue(METALAKE, ACTION_ID, TABLE_ID, POLICY_ID);
+    Assertions.assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+    verify(metricsManager).shouldContinue(METALAKE, ACTION_ID, TABLE_ID, POLICY_ID);
+  }
+
+  @Test
   void testManagerNotFoundMappedTo404() {
     doThrow(new NoSuchEntityException("missing"))
         .when(metricsManager)

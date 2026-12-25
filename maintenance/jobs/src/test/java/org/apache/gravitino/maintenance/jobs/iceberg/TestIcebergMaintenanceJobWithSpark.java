@@ -29,6 +29,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Collections;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.iceberg.Snapshot;
 import org.apache.spark.sql.SparkSession;
@@ -52,12 +53,14 @@ public class TestIcebergMaintenanceJobWithSpark {
 
   private HttpServer server;
   private final AtomicInteger finishCount = new AtomicInteger();
+  private final AtomicBoolean shouldContinue = new AtomicBoolean(true);
   private String warehousePath;
 
   @BeforeEach
   public void setUp() throws Exception {
     warehousePath = tempDir.resolve("warehouse").toAbsolutePath().toString();
     finishCount.set(0);
+    shouldContinue.set(true);
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext(
         "/",
@@ -65,7 +68,9 @@ public class TestIcebergMaintenanceJobWithSpark {
           if (exchange.getRequestURI().getPath().endsWith("/finish")) {
             finishCount.incrementAndGet();
           }
-          byte[] payload = "{\"code\":0}".getBytes(StandardCharsets.UTF_8);
+          byte[] payload =
+              ("{\"code\":0,\"shouldContinue\":" + shouldContinue.get() + "}")
+                  .getBytes(StandardCharsets.UTF_8);
           exchange.sendResponseHeaders(200, payload.length);
           exchange.getResponseBody().write(payload);
           exchange.close();
@@ -133,6 +138,17 @@ public class TestIcebergMaintenanceJobWithSpark {
     }
     assertEquals(0, runMaintenance("system_iceberg_orphan_file_removal", EMPTY_TABLE, 300L));
     assertEquals(1, finishCount.get());
+  }
+
+  /**
+   * A refused continue check stops the job and skips finish so occupancy follows the job system.
+   */
+  @Test
+  public void testRefusedContinueStopsWithoutFinish() {
+    createTables(false);
+    shouldContinue.set(false);
+    assertEquals(0, runMaintenance("system_iceberg_orphan_file_removal", EMPTY_TABLE, 400L));
+    assertEquals(0, finishCount.get());
   }
 
   /** Snapshot helpers resolve HEAD after the table has been written. */

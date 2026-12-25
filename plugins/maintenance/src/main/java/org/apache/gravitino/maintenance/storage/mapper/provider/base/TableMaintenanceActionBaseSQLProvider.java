@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.maintenance.storage.mapper.provider.base;
 
+import static org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper.CALLBACK_REFUSED_JOB_RUN_STATUSES;
 import static org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper.FAILED_OR_CANCELLED_JOB_RUN_STATUSES;
 import static org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper.TABLE_NAME;
 
@@ -257,7 +258,7 @@ public class TableMaintenanceActionBaseSQLProvider {
   /**
    * Sets {@code before_metrics_id} when {@code S0} is sampled ({@code IS NULL} first write).
    * Requires the soft slot to be bound ({@code job_id IS NOT NULL}) so unbound TTL cannot abandon
-   * the row after a successful metrics write.
+   * the row after a successful metrics write. The bound job must still accept callback writes.
    *
    * @param actionId action row id
    * @param beforeMetricsId {@code table_snapshot_metrics.metrics_id} for the S0 sample
@@ -269,12 +270,13 @@ public class TableMaintenanceActionBaseSQLProvider {
         + TABLE_NAME
         + " SET before_metrics_id = #{beforeMetricsId}"
         + " WHERE action_id = #{actionId}"
-        + " AND job_id IS NOT NULL AND before_metrics_id IS NULL AND finished_at = 0";
+        + " AND job_id IS NOT NULL AND before_metrics_id IS NULL AND finished_at = 0 AND "
+        + boundJobAcceptsCallback();
   }
 
   /**
    * Sets {@code after_metrics_id} when {@code S1} is sampled ({@code IS NULL} first write) while
-   * the soft slot is still open and bound.
+   * the soft slot is still open, bound, and the job still accepts callback writes.
    *
    * @param actionId action row id
    * @param afterMetricsId {@code table_snapshot_metrics.metrics_id} for the S1 sample
@@ -286,13 +288,14 @@ public class TableMaintenanceActionBaseSQLProvider {
         + TABLE_NAME
         + " SET after_metrics_id = #{afterMetricsId}"
         + " WHERE action_id = #{actionId}"
-        + " AND job_id IS NOT NULL AND after_metrics_id IS NULL AND finished_at = 0";
+        + " AND job_id IS NOT NULL AND after_metrics_id IS NULL AND finished_at = 0 AND "
+        + boundJobAcceptsCallback();
   }
 
   /**
    * Releases the soft slot for one bound action row, setting {@code finished_at} to the database
-   * clock. Does not write metrics pointers; S0/S1 use {@link #updateBeforeMetrics} / {@link
-   * #updateAfterMetrics}.
+   * clock, but only while the bound job still accepts callback writes. Does not write metrics
+   * pointers; S0/S1 use {@link #updateBeforeMetrics} / {@link #updateAfterMetrics}.
    *
    * <p>Only one in-flight row exists per {@code (table_id, policy_id)} ({@code finished_at = 0}),
    * so finish timestamps do not contend across concurrent submitters.
@@ -305,7 +308,20 @@ public class TableMaintenanceActionBaseSQLProvider {
         + TABLE_NAME
         + " SET finished_at = "
         + currentTimeMillisExpr()
-        + " WHERE action_id = #{actionId} AND job_id IS NOT NULL AND finished_at = 0";
+        + " WHERE action_id = #{actionId} AND job_id IS NOT NULL AND finished_at = 0 AND "
+        + boundJobAcceptsCallback();
+  }
+
+  /**
+   * Returns the open bound action only while its job can still accept metrics and finish writes.
+   *
+   * @param actionId action row id
+   * @return SELECT statement
+   */
+  public String selectWritableBoundAction(@Param("actionId") long actionId) {
+    return selectColumns()
+        + " WHERE action_id = #{actionId} AND job_id IS NOT NULL AND finished_at = 0 AND "
+        + boundJobAcceptsCallback();
   }
 
   /**
@@ -418,6 +434,20 @@ public class TableMaintenanceActionBaseSQLProvider {
         + " jr WHERE jr.job_run_id = "
         + TABLE_NAME
         + ".job_id)))";
+  }
+
+  /**
+   * Predicate: the bound job still accepts Spark callback writes. Missing, soft-deleted, {@code
+   * CANCELLING}, {@code CANCELLED}, and {@code FAILED} jobs do not match.
+   *
+   * @return predicate on {@code job_id}
+   */
+  private String boundJobAcceptsCallback() {
+    return "job_id IN (SELECT job_run_id FROM "
+        + JobMetaMapper.TABLE_NAME
+        + " WHERE deleted_at = 0 AND job_run_status NOT IN ("
+        + CALLBACK_REFUSED_JOB_RUN_STATUSES
+        + "))";
   }
 
   private static String selectColumns() {
