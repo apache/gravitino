@@ -368,7 +368,7 @@ public class IcebergRewriteManifestsJob implements BuiltInJob, IcebergMaintenanc
    * @param catalogName Iceberg catalog name
    * @param tableIdentifier fully qualified table name
    * @param specId optional non-negative partition spec id; null/blank → table default spec
-   * @return S0 metrics map ({@code custom-manifest-number}, {@code custom-avg-manifest-size})
+   * @return S0 metrics map ({@code manifest-number}, {@code avg-manifest-size})
    */
   @VisibleForTesting
   static Map<String, Object> collectManifestBeforeMetrics(

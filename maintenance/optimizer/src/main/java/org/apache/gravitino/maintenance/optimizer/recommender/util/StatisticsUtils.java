@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.maintenance.optimizer.api.common.StatisticEntry;
+import org.apache.gravitino.maintenance.optimizer.common.BuiltInMetricNames;
 
 public class StatisticsUtils {
 
@@ -39,6 +40,7 @@ public class StatisticsUtils {
         context.put(statistic.name(), statistic.value().value());
       }
     }
+    BuiltInMetricNames.addLegacyAliases(context);
     return context;
   }
 }

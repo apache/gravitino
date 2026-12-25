@@ -476,8 +476,8 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     MAX_PARTITION_NUM_KEY: ClassVar[str] = "max-partition-num"
     REWRITE_STRATEGY_BINPACK: ClassVar[str] = "binpack"
     REWRITE_STRATEGY_SORT: ClassVar[str] = "sort"
-    DATA_FILE_MSE_METRIC: ClassVar[str] = "custom-data-file-mse"
-    DELETE_FILE_NUMBER_METRIC: ClassVar[str] = "custom-delete-file-number"
+    DATA_FILE_MSE_METRIC: ClassVar[str] = "data-file-mse"
+    DELETE_FILE_NUMBER_METRIC: ClassVar[str] = "delete-file-number"
 
     DEFAULT_MIN_DATA_FILE_MSE: ClassVar[int] = 405323966463344
     DEFAULT_MIN_DELETE_FILE_NUMBER: ClassVar[int] = 1
@@ -969,11 +969,11 @@ class IcebergRewriteManifestsContent(AbstractExecutablePolicyContent):
     MANIFEST_COUNT_THRESHOLD: ClassVar[str] = "manifest_count_threshold"
     SPEC_ID: ClassVar[str] = "spec_id"
     USE_CACHING: ClassVar[str] = "use_caching"
-    MANIFEST_NUMBER_METRIC: ClassVar[str] = "custom-manifest-number"
-    AVG_MANIFEST_SIZE_METRIC: ClassVar[str] = "custom-avg-manifest-size"
-    REWRITTEN_MANIFEST_NUMBER_METRIC: ClassVar[str] = "custom-rewritten-manifest-number"
-    MANIFEST_SPEC_ID_METRIC: ClassVar[str] = "custom-manifest-spec-id"
-    MANIFEST_PARTITION_SPEC_METRIC: ClassVar[str] = "custom-manifest-partition-spec"
+    MANIFEST_NUMBER_METRIC: ClassVar[str] = "manifest-number"
+    AVG_MANIFEST_SIZE_METRIC: ClassVar[str] = "avg-manifest-size"
+    REWRITTEN_MANIFEST_NUMBER_METRIC: ClassVar[str] = "rewritten-manifest-number"
+    MANIFEST_SPEC_ID_METRIC: ClassVar[str] = "manifest-spec-id"
+    MANIFEST_PARTITION_SPEC_METRIC: ClassVar[str] = "manifest-partition-spec"
 
     DEFAULT_MANIFEST_COUNT_THRESHOLD: ClassVar[int] = 100
 

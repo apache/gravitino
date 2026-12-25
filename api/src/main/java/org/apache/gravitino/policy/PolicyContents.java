@@ -65,8 +65,8 @@ public class PolicyContents {
   /**
    * Creates an iceberg compaction policy content.
    *
-   * @param minDataFileMse minimum threshold for custom-data-file-mse
-   * @param minDeleteFileNumber minimum threshold for custom-delete-file-number
+   * @param minDataFileMse minimum threshold for data-file-mse
+   * @param minDeleteFileNumber minimum threshold for delete-file-number
    * @param rewriteOptions rewrite options forwarded as job.options.*
    * @return iceberg compaction policy content
    */
@@ -86,10 +86,10 @@ public class PolicyContents {
   /**
    * Creates an iceberg compaction policy content with configurable score weights.
    *
-   * @param minDataFileMse minimum threshold for custom-data-file-mse
-   * @param minDeleteFileNumber minimum threshold for custom-delete-file-number
-   * @param dataFileMseWeight weight used for custom-data-file-mse score contribution
-   * @param deleteFileNumberWeight weight used for custom-delete-file-number score contribution
+   * @param minDataFileMse minimum threshold for data-file-mse
+   * @param minDeleteFileNumber minimum threshold for delete-file-number
+   * @param dataFileMseWeight weight used for data-file-mse score contribution
+   * @param deleteFileNumberWeight weight used for delete-file-number score contribution
    * @param maxPartitionNum maximum partition number selected for compaction
    * @param rewriteOptions rewrite options forwarded as job.options.*
    * @return iceberg compaction policy content
@@ -115,10 +115,10 @@ public class PolicyContents {
   /**
    * Creates an iceberg compaction policy content with rewrite strategy and sort order.
    *
-   * @param minDataFileMse minimum threshold for custom-data-file-mse
-   * @param minDeleteFileNumber minimum threshold for custom-delete-file-number
-   * @param dataFileMseWeight weight used for custom-data-file-mse score contribution
-   * @param deleteFileNumberWeight weight used for custom-delete-file-number score contribution
+   * @param minDataFileMse minimum threshold for data-file-mse
+   * @param minDeleteFileNumber minimum threshold for delete-file-number
+   * @param dataFileMseWeight weight used for data-file-mse score contribution
+   * @param deleteFileNumberWeight weight used for delete-file-number score contribution
    * @param maxPartitionNum maximum partition number selected for compaction
    * @param rewriteStrategy Iceberg rewrite_data_files top-level strategy ({@code binpack} or {@code
    *     sort})
@@ -156,10 +156,10 @@ public class PolicyContents {
    * Creates an iceberg compaction policy content with rewrite strategy, sort order, and execution
    * peers.
    *
-   * @param minDataFileMse minimum threshold for custom-data-file-mse
-   * @param minDeleteFileNumber minimum threshold for custom-delete-file-number
-   * @param dataFileMseWeight weight used for custom-data-file-mse score contribution
-   * @param deleteFileNumberWeight weight used for custom-delete-file-number score contribution
+   * @param minDataFileMse minimum threshold for data-file-mse
+   * @param minDeleteFileNumber minimum threshold for delete-file-number
+   * @param dataFileMseWeight weight used for data-file-mse score contribution
+   * @param deleteFileNumberWeight weight used for delete-file-number score contribution
    * @param maxPartitionNum maximum partition number selected for compaction
    * @param rewriteStrategy Iceberg rewrite_data_files top-level strategy
    * @param sortOrder Iceberg rewrite_data_files top-level sort_order

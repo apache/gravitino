@@ -56,25 +56,25 @@ public class IcebergRewriteManifestsContent extends AbstractExecutablePolicyCont
   public static final long DEFAULT_MANIFEST_COUNT_THRESHOLD = 100L;
 
   /** S0 metric: total manifest count (TMS / in-job gate). */
-  public static final String MANIFEST_NUMBER_METRIC = "custom-manifest-number";
+  public static final String MANIFEST_NUMBER_METRIC = "manifest-number";
 
   /** S0 metric: average manifest size in bytes (collected for observability). */
-  public static final String AVG_MANIFEST_SIZE_METRIC = "custom-avg-manifest-size";
+  public static final String AVG_MANIFEST_SIZE_METRIC = "avg-manifest-size";
 
   /** S1 metric: manifests rewritten by the procedure. */
-  public static final String REWRITTEN_MANIFEST_NUMBER_METRIC = "custom-rewritten-manifest-number";
+  public static final String REWRITTEN_MANIFEST_NUMBER_METRIC = "rewritten-manifest-number";
 
   /**
    * Observability field: Iceberg partition-spec id used for before/after metrics. Omitted when the
    * resolved spec is unpartitioned.
    */
-  public static final String MANIFEST_SPEC_ID_METRIC = "custom-manifest-spec-id";
+  public static final String MANIFEST_SPEC_ID_METRIC = "manifest-spec-id";
 
   /**
    * Observability field: human-readable partition-spec summary for the resolved id. Omitted when
    * the resolved spec is unpartitioned.
    */
-  public static final String MANIFEST_PARTITION_SPEC_METRIC = "custom-manifest-partition-spec";
+  public static final String MANIFEST_PARTITION_SPEC_METRIC = "manifest-partition-spec";
 
   /** Rule key for the requested partition spec ID; omission selects Iceberg's current default. */
   public static final String SPEC_ID = "spec_id";

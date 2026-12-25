@@ -327,7 +327,7 @@ public interface PolicyContentDTO extends PolicyContent {
     private IcebergCompactionContentDTO() {}
 
     /**
-     * Returns the minimum threshold for custom-data-file-mse metric.
+     * Returns the minimum threshold for data-file-mse metric.
      *
      * @return minimum data file MSE threshold
      */
@@ -338,7 +338,7 @@ public interface PolicyContentDTO extends PolicyContent {
     }
 
     /**
-     * Returns the minimum threshold for custom-delete-file-number metric.
+     * Returns the minimum threshold for delete-file-number metric.
      *
      * @return minimum delete file number threshold
      */
@@ -349,7 +349,7 @@ public interface PolicyContentDTO extends PolicyContent {
     }
 
     /**
-     * Returns the weight for custom-data-file-mse metric in score expression.
+     * Returns the weight for data-file-mse metric in score expression.
      *
      * @return data file MSE score weight
      */
@@ -360,7 +360,7 @@ public interface PolicyContentDTO extends PolicyContent {
     }
 
     /**
-     * Returns the weight for custom-delete-file-number metric in score expression.
+     * Returns the weight for delete-file-number metric in score expression.
      *
      * @return delete file number score weight
      */

@@ -92,7 +92,9 @@ public class TestIcebergRemoveOrphanFilesJob {
         "CALL `cat`.system.remove_orphan_files(table => 'db.tbl', dry_run => false)",
         IcebergRemoveOrphanFilesJob.buildProcedureCall("cat", "db.tbl", null, null, false, null));
     assertEquals(
-        "CALL `cat`.system.remove_orphan_files(table => 'db.tbl', older_than => TIMESTAMP '2024-01-01 00:00:00', location => '/warehouse/tbl/data', dry_run => true, prefix_listing => true)",
+        "CALL `cat`.system.remove_orphan_files(table => 'db.tbl', older_than => TIMESTAMP"
+            + " '2024-01-01 00:00:00', location => '/warehouse/tbl/data', dry_run => true,"
+            + " prefix_listing => true)",
         IcebergRemoveOrphanFilesJob.buildProcedureCall(
             "cat", "db.tbl", "2024-01-01 00:00:00", "/warehouse/tbl/data", true, true));
     assertFalse(IcebergRemoveOrphanFilesJob.parseDryRun(null));
@@ -106,7 +108,8 @@ public class TestIcebergRemoveOrphanFilesJob {
   @Test
   public void testPrefixListingInProcedureCall() {
     assertEquals(
-        "CALL `cat`.system.remove_orphan_files(table => 'db.tbl', dry_run => true, prefix_listing => false)",
+        "CALL `cat`.system.remove_orphan_files(table => 'db.tbl', dry_run => true, prefix_listing"
+            + " => false)",
         IcebergRemoveOrphanFilesJob.buildProcedureCall("cat", "db.tbl", null, null, true, false));
     assertTrue(
         new IcebergRemoveOrphanFilesJob()
@@ -174,10 +177,8 @@ public class TestIcebergRemoveOrphanFilesJob {
 
   @Test
   public void testOrphanAfterMetricNames() {
-    assertEquals(
-        "custom-removed-file-number", IcebergOrphanFileRemovalContent.REMOVED_FILE_NUMBER_METRIC);
-    assertEquals(
-        "custom-removed-file-size", IcebergOrphanFileRemovalContent.REMOVED_FILE_SIZE_METRIC);
+    assertEquals("removed-file-number", IcebergOrphanFileRemovalContent.REMOVED_FILE_NUMBER_METRIC);
+    assertEquals("removed-file-size", IcebergOrphanFileRemovalContent.REMOVED_FILE_SIZE_METRIC);
   }
 
   /** Verifies location boundaries. */
