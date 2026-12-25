@@ -45,10 +45,23 @@ dependencies {
   testRuntimeOnly(libs.junit.jupiter.engine)
 }
 
+configurations.runtimeClasspath {
+  // reactor-netty-http 1.3 brings in the optional HTTP/3 support. Its Java classes are small and
+  // must stay, because reactor-netty checks them (Http3.isHttp3Available) when it opens the first
+  // TLS connection. The native QUIC libraries for five platforms add about 33 MB and are only
+  // used by HTTP/3, which the Azure SDK client does not use (it uses HTTP/1.1 and HTTP/2), so
+  // leave them out. Without them Quic.isAvailable() returns false.
+  exclude(group = "io.netty", module = "netty-codec-native-quic")
+}
+
 tasks.withType(ShadowJar::class.java) {
   isZip64 = true
   configurations = listOf(project.configurations.runtimeClasspath.get())
   archiveClassifier.set("")
+  // Exclude multi-release classes (such as reactor-core's Java 11/21 helpers, where Java 21
+  // classes also fail shadow's ASM reader). The shaded jar manifest does not set
+  // Multi-Release: true, so nothing under META-INF/versions/ is ever loaded.
+  exclude("META-INF/versions/**")
 
   dependencies {
     exclude(dependency("org.slf4j:slf4j-api"))
