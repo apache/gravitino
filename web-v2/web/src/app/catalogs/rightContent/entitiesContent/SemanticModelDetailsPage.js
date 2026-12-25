@@ -53,6 +53,7 @@ import { ColumnTypeColorEnum } from '@/config'
 import SemanticModelExpression from './SemanticModelExpression'
 import SemanticModelAIContext from './SemanticModelAIContext'
 import SemanticModelExport from './SemanticModelExport'
+import SemanticModelMappings from './SemanticModelMappings'
 import SemanticModelExtensions from './SemanticModelExtensions'
 import CreateSemanticModelDialog from '../CreateSemanticModelDialog'
 import SemanticMetadataEditor from '../SemanticMetadataEditor'
@@ -94,7 +95,11 @@ export default function SemanticModelDetailsPage() {
   const store = useAppSelector(state => state.metalakes)
   const detailsKey = catalogEntityKey({ metalake, catalog, schema, semanticModel: semanticModelName })
   const semanticModel = store.activatedDetailsKey === detailsKey ? store.activatedDetails : null
-  const [tabKey, setTabKey] = useState('Datasets')
+  const openMappings = searchParams.get('semanticModelTab') === 'Mappings'
+  const [tabKey, setTabKey] = useState(openMappings ? 'Mappings' : 'Datasets')
+  useEffect(() => {
+    if (openMappings) setTabKey('Mappings')
+  }, [detailsKey, openMappings])
   const [openEdit, setOpenEdit] = useState(false)
   const [metadataEdit, setMetadataEdit] = useState(null)
   const [fieldContext, setFieldContext] = useState(null)
@@ -393,7 +398,8 @@ export default function SemanticModelDetailsPage() {
     { label: 'Datasets', key: 'Datasets' },
     { label: 'Relationships', key: 'Relationships' },
     { label: 'Metrics', key: 'Metrics' },
-    { label: 'Definition', key: 'Definition' }
+    { label: 'Definition', key: 'Definition' },
+    { label: 'Mappings', key: 'Mappings' }
   ]
 
   const {
@@ -731,6 +737,14 @@ export default function SemanticModelDetailsPage() {
               pagination={{ position: ['bottomCenter'], showSizeChanger: true }}
             />
           </>
+        )}
+        {tabKey === 'Mappings' && semanticModel && (
+          <SemanticModelMappings
+            metalake={metalake}
+            catalog={catalog}
+            schema={schema}
+            semanticModel={semanticModelName}
+          />
         )}
         {tabKey === 'Definition' &&
           (definitionText ? (
