@@ -212,6 +212,16 @@ public class TestGravitinoServer {
   }
 
   @Test
+  public void testResolveConfPath() {
+    assertEquals("", GravitinoServer.resolveConfPath(new String[0], "true"));
+    assertEquals("", GravitinoServer.resolveConfPath(null, "true"));
+    assertEquals(
+        "conf/gravitino.conf",
+        GravitinoServer.resolveConfPath(new String[] {"conf/gravitino.conf"}, "true"));
+    assertEquals("", GravitinoServer.resolveConfPath(new String[] {"conf/gravitino.conf"}, null));
+  }
+
+  @Test
   public void testInitializeWithLoadFromFileException() throws Exception {
     ServerConfig config = new ServerConfig();
 
