@@ -166,6 +166,35 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
    */
   protected abstract SparkTransformConverter getSparkTransformConverter();
 
+  /**
+   * Resolves the Gravitino properties of a table about to be created before its columns and
+   * transforms are converted. Catalogs whose table conversion depends on mutable catalog-level
+   * defaults can override this to resolve and include the effective default once so column
+   * conversion, transform conversion, and the create request all use the same value.
+   *
+   * @param gravitinoTableProperties the Gravitino properties converted from the Spark create
+   *     request
+   * @return the Gravitino properties to use for conversion and to send in the create request
+   */
+  protected Map<String, String> resolveTablePropertiesForCreate(
+      Map<String, String> gravitinoTableProperties) {
+    return gravitinoTableProperties;
+  }
+
+  /**
+   * Returns the transform converter for a table about to be created, given its Gravitino
+   * properties. Mixed-format catalogs override this to pick the converter per table (for example,
+   * bucket transforms are partitioning for Iceberg tables but only bucketing for Hive tables); the
+   * default ignores the properties.
+   *
+   * @param gravitinoTableProperties the Gravitino properties of the table being created
+   * @return the converter to translate this table's transforms
+   */
+  protected SparkTransformConverter getSparkTransformConverter(
+      Map<String, String> gravitinoTableProperties) {
+    return sparkTransformConverter != null ? sparkTransformConverter : getSparkTransformConverter();
+  }
+
   protected SparkTypeConverter getSparkTypeConverter() {
     return new SparkTypeConverter();
   }
@@ -314,7 +343,8 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
         properties == null ? new HashMap<>() : new HashMap<>(properties);
     String comment = sparkProperties.remove(ConnectorConstants.COMMENT);
     Map<String, String> gravitinoProperties =
-        propertiesConverter.toGravitinoTableProperties(sparkProperties);
+        resolveTablePropertiesForCreate(
+            propertiesConverter.toGravitinoTableProperties(sparkProperties));
     SparkTypeConverter columnTypeConverter = getSparkTypeConverter(gravitinoProperties);
     boolean supportsDefaults =
         capabilities().contains(TableCatalogCapability.SUPPORT_COLUMN_DEFAULT_VALUE);
@@ -323,10 +353,11 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
             .map(field -> createGravitinoColumn(field, columnTypeConverter, supportsDefaults))
             .toArray(Column[]::new);
 
+    SparkTransformConverter transformConverter = getSparkTransformConverter(gravitinoProperties);
     DistributionAndSortOrdersInfo distributionAndSortOrdersInfo =
-        sparkTransformConverter.toGravitinoDistributionAndSortOrders(transforms);
+        transformConverter.toGravitinoDistributionAndSortOrders(transforms);
     org.apache.gravitino.rel.expressions.transforms.Transform[] partitionings =
-        sparkTransformConverter.toGravitinoPartitionings(transforms);
+        transformConverter.toGravitinoPartitionings(transforms);
 
     return gravitinoCatalog()
         .asTableCatalog()
