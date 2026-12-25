@@ -26,10 +26,13 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
+import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SemanticModelEntity;
 import org.apache.gravitino.semantic.SemanticModelMetric;
@@ -325,6 +328,67 @@ public interface EntityStore extends Closeable {
    * @throws IOException if the delete operation fails
    */
   boolean delete(NameIdentifier ident, EntityType entityType, boolean cascade) throws IOException;
+
+  /**
+   * Runs warehouse policy changes under a barrier shared with catalog cleanup. Stores that do not
+   * support shared cleanup retain their existing callback behavior. Stores implementing
+   * deleteCatalogWithCleanup must exclude publication for the duration of that cleanup.
+   *
+   * @param catalog catalog whose warehouse may be used
+   * @param change synchronous authorization callback, including location lookup
+   * @param <T> result type
+   * @return the callback result
+   * @throws OptimisticLockException if the catalog changed before the callback could run
+   */
+  default <T> T withWarehouseChange(CatalogEntity catalog, Supplier<T> change) {
+    return change.get();
+  }
+
+  /**
+   * Serializes a Hive default schema mutation with shared catalog cleanup. Callers already hold the
+   * local schema or catalog tree lock. Stores supporting cleanup must exclude it until the mutation
+   * returns.
+   *
+   * @param catalog catalog whose default schema is changing
+   * @param mutation synchronous connector operation
+   * @param <T> result type
+   * @return the connector result
+   * @throws OptimisticLockException if the catalog changed before the mutation could run
+   */
+  default <T> T withWarehouseSchemaChange(CatalogEntity catalog, Supplier<T> mutation) {
+    return mutation.get();
+  }
+
+  /**
+   * Drops a catalog after checking that no publisher appeared in its metalake. Stores supporting
+   * concurrent warehouse publication must validate the snapshot atomically with deletion.
+   *
+   * @param ident catalog to delete
+   * @param local catalogs observed in the target metalake
+   * @param cleanup catalog plugin callback after validation
+   * @return true when the catalog was deleted
+   * @throws IOException on a storage failure
+   */
+  default boolean deleteCatalogIfUnchanged(
+      NameIdentifier ident, List<CatalogEntity> local, Runnable cleanup) throws IOException {
+    cleanup.run();
+    return delete(ident, EntityType.CATALOG, true);
+  }
+
+  /**
+   * Validates and locks the catalog snapshot before cleaning up a shared resource. An exception
+   * from cleanup must abort deletion. External changes may need to be retried.
+   *
+   * @param ident catalog to delete
+   * @param snapshot all catalogs observed across metalakes before cleanup
+   * @param cleanup idempotent operation based on the snapshot
+   * @return true when the catalog was deleted
+   * @throws IOException on a storage failure
+   */
+  default boolean deleteCatalogWithCleanup(
+      NameIdentifier ident, List<CatalogEntity> snapshot, Runnable cleanup) throws IOException {
+    throw new UnsupportedOperationException("Store cannot coordinate shared catalog cleanup");
+  }
 
   /**
    * The only post-delete action an implementation that cannot run it before commit accepts.
