@@ -99,6 +99,64 @@ class TestOssieOntologyDocuments {
   }
 
   @Test
+  void testIriPrefixesOnConceptsAndRelationships() {
+    String ontology =
+        """
+        version: dev
+        name: People
+        annotations: {iri: 'opaque:data'}
+        ontology:
+          - concept: Person
+            type: EntityType
+            iri: '%s'
+            relationships:
+              - name: id
+                iri: '%s'
+                roles: [{concept: String}]
+                verbalizes: [id]
+        """;
+    String person = "foaf:Person";
+    String id = "foaf:id";
+    OntologyReferences.of(
+        OssieOntologyDocuments.importOntology(
+                OssieDocument.yaml(
+                    ontology.formatted(person, id)
+                        + "prefixes: {foaf: 'http://xmlns.com/foaf/0.1/'}"))
+            .definition());
+    for (String iri :
+        List.of(
+            "https://example.org/person",
+            "custom://host/path",
+            "urn:isbn:123",
+            "MAILTO:me@example.org",
+            "local",
+            "my:custom:iri")) {
+      OntologyReferences.of(
+          OssieOntologyDocuments.importOntology(OssieDocument.yaml(ontology.formatted(iri, iri)))
+              .definition());
+    }
+    for (boolean onConcept : List.of(true, false)) {
+      String absolute = "urn:people:id";
+      OntologyDefinition invalid =
+          OssieOntologyDocuments.importOntology(
+                  OssieDocument.yaml(
+                      ontology.formatted(onConcept ? person : absolute, onConcept ? absolute : id)
+                          + (onConcept ? "" : "prefixes: {FOAF: 'http://xmlns.com/foaf/0.1/'}")))
+              .definition();
+      IllegalOntologyException error =
+          Assertions.assertThrows(
+              IllegalOntologyException.class, () -> OntologyReferences.of(invalid));
+      Assertions.assertTrue(
+          error
+              .getMessage()
+              .contains(onConcept ? "$.ontology[0].iri" : "$.ontology[0].relationships[0].iri"));
+      Assertions.assertTrue(error.getMessage().contains("foaf"));
+      OntologyReferences.validateMappingReplacement(
+          invalid, mappingFor("String", Map.of("expression", "people.id")));
+    }
+  }
+
+  @Test
   void testVersionAndOpaqueAnnotationsRoundTrip() {
     OssieOntologyDocuments.ParsedOntology parsed =
         OssieOntologyDocuments.importOntology(
