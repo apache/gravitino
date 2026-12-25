@@ -89,6 +89,7 @@ public class PaimonCatalogOperations
 
   @VisibleForTesting public PaimonCatalogOps paimonCatalogOps;
   @VisibleForTesting PaimonViewCatalogOps paimonViewCatalogOps;
+  @VisibleForTesting boolean hiveBackend;
 
   private static final String NO_SUCH_SCHEMA_EXCEPTION =
       "Paimon schema (database) %s does not exist.";
@@ -100,6 +101,8 @@ public class PaimonCatalogOperations
   private static final String TABLE_ALREADY_EXISTS_EXCEPTION = "Paimon table %s already exists.";
   private static final String NO_SUCH_COLUMN_EXCEPTION =
       "Paimon column of table %s does not exist.";
+  private static final String HADOOP_S3A_PREFIX = "hadoop.fs.s3a.";
+  private static final String PAIMON_S3A_PREFIX = "fs.s3a.";
 
   /**
    * Initializes the Paimon catalog operations with the provided configuration.
@@ -112,11 +115,14 @@ public class PaimonCatalogOperations
   public void initialize(
       Map<String, String> conf, CatalogInfo info, HasPropertyMetadata propertiesMetadata)
       throws RuntimeException {
-    this.paimonCatalogOps =
-        new PaimonCatalogOps(
-            toPaimonConfig(
-                conf,
-                (PaimonCatalogPropertiesMetadata) propertiesMetadata.catalogPropertiesMetadata()));
+    PaimonConfig paimonConfig =
+        toPaimonConfig(
+            conf, (PaimonCatalogPropertiesMetadata) propertiesMetadata.catalogPropertiesMetadata());
+    this.hiveBackend =
+        PaimonCatalogBackend.HIVE
+            .name()
+            .equalsIgnoreCase(paimonConfig.get(PaimonConfig.CATALOG_BACKEND));
+    this.paimonCatalogOps = new PaimonCatalogOps(paimonConfig);
     this.paimonViewCatalogOps =
         new PaimonViewCatalogOps(
             paimonCatalogOps, this::buildPaimonNameIdentifier, this::schemaExists);
@@ -134,9 +140,20 @@ public class PaimonCatalogOperations
     // Key format like gravitino.bypass.a.b
     Map<String, String> resultConf =
         Maps.newHashMap(MapUtils.getPrefixMap(conf, CATALOG_BYPASS_PREFIX));
+    addS3AOptionsForPaimonS3(resultConf);
     // Hold keys that lie in GRAVITINO_CONFIG_TO_PAIMON
     resultConf.putAll(catalogPropertiesMetadata.transformProperties(conf));
     return new PaimonConfig(resultConf);
+  }
+
+  /**
+   * Since Paimon 2.0, paimon-s3 also serves s3a:// paths (apache/paimon#9814). It reads only the
+   * s3., s3a. and fs.s3a. options, so the hadoop.fs.s3a. options documented for Hadoop S3A would no
+   * longer reach it. Copy each hadoop.fs.s3a. option to fs.s3a. unless that option is already set.
+   */
+  private static void addS3AOptionsForPaimonS3(Map<String, String> paimonConf) {
+    Map<String, String> s3aOptions = MapUtils.getPrefixMap(paimonConf, HADOOP_S3A_PREFIX);
+    s3aOptions.forEach((key, value) -> paimonConf.putIfAbsent(PAIMON_S3A_PREFIX + key, value));
   }
 
   /**
@@ -479,15 +496,36 @@ public class PaimonCatalogOperations
    */
   @Override
   public boolean purgeTable(NameIdentifier identifier) throws UnsupportedOperationException {
+    NameIdentifier tableIdentifier = buildPaimonNameIdentifier(identifier);
     try {
-      NameIdentifier tableIdentifier = buildPaimonNameIdentifier(identifier);
       paimonCatalogOps.purgeTable(tableIdentifier.toString());
     } catch (Catalog.TableNotExistException e) {
       LOG.warn("Paimon table {} does not exist.", identifier);
       return false;
+    } catch (RuntimeException e) {
+      // TODO: Remove after upgrading to a Paimon release that fixes apache/paimon#11408.
+      // Since Paimon 2.0, the Hive catalog throws a RuntimeException instead of
+      // TableNotExistException when the table's database no longer exists. Only that case on the
+      // Hive backend means the table is missing; failures from other backends, or for any other
+      // reason, are rethrown.
+      if (hiveBackend && !databaseExists(tableIdentifier.namespace().level(0), e)) {
+        LOG.warn("Paimon table {} does not exist because its schema does not exist.", identifier);
+        return false;
+      }
+      throw e;
     }
     LOG.info("Purged Paimon table {}.", identifier);
     return true;
+  }
+
+  private boolean databaseExists(String databaseName, RuntimeException purgeFailure) {
+    try {
+      // listDatabases is not cached by Paimon's CachingCatalog, unlike getDatabase.
+      return paimonCatalogOps.listDatabases().contains(databaseName);
+    } catch (RuntimeException e) {
+      purgeFailure.addSuppressed(e);
+      throw purgeFailure;
+    }
   }
 
   /**
