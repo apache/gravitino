@@ -159,9 +159,10 @@ actually used; a stale value is ignored once `gravitino_schema_migration`
 already has a row. Automatic inference only treats a snapshot as current when
 `upgrade-*-to-<version>` scripts add distinguishable columns; index-only
 upgrades that share the same table set require an explicit baseline. The Job
-uses the same `nodeSelector` / `affinity` / `tolerations` as the Gravitino
-Deployment. The `entity.jdbcUser` (or in-chart DB admin) needs rights to create
-and alter entity-store tables and to read `gravitino_schema_migration`.
+uses the same `nodeSelector` / `affinity` / `tolerations` / `priorityClassName`
+as the Gravitino Deployment. The `entity.jdbcUser` (or in-chart DB admin) needs
+rights to create and alter entity-store tables and to read
+`gravitino_schema_migration`.
 
 For external MySQL or PostgreSQL, set `schema.migrate.existingSecret` to a Secret
 that holds the `entity.jdbcUser` password. Optional `schema.dbHost`, `schema.dbPort`,
