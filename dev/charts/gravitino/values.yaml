@@ -769,6 +769,18 @@ initResources: {}
 #     cpu: "25m"
 #     memory: "128Mi"
 
+## Lifecycle hooks for the Gravitino container (e.g. preStop for graceful draining)
+## ref: https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/
+##
+lifecycle: {}
+#   preStop:
+#     exec:
+#       command: ["sh", "-c", "sleep 10"]
+
+## Termination grace period in seconds for the Gravitino pod
+##
+terminationGracePeriodSeconds: null
+
 ## Node labels for pod assignment
 ## ref: https://kubernetes.io/docs/user-guide/node-selection/
 ##
