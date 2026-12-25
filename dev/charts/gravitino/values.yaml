@@ -787,6 +787,12 @@ affinity: {}
 ##
 topologySpreadConstraints: []
 
+## PriorityClass name for the Gravitino pods and the schema migration Job.
+## Unset by default, so the pods get the cluster's default priority.
+## ref: https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/
+##
+priorityClassName: ""
+
 ## PodDisruptionBudget configuration
 ## PodDisruptionBudgets limit the number of pods that can be down simultaneously during voluntary disruptions
 ## (such as node drains, cluster upgrades, or pod evictions), ensuring high availability and service continuity.
