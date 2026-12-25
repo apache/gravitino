@@ -54,6 +54,9 @@ import org.apache.spark.sql.types.DataTypes;
 import org.apache.spark.sql.types.StructField;
 import org.apache.spark.sql.types.StructType;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import scala.collection.immutable.HashMap;
 
@@ -300,6 +303,86 @@ public class TestDorisPhysicalSchemaValidator35 {
                 "DATETIME",
                 "DATETIMEV2(3)",
                 true));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "DATETIME, 19, , DATETIMEV2(0), 0, true",
+    "DATETIME, 21, , DATETIMEV2(1), 1, true",
+    "DATETIME, 22, , DATETIMEV2(2), 2, true",
+    "DATETIME, 23, , DATETIMEV2(3), 3, true",
+    "DATETIME, 24, , DATETIMEV2(4), 4, true",
+    "DATETIME, 25, , DATETIMEV2(5), 5, true",
+    "DATETIMEV2, 26, , DATETIME(6), 6, true",
+    "DATETIME(6), , 6, DATETIMEV2(6), 6, true",
+    "DATETIME, , 3, DATETIMEV2(3), 3, true",
+    "DATETIME, 26, , DATETIMEV2(6), , false",
+    "DATETIME, 26, , DATETIMEV2(0), , false",
+    "DATETIME, 26, , DATETIMEV2(6), 3, false",
+    "DATETIME, 23, , DATETIMEV2(6), 6, false",
+    "DATETIME, 26, 0, DATETIMEV2(6), 6, false",
+    "DATETIME, 19, 3, DATETIMEV2(3), 3, false",
+    "DATETIME(6), , 3, DATETIMEV2(6), 6, false",
+    "DATETIME, 20, , DATETIMEV2(1), 1, false",
+    "DATETIME, 27, , DATETIMEV2(6), 6, false",
+    "DATETIME, , , DATETIMEV2(3), 3, false",
+    "DATETIME, , 7, DATETIMEV2(7), , false",
+    "DATETIME(3, , , DATETIMEV2(0), 0, false",
+    "DATETIME, 19, , DATETIMEV2(), 0, false"
+  })
+  void testDatetimeMetadata(
+      String jdbcType, Integer size, Integer scale, String feType, Integer precision, boolean valid)
+      throws SQLException {
+    String url = "jdbc:doris-validator-test://host/db";
+    Driver driver = mock(Driver.class);
+    Connection connection = mock(Connection.class);
+    DatabaseMetaData metadata = mock(DatabaseMetaData.class);
+    ResultSet jdbcColumns = mock(ResultSet.class);
+    Statement statement = mock(Statement.class);
+    ResultSet feColumns = mock(ResultSet.class);
+    when(driver.connect(eq(url), any(Properties.class))).thenReturn(connection);
+    when(connection.getMetaData()).thenReturn(metadata);
+    when(metadata.getColumns("db", "db", "table", "%")).thenReturn(jdbcColumns);
+    when(connection.createStatement()).thenReturn(statement);
+    when(statement.executeQuery("SHOW COLUMNS FROM `db`.`table`")).thenReturn(feColumns);
+    when(jdbcColumns.next()).thenReturn(true, false);
+    when(jdbcColumns.getString("TABLE_NAME")).thenReturn("table");
+    when(jdbcColumns.getString("TABLE_CAT")).thenReturn("db");
+    when(jdbcColumns.getString("COLUMN_NAME")).thenReturn("value");
+    when(jdbcColumns.getString("TYPE_NAME")).thenReturn(jdbcType);
+    when(jdbcColumns.getInt("NULLABLE")).thenReturn(DatabaseMetaData.columnNullable);
+    when(jdbcColumns.getInt("COLUMN_SIZE")).thenReturn(size == null ? 0 : size);
+    when(jdbcColumns.getInt("DECIMAL_DIGITS")).thenReturn(scale == null ? 0 : scale);
+    when(jdbcColumns.wasNull()).thenReturn(size == null, scale == null);
+    when(feColumns.next()).thenReturn(true, false);
+    when(feColumns.getString(1)).thenReturn("value");
+    when(feColumns.getString(2)).thenReturn(feType);
+    when(feColumns.getString(3)).thenReturn("YES");
+    Types.TimestampType type =
+        precision == null
+            ? Types.TimestampType.withoutTimeZone()
+            : Types.TimestampType.withoutTimeZone(precision);
+    Table logical = logicalTable(logicalColumn("value", type, true));
+    StructType spark = new StructType().add("value", DataTypes.TimestampType, true);
+    DorisTestDriver.setDelegate(driver);
+    try {
+      Executable validate =
+          () ->
+              DorisPhysicalSchemaValidator35.validate(
+                  Identifier.of(new String[] {"db"}, "table"),
+                  logical,
+                  spark,
+                  jdbcOptions(url, Map.of()),
+                  new SparkJdbcTypeConverter());
+      if (valid) {
+        assertDoesNotThrow(validate);
+      } else {
+        assertTrue(
+            assertThrows(IllegalArgumentException.class, validate).getMessage().contains("value"));
+      }
+    } finally {
+      DorisTestDriver.clearDelegate();
+    }
   }
 
   @Test
