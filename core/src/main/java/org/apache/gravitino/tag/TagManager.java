@@ -31,8 +31,10 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
@@ -58,9 +60,22 @@ import org.apache.gravitino.exceptions.TagAlreadyAssociatedException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
 import org.apache.gravitino.json.PolicyAssociationSelectorSerde;
 import org.apache.gravitino.meta.AuditInfo;
+import org.apache.gravitino.meta.ColumnEntity;
 import org.apache.gravitino.meta.GenericEntity;
+import org.apache.gravitino.meta.PolicyEntity;
+import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.meta.TagEntity;
+import org.apache.gravitino.policy.AllValuesSelector;
+import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
+import org.apache.gravitino.policy.RowFilterContent;
+import org.apache.gravitino.policy.TagValueSelector;
+import org.apache.gravitino.policy.TagValuesSelector;
+import org.apache.gravitino.policy.sql.RestrictedSqlExpressionParserFacade;
+import org.apache.gravitino.policy.sql.SqlDefinition;
+import org.apache.gravitino.policy.sql.SqlType;
+import org.apache.gravitino.rel.types.Type;
+import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.relational.service.MetadataObjectService;
 import org.apache.gravitino.utils.MetadataObjectUtil;
@@ -459,6 +474,10 @@ public class TagManager implements TagDispatcher {
     TagValue[] tagValuesToAdd = tagsToAddSet.toArray(new TagValue[0]);
     TagValue[] tagValuesToRemove = tagsToRemoveSet.toArray(new TagValue[0]);
 
+    if (metadataObject.type() == MetadataObject.Type.TABLE && tagValuesToAdd.length > 0) {
+      validateRowFilterParameterTypes(metalake, entityIdent, tagValuesToAdd);
+    }
+
     try {
       List<TagEntity> tags;
       RelationUpdateResult<TagEntity> updateResult = null;
@@ -508,6 +527,175 @@ public class TagManager implements TagDispatcher {
     } catch (IOException e) {
       LOG.error("Failed to associate tags for metadata object {}", metadataObject, e);
       throw new RuntimeException(e);
+    }
+  }
+
+  /**
+   * Rejects a direct tag assignment to a table when an enabled row-filter policy bound to one of
+   * the added tags declares a parameter type that differs from the known column type. This mirrors
+   * the exact type equality the reader requires when binding the filter, so the mismatch is
+   * reported at assignment time instead of at read time.
+   */
+  private void validateRowFilterParameterTypes(
+      String metalake, NameIdentifier tableIdent, TagValue[] tagsToAdd) {
+    Map<String, List<TagValue>> assignmentsByTag =
+        Arrays.stream(tagsToAdd).collect(Collectors.groupingBy(TagValue::name));
+    List<NameIdentifier> tagIdents =
+        assignmentsByTag.keySet().stream()
+            .map(name -> NameIdentifierUtil.ofTag(metalake, name))
+            .collect(Collectors.toList());
+    List<RelationalEntity<?>> relations;
+    try {
+      relations =
+          entityStore
+              .relationOperations()
+              .batchListEntitiesByRelation(
+                  SupportsRelationOperations.Type.POLICY_TAG_REL, tagIdents, Entity.EntityType.TAG);
+    } catch (IOException e) {
+      LOG.error("Failed to load policies for tags {} on table {}", tagIdents, tableIdent, e);
+      throw new RuntimeException(e);
+    }
+
+    TableEntity table = null;
+    for (RelationalEntity<?> relation : relations) {
+      PolicyEntity policy = (PolicyEntity) relation.targetEntity();
+      if (!policy.enabled()
+          || policy.policyType() != Policy.BuiltInType.ROW_FILTER
+          || !(policy.content() instanceof RowFilterContent)) {
+        continue;
+      }
+      PolicyAssociationSelector selector =
+          relation
+              .relationValue()
+              .map(PolicyAssociationSelectorSerde::deserialize)
+              .orElseGet(AllValuesSelector::get);
+      List<TagValue> assignments = assignmentsByTag.get(relation.source().name());
+      if (assignments == null
+          || assignments.stream().noneMatch(assignment -> selectorMatches(selector, assignment))) {
+        continue;
+      }
+      if (table == null) {
+        try {
+          table = entityStore.get(tableIdent, Entity.EntityType.TABLE, TableEntity.class);
+        } catch (NoSuchEntityException e) {
+          // Not an imported table in the store; the relation write reports the missing object.
+          return;
+        } catch (IOException e) {
+          LOG.error("Failed to load table {} for row-filter validation", tableIdent, e);
+          throw new RuntimeException(e);
+        }
+        if (table.columns() == null || table.columns().isEmpty()) {
+          return;
+        }
+      }
+      SqlDefinition definition =
+          RestrictedSqlExpressionParserFacade.parseRowFilter(
+              ((RowFilterContent) policy.content()).expression());
+      for (Map.Entry<String, SqlType> parameter : definition.parameters().entrySet()) {
+        ColumnEntity column =
+            findColumn(table, parameter.getKey(), definition.isQuotedParameter(parameter.getKey()));
+        if (column == null) {
+          continue;
+        }
+        Type declaredType = toGravitinoType(parameter.getValue());
+        if (declaredType != null && !typeMatches(declaredType, column.dataType())) {
+          throw new IllegalArgumentException(
+              String.format(
+                  "Row-filter policy %s parameter %s declares type %s, but column %s of table %s"
+                      + " has type %s",
+                  policy.name(),
+                  parameter.getKey(),
+                  declaredType.simpleString(),
+                  column.name(),
+                  table.name(),
+                  column.dataType().simpleString()));
+        }
+      }
+    }
+  }
+
+  private static boolean typeMatches(Type declaredType, Type columnType) {
+    if (declaredType.equals(columnType)) {
+      return true;
+    }
+    // Declared TIME/TIMESTAMP always carry precision 6, while imported columns may leave
+    // precision unset; unset precision does not conflict with the declaration.
+    if (declaredType instanceof Types.TimeType && columnType instanceof Types.TimeType) {
+      return !((Types.TimeType) columnType).hasPrecisionSet();
+    }
+    if (declaredType instanceof Types.TimestampType && columnType instanceof Types.TimestampType) {
+      Types.TimestampType declared = (Types.TimestampType) declaredType;
+      Types.TimestampType column = (Types.TimestampType) columnType;
+      return declared.hasTimeZone() == column.hasTimeZone() && !column.hasPrecisionSet();
+    }
+    return false;
+  }
+
+  private static boolean selectorMatches(PolicyAssociationSelector selector, TagValue assignment) {
+    if (selector instanceof AllValuesSelector) {
+      return true;
+    }
+    if (selector instanceof TagValueSelector) {
+      return assignment.value().filter(((TagValueSelector) selector).value()::equals).isPresent();
+    }
+    if (selector instanceof TagValuesSelector) {
+      return assignment.value().filter(((TagValuesSelector) selector)::contains).isPresent();
+    }
+    throw new IllegalArgumentException(
+        "Unsupported policy association selector type: " + selector.type());
+  }
+
+  @Nullable
+  private static ColumnEntity findColumn(TableEntity table, String parameter, boolean quoted) {
+    ColumnEntity match = null;
+    for (ColumnEntity column : table.columns()) {
+      boolean matches =
+          quoted
+              ? column.name().equals(parameter)
+              : column.name().toUpperCase(Locale.ROOT).equals(parameter);
+      if (matches) {
+        if (match != null) {
+          throw new IllegalArgumentException(
+              "Ambiguous column for row-filter parameter "
+                  + parameter
+                  + " on table "
+                  + table.name());
+        }
+        match = column;
+      }
+    }
+    return match;
+  }
+
+  @Nullable
+  private static Type toGravitinoType(SqlType declared) {
+    switch (declared.name()) {
+      case "BOOLEAN":
+        return Types.BooleanType.get();
+      case "INTEGER":
+        return Types.IntegerType.get();
+      case "LONG":
+        return Types.LongType.get();
+      case "FLOAT":
+        return Types.FloatType.get();
+      case "DOUBLE":
+        return Types.DoubleType.get();
+      case "STRING":
+        return Types.StringType.get();
+      case "BINARY":
+        return Types.BinaryType.get();
+      case "DATE":
+        return Types.DateType.get();
+      case "DECIMAL":
+        return Types.DecimalType.of(declared.precision(), declared.scale());
+      case "TIME":
+        return Types.TimeType.of(declared.precision());
+      case "TIMESTAMP":
+        return declared.withTimeZone()
+            ? Types.TimestampType.withTimeZone(declared.precision())
+            : Types.TimestampType.withoutTimeZone(declared.precision());
+      default:
+        return null;
     }
   }
 
