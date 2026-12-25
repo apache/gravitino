@@ -119,8 +119,9 @@ public class PaimonCatalog extends BaseCatalog<PaimonCatalog> {
    * @return catalog properties with credential providers
    */
   @Override
-  public Map<String, String> propertiesWithCredentialProviders() {
-    Map<String, String> props = super.propertiesWithCredentialProviders();
+  public Map<String, String> propertiesWithCredentialProviders(
+      Map<String, String> resolvedProperties) {
+    Map<String, String> props = super.propertiesWithCredentialProviders(resolvedProperties);
     detectJdbcAndDlfProviders(props, type -> ensureCredentialProviderListed(props, type));
     return props;
   }

@@ -35,6 +35,7 @@ import org.apache.gravitino.secret.SecretUrn;
 import org.apache.gravitino.secret.memory.InMemorySecretsProvider;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 /**
  * Verifies that {@code propertiesWithCredentialProviders} resolves entity secret URNs to plaintext
@@ -201,6 +202,65 @@ public class TestBaseCatalogCredentialSecrets {
     Assertions.assertEquals(
         urn,
         catalog.propertiesWithCredentialProviders().get(JdbcCredential.GRAVITINO_JDBC_PASSWORD));
+  }
+
+  @Test
+  void testCredentialManagerDoesNotReadSecretTwice() throws Exception {
+    try (SecretManager secretManager = Mockito.spy(memorySecretManager())) {
+      SecretUrn urn =
+          SecretUrn.buildWriteThrough(
+              "memory",
+              Map.of(
+                  SecretConstants.ATTR_ENTITY_TYPE,
+                  "catalog",
+                  SecretConstants.ATTR_ENTITY_ID,
+                  "5",
+                  SecretConstants.ATTR_PROPERTY_KEY,
+                  "jdbc-password"));
+      secretManager
+          .getRegistry()
+          .getProvider(urn.providerName())
+          .writeSecretVersion(urn, "plain-jdbc-pass");
+
+      Map<String, String> entityProps =
+          Map.of(
+              CredentialConstants.CREDENTIAL_PROVIDERS,
+              JdbcCredential.JDBC_CREDENTIAL_TYPE,
+              JdbcCredential.GRAVITINO_JDBC_USER,
+              "iceberg",
+              JdbcCredential.GRAVITINO_JDBC_PASSWORD,
+              urn.toString());
+      CatalogEntity entity =
+          CatalogEntity.builder()
+              .withId(5L)
+              .withName("flaky-secret")
+              .withNamespace(Namespace.of("metalake"))
+              .withType(Catalog.Type.RELATIONAL)
+              .withProvider("test")
+              .withProperties(entityProps)
+              .withAuditInfo(
+                  AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+              .build();
+      TestCatalog catalog =
+          new TestCatalog()
+              .withCatalogEntity(entity)
+              .withCatalogConf(entityProps)
+              .withSecretManager(secretManager);
+      Mockito.doCallRealMethod()
+          .doThrow(new IllegalArgumentException("Secret not found"))
+          .when(secretManager)
+          .readSecret(Mockito.any());
+
+      JdbcCredential credential =
+          (JdbcCredential)
+              catalog
+                  .catalogCredentialManager()
+                  .getCredentialProvider(JdbcCredential.JDBC_CREDENTIAL_TYPE)
+                  .get()
+                  .getCredential(null);
+
+      Assertions.assertEquals("plain-jdbc-pass", credential.jdbcPassword());
+    }
   }
 
   private static SecretManager memorySecretManager() {

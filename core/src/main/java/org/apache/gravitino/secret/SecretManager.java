@@ -727,7 +727,10 @@ public class SecretManager implements Closeable {
           plaintext.put(key, readSecret(SecretUrn.parse(value)));
         } catch (IllegalArgumentException e) {
           if (failOnMissing) {
-            throw e;
+            throw new IllegalArgumentException(
+                String.format(
+                    "Secret for property '%s' could not be resolved: %s", key, e.getMessage()),
+                e);
           }
           LOG.warn(
               "Secret for property '{}' could not be resolved during catalog load; "

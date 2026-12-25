@@ -110,8 +110,9 @@ public class IcebergCatalog extends BaseCatalog<IcebergCatalog> {
 
   @Override
   @Evolving
-  public Map<String, String> propertiesWithCredentialProviders() {
-    Map<String, String> props = super.propertiesWithCredentialProviders();
+  public Map<String, String> propertiesWithCredentialProviders(
+      Map<String, String> resolvedProperties) {
+    Map<String, String> props = super.propertiesWithCredentialProviders(resolvedProperties);
     // Iceberg is security-first: disable s3:ListBucket on bare location prefix so a vended
     // credential cannot enumerate sibling keys. This is catalog-type policy, not user-configurable.
     props.put(CredentialConstants.S3_CREDENTIAL_LIST_LOCATION_PREFIX, "false");

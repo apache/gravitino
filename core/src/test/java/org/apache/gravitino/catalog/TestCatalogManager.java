@@ -138,6 +138,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -3507,6 +3508,77 @@ public class TestCatalogManager {
         .when(manager)
         .createCatalogWrapper(any(CatalogEntity.class), any(), eq(false), any());
     return wrappers;
+  }
+
+  @Test
+  void testUnresolvedSecretFailsConnectorUse() throws Exception {
+    InMemoryEntityStore store = new InMemoryEntityStore();
+    store.initialize(config);
+    store.put(metalakeEntity, true);
+    NameIdentifier ident = NameIdentifier.of(metalake, "unresolved_secret");
+    Map<String, String> props = new HashMap<>(catalogProps());
+    props.put(BaseCatalog.CATALOG_OPERATION_IMPL, SingleSchemaCatalogOperations.class.getName());
+    try (SecretManager secrets = memorySecretManager();
+        CatalogManager manager =
+            new CatalogManager(config, store, new RandomIdGenerator(), secrets)) {
+      manager.createCatalog(
+          ident,
+          Catalog.Type.RELATIONAL,
+          provider,
+          "comment",
+          props,
+          Map.of(PROPERTY_KEY4, new SecretBinding("memory", "s3cr3t")),
+          Map.of());
+      store.put(
+          SchemaEntity.builder()
+              .withId(RandomIdGenerator.INSTANCE.nextId())
+              .withName(SingleSchemaCatalogOperations.SCHEMA_NAME)
+              .withNamespace(Namespace.of(metalake, ident.name()))
+              .withAuditInfo(
+                  AuditInfo.builder()
+                      .withCreator(PrincipalUtils.getCurrentPrincipal().getName())
+                      .withCreateTime(Instant.now())
+                      .build())
+              .build(),
+          false);
+      SecretUrn urn =
+          SecretUrn.parse(
+              store
+                  .get(ident, EntityType.CATALOG, CatalogEntity.class)
+                  .getProperties()
+                  .get(PROPERTY_KEY4));
+      secrets.getRegistry().getProvider(urn.providerName()).deleteSecret(urn);
+      manager.getCatalogCache().invalidate(ident);
+
+      Assertions.assertEquals(1, manager.listCatalogsInfo(Namespace.of(metalake)).length);
+      assertSecretUnresolved(() -> manager.doWithCatalog(ident, BaseCatalog::ops));
+      assertSecretUnresolved(
+          () -> manager.doWithCatalog(ident, BaseCatalog::catalogCredentialManager));
+      assertSecretUnresolved(
+          () ->
+              CapabilityHelpers.resolvePhysicalTableName(
+                  NameIdentifier.of(metalake, ident.name(), "schema", "table"), manager));
+
+      manager.disableCatalog(ident);
+      manager.enableCatalog(ident);
+      Assertions.assertThrows(CatalogInUseException.class, () -> manager.dropCatalog(ident, false));
+      manager.disableCatalog(ident);
+      Assertions.assertThrows(NonEmptyCatalogException.class, () -> manager.dropCatalog(ident));
+      manager.enableCatalog(ident);
+      assertSecretUnresolved(() -> manager.doWithCatalog(ident, BaseCatalog::ops));
+      assertSecretUnresolved(
+          () -> manager.doWithCatalog(ident, BaseCatalog::catalogCredentialManager));
+
+      Assertions.assertTrue(manager.dropCatalog(ident, true));
+    }
+  }
+
+  private static void assertSecretUnresolved(Executable executable) {
+    IllegalArgumentException e =
+        Assertions.assertThrows(IllegalArgumentException.class, executable);
+    Assertions.assertTrue(
+        e.getMessage().contains("Secret for property '" + PROPERTY_KEY4 + "'"), e.getMessage());
+    Assertions.assertFalse(e.getMessage().contains("s3cr3t"), e.getMessage());
   }
 
   private static Map<String, String> catalogProps() {

@@ -106,6 +106,8 @@ public abstract class BaseCatalog<T extends BaseCatalog>
 
   private volatile CatalogCredentialManager catalogCredentialManager;
 
+  private volatile IllegalArgumentException unresolvedSecret;
+
   private static String ENTITY_IS_NOT_SET = "entity is not set";
 
   // Any Gravitino configuration that starts with this prefix will be trim and passed to the
@@ -204,6 +206,7 @@ public abstract class BaseCatalog<T extends BaseCatalog>
         if (ops == null) {
           Preconditions.checkArgument(
               entity != null && conf != null, "entity and conf must be set before calling ops()");
+          resolveSecretsForUse();
           CatalogOperations newOps = createOps(conf);
           // Check metalake and catalog in use
           checkMetalakeAndCatalogInUse();
@@ -219,6 +222,7 @@ public abstract class BaseCatalog<T extends BaseCatalog>
       }
     }
 
+    checkSecretsResolved();
     return ops;
   }
 
@@ -495,14 +499,43 @@ public abstract class BaseCatalog<T extends BaseCatalog>
     if (catalogCredentialManager == null) {
       synchronized (this) {
         if (catalogCredentialManager == null) {
-          Map<String, String> props = propertiesWithCredentialProviders();
+          Map<String, String> resolved = resolveSecretsForUse();
+          Map<String, String> props =
+              resolved == null
+                  ? propertiesWithCredentialProviders()
+                  : propertiesWithCredentialProviders(resolved);
           // Existing catalogs and Fileset connection probes also reach this path.
           rejectGcsImpersonation(props);
           this.catalogCredentialManager = new CatalogCredentialManager(name(), props);
         }
       }
     }
+    checkSecretsResolved();
     return catalogCredentialManager;
+  }
+
+  @Nullable
+  private Map<String, String> resolveSecretsForUse() {
+    if (secretManager == null) {
+      return null;
+    }
+    try {
+      Map<String, String> resolved = secretManager.toPlaintextProperties(entity.getProperties());
+      conf = resolved;
+      return resolved;
+    } catch (IllegalArgumentException e) {
+      if (!isInvokedBy("dropCatalog")) {
+        throw e;
+      }
+      unresolvedSecret = e;
+      return null;
+    }
+  }
+
+  private void checkSecretsResolved() {
+    if (unresolvedSecret != null && !isInvokedBy("dropCatalog")) {
+      throw new IllegalArgumentException(unresolvedSecret.getMessage(), unresolvedSecret);
+    }
   }
 
   private boolean isInvokedBy(String methodName) {
@@ -646,6 +679,11 @@ public abstract class BaseCatalog<T extends BaseCatalog>
    * use them. Subclasses may override {@link #addCatalogSpecificCredentialProviders} to add
    * additional providers.
    *
+   * <p>Do not override this method to customize credential providers: {@link
+   * CatalogCredentialManager} is initialized from {@link #propertiesWithCredentialProviders(Map)},
+   * so an override of this method alone is not applied there. Existing overrides should move to
+   * {@link #propertiesWithCredentialProviders(Map)}, which this method delegates to.
+   *
    * @return A map of properties with credential providers set.
    */
   public Map<String, String> propertiesWithCredentialProviders() {
@@ -656,6 +694,24 @@ public abstract class BaseCatalog<T extends BaseCatalog>
     if (secretManager != null) {
       props = Maps.newHashMap(secretManager.toPlaintextOrMasked(props));
     }
+    return propertiesWithCredentialProviders(props);
+  }
+
+  /**
+   * Like {@link #propertiesWithCredentialProviders()}, but builds on already resolved properties
+   * and does not read any secret.
+   *
+   * <p>This is the method to override when a catalog needs to customize the resulting properties.
+   * It is used both to initialize {@link CatalogCredentialManager} and by {@link
+   * #propertiesWithCredentialProviders()}. Overrides should work only on {@code resolvedProperties}
+   * and should not read secrets again.
+   *
+   * @param resolvedProperties the catalog properties with secret URNs already resolved
+   * @return A new map of the properties with credential providers set.
+   */
+  public Map<String, String> propertiesWithCredentialProviders(
+      Map<String, String> resolvedProperties) {
+    Map<String, String> props = Maps.newHashMap(resolvedProperties);
     if (StringUtils.isNotBlank(props.get(CredentialConstants.CREDENTIAL_PROVIDERS))) {
       // Explicit credential-providers wins: do not auto-append detected static providers (e.g.
       // s3-secret-key beside s3-token), which breaks path-based credential selection. Catalogs that

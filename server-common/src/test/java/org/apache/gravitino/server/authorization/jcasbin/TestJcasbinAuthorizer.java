@@ -1333,6 +1333,49 @@ public class TestJcasbinAuthorizer {
     }
   }
 
+  /** Verifies that an unresolved catalog secret denies access that needs a table check. */
+  @Test
+  public void testUnresolvedCatalogSecretFailsClosed() throws Exception {
+    MetadataObject granted =
+        MetadataObjects.parse("catalog.schema.granted", MetadataObject.Type.TABLE);
+    RoleEntity role =
+        mockRoleInStore(
+            ALLOW_ROLE_ID,
+            "tableRole",
+            ImmutableList.of(
+                buildSecurableObject(
+                    ALLOW_ROLE_ID,
+                    MetadataObject.Type.TABLE,
+                    granted.fullName(),
+                    Privilege.Name.SELECT_TABLE,
+                    "ALLOW")));
+    mockDirectUserRoles(role);
+    AuthorizationExpressionEvaluator evaluator =
+        new AuthorizationExpressionEvaluator("ANY_SELECT_TABLE", jcasbinAuthorizer);
+    assertTrue(
+        evaluator.evaluate(
+            tableMetadataNames("catalog", "granted"), new AuthorizationRequestContext()));
+
+    CatalogManager catalogManager = gravitinoEnv.catalogManager();
+    BaseCatalog<?> unresolved = mock(BaseCatalog.class);
+    when(unresolved.capability()).thenReturn(Capability.DEFAULT);
+    when(unresolved.ops())
+        .thenThrow(
+            new IllegalArgumentException(
+                "Secret for property 'jdbc-password' could not be resolved"));
+    doAnswer(
+            invocation -> {
+              ThrowableFunction<BaseCatalog<?>, Object> operation = invocation.getArgument(1);
+              return operation.apply(unresolved);
+            })
+        .when(catalogManager)
+        .doWithCatalog(any(), any());
+
+    assertFalse(
+        evaluator.evaluate(
+            tableMetadataNames("catalog", "granted"), new AuthorizationRequestContext()));
+  }
+
   /** Verifies that a missing entity does not block inherited creation privileges. */
   @Test
   public void testMissingEntityStillAllowsInheritedCreatePrivilege() throws Exception {
