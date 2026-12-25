@@ -33,9 +33,9 @@ import org.junit.jupiter.api.TestTemplate;
 
 /**
  * Shared cleanup-store test logic exercised against the same relational backend matrix as core
- * metadata service tests. {@link TestJDBCBackend} initializes H2 by default, adds MySQL and
- * PostgreSQL when {@code dockerTest=true}, and empties the tables written to before each
- * invocation.
+ * metadata service tests. {@link TestJDBCBackend} empties the tables written to before each
+ * invocation. {@code test} runs it on H2, and {@code backendMySQLTest} and {@code
+ * backendPostgreSQLTest} run it on MySQL and PostgreSQL.
  */
 abstract class AbstractIcebergCleanupJobStoreBackendTest extends TestJDBCBackend {
 
