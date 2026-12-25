@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
@@ -35,6 +36,7 @@ import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SemanticModelEntity;
+import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
@@ -328,6 +330,34 @@ public interface EntityStore extends Closeable {
    * @throws IOException if the delete operation fails
    */
   boolean delete(NameIdentifier ident, EntityType entityType, boolean cascade) throws IOException;
+
+  /**
+   * Reads the current registration and column bindings, bypassing any local entity cache.
+   *
+   * @param ident the table identifier
+   * @return the current registration
+   * @throws NoSuchEntityException if the table is not registered
+   * @throws IOException if the read fails
+   */
+  default TableEntity getTableForReconciliation(NameIdentifier ident) throws IOException {
+    return get(ident, EntityType.TABLE, TableEntity.class);
+  }
+
+  /**
+   * Deletes a table and its dependents only if the current registration matches. The check must be
+   * atomic with the delete, including when another server reuses the name.
+   *
+   * @param ident the table identifier
+   * @param matches condition checked against the registration being deleted
+   * @return true if the expected registration was deleted, or false if it is missing or does not
+   *     match
+   * @throws IOException if the delete fails
+   * @throws UnsupportedOperationException if conditional deletion is unavailable
+   */
+  default boolean deleteTableIfMatches(NameIdentifier ident, Predicate<TableEntity> matches)
+      throws IOException {
+    throw new UnsupportedOperationException("Conditional table deletion is not supported");
+  }
 
   /**
    * Runs warehouse policy changes under a barrier shared with catalog cleanup. Stores that do not

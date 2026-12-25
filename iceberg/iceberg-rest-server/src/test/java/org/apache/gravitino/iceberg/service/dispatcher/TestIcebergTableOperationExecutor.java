@@ -38,6 +38,7 @@ import org.apache.gravitino.iceberg.service.IcebergCatalogWrapperManager;
 import org.apache.gravitino.listener.api.event.IcebergRequestContext;
 import org.apache.iceberg.MetadataUpdate;
 import org.apache.iceberg.Schema;
+import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.UpdateRequirement;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
@@ -75,6 +76,15 @@ public class TestIcebergTableOperationExecutor {
     when(mockContext.catalogName()).thenReturn("test_catalog");
     when(mockContext.requestCredentialVending()).thenReturn(false);
     when(mockWrapperManager.getCatalogWrapper("test_catalog")).thenReturn(mockCatalogWrapper);
+  }
+
+  @Test
+  void testTableUuidReadsMetadataWithoutVendingCredentials() {
+    TableIdentifier table = TableIdentifier.of("db", "orders");
+    TableMetadata metadata = mock(TableMetadata.class);
+    when(metadata.uuid()).thenReturn("table-uuid");
+    when(mockCatalogWrapper.loadTableMetadata(table)).thenReturn(metadata);
+    Assertions.assertEquals("table-uuid", executor.tableUuid(mockContext, table));
   }
 
   @Test

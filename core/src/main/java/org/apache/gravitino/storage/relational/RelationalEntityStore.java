@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
@@ -541,6 +542,12 @@ public class RelationalEntityStore
     return entity;
   }
 
+  /** {@inheritDoc} */
+  @Override
+  public TableEntity getTableForReconciliation(NameIdentifier ident) throws IOException {
+    return backend.get(ident, Entity.EntityType.TABLE);
+  }
+
   @Override
   public long getTableId(NameIdentifier ident) throws IOException {
     Entity.EntityType entityType = Entity.EntityType.TABLE;
@@ -659,17 +666,16 @@ public class RelationalEntityStore
   @Override
   public boolean delete(NameIdentifier ident, Entity.EntityType entityType, boolean cascade)
       throws IOException {
-    boolean deferRelease = shouldDeferCacheRelease();
-    beginOrDeferWrite(ident, entityType, deferRelease);
-    try {
-      return backend.delete(ident, entityType, cascade);
-    } catch (NoSuchEntityException e) {
-      return false;
-    } catch (RuntimeException re) {
-      throw ExceptionUtils.lockWaitTimeoutAsConflict(re, entityType, ident);
-    } finally {
-      endOrDeferWrite(ident, entityType, deferRelease);
-    }
+    return deleteWithCacheInvalidation(
+        ident, entityType, () -> backend.delete(ident, entityType, cascade));
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public boolean deleteTableIfMatches(NameIdentifier ident, Predicate<TableEntity> matches)
+      throws IOException {
+    return deleteWithCacheInvalidation(
+        ident, Entity.EntityType.TABLE, () -> backend.deleteTableIfMatches(ident, matches));
   }
 
   @Override
@@ -1253,6 +1259,22 @@ public class RelationalEntityStore
   private boolean shouldDeferCacheRelease() {
     // An uncached store has nothing to fence across the caller's commit.
     return SessionUtils.isInTransaction() && cache.coherence() != Coherence.NONE;
+  }
+
+  private boolean deleteWithCacheInvalidation(
+      NameIdentifier ident, Entity.EntityType entityType, Executable<Boolean, IOException> delete)
+      throws IOException {
+    boolean deferRelease = shouldDeferCacheRelease();
+    beginOrDeferWrite(ident, entityType, deferRelease);
+    try {
+      return delete.execute();
+    } catch (NoSuchEntityException e) {
+      return false;
+    } catch (RuntimeException re) {
+      throw ExceptionUtils.lockWaitTimeoutAsConflict(re, entityType, ident);
+    } finally {
+      endOrDeferWrite(ident, entityType, deferRelease);
+    }
   }
 
   /**
