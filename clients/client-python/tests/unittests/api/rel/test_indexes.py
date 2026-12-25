@@ -19,6 +19,7 @@ import unittest
 
 from gravitino.api.rel.indexes.index import Index
 from gravitino.api.rel.indexes.indexes import Indexes
+from gravitino.dto.rel.indexes.index_dto import IndexDTO
 
 
 class TestIndexes(unittest.TestCase):
@@ -47,3 +48,32 @@ class TestIndexes(unittest.TestCase):
         self.assertListEqual(unique.field_names(), field_names)
         self.assertListEqual(primary.field_names(), field_names)
         self.assertListEqual(mysql_primary.field_names(), field_names)
+
+    def test_index_equality_and_hash(self):
+        index = Indexes.unique("idx", [["a"], ["b", "c"]], {"k": "v"})
+        same = Indexes.unique("idx", [["a"], ["b", "c"]], {"k": "v"})
+
+        self.assertEqual(index, same)
+        self.assertEqual(hash(index), hash(same))
+        self.assertEqual(len({index, same}), 1)
+
+        self.assertNotEqual(
+            index, Indexes.primary("idx", [["a"], ["b", "c"]], {"k": "v"})
+        )
+        self.assertNotEqual(
+            index, Indexes.unique("other", [["a"], ["b", "c"]], {"k": "v"})
+        )
+        self.assertNotEqual(index, Indexes.unique("idx", [["a"]], {"k": "v"}))
+        self.assertNotEqual(index, Indexes.unique("idx", [["a"], ["b", "c"]], {}))
+        self.assertNotEqual(index, "idx")
+
+        unnamed = Indexes.unique(None, [["a"]], {"k1": "v1", "k2": "v2"})
+        unnamed_same = Indexes.unique(None, [["a"]], {"k2": "v2", "k1": "v1"})
+        self.assertEqual(unnamed, unnamed_same)
+        self.assertEqual(hash(unnamed), hash(unnamed_same))
+
+        dto = IndexDTO(
+            Index.IndexType.UNIQUE_KEY, "idx", [["a"], ["b", "c"]], {"k": "v"}
+        )
+        self.assertNotEqual(index, dto)
+        self.assertNotEqual(dto, index)
