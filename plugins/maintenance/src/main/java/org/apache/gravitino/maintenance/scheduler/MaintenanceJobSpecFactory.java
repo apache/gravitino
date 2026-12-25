@@ -43,6 +43,7 @@ import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec.Task;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobConfBuilder;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobTemplates;
 import org.apache.gravitino.meta.PolicyEntity;
+import org.apache.gravitino.utils.HierarchicalSchemaUtil;
 
 /**
  * Builds schedule-time {@link MaintenanceJobSpec} values for the cron and commit paths, and helpers
@@ -189,14 +190,12 @@ public final class MaintenanceJobSpecFactory {
         "identifier must be metalake.catalog.schema…table: %s",
         identifier);
     StringBuilder sparkTable = new StringBuilder();
+    String separator = HierarchicalSchemaUtil.schemaSeparator();
     for (int i = 2; i < namespace.length(); i++) {
       String level = namespace.level(i);
       Preconditions.checkArgument(
           level != null && !level.isBlank(), "blank namespace on %s", identifier);
-      if (sparkTable.length() > 0) {
-        sparkTable.append('.');
-      }
-      sparkTable.append(level);
+      appendSparkNamespaceLevels(sparkTable, level, separator);
     }
     Preconditions.checkArgument(
         !identifier.name().isBlank(), "table name must not be blank: %s", identifier);
@@ -205,6 +204,55 @@ public final class MaintenanceJobSpecFactory {
     }
     sparkTable.append(identifier.name());
     return sparkTable.toString();
+  }
+
+  /**
+   * Spark {@code schema.table} from a Gravitino {@code catalog.schema.table} metadata name. Nested
+   * schemas keep {@code gravitino.schema.separator} in {@code fullName}; Spark needs {@code .}.
+   *
+   * @param catalogAndSchemaAndTable {@code catalog.schema.table}
+   * @return Spark table identifier
+   */
+  public static String sparkTableIdentifierFromFullName(String catalogAndSchemaAndTable) {
+    Preconditions.checkArgument(
+        catalogAndSchemaAndTable != null && !catalogAndSchemaAndTable.isBlank(),
+        "table full name must not be blank");
+    int firstDot = catalogAndSchemaAndTable.indexOf('.');
+    Preconditions.checkArgument(
+        firstDot > 0 && firstDot < catalogAndSchemaAndTable.length() - 1,
+        "table full name must be catalog.schema.table: %s",
+        catalogAndSchemaAndTable);
+    return sparkTableIdentifierFromSchemaDotTable(catalogAndSchemaAndTable.substring(firstDot + 1));
+  }
+
+  static String sparkTableIdentifierFromSchemaDotTable(String schemaDotTable) {
+    int lastDot = schemaDotTable.lastIndexOf('.');
+    Preconditions.checkArgument(
+        lastDot > 0 && lastDot < schemaDotTable.length() - 1,
+        "table identifier must be schema.table: %s",
+        schemaDotTable);
+    StringBuilder sparkTable = new StringBuilder();
+    appendSparkNamespaceLevels(
+        sparkTable, schemaDotTable.substring(0, lastDot), HierarchicalSchemaUtil.schemaSeparator());
+    sparkTable.append('.').append(schemaDotTable.substring(lastDot + 1));
+    return sparkTable.toString();
+  }
+
+  private static void appendSparkNamespaceLevels(
+      StringBuilder sparkTable, String schemaLevel, String separator) {
+    Preconditions.checkArgument(
+        separator != null && !separator.isBlank(), "schema separator must not be blank");
+    String[] segments = schemaLevel.split(Pattern.quote(separator), -1);
+    for (String segment : segments) {
+      Preconditions.checkArgument(
+          segment != null && !segment.isBlank(),
+          "hierarchical schema '%s' contains an empty segment",
+          schemaLevel);
+      if (sparkTable.length() > 0) {
+        sparkTable.append('.');
+      }
+      sparkTable.append(segment);
+    }
   }
 
   /**
