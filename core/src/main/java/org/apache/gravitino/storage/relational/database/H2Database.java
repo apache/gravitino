@@ -106,8 +106,8 @@ public class H2Database implements JDBCDatabase {
 
     // H2 can cache a query result taken while another session is committing and keep returning it
     // until the table changes again, so reads go stale and version checks fail. Disable the reuse.
-    // The cost: H2 also reruns an uncorrelated subquery for each candidate row, which slows
-    // statements such as the orphaned-relation cleanup.
+    // The cost: H2 also reruns an uncorrelated subquery for each candidate row, so a statement on a
+    // large table needs another shape, such as the MERGE in the orphaned-relation cleanup.
     // H2 setting names ignore case, and it rejects a URL that names one twice.
     if (!originURI.toUpperCase(Locale.ROOT).contains("OPTIMIZE_REUSE_RESULTS")) {
       originURI = originURI + ";OPTIMIZE_REUSE_RESULTS=0";
