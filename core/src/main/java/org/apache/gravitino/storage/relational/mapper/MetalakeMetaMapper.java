@@ -41,6 +41,19 @@ public interface MetalakeMetaMapper {
   @SelectProvider(type = MetalakeMetaSQLProviderFactory.class, method = "listMetalakePOs")
   List<MetalakePO> listMetalakePOs();
 
+  /** Lists and locks all active metalakes in ascending ID order for the current transaction. */
+  @SelectProvider(type = MetalakeMetaSQLProviderFactory.class, method = "listMetalakePOsForUpdate")
+  List<MetalakePO> listMetalakePOsForUpdate();
+
+  /**
+   * Locks the lowest-ID active metalake for shared access to fence concurrent metalake creation
+   * against cross-metalake catalog cleanup.
+   */
+  @SelectProvider(
+      type = MetalakeMetaSQLProviderFactory.class,
+      method = "selectFirstMetalakeMetaForShare")
+  MetalakePO selectFirstMetalakeMetaForShare();
+
   @SelectProvider(type = MetalakeMetaSQLProviderFactory.class, method = "selectMetalakeMetaByName")
   MetalakePO selectMetalakeMetaByName(@Param("metalakeName") String name);
 

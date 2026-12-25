@@ -33,6 +33,11 @@ public class MetalakeMetaPostgreSQLProvider extends MetalakeMetaBaseSQLProvider 
   }
 
   @Override
+  public String selectFirstMetalakeMetaForShare() {
+    return listMetalakePOs() + " ORDER BY metalake_id ASC LIMIT 1 FOR SHARE";
+  }
+
+  @Override
   public String softDeleteMetalakeMetaByMetalakeId(Long metalakeId, Long currentVersion) {
     return "UPDATE "
         + TABLE_NAME
