@@ -81,6 +81,9 @@ gravitino.catalog.cache.evictionIntervalMs = 3600000
 # When true (default), such catalogs reuse one ClassLoader, reducing Metaspace usage. Set to false
 # to give every catalog its own ClassLoader, as in releases before 2.0.0.
 gravitino.catalog.classloader.sharing.enabled = true
+# Whether to reject creating a fileset, or converting an EXTERNAL fileset to MANAGED, if its storage
+# location overlaps the one of another fileset. If false, a warning is logged.
+# gravitino.fileset.rejectOverlappingStorageLocations = false
 
 # THE CONFIGURATION FOR Gravitino Entity Cache
 # Whether to enable the cached Entity store.

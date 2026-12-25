@@ -62,6 +62,7 @@ import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.DomainEntity;
 import org.apache.gravitino.meta.FilesetEntity;
+import org.apache.gravitino.meta.FilesetLocation;
 import org.apache.gravitino.meta.FunctionEntity;
 import org.apache.gravitino.meta.GenericEntity;
 import org.apache.gravitino.meta.GlossaryTermEntity;
@@ -119,6 +120,8 @@ import org.apache.gravitino.storage.relational.service.ViewMetaService;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.tag.TagValue;
+import org.apache.gravitino.utils.Executable;
+import org.apache.gravitino.utils.StorageLocationPath;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -553,6 +556,34 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
       default:
         return RelationalBackend.super.deleteAndGet(ident, entityType, clazz, postDeleteAction);
     }
+  }
+
+  @Override
+  public List<FilesetLocation> listFilesetLocations(
+      String metalake,
+      @Nullable String catalog,
+      @Nullable String schema,
+      long afterRowId,
+      int limit) {
+    return FilesetMetaService.getInstance()
+        .listFilesetLocations(metalake, catalog, schema, afterRowId, limit);
+  }
+
+  @Override
+  public List<FilesetLocation> listFilesetLocationsByPath(
+      String metalake, List<StorageLocationPath> paths) {
+    return FilesetMetaService.getInstance().listFilesetLocationsByPath(metalake, paths);
+  }
+
+  @Override
+  public long getMaxFilesetLocationRowId() {
+    return FilesetMetaService.getInstance().getMaxFilesetLocationRowId();
+  }
+
+  @Override
+  public <R> R executeWithMetalakeLock(String metalake, Executable<R, IOException> work)
+      throws IOException {
+    return MetalakeMetaService.getInstance().executeWithMetalakeLock(metalake, work);
   }
 
   @Override

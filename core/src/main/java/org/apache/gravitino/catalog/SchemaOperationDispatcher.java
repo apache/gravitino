@@ -44,6 +44,7 @@ import org.apache.gravitino.Schema;
 import org.apache.gravitino.SchemaChange;
 import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.connector.HasPropertyMetadata;
+import org.apache.gravitino.connector.SupportsCascadeDropCheck;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
@@ -611,9 +612,27 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
       } catch (IOException e) {
         throw new RuntimeException("Failed to list filesets under schema " + ident, e);
       }
-      for (FilesetEntity fileset : filesets) {
-        filesetDispatcher.dropFileset(
-            ofFileset(filesetNs.level(0), filesetNs.level(1), filesetNs.level(2), fileset.name()));
+      // The filesets of the schema do not block each other while it is dropped with all of them.
+      try (FilesetDropScope ignored = FilesetDropScope.enter(ident)) {
+        // Refuse the whole drop before anything of it is deleted.
+        if (!filesets.isEmpty()) {
+          doWithCatalog(
+              catalogIdent,
+              c ->
+                  c.doWithCatalogOps(
+                      operations -> {
+                        if (operations instanceof SupportsCascadeDropCheck) {
+                          ((SupportsCascadeDropCheck) operations).checkCascadeDrop(ident);
+                        }
+                        return null;
+                      }),
+              RuntimeException.class);
+        }
+        for (FilesetEntity fileset : filesets) {
+          filesetDispatcher.dropFileset(
+              ofFileset(
+                  filesetNs.level(0), filesetNs.level(1), filesetNs.level(2), fileset.name()));
+        }
       }
     }
 

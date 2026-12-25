@@ -213,8 +213,9 @@ current type is allowed.
 Change a `MANAGED` fileset to `EXTERNAL` before dropping it to retain its files. Changing an
 `EXTERNAL` fileset to `MANAGED` explicitly accepts management of the existing data, including
 deleting that data when the fileset is dropped. The same type semantics apply when dropping a
-schema with cascade. Conversion does not move, create, or delete files, and does not protect data
-from deletion through another managed fileset with an overlapping location.
+schema with cascade. Conversion does not move, create, or delete files. Converting to `MANAGED` a
+fileset whose location overlaps another one is logged, or rejected if the server is configured to,
+see [Overlapping Storage Locations](./filesets.md#overlapping-storage-locations).
 
 With `disable-filesystem-ops=true`, dropping a fileset removes only its metadata, even after
 conversion to `MANAGED`.
@@ -262,6 +263,11 @@ With filesystem operations enabled, dropping a `MANAGED` fileset deletes every r
 directory and its contents, including directories derived from schema or catalog locations.
 Dropping an `EXTERNAL` fileset preserves data at every location. With `disable-filesystem-ops=true`,
 dropping either type removes only its metadata. See [Managed and External](./filesets.md#managed-and-external).
+
+Dropping a `MANAGED` fileset, or cascading or force dropping the schema or catalog that holds it, is
+refused with an `InUseException` if another fileset uses a location that overlaps one of its
+locations. See [Overlapping Storage Locations](./filesets.md#overlapping-storage-locations) for how
+to resolve it.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">

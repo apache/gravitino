@@ -796,4 +796,16 @@ public class Configs {
                       && valueList.stream().allMatch(SensitivePropertyKeyKeywords::isValidKeyword),
               SensitivePropertyKeyKeywords.invalidKeywordMessage())
           .createWithDefault(SensitivePropertyKeyKeywords.defaultKeywords());
+
+  public static final ConfigEntry<Boolean> FILESET_REJECT_OVERLAPPING_STORAGE_LOCATIONS =
+      new ConfigBuilder("gravitino.fileset.rejectOverlappingStorageLocations")
+          .doc(
+              "Whether to reject creating a fileset, or converting an EXTERNAL fileset to MANAGED, "
+                  + "if its storage location overlaps the one of another fileset of the metalake "
+                  + "and either of the two is MANAGED. If false, the request is accepted and a "
+                  + "warning is logged. Dropping data that another fileset uses is refused either "
+                  + "way.")
+          .version(ConfigConstants.VERSION_2_0_1)
+          .booleanConf()
+          .createWithDefault(false);
 }

@@ -184,6 +184,26 @@ paths:
           $ref: "./openapi.yaml#/components/responses/ForbiddenErrorResponse"
         "406":
           $ref: "./openapi.yaml#/components/responses/NotAcceptableErrorResponse"
+        "409":
+          description: >-
+            Conflict - A MANAGED fileset is not dropped while another fileset of the metalake uses
+            the same storage location, a location inside it or a location above it (InUseException).
+            Nothing is deleted. The message names the conflicting filesets the caller can load.
+          content:
+            application/json:
+              schema:
+                $ref: "./openapi.yaml#/components/schemas/ErrorModel"
+              examples:
+                InUseException:
+                  value:
+                    code: 1010
+                    type: InUseException
+                    message: >-
+                      Failed to operate fileset(s) [my_fileset] operation [DROP] under schema
+                      [my_schema], reason [Cannot drop: the drop would delete the data of 2 other
+                      fileset(s) with overlapping storage locations:
+                      my_catalog.my_schema.other_fileset. 1 of them are not visible to you, ask the
+                      metalake owner about them. ...]
         "5XX":
           $ref: "./openapi.yaml#/components/responses/ServerErrorResponse"
 

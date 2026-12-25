@@ -61,7 +61,8 @@ With filesystem operations enabled, Gravitino creates missing directories for bo
 external filesets. The fileset type determines what happens on drop.
 
 - Dropping a managed fileset recursively deletes every resolved fileset directory and its contents,
-  including directories derived from schema or catalog locations.
+  including directories derived from schema or catalog locations. The drop is refused if another
+  fileset uses [an overlapping location](#overlapping-storage-locations).
 - Dropping an external fileset removes only its metadata and preserves data at every location.
 
 With filesystem operations enabled, a managed fileset can use an existing empty directory.
@@ -94,6 +95,114 @@ A location can be a template rather than a fixed path. Placeholders such as `{{c
 supplied by `placeholder-` properties. One catalog-level template then generates a consistent
 directory layout for every fileset created beneath it, rather than each one being spelled out by
 hand.
+
+### Overlapping Storage Locations
+
+Two storage locations overlap if they are the same path, or if one of them is inside the other.
+Sibling directories, such as `/data/a` and `/data/ab`, do not overlap. Deleting the files of a
+managed fileset also deletes whatever other filesets keep under the same paths, so Gravitino
+checks for overlaps when data is about to be deleted and when an overlap is about to appear.
+
+#### Drops
+
+Dropping a managed fileset, dropping a schema with cascade, and force dropping a catalog are refused
+with an in-use error (HTTP 409, code 1010) if one of the locations to be deleted overlaps the
+location of a fileset that is not part of the drop, whatever its type. The message names the
+filesets you are allowed to load and counts the others; ask the metalake owner about those.
+
+The whole drop is checked before anything is deleted, so nothing is deleted if that check refuses it.
+A cascading or force drop then checks each fileset again right before deleting its files. If an
+overlapping fileset was registered in the meantime, the drop is refused partway: the filesets dropped
+before that stay deleted, and the others are kept. Resolve the overlap and retry the drop.
+
+Depending on which data should survive, resolve a refused drop as follows:
+
+- If the overlapping fileset is `EXTERNAL` and may lose its data together with the managed one, drop
+  the `EXTERNAL` fileset first. This removes only its metadata.
+- If two `MANAGED` filesets overlap, [convert one of them](./manage-fileset-metadata-using-gravitino.md#change-the-fileset-type)
+  to `EXTERNAL` and drop it. This preserves its files.
+- If an overlapping `EXTERNAL` fileset must keep its data, convert the `MANAGED` fileset to
+  `EXTERNAL`, drop it, and remove the files that nothing uses anymore by hand.
+
+The filesets of one cascading drop do not block each other. In particular, **an `EXTERNAL` fileset
+nested inside a `MANAGED` one loses its data when both are dropped by the same schema or catalog
+drop.** Force dropping a metalake is never refused. Dropping an `EXTERNAL` fileset is never refused.
+Catalogs with `disable-filesystem-ops=true` delete no files, so their drops are not checked, but
+their filesets still block the drops of other catalogs.
+
+#### Creates and Type Conversions
+
+Creating a fileset, or converting an `EXTERNAL` fileset to `MANAGED`, can introduce an overlap
+between a managed fileset and another one. By default such a request is accepted and the server logs
+a warning. Set
+[`gravitino.fileset.rejectOverlappingStorageLocations`](./gravitino-server-config.md#fileset-storage-locations)
+to `true` to reject it as an illegal argument instead. `EXTERNAL` filesets may always overlap each
+other, and converting a fileset to `EXTERNAL` is never checked. Catalogs with
+`disable-filesystem-ops=true` do not check their own creates and conversions.
+
+#### Limits
+
+These checks do not make it safe to share storage between unrelated data:
+
+- Only the filesets of one metalake are compared. A drop can still delete the data of a table, of a
+  fileset of another metalake, or of anything else under the same path.
+- Locations are compared as written, after normalizing equivalent schemes such as `s3` and `s3a`,
+  and default ports. Different names for the same storage are not recognized, for example an HDFS
+  nameservice and the host name of a NameNode.
+- Endpoints and other connection settings are not compared, because different endpoints often address
+  the same storage. If two independent storage systems use the same bucket name or nameservice and
+  overlapping paths, for example two MinIO services that both have `s3a://warehouse/data`, a drop that
+  would be safe is refused. To drop such a managed fileset, convert it to `EXTERNAL`, drop it, and
+  remove its files by hand.
+- A drop does not block new filesets. A fileset registered after the drop's last check and before
+  its files are deleted is not protected if its creation is not checked: in the default mode, or in
+  a catalog with `disable-filesystem-ops=true`. In a cascading drop, this also applies to a fileset
+  whose registration was already in progress when the cascade started. The latter relies on the
+  database assigning increasing IDs, which a database with several writable nodes may not do.
+- Two overlapping managed filesets that are dropped at the same time can both be refused. Retry one
+  of them.
+- Filesets removed by the same cascading drop do not protect each other. If the drop fails partway,
+  a fileset that was not removed yet stays, but data it shared with a removed fileset is gone.
+- Force dropping a catalog removes its privileges from the authorization plugin after the check of the
+  whole drop and before any files are deleted. If the drop is refused or fails after that, for example
+  because another server registered an overlapping fileset in between, the catalog stays but those
+  privileges are already removed. Resolve the conflict and retry the drop.
+
+#### Find Existing Overlaps
+
+The following query on the Gravitino database lists the pairs of overlapping filesets of which at
+least one is `MANAGED`. It works on H2, MySQL, and PostgreSQL, and reports the fileset with the outer
+location first. It compares locations textually, so it does not find overlaps between different
+spellings of the same storage, such as `s3://` and `s3a://`. It compares every pair of filesets of a
+metalake, which can take long on a large deployment.
+
+```sql
+SELECT m.metalake_name,
+       c1.catalog_name AS outer_catalog, s1.schema_name AS outer_schema,
+       f1.fileset_name AS outer_fileset, f1.type AS outer_type, v1.storage_location AS outer_location,
+       c2.catalog_name AS inner_catalog, s2.schema_name AS inner_schema,
+       f2.fileset_name AS inner_fileset, f2.type AS inner_type, v2.storage_location AS inner_location
+FROM fileset_meta f1
+JOIN fileset_version_info v1
+  ON v1.fileset_id = f1.fileset_id AND v1.version = f1.current_version AND v1.deleted_at = 0
+JOIN fileset_meta f2
+  ON f2.metalake_id = f1.metalake_id AND f2.fileset_id <> f1.fileset_id AND f2.deleted_at = 0
+JOIN fileset_version_info v2
+  ON v2.fileset_id = f2.fileset_id AND v2.version = f2.current_version AND v2.deleted_at = 0
+JOIN metalake_meta m ON m.metalake_id = f1.metalake_id
+JOIN catalog_meta c1 ON c1.catalog_id = f1.catalog_id AND c1.deleted_at = 0
+JOIN schema_meta s1 ON s1.schema_id = f1.schema_id AND s1.deleted_at = 0
+JOIN catalog_meta c2 ON c2.catalog_id = f2.catalog_id AND c2.deleted_at = 0
+JOIN schema_meta s2 ON s2.schema_id = f2.schema_id AND s2.deleted_at = 0
+WHERE f1.deleted_at = 0
+  AND (f1.type = 'MANAGED' OR f2.type = 'MANAGED')
+  AND SUBSTRING(CONCAT(TRIM(TRAILING '/' FROM v2.storage_location), '/'),
+                1, CHAR_LENGTH(CONCAT(TRIM(TRAILING '/' FROM v1.storage_location), '/')))
+      = CONCAT(TRIM(TRAILING '/' FROM v1.storage_location), '/')
+  AND (TRIM(TRAILING '/' FROM v1.storage_location) <> TRIM(TRAILING '/' FROM v2.storage_location)
+       OR f1.fileset_id < f2.fileset_id)
+ORDER BY m.metalake_name, outer_location, inner_location;
+```
 
 ### Properties
 

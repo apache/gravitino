@@ -23,9 +23,11 @@ import static org.apache.gravitino.metrics.source.MetricsSource.GRAVITINO_RELATI
 
 import com.google.common.base.Preconditions;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.apache.gravitino.Entity;
@@ -83,6 +85,7 @@ import org.apache.gravitino.storage.relational.po.SchemaPO;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.storage.relational.utils.POConverters;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
+import org.apache.gravitino.utils.Executable;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
 
@@ -512,6 +515,44 @@ public class MetalakeMetaService {
                 MetalakeMetaMapper.class,
                 mapper -> mapper.softDeleteMetalakeMetaByMetalakeId(metalakeId, currentVersion)),
         () -> metalakeWriteFailure(identifier, metalakeId, identifier.name()));
+  }
+
+  /**
+   * Runs work in one transaction that holds the write lock of a metalake.
+   *
+   * @param <R> the type of the result
+   * @param metalakeName the name of the metalake
+   * @param work the work to run
+   * @return the result of the work
+   * @throws IOException if the work fails with it
+   */
+  public <R> R executeWithMetalakeLock(String metalakeName, Executable<R, IOException> work)
+      throws IOException {
+    Long metalakeId = getMetalakeIdByName(metalakeName);
+    AtomicReference<R> result = new AtomicReference<>();
+    try {
+      SessionUtils.doMultipleWithCommit(
+          () ->
+              OccWriteSupport.lockParentForChildWrite(
+                  metalakeName,
+                  Entity.EntityType.METALAKE,
+                  () ->
+                      SessionUtils.getWithoutCommit(
+                          MetalakeMetaMapper.class,
+                          mapper -> mapper.selectMetalakeMetaByIdForUpdate(metalakeId)),
+                  null,
+                  current -> Objects.equals(current.getMetalakeName(), metalakeName)),
+          () -> {
+            try {
+              result.set(work.execute());
+            } catch (IOException e) {
+              throw new UncheckedIOException(e);
+            }
+          });
+    } catch (UncheckedIOException e) {
+      throw e.getCause();
+    }
+    return result.get();
   }
 
   /** Locks and validates a metalake while inserting a child in the current transaction. */

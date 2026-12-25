@@ -176,14 +176,17 @@ public class FilesetOperations {
             Map<String, String> storageLocations = ImmutableMap.copyOf(tmpLocations);
 
             Fileset fileset =
-                dispatcher.createMultipleLocationFileset(
-                    ident,
-                    request.getComment(),
-                    Optional.ofNullable(request.getType()).orElse(Fileset.Type.MANAGED),
-                    storageLocations,
-                    request.getProperties(),
-                    SecretBindingDTO.toSecretBindings(request.getSecretBindings()),
-                    SecretReferenceDTO.toSecretReferences(request.getSecretReferences()));
+                FilesetOverlapRefusals.run(
+                    metalake,
+                    () ->
+                        dispatcher.createMultipleLocationFileset(
+                            ident,
+                            request.getComment(),
+                            Optional.ofNullable(request.getType()).orElse(Fileset.Type.MANAGED),
+                            storageLocations,
+                            request.getProperties(),
+                            SecretBindingDTO.toSecretBindings(request.getSecretBindings()),
+                            SecretReferenceDTO.toSecretReferences(request.getSecretReferences())));
             Response response = Utils.ok(new FilesetResponse(DTOConverters.toDTO(fileset)));
             LOG.info("Fileset created: {}.{}.{}.{}", metalake, catalog, schema, request.getName());
             return response;
@@ -316,7 +319,8 @@ public class FilesetOperations {
                 request.getUpdates().stream()
                     .map(FilesetUpdateRequest::filesetChange)
                     .toArray(FilesetChange[]::new);
-            Fileset t = dispatcher.alterFileset(ident, changes);
+            Fileset t =
+                FilesetOverlapRefusals.run(metalake, () -> dispatcher.alterFileset(ident, changes));
             Response response = Utils.ok(new FilesetResponse(DTOConverters.toDTO(t)));
             LOG.info("Fileset altered: {}.{}.{}.{}", metalake, catalog, schema, t.name());
             return response;
@@ -353,7 +357,8 @@ public class FilesetOperations {
           httpRequest,
           () -> {
             NameIdentifier ident = NameIdentifierUtil.ofFileset(metalake, catalog, schema, fileset);
-            boolean dropped = dispatcher.dropFileset(ident);
+            boolean dropped =
+                FilesetOverlapRefusals.run(metalake, () -> dispatcher.dropFileset(ident));
             if (dropped) {
               LOG.info("Fileset dropped: {}.{}.{}.{}", metalake, catalog, schema, fileset);
             } else {

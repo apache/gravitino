@@ -193,11 +193,28 @@ paths:
           description: >
             Conflict - The schema is not empty, or the catalog cannot safely support the requested
             cascading deletion. PostgreSQL rejects non-empty schema deletion even with cascade.
-            A disabled catalog also returns 409 (CatalogNotInUseException).
+            A disabled catalog also returns 409 (CatalogNotInUseException). A cascading drop is
+            refused with InUseException while a fileset outside the schema uses a storage location
+            that overlaps one of its MANAGED filesets. The whole drop is checked first, and nothing
+            is deleted if that check refuses it. Each fileset is checked again right before its
+            files are deleted. If an overlapping fileset was registered in the meantime, the drop is
+            refused partway and filesets dropped before that stay deleted. Resolve the overlap and
+            retry.
           content:
             application/json:
               schema:
                 $ref: "./openapi.yaml#/components/schemas/ErrorModel"
+              examples:
+                InUseException:
+                  value:
+                    code: 1010
+                    type: InUseException
+                    message: >-
+                      Failed to operate schema(s) [my_schema] operation [DROP] under catalog
+                      [my_catalog], reason [Cannot drop: the drop would delete the data of 2 other
+                      fileset(s) with overlapping storage locations:
+                      my_catalog.my_schema.other_fileset. 1 of them are not visible to you, ask the
+                      metalake owner about them. ...]
         "5xx":
           $ref: "./openapi.yaml#/components/responses/ServerErrorResponse"
 
