@@ -1331,7 +1331,26 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
                       path.toUri(),
                       conf,
                       FilesetCatalogPropertiesMetadata.FS_GRAVITINO_PATH_CONFIG_PREFIX));
-              FileSystem fs = getFileSystemWithCache(path, fsConf);
+              FileSystem fs;
+              try {
+                fs = getFileSystemWithCache(path, fsConf);
+              } catch (ConnectionFailedException e) {
+                throw e;
+              } catch (GravitinoRuntimeException e) {
+                // The provider failed to create the file system, e.g. invalid credentials. Report
+                // it like the probe does and keep backend diagnostics in the log.
+                LOG.warn(
+                    "Failed to create the file system for {} of Fileset catalog {}.{}",
+                    k,
+                    catalogInfo.namespace(),
+                    catalogInfo.name(),
+                    e);
+                throw new ConnectionFailedException(
+                    "Failed to check Fileset catalog storage at %s (%s)",
+                    k,
+                    failureCategory(
+                        new ProbeInitializationException(e.getCause() != null ? e.getCause() : e)));
+              }
               try {
                 if (fs.exists(path) && fs.getFileStatus(path).isFile()) {
                   throw new IllegalArgumentException(

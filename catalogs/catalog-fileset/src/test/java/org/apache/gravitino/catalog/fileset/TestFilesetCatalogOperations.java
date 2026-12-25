@@ -4959,6 +4959,41 @@ public class TestFilesetCatalogOperations {
   }
 
   @Test
+  void testInitializeReportsNamedLocationFileSystemCreationFailure() throws IOException {
+    File credentialFile = new File(UNFORMALIZED_TEST_ROOT_PATH, "missing-service-account.json");
+    Assertions.assertFalse(credentialFile.exists());
+    String location = "gs://test-connection-bucket/catalog";
+    Map<String, String> properties =
+        ImmutableMap.of(
+            PROPERTY_MULTIPLE_LOCATIONS_PREFIX + "gcs",
+            location,
+            GRAVITINO_GCS_SERVICE_ACCOUNT_FILE,
+            credentialFile.getAbsolutePath());
+
+    try (FilesetCatalogOperations catalogOperations =
+        new FilesetCatalogOperations(store, secretManager)) {
+      // The provider fails while the file system is created for the named location check, before
+      // exists() is called.
+      ConnectionFailedException exception =
+          Assertions.assertThrows(
+              ConnectionFailedException.class,
+              () ->
+                  catalogOperations.initialize(
+                      properties,
+                      randomCatalogInfo("metalake", "catalog"),
+                      FILESET_PROPERTIES_METADATA));
+
+      Assertions.assertEquals(
+          "Failed to check Fileset catalog storage at location-gcs (filesystem initialization "
+              + "failed; check credentials and configuration)",
+          exception.getMessage());
+      Assertions.assertFalse(exception.getMessage().contains(credentialFile.getAbsolutePath()));
+      Assertions.assertFalse(exception.getMessage().contains(location));
+      Assertions.assertNull(exception.getCause());
+    }
+  }
+
+  @Test
   public void testTestConnectionAggregatesLocationResolutionAndProbeFailures() throws IOException {
     String unsupportedLocation = "unsupported://archive/{{catalog}}";
     Map<String, String> properties =
