@@ -52,6 +52,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -91,6 +92,25 @@ public class CatalogDoris2xIT extends BaseIT {
   public void resetSchema() {
     catalog.asSchemas().dropSchema(schemaName, true);
     createSchema();
+  }
+
+  @Test
+  void testJsonTypeRoundTrip() {
+    TableCatalog tables = catalog.asTableCatalog();
+    NameIdentifier identifier = NameIdentifier.of(schemaName, "t_json_type");
+    tables.createTable(
+        identifier,
+        new Column[] {
+          Column.of("id", Types.IntegerType.get(), null, false, false, null),
+          Column.of("payload", Types.VariantType.get(), null)
+        },
+        null,
+        Collections.emptyMap(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.hash(1, NamedReference.field("id")),
+        null);
+
+    assertEquals(Types.VariantType.get(), tables.loadTable(identifier).columns()[1].dataType());
   }
 
   @ParameterizedTest

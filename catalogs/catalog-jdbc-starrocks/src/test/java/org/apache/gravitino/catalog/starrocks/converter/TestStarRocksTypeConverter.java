@@ -23,15 +23,33 @@ import org.apache.gravitino.rel.types.Types;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+/** Tests conversions for StarRocks JDBC types. */
 class TestStarRocksTypeConverter {
+
+  private final StarRocksTypeConverter converter = new StarRocksTypeConverter();
+
   @Test
   void testDecimalPrecisionBoundary() {
-    StarRocksTypeConverter converter = new StarRocksTypeConverter();
     JdbcTypeBean decimal = new JdbcTypeBean("decimal");
     decimal.setScale(4);
     decimal.setColumnSize(38);
     Assertions.assertEquals(Types.DecimalType.of(38, 4), converter.toGravitino(decimal));
     decimal.setColumnSize(39);
     Assertions.assertEquals(Types.ExternalType.of("decimal(39,4)"), converter.toGravitino(decimal));
+  }
+
+  @Test
+  void testJsonTypeMapping() {
+    Assertions.assertEquals(
+        Types.VariantType.get(), converter.toGravitino(new JdbcTypeBean("json")));
+    Assertions.assertEquals(
+        Types.VariantType.get(), converter.toGravitino(new JdbcTypeBean("JSON")));
+    Assertions.assertEquals("json", converter.fromGravitino(Types.VariantType.get()));
+  }
+
+  @Test
+  void testUnmappedTypePreservesVendorName() {
+    Assertions.assertEquals(
+        Types.ExternalType.of("VendorType"), converter.toGravitino(new JdbcTypeBean("VendorType")));
   }
 }

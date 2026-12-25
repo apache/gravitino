@@ -118,6 +118,7 @@ Refer to
 | `FixedChar`    | `Char`         |
 | `String`       | `String`       |
 | `Binary`       | `Binary`       |
+| `Variant`      | `JSON`         |
 
 
 StarRocks doesn't support Gravitino `Fixed` `Timestamp_tz` `IntervalDay` `IntervalYear` `Union` `UUID` type.
