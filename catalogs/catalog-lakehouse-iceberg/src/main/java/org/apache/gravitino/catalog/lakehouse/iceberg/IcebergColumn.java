@@ -18,19 +18,46 @@
  */
 package org.apache.gravitino.catalog.lakehouse.iceberg;
 
+import javax.annotation.Nullable;
 import lombok.EqualsAndHashCode;
 import org.apache.gravitino.connector.BaseColumn;
+import org.apache.gravitino.connector.SupportsExternalId;
 
 /** Represents a column in an Apache Iceberg column. */
 @EqualsAndHashCode(callSuper = true)
-public class IcebergColumn extends BaseColumn {
+public class IcebergColumn extends BaseColumn implements SupportsExternalId {
+
+  @EqualsAndHashCode.Exclude @Nullable private String fieldId;
 
   private IcebergColumn() {}
 
+  /** {@inheritDoc} */
+  @Override
+  @Nullable
+  public String externalId() {
+    return fieldId;
+  }
+
+  void setFieldId(int id) {
+    fieldId = Integer.toString(id);
+  }
+
   /** A builder class for constructing IcebergColumn instances. */
   public static class Builder extends BaseColumnBuilder<Builder, IcebergColumn> {
-    /** Creates a new instance of {@link Builder}. */
+    @Nullable private String fieldId;
+
     private Builder() {}
+
+    /**
+     * Sets the Iceberg field ID for a column loaded from a schema.
+     *
+     * @param id the Iceberg field ID
+     * @return this builder
+     */
+    public Builder withFieldId(int id) {
+      fieldId = Integer.toString(id);
+      return this;
+    }
 
     /**
      * Internal method to build a IcebergColumn instance using the provided values.
@@ -40,6 +67,7 @@ public class IcebergColumn extends BaseColumn {
     @Override
     protected IcebergColumn internalBuild() {
       IcebergColumn icebergColumn = new IcebergColumn();
+      icebergColumn.fieldId = fieldId;
       icebergColumn.name = name;
       icebergColumn.comment = comment;
       icebergColumn.dataType = dataType;
