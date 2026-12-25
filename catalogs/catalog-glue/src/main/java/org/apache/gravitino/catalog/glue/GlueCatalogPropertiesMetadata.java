@@ -158,7 +158,7 @@ public class GlueCatalogPropertiesMetadata extends BaseCatalogPropertiesMetadata
               WAREHOUSE,
               stringEntry(
                   WAREHOUSE,
-                  "Base storage path used as warehouse when no explicit location is set"
+                  "Base S3 URI with a bucket used as warehouse when no explicit location is set"
                       + " at table creation time and the database declares no LocationUri"
                       + " (e.g. s3://my-bucket/warehouse)."
                       + " Table location is then derived as warehouse/database/table.",
@@ -233,22 +233,9 @@ public class GlueCatalogPropertiesMetadata extends BaseCatalogPropertiesMetadata
   }
 
   private static String checkWarehouse(String warehouse) {
-    URI uri;
-    try {
-      uri = new URI(warehouse);
-    } catch (URISyntaxException e) {
-      uri = null;
-    }
-    // A path without a scheme would become a location on the Gravitino server's local disk. The
-    // S3 requirement of Iceberg tables is checked when such a table is created, because Hive
-    // tables may live on other file systems.
     Preconditions.checkArgument(
-        uri != null
-            && uri.getScheme() != null
-            && StringUtils.isNotBlank(uri.getRawSchemeSpecificPart())
-            && (!uri.getScheme().toLowerCase(Locale.ROOT).startsWith("s3")
-                || GlueIcebergTableHelper.isS3Location(warehouse)),
-        "Property '%s' must be a URI with a scheme, such as s3://bucket/path, got: '%s'",
+        GlueIcebergTableHelper.isS3Location(warehouse),
+        "Property '%s' must be an s3://, s3a:// or s3n:// URI with a bucket, got: '%s'",
         WAREHOUSE,
         warehouse);
     return warehouse;

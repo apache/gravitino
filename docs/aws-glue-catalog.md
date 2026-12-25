@@ -49,7 +49,7 @@ Besides the [common catalog properties](./gravitino-server-config.md#catalog-pro
 | `aws-glue-api-call-timeout-ms`         | Upper bound in milliseconds for one Glue API call made by the catalog, including all retries. Also applied to the Glue calls of Iceberg tables, but not to S3 I/O.                                                                                                                                                                                                                                                    | `30000`       | No       | No        |
 | `aws-glue-api-call-attempt-timeout-ms` | Upper bound in milliseconds for a single attempt of a Glue API call. Also used as the connection and socket timeout of the S3 client used for Iceberg tables.                                                                                                                                                                                                                                                         | `10000`       | No       | No        |
 | `aws-glue-max-attempts`                | Maximum number of attempts of a Glue API call made by the catalog, including the first one. Retries apply to throttling and transient failures. Also applied to the Glue calls of Iceberg tables, but not to S3 I/O.                                                                                                                                                                                                  | `4`           | No       | No        |
-| `warehouse`                            | Base storage path used as the warehouse when no explicit `location` is specified at table creation time and the Glue database declares no `LocationUri` (e.g. `s3://my-bucket/warehouse`). Table location is then derived as `warehouse/database/table`. Must be a URI with a scheme. Iceberg tables need an `s3://`, `s3a://` or `s3n://` location.                                                                  | (none)        | Yes      | No        |
+| `warehouse`                            | Required S3 URI with a bucket (`s3://`, `s3a://` or `s3n://`), for example `s3://my-bucket/warehouse`. When neither a table `location` nor a Glue database `LocationUri` is set, the table location defaults to `warehouse/database/table`.                                                                                                                                                                           | (none)        | Yes      | No        |
 | `default-table-format`                 | Default format for tables created via Gravitino's `createTable()` API. Accepted values: `iceberg`, `hive`.                                                                                                                                                                                                                                                                                                            | `hive`        | No       | No        |
 | `table-format-filter`                  | Comma-separated list of table formats exposed by the catalog. Accepted values: `all`, `hive`, `iceberg`, `delta`, `parquet`. A table is `iceberg` when it has `table_type=ICEBERG`, and `hive` otherwise, including Delta tables registered by other engines, so `delta` and `parquet` match no table. Tables of other formats are absent from list, load, alter and drop, and cannot be created through the catalog. | `all`         | No       | No        |
 
@@ -58,6 +58,10 @@ Besides the [common catalog properties](./gravitino-server-config.md#catalog-pro
 :::
 
 ### Catalog Operations
+
+For a catalog created with a non-S3 `warehouse`, update the property to an S3 URI.
+The new default applies to future tables that inherit the warehouse. Existing tables keep their
+registered locations.
 
 Refer to [Manage Catalogs and Schemas](./manage-catalogs-and-schemas.md#catalog-operations) for more details.
 
