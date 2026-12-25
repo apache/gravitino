@@ -338,7 +338,12 @@ public abstract class BaseCatalog extends AbstractCatalog {
         NameIdentifier.of(tablePath.getDatabaseName(), tablePath.getObjectName());
 
     try {
-      boolean tableDropped = dropTableEntry(ident);
+      if (dropTableEntry(ident)) {
+        invalidateTable(tablePath);
+        return;
+      }
+
+      // Flink sends DROP VIEW to Catalog.dropTable as well.
       boolean viewDropped = false;
       try {
         viewDropped = catalog().asViewCatalog().dropView(ident);
@@ -346,11 +351,8 @@ public abstract class BaseCatalog extends AbstractCatalog {
         LOG.debug(
             "Catalog {} does not support views; skipping dropView for {}", catalogName(), ident, e);
       }
-      if (!tableDropped && !viewDropped && !ignoreIfNotExists) {
+      if (!viewDropped && !ignoreIfNotExists) {
         throw new TableNotExistException(catalogName(), tablePath);
-      }
-      if (tableDropped) {
-        invalidateTable(tablePath);
       }
     } catch (TableNotExistException e) {
       throw e;

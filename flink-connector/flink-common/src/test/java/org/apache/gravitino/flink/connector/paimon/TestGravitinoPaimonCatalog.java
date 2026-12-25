@@ -50,6 +50,7 @@ import org.apache.gravitino.flink.connector.catalog.BaseCatalog;
 import org.apache.gravitino.flink.connector.utils.CatalogCompat;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.TableCatalog;
+import org.apache.gravitino.rel.ViewCatalog;
 import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.indexes.Index;
 import org.apache.paimon.catalog.Identifier;
@@ -525,6 +526,34 @@ public abstract class TestGravitinoPaimonCatalog {
 
     Identifier expected = Identifier.create("mydb", "mytable");
     verify(mockInnerCatalog).invalidateTable(expected);
+  }
+
+  /**
+   * Verifies that a Paimon dropTable does not fail, and invalidates the native cache, when the
+   * request to drop a view of the same name would fail.
+   */
+  @Test
+  public void testDropTableInvalidatesNativeCacheWhenDroppingAViewWouldFail() throws Exception {
+    org.apache.paimon.catalog.Catalog mockInnerCatalog =
+        mock(org.apache.paimon.catalog.Catalog.class);
+    FlinkCatalog mockFlinkCatalog = mock(FlinkCatalog.class);
+    when(mockFlinkCatalog.catalog()).thenReturn(mockInnerCatalog);
+
+    Catalog mockCatalog = mock(Catalog.class);
+    TableCatalog mockTableCatalog = mock(TableCatalog.class);
+    ViewCatalog mockViewCatalog = mock(ViewCatalog.class);
+    when(mockCatalog.asTableCatalog()).thenReturn(mockTableCatalog);
+    when(mockCatalog.asViewCatalog()).thenReturn(mockViewCatalog);
+    when(mockTableCatalog.purgeTable(any())).thenReturn(true);
+    when(mockViewCatalog.dropView(any()))
+        .thenThrow(new RuntimeException("the request to drop the view failed"));
+
+    TestablePaimonCatalog cat =
+        new TestablePaimonCatalog(catalogCompat(), mockFlinkCatalog, mockCatalog);
+    ObjectPath path = new ObjectPath("mydb", "mytable");
+    cat.dropTable(path, false);
+
+    verify(mockInnerCatalog).invalidateTable(Identifier.create("mydb", "mytable"));
   }
 
   /** Verifies that Hadoop-prefixed catalog options are moved out of Paimon options. */
