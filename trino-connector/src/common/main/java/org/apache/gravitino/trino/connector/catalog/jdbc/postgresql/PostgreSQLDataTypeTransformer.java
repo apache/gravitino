@@ -24,14 +24,21 @@ import io.trino.spi.type.CharType;
 import io.trino.spi.type.TimeType;
 import io.trino.spi.type.TimestampType;
 import io.trino.spi.type.TimestampWithTimeZoneType;
+import io.trino.spi.type.VarcharType;
+import java.util.Locale;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Type.Name;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.trino.connector.GravitinoErrorCode;
 import org.apache.gravitino.trino.connector.util.GeneralDataTypeTransformer;
+import org.apache.gravitino.trino.connector.util.json.JsonCodec;
 
 /** Type transformer between PostgreSQL and Trino */
 public class PostgreSQLDataTypeTransformer extends GeneralDataTypeTransformer {
+
+  /** Trino's native JSON type loaded from the plugin class loader. */
+  public static final io.trino.spi.type.Type JSON_TYPE =
+      JsonCodec.getJsonType(PostgreSQLDataTypeTransformer.class.getClassLoader());
 
   @SuppressWarnings("UnusedVariable")
   private static final int POSTGRESQL_CHAR_LENGTH_LIMIT = 10485760;
@@ -85,9 +92,14 @@ public class PostgreSQLDataTypeTransformer extends GeneralDataTypeTransformer {
       // When precision is not set, the default precision is 3 (milliseconds precision)
       return TimeType.TIME_MILLIS;
     } else if (Name.EXTERNAL == type.name()) {
+      String catalogString =
+          ((Types.ExternalType) type).catalogString().trim().toLowerCase(Locale.ENGLISH);
+      if ("json".equals(catalogString) || "jsonb".equals(catalogString)) {
+        return JSON_TYPE;
+      }
       // Placeholder for metadata conversion. GravitinoMetadata resolves the actual type
       // from the JDBC reader and omits columns that the reader skips.
-      return io.trino.spi.type.VarcharType.createUnboundedVarcharType();
+      return VarcharType.createUnboundedVarcharType();
     }
 
     return super.getTrinoType(type);
@@ -119,6 +131,8 @@ public class PostgreSQLDataTypeTransformer extends GeneralDataTypeTransformer {
       }
 
       return Types.VarCharType.of(varcharType.getLength().get());
+    } else if (typeClass == JSON_TYPE.getClass()) {
+      return Types.ExternalType.of("jsonb");
     }
 
     return super.getGravitinoType(type);

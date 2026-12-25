@@ -24,6 +24,7 @@ import io.trino.spi.type.CharType;
 import io.trino.spi.type.TimeType;
 import io.trino.spi.type.TimestampType;
 import io.trino.spi.type.TimestampWithTimeZoneType;
+import io.trino.spi.type.VarcharType;
 import java.util.Optional;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Type.Name;
@@ -85,6 +86,19 @@ public class MySQLDataTypeTransformer extends GeneralDataTypeTransformer {
       return supported.equals(type) ? Optional.empty() : Optional.of(supported);
     }
     return super.getSupportedType(type);
+  }
+
+  @Override
+  public io.trino.spi.type.Type getCtasType(io.trino.spi.type.Type type) {
+    if (type instanceof CharType charType && charType.getLength() > MYSQL_CHAR_LENGTH_LIMIT) {
+      // MySQL SET columns can be exposed by the JDBC reader as char(n) with n > 255, which MySQL
+      // CHAR rejects. Map them to a writable VARCHAR or TEXT destination type for CTAS without
+      // relaxing explicit CREATE TABLE / ADD COLUMN CHAR(>255) validation.
+      return charType.getLength() <= MYSQL_VARCHAR_LENGTH_LIMIT
+          ? VarcharType.createVarcharType(charType.getLength())
+          : VarcharType.createUnboundedVarcharType();
+    }
+    return super.getCtasType(type);
   }
 
   @Override

@@ -22,6 +22,8 @@ import static io.trino.spi.StandardErrorCode.NOT_SUPPORTED;
 import static io.trino.spi.StandardErrorCode.TRANSACTION_ALREADY_ABORTED;
 import static org.apache.gravitino.trino.connector.GravitinoErrorCode.GRAVITINO_COLUMN_NOT_EXISTS;
 import static org.apache.gravitino.trino.connector.GravitinoErrorCode.GRAVITINO_TABLE_NOT_EXISTS;
+import static org.apache.gravitino.trino.connector.catalog.jdbc.mysql.MySQLPropertyMeta.TABLE_PRIMARY_KEY;
+import static org.apache.gravitino.trino.connector.catalog.jdbc.mysql.MySQLPropertyMeta.TABLE_UNIQUE_KEY;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
@@ -73,6 +75,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -255,12 +258,64 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
     if (columns.isEmpty()) {
       throw new TrinoException(NOT_SUPPORTED, "No readable JDBC columns in " + metadata.getTable());
     }
+    Set<String> visibleColumnNames =
+        columns.stream().map(ColumnMetadata::getName).collect(Collectors.toSet());
+    Map<String, Object> properties =
+        filterSkippedIndexProperties(metadata.getProperties(), visibleColumnNames);
     return new ConnectorTableMetadata(
         metadata.getTable(),
         columns,
-        metadata.getProperties(),
+        properties,
         metadata.getComment(),
         metadata.getCheckConstraints());
+  }
+
+  private static Map<String, Object> filterSkippedIndexProperties(
+      Map<String, Object> properties, Set<String> visibleColumnNames) {
+    if (!properties.containsKey(TABLE_PRIMARY_KEY) && !properties.containsKey(TABLE_UNIQUE_KEY)) {
+      return properties;
+    }
+    Map<String, Object> filtered = new LinkedHashMap<>(properties);
+    Object primaryKeyValue = filtered.get(TABLE_PRIMARY_KEY);
+    if (primaryKeyValue instanceof List<?> primaryKeyColumns) {
+      boolean allVisible =
+          primaryKeyColumns.stream()
+              .allMatch(
+                  col ->
+                      col instanceof String colName
+                          && visibleColumnNames.contains(colName.toLowerCase(Locale.ENGLISH)));
+      if (!allVisible) {
+        filtered.remove(TABLE_PRIMARY_KEY);
+      }
+    }
+    Object uniqueKeyValue = filtered.get(TABLE_UNIQUE_KEY);
+    if (uniqueKeyValue instanceof List<?> uniqueKeys) {
+      List<Object> keptUniqueKeys = new ArrayList<>();
+      for (Object entry : uniqueKeys) {
+        if (entry instanceof String uniqueKey
+            && isUniqueKeyVisible(uniqueKey, visibleColumnNames)) {
+          keptUniqueKeys.add(uniqueKey);
+        }
+      }
+      if (keptUniqueKeys.isEmpty()) {
+        filtered.remove(TABLE_UNIQUE_KEY);
+      } else {
+        filtered.put(TABLE_UNIQUE_KEY, keptUniqueKeys);
+      }
+    }
+    return filtered;
+  }
+
+  private static boolean isUniqueKeyVisible(String uniqueKey, Set<String> visibleColumnNames) {
+    int separator = uniqueKey.indexOf(':');
+    String columnsPart = separator >= 0 ? uniqueKey.substring(separator + 1) : uniqueKey;
+    for (String column : columnsPart.split(",")) {
+      String normalized = column.trim().toLowerCase(Locale.ENGLISH);
+      if (normalized.isEmpty() || !visibleColumnNames.contains(normalized)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private static boolean hasExternalElement(GravitinoColumn column) {
@@ -360,8 +415,9 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
       }
     }
 
-    // Create the table in the Gravitino catalog
-    GravitinoTable table = metadataAdapter.createTable(tableMetadata);
+    // Create the table in the Gravitino catalog, mapping any CTAS-only destination types.
+    ConnectorTableMetadata ctasTableMetadata = normalizeCtasTableMetadata(tableMetadata);
+    GravitinoTable table = metadataAdapter.createTable(ctasTableMetadata);
     catalogConnectorMetadata.createTable(table, false);
     ConnectorInsertTableHandle insertTableHandle;
     try {
@@ -509,7 +565,7 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
   @Override
   public void dropColumn(
       ConnectorSession session, ConnectorTableHandle tableHandle, ColumnHandle column) {
-    String columnName = getColumnName(column);
+    String columnName = resolveColumnNameForDdl(tableHandle, column);
     catalogConnectorMetadata.dropColumn(getTableName(tableHandle), columnName);
   }
 
@@ -519,14 +575,14 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
       ConnectorTableHandle tableHandle,
       ColumnHandle source,
       String target) {
-    String columnName = getColumnName(source);
+    String columnName = resolveColumnNameForDdl(tableHandle, source);
     catalogConnectorMetadata.renameColumn(getTableName(tableHandle), columnName, target);
   }
 
   @Override
   public void setColumnType(
       ConnectorSession session, ConnectorTableHandle tableHandle, ColumnHandle column, Type type) {
-    String columnName = getColumnName(column);
+    String columnName = resolveColumnNameForDdl(tableHandle, column);
     GravitinoColumn gravitinoColumn =
         createColumn(
             tableHandle, ColumnMetadata.builder().setName(columnName).setType(type).build());
@@ -540,12 +596,63 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
       ConnectorTableHandle tableHandle,
       ColumnHandle column,
       Optional<String> comment) {
-    String columnName = getColumnName(column);
+    String columnName = resolveColumnNameForDdl(tableHandle, column);
     String commentString = "";
     if (comment.isPresent() && !StringUtils.isBlank(comment.get())) {
       commentString = comment.get();
     }
     catalogConnectorMetadata.setColumnComment(getTableName(tableHandle), columnName, commentString);
+  }
+
+  private ConnectorTableMetadata normalizeCtasTableMetadata(ConnectorTableMetadata tableMetadata) {
+    List<ColumnMetadata> columns = tableMetadata.getColumns();
+    List<ColumnMetadata> normalized = null;
+    for (int i = 0; i < columns.size(); i++) {
+      ColumnMetadata column = columns.get(i);
+      Type ctasType = metadataAdapter.getDataTypeTransformer().getCtasType(column.getType());
+      if (!ctasType.equals(column.getType())) {
+        if (normalized == null) {
+          normalized = new ArrayList<>(columns.subList(0, i));
+        }
+        normalized.add(ColumnMetadata.builderFrom(column).setType(ctasType).build());
+      } else if (normalized != null) {
+        normalized.add(column);
+      }
+    }
+    if (normalized == null) {
+      return tableMetadata;
+    }
+    return new ConnectorTableMetadata(
+        tableMetadata.getTable(),
+        normalized,
+        tableMetadata.getProperties(),
+        tableMetadata.getComment(),
+        tableMetadata.getCheckConstraints());
+  }
+
+  private String resolveColumnNameForDdl(
+      ConnectorTableHandle tableHandle, ColumnHandle columnHandle) {
+    String columnName = getColumnName(columnHandle);
+    if (!catalogConnectorMetadata.isJdbcCatalog()) {
+      return columnName;
+    }
+    SchemaTableName tableName = getTableName(tableHandle);
+    GravitinoTable table =
+        catalogConnectorMetadata.getTable(tableName.getSchemaName(), tableName.getTableName());
+    String folded = columnName.toLowerCase(Locale.ENGLISH);
+    List<String> matches =
+        table.getColumns().stream()
+            .map(GravitinoColumn::getName)
+            .filter(name -> name.toLowerCase(Locale.ENGLISH).equals(folded))
+            .toList();
+    if (matches.size() > 1) {
+      throw new TrinoException(
+          NOT_SUPPORTED,
+          String.format(
+              "Column '%s' in table %s matches multiple physical columns %s; ambiguous column DDL is not supported",
+              columnName, tableName, matches));
+    }
+    return matches.size() == 1 ? matches.get(0) : columnName;
   }
 
   @Override
