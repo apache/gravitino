@@ -30,6 +30,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.Lists;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -73,6 +74,7 @@ import org.apache.gravitino.storage.relational.po.SemanticModelVersionInfoPO.Pub
 import org.apache.gravitino.storage.relational.po.cache.OperateType;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
+import org.apache.gravitino.utils.HierarchicalSchemaUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
 import org.slf4j.Logger;
@@ -84,6 +86,7 @@ public class SemanticModelMetaService {
   private static final Logger LOG = LoggerFactory.getLogger(SemanticModelMetaService.class);
   private static final int METRIC_INSERT_BATCH_SIZE = 1000;
   private static final int SOURCE_INSERT_BATCH_SIZE = 1000;
+  private static final int PUBLICATION_STATE_BATCH_SIZE = 500;
   private static final SemanticModelMetaService INSTANCE = new SemanticModelMetaService();
 
   private final BasePOStorageOps<SemanticModelPO, SemanticModelMetaMapper> activeOps =
@@ -210,6 +213,59 @@ public class SemanticModelMetaService {
     return listSemanticModelPOs(namespace, identityOps).stream()
         .map(po -> NameIdentifier.of(namespace, po.getSemanticModelName()))
         .toList();
+  }
+
+  /**
+   * Returns whether each existing Semantic Model has a published (active) revision, looked up in
+   * batches per schema without loading definition snapshots. Models that do not exist are omitted
+   * from the returned map.
+   *
+   * @param identifiers the Semantic Model identifiers to check
+   * @return map from existing model identifier to {@code true} if {@code active_version > 0}, or
+   *     {@code false} if {@code active_version == 0}
+   */
+  public Map<NameIdentifier, Boolean> getSemanticModelPublishedStates(
+      Collection<NameIdentifier> identifiers) {
+    Map<NameIdentifier, Boolean> results = new LinkedHashMap<>();
+    if (identifiers.isEmpty()) {
+      return results;
+    }
+    Map<Namespace, List<NameIdentifier>> byNamespace = new LinkedHashMap<>();
+    for (NameIdentifier identifier : identifiers) {
+      NameIdentifierUtil.checkSemanticModel(identifier);
+      byNamespace
+          .computeIfAbsent(identifier.namespace(), ignored -> new ArrayList<>())
+          .add(identifier);
+    }
+    String separator = HierarchicalSchemaUtil.schemaSeparator();
+    for (Map.Entry<Namespace, List<NameIdentifier>> entry : byNamespace.entrySet()) {
+      Namespace namespace = entry.getKey();
+      String metalakeName = namespace.level(0);
+      String catalogName = namespace.level(1);
+      String physicalSchemaName =
+          HierarchicalSchemaUtil.logicalToPhysical(namespace.level(2), separator);
+      Map<String, List<NameIdentifier>> byName =
+          entry.getValue().stream().collect(Collectors.groupingBy(NameIdentifier::name));
+      List<String> names = new ArrayList<>(byName.keySet());
+      for (List<String> batch : Lists.partition(names, PUBLICATION_STATE_BATCH_SIZE)) {
+        List<SemanticModelPO> rows =
+            SessionUtils.getWithoutCommit(
+                SemanticModelMetaMapper.class,
+                mapper ->
+                    mapper.listActiveVersionsByFullQualifiedNames(
+                        metalakeName, catalogName, physicalSchemaName, batch));
+        for (SemanticModelPO row : rows) {
+          boolean published = row.getActiveVersion() > 0;
+          List<NameIdentifier> matched = byName.get(row.getSemanticModelName());
+          if (matched != null) {
+            for (NameIdentifier identifier : matched) {
+              results.put(identifier, published);
+            }
+          }
+        }
+      }
+    }
+    return results;
   }
 
   /** Lists retained revision metadata newest first. */

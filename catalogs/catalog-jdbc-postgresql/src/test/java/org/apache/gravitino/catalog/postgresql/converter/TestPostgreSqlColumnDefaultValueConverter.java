@@ -21,6 +21,8 @@ package org.apache.gravitino.catalog.postgresql.converter;
 import static org.apache.gravitino.rel.Column.DEFAULT_VALUE_OF_CURRENT_TIMESTAMP;
 
 import com.google.common.io.BaseEncoding;
+import java.time.OffsetDateTime;
+import java.util.UUID;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcTypeConverter;
 import org.apache.gravitino.dto.rel.expressions.LiteralDTO;
 import org.apache.gravitino.dto.util.DTOConverters;
@@ -36,6 +38,28 @@ public class TestPostgreSqlColumnDefaultValueConverter {
 
   private final PostgreSqlColumnDefaultValueConverter converter =
       new PostgreSqlColumnDefaultValueConverter();
+
+  @Test
+  void testTypedDefaultsPreserveOffsetPrecisionAndExpressions() {
+    JdbcTypeConverter.JdbcTypeBean uuid = new JdbcTypeConverter.JdbcTypeBean("uuid");
+    String id = "550e8400-e29b-41d4-a716-446655440000";
+    Assertions.assertEquals(
+        Literals.of(UUID.fromString(id), Types.UUIDType.get()),
+        converter.toGravitino(uuid, "'" + id + "'::uuid", false, true));
+    Assertions.assertEquals(
+        UnparsedExpression.of("gen_random_uuid()"),
+        converter.toGravitino(uuid, "gen_random_uuid()", false, true));
+    JdbcTypeConverter.JdbcTypeBean zoned = new JdbcTypeConverter.JdbcTypeBean("timestamptz");
+    zoned.setDatetimePrecision(3);
+    Assertions.assertEquals(
+        Literals.of(
+            OffsetDateTime.parse("2024-01-02T03:04:05.123+05:30"),
+            Types.TimestampType.withTimeZone(3)),
+        converter.toGravitino(
+            zoned, "'2024-01-02 03:04:05.123+05:30'::timestamp with time zone", false, true));
+    Assertions.assertEquals(
+        UnparsedExpression.of("now()"), converter.toGravitino(zoned, "now()", false, true));
+  }
 
   @ParameterizedTest
   @ValueSource(strings = {"4142", "0080ff", ""})
