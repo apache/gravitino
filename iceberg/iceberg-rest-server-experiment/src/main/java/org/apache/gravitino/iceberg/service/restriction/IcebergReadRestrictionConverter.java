@@ -110,7 +110,7 @@ public final class IcebergReadRestrictionConverter {
           new SqlRestrictionBinding(entry.getValue(), schema, snapshot, field);
       IcebergFunction<?, ?> projection =
           new SqlRestrictionMasks(field, new SqlRestrictionPredicates(binding))
-              .resolve(entry.getValue().body());
+              .resolve(entry.getValue());
       if (projection != null) {
         projections.add(projection);
       }

@@ -155,6 +155,9 @@ paths:
   /metalakes/{metalake}/policies:
     $ref: "./policies.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1policies"
 
+  /metalakes/{metalake}/policy-previews:
+    $ref: "./policies.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1policy-previews"
+
   /metalakes/{metalake}/policies/{policy}:
     $ref: "./policies.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1policies~1%7Bpolicy%7D"
 

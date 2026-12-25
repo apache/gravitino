@@ -157,6 +157,25 @@ public class PolicyEntity implements Entity, Auditable, HasIdentifier {
     return copy;
   }
 
+  /**
+   * Returns a copy of this policy with another enabled state, without re-validating stored content.
+   *
+   * @param enabled the enabled state of the copy
+   * @return the copied policy
+   */
+  public PolicyEntity copyWithEnabled(boolean enabled) {
+    return PolicyEntity.builder()
+        .withId(id)
+        .withName(name)
+        .withNamespace(namespace)
+        .withPolicyType(policyType)
+        .withComment(comment)
+        .withEnabled(enabled)
+        .withContent(content)
+        .withAuditInfo(auditInfo)
+        .buildSkippingContentValidation();
+  }
+
   @Override
   public void validate() throws IllegalArgumentException {
     Entity.super.validate();

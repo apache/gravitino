@@ -61,13 +61,31 @@ public class EffectiveTagResolver {
 
   private final EntityStore entityStore;
 
+  private final RelationReader relationReader;
+
   /**
    * Creates an effective tag resolver.
    *
    * @param entityStore The entity store used to read tag relations.
    */
   public EffectiveTagResolver(EntityStore entityStore) {
+    this(
+        entityStore,
+        (type, identifiers, identifierType) ->
+            entityStore
+                .relationOperations()
+                .batchListEntitiesByRelation(type, identifiers, identifierType));
+  }
+
+  /**
+   * Creates an effective tag resolver with a custom reader for batch resolution.
+   *
+   * @param entityStore The entity store.
+   * @param relationReader The reader for batch relation queries.
+   */
+  public EffectiveTagResolver(EntityStore entityStore, RelationReader relationReader) {
     this.entityStore = entityStore;
+    this.relationReader = relationReader;
   }
 
   /**
@@ -222,12 +240,10 @@ public class EffectiveTagResolver {
       }
       try {
         for (RelationalEntity<?> relation :
-            entityStore
-                .relationOperations()
-                .batchListEntitiesByRelation(
-                    SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
-                    identifiers,
-                    entry.getKey())) {
+            relationReader.read(
+                SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL,
+                identifiers,
+                entry.getKey())) {
           directTags
               .computeIfAbsent(
                   objectsByIdentifier.get(relation.source()), ignored -> new ArrayList<>())
@@ -319,7 +335,14 @@ public class EffectiveTagResolver {
     }
   }
 
-  private MetadataObject normalizeForLookup(String metalake, MetadataObject object) {
+  /**
+   * Normalizes an object's name the way tag relations are keyed.
+   *
+   * @param metalake the metalake name
+   * @param object the object as requested
+   * @return the normalized object
+   */
+  public MetadataObject normalizeForLookup(String metalake, MetadataObject object) {
     switch (object.type()) {
       case SCHEMA:
       case TABLE:
