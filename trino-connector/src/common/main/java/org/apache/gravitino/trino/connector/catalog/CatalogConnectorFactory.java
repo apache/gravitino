@@ -19,6 +19,7 @@
 package org.apache.gravitino.trino.connector.catalog;
 
 import java.util.Set;
+import org.apache.gravitino.trino.connector.GravitinoConfig;
 import org.apache.gravitino.trino.connector.metadata.GravitinoCatalog;
 
 /**
@@ -32,6 +33,16 @@ public interface CatalogConnectorFactory {
    * @return CatalogConnectorContext builder
    */
   CatalogConnectorContext.Builder createCatalogConnectorContextBuilder(GravitinoCatalog catalog);
+
+  /**
+   * Re-configures the factory with the current connector configuration. The static
+   * connector may be loaded after catalogs created by Gravitino; when it is, the
+   * authoritative static configuration must be propagated to the adapters so they do not
+   * keep the configuration of whichever connector happened to be created first.
+   *
+   * @param config the authoritative Gravitino connector configuration
+   */
+  default void updateConfig(GravitinoConfig config) {}
 
   /**
    * Get supported catalog providers

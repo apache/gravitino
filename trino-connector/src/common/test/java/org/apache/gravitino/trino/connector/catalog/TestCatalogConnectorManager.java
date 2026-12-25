@@ -1283,6 +1283,21 @@ public class TestCatalogConnectorManager {
   }
 
   @Test
+  public void testUpdateConfigPropagatesToCatalogFactory() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    CatalogConnectorManager manager = fixture.createManager(ImmutableMap.of());
+    // The fixture applies an initial config through manager.config(); ignore that call so the
+    // assertion targets only the explicit re-application below.
+    Mockito.clearInvocations(fixture.catalogFactory);
+
+    GravitinoConfig newConfig =
+        fixture.config(ImmutableMap.of("gravitino.iceberg.rest-routing-enabled", "false"));
+    manager.updateConfig(newConfig);
+
+    verify(fixture.catalogFactory, times(1)).updateConfig(newConfig);
+  }
+
+  @Test
   public void testSkippedCatalogUnregisterFailureIsNotReportedAsDeletion() throws Exception {
     LoadFixture fixture = new LoadFixture();
     fixture.withCatalogs(mockCatalog("memory", "memory", Catalog.Type.RELATIONAL));
