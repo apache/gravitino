@@ -30,6 +30,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.apache.commons.io.FileUtils;
+import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.function.FunctionCatalog;
 import org.apache.gravitino.spark.connector.ConnectorConstants;
 import org.apache.gravitino.spark.connector.integration.test.util.SparkTableInfo;
 import org.apache.gravitino.spark.connector.integration.test.util.SparkTableInfo.SparkColumnInfo;
@@ -192,6 +194,11 @@ public abstract class SparkCommonIT extends SparkEnvIT {
             database -> {
               sql("USE " + getCatalogName() + "." + database);
               listTableNames().forEach(table -> dropTableIfExists(table));
+              if (database.equals(functionSchemaName)) {
+                FunctionCatalog functions = getGravitinoCatalog().asFunctionCatalog();
+                functions.dropFunction(NameIdentifier.of(database, functionName));
+                functions.dropFunction(NameIdentifier.of(database, nonSparkFunctionName));
+              }
               dropDatabaseIfExists(database);
             });
   }
