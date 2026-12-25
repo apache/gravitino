@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.spark.connector.jdbc;
 
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
@@ -43,6 +44,8 @@ import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
 import org.apache.spark.sql.execution.datasources.jdbc.JDBCOptions;
 import org.apache.spark.sql.internal.SQLConf;
+import org.apache.spark.sql.jdbc.JdbcDialect;
+import org.apache.spark.sql.jdbc.JdbcDialects;
 import org.apache.spark.sql.types.DataTypes;
 import org.apache.spark.sql.util.CaseInsensitiveStringMap;
 import org.junit.jupiter.api.Assertions;
@@ -56,6 +59,58 @@ import org.mockito.MockedStatic;
 
 /** Unit tests for JDBC catalog credentials and timestamp option handling. */
 public class TestGravitinoJdbcCatalog {
+
+  @Test
+  void testOceanBaseSchemaProbeQuotesIdentifiers() throws Exception {
+    String url = "jdbc:oceanbase://localhost:2881";
+    JdbcDialect original = JdbcDialects.get(url);
+    JdbcDialect mysql = JdbcDialects.get("jdbc:mysql://localhost:2881");
+    JDBCOptions options = oceanBaseOptions(url);
+    JdbcDialect dialect = JdbcDialects.get(options.url());
+    Assertions.assertEquals(
+        "`db`.`t``1`", dialect.quoteIdentifier("db") + "." + dialect.quoteIdentifier("t`1"));
+    Assertions.assertEquals("`a.b`", dialect.quoteIdentifier("a.b"));
+    Assertions.assertSame(original, JdbcDialects.get(url));
+    Assertions.assertSame(
+        mysql, JdbcDialects.get(oceanBaseOptions("jdbc:mysql://localhost:2881").url()));
+  }
+
+  @Test
+  void testExistingOceanBaseDialectTakesPrecedence() throws Exception {
+    String url = "jdbc:oceanbase://localhost:2882";
+    JdbcDialect custom = mock(JdbcDialect.class, CALLS_REAL_METHODS);
+    when(custom.canHandle(url)).thenReturn(true);
+    JdbcDialects.registerDialect(custom);
+    try {
+      Assertions.assertSame(custom, JdbcDialects.get(oceanBaseOptions(url).url()));
+    } finally {
+      JdbcDialects.unregisterDialect(custom);
+    }
+  }
+
+  private static JDBCOptions oceanBaseOptions(String url) throws Exception {
+    try (MockedStatic<GravitinoCatalogManager> global = mockStatic(GravitinoCatalogManager.class)) {
+      global.when(GravitinoCatalogManager::get).thenReturn(mock(GravitinoCatalogManager.class));
+      SupportsCredentials credentials = mock(SupportsCredentials.class);
+      when(credentials.getCredentials()).thenReturn(new Credential[0]);
+      GravitinoJdbcCatalog catalog = catalog("jdbc-oceanbase", credentials);
+      // No connection is opened. Use a driver available on the test classpath.
+      TableCatalog physical =
+          catalog.createAndInitSparkCatalog(
+              "ob",
+              new CaseInsensitiveStringMap(Map.of()),
+              Map.of(
+                  "jdbc-url",
+                  url,
+                  "jdbc-driver",
+                  "org.postgresql.Driver",
+                  "jdbc-user",
+                  "user",
+                  "jdbc-password",
+                  "password"));
+      return (JDBCOptions) FieldUtils.readField(physical, "options", true);
+    }
+  }
 
   @ParameterizedTest
   @ValueSource(

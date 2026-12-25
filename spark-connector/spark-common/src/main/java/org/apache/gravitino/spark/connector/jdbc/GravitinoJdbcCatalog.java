@@ -21,6 +21,7 @@ package org.apache.gravitino.spark.connector.jdbc;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.common.collect.MapMaker;
 import com.google.common.collect.Maps;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -56,6 +57,7 @@ import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCTable;
 import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCTableCatalog;
 import org.apache.spark.sql.jdbc.JdbcDialect;
 import org.apache.spark.sql.jdbc.JdbcDialects;
+import org.apache.spark.sql.jdbc.NoopDialect$;
 import org.apache.spark.sql.util.CaseInsensitiveStringMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -91,7 +93,15 @@ public class GravitinoJdbcCatalog extends BaseCatalog {
   @Override
   protected TableCatalog createAndInitSparkCatalog(
       String name, CaseInsensitiveStringMap options, Map<String, String> properties) {
-    Map<String, String> all = jdbcOptions(gravitinoCatalog(), options, properties);
+    Catalog source = gravitinoCatalog();
+    Map<String, String> all = jdbcOptions(source, options, properties);
+    String url = all.get(JdbcPropertiesConstants.SPARK_JDBC_URL);
+    if ("jdbc-oceanbase".equalsIgnoreCase(source.provider())
+        && url != null
+        && url.regionMatches(true, 0, "jdbc:oceanbase:", 0, "jdbc:oceanbase:".length())
+        && JdbcDialects.get(url) == NoopDialect$.MODULE$) {
+      all.put(JdbcPropertiesConstants.SPARK_JDBC_URL, OceanBaseDialect.bind(url));
+    }
     useTimestampNtz = false;
     if (supportsPreferTimestampNtz()) {
       String value = preferTimestampNtz(options, properties);
@@ -447,5 +457,35 @@ public class GravitinoJdbcCatalog extends BaseCatalog {
       }
     }
     return "false";
+  }
+
+  // Spark caches the dialect during JDBCTableCatalog initialization and looks it up again
+  // when planning scans. Restrict the JVM-wide registry entry to this catalog's URL object.
+  private static final class OceanBaseDialect extends JdbcDialect {
+    private static final Set<String> URLS =
+        Collections.newSetFromMap(new MapMaker().weakKeys().makeMap());
+
+    static {
+      JdbcDialects.registerDialect(new OceanBaseDialect());
+    }
+
+    private static String bind(String url) {
+      // Weak keys use identity, so an unrelated session using the same URL keeps its dialect.
+      String scopedUrl = new String(url);
+      URLS.add(scopedUrl);
+      return scopedUrl;
+    }
+
+    /** Matches only URLs owned by Gravitino OceanBase catalogs. */
+    @Override
+    public boolean canHandle(String url) {
+      return url != null && URLS.contains(url);
+    }
+
+    /** Quotes a single MySQL-compatible OceanBase identifier. */
+    @Override
+    public String quoteIdentifier(String name) {
+      return "`" + name.replace("`", "``") + "`";
+    }
   }
 }
