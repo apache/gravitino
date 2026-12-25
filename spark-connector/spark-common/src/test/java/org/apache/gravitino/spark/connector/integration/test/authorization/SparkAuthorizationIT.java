@@ -44,12 +44,21 @@ import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.client.GravitinoMetalake;
 import org.apache.gravitino.credential.JdbcCredential;
 import org.apache.gravitino.exceptions.ForbiddenException;
+import org.apache.gravitino.function.FunctionCatalog;
+import org.apache.gravitino.function.FunctionDefinition;
+import org.apache.gravitino.function.FunctionDefinitions;
+import org.apache.gravitino.function.FunctionImpl;
+import org.apache.gravitino.function.FunctionImpls;
+import org.apache.gravitino.function.FunctionParam;
+import org.apache.gravitino.function.FunctionParams;
+import org.apache.gravitino.function.FunctionType;
 import org.apache.gravitino.integration.test.util.BaseIT;
 import org.apache.gravitino.integration.test.util.TestDatabaseName;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableCatalog;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.spark.connector.GravitinoSparkConfig;
+import org.apache.gravitino.spark.connector.functions.StringLengthFunction;
 import org.apache.gravitino.spark.connector.jdbc.JdbcPropertiesConstants;
 import org.apache.gravitino.spark.connector.plugin.GravitinoSparkPlugin;
 import org.apache.spark.SparkConf;
@@ -225,6 +234,41 @@ public abstract class SparkAuthorizationIT extends BaseIT {
           catalogObject,
           ImmutableList.of(
               Privileges.UseSecrets.allow(), Privileges.IncludeCredentialSecrets.allow()));
+    }
+  }
+
+  @Test
+  @Order(1)
+  void testFunctionScopedExecuteWithFoldedName() {
+    GravitinoMetalake metalake = client.loadMetalake(METALAKE);
+    FunctionCatalog functions = metalake.loadCatalog(JDBC_CATALOG).asFunctionCatalog();
+    NameIdentifier mixed = NameIdentifier.of(JDBC_DATABASE, "CaseMix");
+    NameIdentifier exact = NameIdentifier.of(JDBC_DATABASE, "casemix");
+    FunctionDefinition[] definitions = {
+      FunctionDefinitions.of(
+          new FunctionParam[] {FunctionParams.of("input", Types.StringType.get())},
+          Types.IntegerType.get(),
+          new FunctionImpl[] {
+            FunctionImpls.ofJava(
+                FunctionImpl.RuntimeType.SPARK, StringLengthFunction.class.getName())
+          })
+    };
+    functions.registerFunction(mixed, "", FunctionType.SCALAR, true, definitions);
+    try {
+      metalake.grantPrivilegesToRole(
+          ROLE,
+          MetadataObjects.of(
+              ImmutableList.of(JDBC_CATALOG, JDBC_DATABASE, mixed.name()),
+              MetadataObject.Type.FUNCTION),
+          ImmutableList.of(Privileges.ExecuteFunction.allow()));
+      String query = "SELECT " + JDBC_CATALOG + "." + JDBC_DATABASE + ".casemix('abc')";
+      Assertions.assertEquals(3, normalUserSparkSession.sql(query).first().getInt(0));
+      // The exact spelling now exists but is hidden from this user.
+      functions.registerFunction(exact, "", FunctionType.SCALAR, true, definitions);
+      assertThrows(ForbiddenException.class, () -> normalUserSparkSession.sql(query).collect());
+    } finally {
+      functions.dropFunction(exact);
+      functions.dropFunction(mixed);
     }
   }
 

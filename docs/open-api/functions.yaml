@@ -88,6 +88,29 @@ paths:
         "5xx":
           $ref: "./openapi.yaml#/components/responses/ServerErrorResponse"
 
+  /metalakes/{metalake}/catalogs/{catalog}/schemas/{schema}/functions/{function}/candidates:
+    parameters:
+      - $ref: "./openapi.yaml#/components/parameters/metalake"
+      - $ref: "./openapi.yaml#/components/parameters/catalog"
+      - $ref: "./openapi.yaml#/components/parameters/schema"
+      - $ref: "./openapi.yaml#/components/parameters/function"
+    get:
+      tags:
+        - function
+      summary: List visible function names for case-insensitive resolution
+      operationId: listFunctionCandidates
+      description: >-
+        An exact name takes precedence even when hidden, in which case the list is empty.
+        Otherwise returns visible case-insensitive matches. Load the selected function by
+        its registered name to check access.
+      responses:
+        "200":
+          $ref: "./openapi.yaml#/components/responses/EntityListResponse"
+        "403":
+          $ref: "./openapi.yaml#/components/responses/ForbiddenErrorResponse"
+        "5xx":
+          $ref: "./openapi.yaml#/components/responses/ServerErrorResponse"
+
   /metalakes/{metalake}/catalogs/{catalog}/schemas/{schema}/functions/{function}:
     parameters:
       - $ref: "./openapi.yaml#/components/parameters/metalake"

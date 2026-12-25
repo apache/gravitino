@@ -72,19 +72,17 @@ class FunctionCatalogOperations implements FunctionCatalog {
   @Override
   public NameIdentifier[] listFunctions(Namespace namespace) throws NoSuchSchemaException {
     checkFunctionNamespace(namespace);
+    return listFunctionNames(formatFunctionRequestPath(getFunctionFullNamespace(namespace)));
+  }
 
-    Namespace fullNamespace = getFunctionFullNamespace(namespace);
-    EntityListResponse resp =
-        restClient.get(
-            formatFunctionRequestPath(fullNamespace),
-            EntityListResponse.class,
-            Collections.emptyMap(),
-            ErrorHandlers.functionErrorHandler());
-    resp.validate();
-
-    return Arrays.stream(resp.identifiers())
-        .map(ident -> NameIdentifier.of(ident.namespace().level(2), ident.name()))
-        .toArray(NameIdentifier[]::new);
+  @Override
+  public NameIdentifier[] listFunctionCandidates(NameIdentifier ident) {
+    checkFunctionNameIdentifier(ident);
+    return listFunctionNames(
+        formatFunctionRequestPath(getFunctionFullNamespace(ident.namespace()))
+            + "/"
+            + RESTUtils.encodeString(ident.name())
+            + "/candidates");
   }
 
   /**
@@ -293,5 +291,19 @@ class FunctionCatalogOperations implements FunctionCatalog {
     return Arrays.stream(definitions)
         .map(DTOConverters::toFunctionDefinitionDTO)
         .toArray(FunctionDefinitionDTO[]::new);
+  }
+
+  private NameIdentifier[] listFunctionNames(String path) {
+    EntityListResponse resp =
+        restClient.get(
+            path,
+            EntityListResponse.class,
+            Collections.emptyMap(),
+            ErrorHandlers.functionErrorHandler());
+    resp.validate();
+
+    return Arrays.stream(resp.identifiers())
+        .map(ident -> NameIdentifier.of(ident.namespace().level(2), ident.name()))
+        .toArray(NameIdentifier[]::new);
   }
 }

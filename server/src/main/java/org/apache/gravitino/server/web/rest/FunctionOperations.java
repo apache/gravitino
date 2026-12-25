@@ -21,6 +21,7 @@ package org.apache.gravitino.server.web.rest;
 import com.codahale.metrics.annotation.ResponseMetered;
 import com.codahale.metrics.annotation.Timed;
 import java.util.Arrays;
+import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.servlet.http.HttpServletRequest;
 import javax.ws.rs.DELETE;
@@ -91,55 +92,28 @@ public class FunctionOperations {
       @PathParam("catalog") @AuthorizationMetadata(type = Entity.EntityType.CATALOG) String catalog,
       @PathParam("schema") @AuthorizationMetadata(type = Entity.EntityType.SCHEMA) String schema,
       @QueryParam("details") @DefaultValue("false") boolean details) {
-    try {
-      LOG.info("Received list functions request for schema: {}.{}.{}", metalake, catalog, schema);
-      return Utils.doAs(
-          httpRequest,
-          () -> {
-            Namespace namespace = NamespaceUtil.ofFunction(metalake, catalog, schema);
-            if (!details) {
-              NameIdentifier[] identifiers = dispatcher.listFunctions(namespace);
-              identifiers = identifiers == null ? new NameIdentifier[0] : identifiers;
-              identifiers =
-                  MetadataAuthzHelper.filterByExpression(
-                      metalake,
-                      AuthorizationExpressionConstants.FILTER_FUNCTION_AUTHORIZATION_EXPRESSION,
-                      Entity.EntityType.FUNCTION,
-                      identifiers);
-              LOG.info(
-                  "List {} function names under schema: {}.{}.{}",
-                  identifiers.length,
-                  metalake,
-                  catalog,
-                  schema);
-              return Utils.ok(new EntityListResponse(identifiers));
-            }
+    return listFunctions(metalake, catalog, schema, details, null);
+  }
 
-            Function[] functions = dispatcher.listFunctionInfos(namespace);
-            functions = functions == null ? new Function[0] : functions;
-            functions =
-                MetadataAuthzHelper.filterByExpression(
-                    metalake,
-                    AuthorizationExpressionConstants.FILTER_FUNCTION_AUTHORIZATION_EXPRESSION,
-                    Entity.EntityType.FUNCTION,
-                    functions,
-                    f -> NameIdentifier.of(namespace, f.name()));
-            FunctionDTO[] functionDTOs =
-                Arrays.stream(functions)
-                    .map(DTOConverters::toDTO)
-                    .toList()
-                    .toArray(new FunctionDTO[0]);
-            LOG.info(
-                "List {} function definitions under schema: {}.{}.{}",
-                functionDTOs.length,
-                metalake,
-                catalog,
-                schema);
-            return Utils.ok(new FunctionListResponse(functionDTOs));
-          });
-    } catch (Exception e) {
-      return ExceptionHandlers.handleFunctionException(OperationType.LIST, "", schema, e);
-    }
+  /**
+   * Lists visible function names matching the requested spelling, preferring an exact match. The
+   * caller must still load the selected function with its registered name.
+   */
+  @GET
+  @Path("{function}/candidates")
+  @Produces("application/vnd.gravitino.v1+json")
+  @Timed(name = "list-function-candidates." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "list-function-candidates", absolute = true)
+  @AuthorizationExpression(
+      expression = AuthorizationExpressionConstants.LOAD_SCHEMA_AUTHORIZATION_EXPRESSION,
+      accessMetadataType = MetadataObject.Type.SCHEMA)
+  public Response listFunctionCandidates(
+      @PathParam("metalake") @AuthorizationMetadata(type = Entity.EntityType.METALAKE)
+          String metalake,
+      @PathParam("catalog") @AuthorizationMetadata(type = Entity.EntityType.CATALOG) String catalog,
+      @PathParam("schema") @AuthorizationMetadata(type = Entity.EntityType.SCHEMA) String schema,
+      @PathParam("function") String function) {
+    return listFunctions(metalake, catalog, schema, false, function);
   }
 
   @POST
@@ -325,6 +299,72 @@ public class FunctionOperations {
           });
     } catch (Exception e) {
       return ExceptionHandlers.handleFunctionException(OperationType.DROP, function, schema, e);
+    }
+  }
+
+  private Response listFunctions(
+      String metalake, String catalog, String schema, boolean details, @Nullable String requested) {
+    try {
+      LOG.info("Received list functions request for schema: {}.{}.{}", metalake, catalog, schema);
+      return Utils.doAs(
+          httpRequest,
+          () -> {
+            Namespace namespace = NamespaceUtil.ofFunction(metalake, catalog, schema);
+            if (!details) {
+              NameIdentifier[] identifiers = dispatcher.listFunctions(namespace);
+              identifiers = identifiers == null ? new NameIdentifier[0] : identifiers;
+              if (requested != null) {
+                // A hidden exact match must shadow other spellings before authorization filters it.
+                boolean exact =
+                    Arrays.stream(identifiers).anyMatch(id -> requested.equals(id.name()));
+                identifiers =
+                    Arrays.stream(identifiers)
+                        .filter(
+                            id ->
+                                exact
+                                    ? requested.equals(id.name())
+                                    : requested.equalsIgnoreCase(id.name()))
+                        .toArray(NameIdentifier[]::new);
+              }
+              identifiers =
+                  MetadataAuthzHelper.filterByExpression(
+                      metalake,
+                      AuthorizationExpressionConstants.FILTER_FUNCTION_AUTHORIZATION_EXPRESSION,
+                      Entity.EntityType.FUNCTION,
+                      identifiers);
+              LOG.info(
+                  "List {} function names under schema: {}.{}.{}",
+                  identifiers.length,
+                  metalake,
+                  catalog,
+                  schema);
+              return Utils.ok(new EntityListResponse(identifiers));
+            }
+
+            Function[] functions = dispatcher.listFunctionInfos(namespace);
+            functions = functions == null ? new Function[0] : functions;
+            functions =
+                MetadataAuthzHelper.filterByExpression(
+                    metalake,
+                    AuthorizationExpressionConstants.FILTER_FUNCTION_AUTHORIZATION_EXPRESSION,
+                    Entity.EntityType.FUNCTION,
+                    functions,
+                    f -> NameIdentifier.of(namespace, f.name()));
+            FunctionDTO[] functionDTOs =
+                Arrays.stream(functions)
+                    .map(DTOConverters::toDTO)
+                    .toList()
+                    .toArray(new FunctionDTO[0]);
+            LOG.info(
+                "List {} function definitions under schema: {}.{}.{}",
+                functionDTOs.length,
+                metalake,
+                catalog,
+                schema);
+            return Utils.ok(new FunctionListResponse(functionDTOs));
+          });
+    } catch (Exception e) {
+      return ExceptionHandlers.handleFunctionException(OperationType.LIST, "", schema, e);
     }
   }
 }
