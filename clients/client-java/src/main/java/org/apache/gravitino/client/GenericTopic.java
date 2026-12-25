@@ -30,6 +30,7 @@ import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.domain.SupportsDomains;
 import org.apache.gravitino.dto.messaging.TopicDTO;
 import org.apache.gravitino.exceptions.NoSuchTagException;
+import org.apache.gravitino.glossary.SupportsTerms;
 import org.apache.gravitino.messaging.Topic;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyList;
@@ -54,6 +55,7 @@ class GenericTopic
   private final MetadataObjectDomainOperations objectDomainOperations;
 
   private final MetadataObjectTagOperations objectTagOperations;
+  private final MetadataObjectTermOperations objectTermOperations;
   private final MetadataObjectRoleOperations objectRoleOperations;
   private final MetadataObjectPolicyOperations objectPolicyOperations;
   private final MetadataObjectSecretOperations objectSecretOperations;
@@ -65,6 +67,8 @@ class GenericTopic
     MetadataObject topicObject = MetadataObjects.of(topicFullName, MetadataObject.Type.TOPIC);
     this.objectTagOperations =
         new MetadataObjectTagOperations(topicNs.level(0), topicObject, restClient);
+    this.objectTermOperations =
+        new MetadataObjectTermOperations(topicNs.level(0), topicObject, restClient);
     this.objectDomainOperations =
         new MetadataObjectDomainOperations(topicNs.level(0), topicObject, restClient);
     this.objectRoleOperations =
@@ -116,6 +120,12 @@ class GenericTopic
   @Override
   public SupportsTags supportsTags() {
     return this;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public SupportsTerms supportsTerms() {
+    return objectTermOperations;
   }
 
   @Override
