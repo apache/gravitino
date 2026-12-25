@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import org.apache.gravitino.Entity;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
@@ -625,6 +626,383 @@ public class TestTableColumnMetaService extends TestJDBCBackend {
         TableMetaService.getInstance().getTableByIdentifier(other.nameIdentifier());
     Assertions.assertEquals(1, stored.columns().size());
     Assertions.assertEquals(newColumn.id(), stored.columns().get(0).id());
+  }
+
+  @TestTemplate
+  public void testDeleteColumnVersionsByRetentionCountKeepsUnchangedColumns() throws IOException {
+    String catalogName = "catalog1";
+    String schemaName = "schema1";
+    createParentEntities(METALAKE_NAME, catalogName, schemaName, AUDIT_INFO);
+
+    ColumnEntity changing = newIntColumn("changing", 0, "v1");
+    ColumnEntity untouched = newIntColumn("untouched", 1, "untouched");
+    TableEntity table =
+        insertTable("retention_unchanged_table", catalogName, schemaName, changing, untouched);
+    updateColumns(table, changedColumn(changing, "changing", "v2"), untouched);
+    updateColumns(table, changedColumn(changing, "changing", "v3"), untouched);
+    updateColumns(table, changedColumn(changing, "changing", "v4"), untouched);
+
+    Assertions.assertEquals(
+        5,
+        listColumnDeletedAt(table.id()).size(),
+        "4 rows for the changing column, 1 for the rest");
+
+    TableColumnMetaService service = TableColumnMetaService.getInstance();
+    Assertions.assertEquals(3, service.deleteColumnVersionsByRetentionCount(1L, 100));
+
+    List<long[]> rows = listColumnDeletedAt(table.id());
+    for (long version = 1; version <= 3; version++) {
+      Assertions.assertEquals(
+          1,
+          countRows(rows, changing.id(), version, true),
+          "the superseded row at table version " + version + " must be soft-deleted");
+    }
+    Assertions.assertEquals(1, countRows(rows, changing.id(), 4, false));
+    Assertions.assertEquals(
+        1,
+        countRows(rows, untouched.id(), 1, false),
+        "an unchanged column keeps its only row even though it sits at the oldest table version");
+
+    TableEntity loaded =
+        TableMetaService.getInstance().getTableByIdentifier(table.nameIdentifier());
+    Map<String, String> comments =
+        loaded.columns().stream()
+            .collect(Collectors.toMap(ColumnEntity::name, ColumnEntity::comment));
+    Assertions.assertEquals(Map.of("changing", "v4", "untouched", "untouched"), comments);
+
+    Assertions.assertEquals(
+        0, service.deleteColumnVersionsByRetentionCount(1L, 100), "nothing is left to prune");
+
+    service.deleteColumnsByLegacyTimeline(System.currentTimeMillis() + 60_000, 100);
+    Assertions.assertEquals(
+        2,
+        listColumnDeletedAt(table.id()).size(),
+        "GC must reclaim the soft-deleted rows and keep the live ones");
+
+    Assertions.assertTrue(
+        MetalakeMetaService.getInstance().deleteMetalake(NameIdentifier.of(METALAKE_NAME), true));
+  }
+
+  @TestTemplate
+  public void testDeleteColumnVersionsByRetentionCountKeepsConfiguredCount() throws IOException {
+    String catalogName = "catalog1";
+    String schemaName = "schema1";
+    createParentEntities(METALAKE_NAME, catalogName, schemaName, AUDIT_INFO);
+
+    ColumnEntity busy = newIntColumn("busy", 0, "v1");
+    ColumnEntity calm = newIntColumn("calm", 1, "v1");
+    TableEntity table = insertTable("retention_count_table", catalogName, schemaName, busy, calm);
+    updateColumns(table, changedColumn(busy, "busy", "v2"), changedColumn(calm, "calm", "v2"));
+    updateColumns(table, changedColumn(busy, "busy", "v3"), changedColumn(calm, "calm", "v2"));
+    updateColumns(table, changedColumn(busy, "busy", "v4"), changedColumn(calm, "calm", "v2"));
+
+    TableColumnMetaService service = TableColumnMetaService.getInstance();
+    Assertions.assertEquals(2, service.deleteColumnVersionsByRetentionCount(2L, 100));
+
+    List<long[]> rows = listColumnDeletedAt(table.id());
+    Assertions.assertEquals(1, countRows(rows, busy.id(), 1, true));
+    Assertions.assertEquals(1, countRows(rows, busy.id(), 2, true));
+    Assertions.assertEquals(
+        1, countRows(rows, busy.id(), 3, false), "the second newest row is the last one to keep");
+    Assertions.assertEquals(1, countRows(rows, busy.id(), 4, false));
+    Assertions.assertEquals(
+        1,
+        countRows(rows, calm.id(), 1, false),
+        "a column that holds exactly the retention count of rows is left alone");
+    Assertions.assertEquals(1, countRows(rows, calm.id(), 2, false));
+
+    Assertions.assertEquals(0, service.deleteColumnVersionsByRetentionCount(2L, 100));
+
+    Assertions.assertTrue(
+        MetalakeMetaService.getInstance().deleteMetalake(NameIdentifier.of(METALAKE_NAME), true));
+  }
+
+  @TestTemplate
+  public void testDeleteColumnVersionsByRetentionCountKeepsNewestRowAtOldTableVersion()
+      throws IOException {
+    String catalogName = "catalog1";
+    String schemaName = "schema1";
+    createParentEntities(METALAKE_NAME, catalogName, schemaName, AUDIT_INFO);
+
+    ColumnEntity stale = newIntColumn("stale", 0, "v1");
+    ColumnEntity busy = newIntColumn("busy", 1, "v1");
+    TableEntity table =
+        insertTable("retention_old_newest_table", catalogName, schemaName, stale, busy);
+    updateColumns(table, changedColumn(stale, "stale", "v2"), busy);
+    for (int version = 3; version <= 8; version++) {
+      updateColumns(
+          table, changedColumn(stale, "stale", "v2"), changedColumn(busy, "busy", "v" + version));
+    }
+
+    List<long[]> before = listColumnDeletedAt(table.id());
+    Assertions.assertEquals(
+        2, before.stream().filter(row -> row[0] == stale.id()).count(), "stale column has 2 rows");
+
+    TableColumnMetaService.getInstance().deleteColumnVersionsByRetentionCount(1L, 100);
+
+    List<long[]> rows = listColumnDeletedAt(table.id());
+    Assertions.assertEquals(
+        1,
+        countRows(rows, stale.id(), 2, false),
+        "the newest row of the stale column sits at table version 2 and must survive");
+    Assertions.assertEquals(1, countRows(rows, stale.id(), 1, true));
+    Assertions.assertEquals(1, countRows(rows, busy.id(), 8, false));
+
+    TableEntity loaded =
+        TableMetaService.getInstance().getTableByIdentifier(table.nameIdentifier());
+    Map<String, String> comments =
+        loaded.columns().stream()
+            .collect(Collectors.toMap(ColumnEntity::name, ColumnEntity::comment));
+    Assertions.assertEquals(Map.of("stale", "v2", "busy", "v8"), comments);
+
+    Assertions.assertTrue(
+        MetalakeMetaService.getInstance().deleteMetalake(NameIdentifier.of(METALAKE_NAME), true));
+  }
+
+  // Every column that holds more rows than the retention count is pruned in one run, whichever
+  // table it belongs to. Each one is judged against its own rows only.
+  @TestTemplate
+  public void testDeleteColumnVersionsByRetentionCountPrunesColumnsOfEveryTable()
+      throws IOException {
+    String catalogName = "catalog1";
+    String schemaName = "schema1";
+    createParentEntities(METALAKE_NAME, catalogName, schemaName, AUDIT_INFO);
+
+    ColumnEntity firstColumn = newIntColumn("shared_name", 0, "v1");
+    ColumnEntity secondColumn = newIntColumn("shared_name", 0, "v1");
+    ColumnEntity quietColumn = newIntColumn("quiet", 0, "v1");
+    TableEntity firstTable = insertTable("retention_first", catalogName, schemaName, firstColumn);
+    TableEntity secondTable =
+        insertTable("retention_second", catalogName, schemaName, secondColumn);
+    TableEntity quietTable = insertTable("retention_quiet", catalogName, schemaName, quietColumn);
+    for (int version = 2; version <= 3; version++) {
+      final String comment = "v" + version;
+      updateColumns(firstTable, changedColumn(firstColumn, "shared_name", comment));
+      updateColumns(secondTable, changedColumn(secondColumn, "shared_name", comment));
+    }
+
+    Assertions.assertEquals(
+        4,
+        TableColumnMetaService.getInstance().deleteColumnVersionsByRetentionCount(1L, 100),
+        "both tables with an over-retained column are pruned, two stale rows each");
+
+    for (TableEntity table : List.of(firstTable, secondTable)) {
+      List<long[]> rows = listColumnDeletedAt(table.id());
+      Assertions.assertEquals(1, rows.stream().filter(row -> row[2] == 0).count());
+      Assertions.assertEquals(1, rows.stream().filter(row -> row[1] == 3 && row[2] == 0).count());
+    }
+
+    List<long[]> quietRows = listColumnDeletedAt(quietTable.id());
+    Assertions.assertEquals(1, quietRows.size());
+    Assertions.assertEquals(
+        1,
+        countRows(quietRows, quietColumn.id(), 1, false),
+        "a table with a single row per column must be left alone");
+
+    Assertions.assertTrue(
+        MetalakeMetaService.getInstance().deleteMetalake(NameIdentifier.of(METALAKE_NAME), true));
+  }
+
+  // A batch limit that never lets the loop see a short batch would keep it running for good.
+  @TestTemplate
+  public void testDeleteColumnVersionsByRetentionCountRejectsNonPositiveLimit() {
+    TableColumnMetaService service = TableColumnMetaService.getInstance();
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> service.deleteColumnVersionsByRetentionCount(1L, 0));
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> service.deleteColumnVersionsByRetentionCount(1L, -1));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> service.deleteColumnVersionsByRetentionCount(0L, 100));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> service.deleteColumnVersionsByRetentionCount(-1L, 100));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> service.deleteColumnVersionsByRetentionCount(null, 100));
+  }
+
+  @TestTemplate
+  public void testDeleteColumnVersionsByRetentionCountDrainsColumnInBatches() throws IOException {
+    String catalogName = "catalog1";
+    String schemaName = "schema1";
+    createParentEntities(METALAKE_NAME, catalogName, schemaName, AUDIT_INFO);
+
+    ColumnEntity busy = newIntColumn("busy", 0, "v1");
+    TableEntity table = insertTable("retention_batch_table", catalogName, schemaName, busy);
+    for (int version = 2; version <= 5; version++) {
+      updateColumns(table, changedColumn(busy, "busy", "v" + version));
+    }
+
+    Assertions.assertEquals(
+        4,
+        TableColumnMetaService.getInstance().deleteColumnVersionsByRetentionCount(1L, 2),
+        "a column holding more stale rows than one batch must still be pruned in a single call");
+
+    List<long[]> rows = listColumnDeletedAt(table.id());
+    Assertions.assertEquals(1, rows.stream().filter(row -> row[2] == 0).count());
+    Assertions.assertEquals(1, countRows(rows, busy.id(), 5, false));
+
+    Assertions.assertTrue(
+        MetalakeMetaService.getInstance().deleteMetalake(NameIdentifier.of(METALAKE_NAME), true));
+  }
+
+  @TestTemplate
+  public void testDeleteOldVersionDataPrunesColumnVersions() throws IOException {
+    String catalogName = "catalog1";
+    String schemaName = "schema1";
+    createParentEntities(METALAKE_NAME, catalogName, schemaName, AUDIT_INFO);
+
+    ColumnEntity column = newIntColumn("column1", 0, "v1");
+    TableEntity table = insertTable("retention_backend_table", catalogName, schemaName, column);
+    updateColumns(table, changedColumn(column, "column1", "v2"));
+    updateColumns(table, changedColumn(column, "column1", "v3"));
+
+    Assertions.assertEquals(2, backend.deleteOldVersionData(Entity.EntityType.COLUMN, 1L));
+
+    List<long[]> rows = listColumnDeletedAt(table.id());
+    Assertions.assertEquals(1, rows.stream().filter(row -> row[2] == 0).count());
+    Assertions.assertEquals(1, countRows(rows, column.id(), 3, false));
+
+    Assertions.assertTrue(
+        MetalakeMetaService.getInstance().deleteMetalake(NameIdentifier.of(METALAKE_NAME), true));
+  }
+
+  @TestTemplate
+  public void testDroppedColumnStaysHiddenAfterRetention() throws IOException {
+    String catalogName = "catalog1";
+    String schemaName = "schema1";
+    createParentEntities(METALAKE_NAME, catalogName, schemaName, AUDIT_INFO);
+
+    ColumnEntity kept = newIntColumn("kept", 0, "kept");
+    ColumnEntity dropped = newIntColumn("dropped", 1, "dropped");
+    TableEntity table = insertTable("drop_column_table", catalogName, schemaName, kept, dropped);
+    updateColumns(table, kept);
+
+    TableColumnMetaService service = TableColumnMetaService.getInstance();
+    Assertions.assertEquals(1, service.deleteColumnVersionsByRetentionCount(1L, 100));
+
+    List<long[]> rows = listColumnDeletedAt(table.id());
+    Assertions.assertEquals(1, countRows(rows, dropped.id(), 1, true));
+    Assertions.assertEquals(
+        1,
+        countRows(rows, dropped.id(), 2, false),
+        "the DELETE marker is the newest row of the dropped column and stays");
+
+    Assertions.assertThrows(
+        NoSuchEntityException.class,
+        () -> service.getColumnIdByTableIdAndName(table.id(), "dropped"));
+    TableEntity loaded =
+        TableMetaService.getInstance().getTableByIdentifier(table.nameIdentifier());
+    Assertions.assertEquals(1, loaded.columns().size());
+    Assertions.assertEquals("kept", loaded.columns().get(0).name());
+
+    Assertions.assertTrue(
+        MetalakeMetaService.getInstance().deleteMetalake(NameIdentifier.of(METALAKE_NAME), true));
+  }
+
+  @TestTemplate
+  public void testDropAndReAddSameNameResolvesToNewColumn() throws IOException {
+    String catalogName = "catalog1";
+    String schemaName = "schema1";
+    createParentEntities(METALAKE_NAME, catalogName, schemaName, AUDIT_INFO);
+
+    ColumnEntity original = newIntColumn("same_name", 0, "original");
+    ColumnEntity replacement = newIntColumn("same_name", 0, "replacement");
+    TableEntity table = insertTable("replace_column_table", catalogName, schemaName, original);
+    // The original column is dropped and a new one takes its name in the same change, so both
+    // write a row at table version 2.
+    updateColumns(table, replacement);
+
+    TableColumnMetaService service = TableColumnMetaService.getInstance();
+    Assertions.assertEquals(
+        replacement.id(), service.getColumnIdByTableIdAndName(table.id(), "same_name"));
+
+    service.deleteColumnVersionsByRetentionCount(1L, 100);
+    Assertions.assertEquals(
+        replacement.id(), service.getColumnIdByTableIdAndName(table.id(), "same_name"));
+
+    Assertions.assertTrue(
+        MetalakeMetaService.getInstance().deleteMetalake(NameIdentifier.of(METALAKE_NAME), true));
+  }
+
+  private ColumnEntity changedColumn(ColumnEntity column, String name, String comment) {
+    return newIntColumn(name, column.position(), comment, column.id());
+  }
+
+  private TableEntity insertTable(
+      String name, String catalogName, String schemaName, ColumnEntity... columns)
+      throws IOException {
+    TableEntity table =
+        TableEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName(name)
+            .withNamespace(Namespace.of(METALAKE_NAME, catalogName, schemaName))
+            .withColumns(Lists.newArrayList(columns))
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    TableMetaService.getInstance().insertTable(table, false);
+    return table;
+  }
+
+  private void updateColumns(TableEntity table, ColumnEntity... columns) throws IOException {
+    TableMetaService.getInstance()
+        .updateTable(
+            table.nameIdentifier(),
+            (TableEntity old) ->
+                TableEntity.builder()
+                    .withId(table.id())
+                    .withName(table.name())
+                    .withNamespace(table.namespace())
+                    .withColumns(Lists.newArrayList(columns))
+                    .withAuditInfo(AUDIT_INFO)
+                    .build());
+  }
+
+  private long countRows(List<long[]> rows, long columnId, long tableVersion, boolean deleted) {
+    return rows.stream()
+        .filter(row -> row[0] == columnId && row[1] == tableVersion && (row[2] > 0) == deleted)
+        .count();
+  }
+
+  private List<long[]> listColumnDeletedAt(long tableId) throws IOException {
+    List<long[]> rows = new ArrayList<>();
+    Connection connection = null;
+    PreparedStatement stmt = null;
+    ResultSet rs = null;
+    try {
+      connection = SqlSessions.getSqlSession().getConnection();
+      String sql =
+          "SELECT column_id, table_version, deleted_at FROM "
+              + TableColumnMapper.COLUMN_TABLE_NAME
+              + " WHERE table_id = ?";
+      stmt = connection.prepareStatement(sql);
+      stmt.setLong(1, tableId);
+      rs = stmt.executeQuery();
+      while (rs.next()) {
+        rows.add(new long[] {rs.getLong(1), rs.getLong(2), rs.getLong(3)});
+      }
+      SqlSessions.commitAndCloseSqlSession();
+    } catch (Exception e) {
+      SqlSessions.rollbackAndCloseSqlSession();
+      throw new IOException("Failed to list column deleted_at", e);
+    } finally {
+      if (rs != null) {
+        try {
+          rs.close();
+        } catch (SQLException e) {
+          // Ignore
+        }
+      }
+      if (stmt != null) {
+        try {
+          stmt.close();
+        } catch (SQLException e) {
+          // Ignore
+        }
+      }
+    }
+    return rows;
   }
 
   private ColumnEntity newIntColumn(String name, int position, String comment) {
