@@ -534,15 +534,15 @@ public class TableMaintenanceActionMetaService {
   }
 
   /**
-   * Whether an open row is bound to a Gravitino job that has not reached a terminal state. A row
-   * whose job is {@code CANCELLED}, {@code FAILED} or {@code SUCCEEDED} can no longer be closed by
-   * the Spark finish callback, so it does not hold the soft slot; the next acquire closes it. This
-   * is a pure read.
+   * Whether an open row is bound to a Gravitino job that still occupies the soft slot. A {@code
+   * CANCELLED} or {@code FAILED} job does not occupy. A {@code SUCCEEDED} job that did not close
+   * its row occupies until {@code claimTimeoutMs} after finish. The next acquire closes a stale
+   * row. This is a pure read.
    *
    * @param tableId table entity id
    * @param policyId policy entity id
-   * @param claimTimeoutMs grace period after the job's terminal state before its slot is released
-   * @return true when a bound row still waits on a live job or on that grace period
+   * @param claimTimeoutMs grace period after a {@code SUCCEEDED} job before its slot is released
+   * @return true when a bound row still waits on a live job or on the succeeded-job grace period
    */
   @Monitored(
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,

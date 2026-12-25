@@ -28,13 +28,12 @@ import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMe
  * <p>Reads {@code table_maintenance_action} through {@link TableMaintenanceActionMetaService}.
  * Unbound rows ({@code job_id} null, {@code finished_at = 0}) occupy the soft slot while still
  * within TTL on the database clock. Bound rows stay occupied until Spark closes them via
- * before/after metrics with {@code ?finish=true}, or until the bound Gravitino job reaches a
- * terminal state ({@code CANCELLED}, {@code FAILED}, {@code SUCCEEDED}). The driver can no longer
- * call back once the job is terminal, so a row whose job finished at least {@code claimTimeoutMs}
- * ago does not occupy; {@link TableMaintenanceActionMetaService#tryAcquireInFlight} closes it. The
- * grace period lets a driver that is still exiting after a cancel finish first. Cooldown is
- * measured on the database clock. This manager only reads, and it does not acquire or release the
- * slot.
+ * before/after metrics with {@code ?finish=true}, or until the bound Gravitino job is {@code
+ * CANCELLED} or {@code FAILED}. A {@code SUCCEEDED} job that did not close its row still occupies
+ * until {@code claimTimeoutMs} after finish; {@link
+ * TableMaintenanceActionMetaService#tryAcquireInFlight} then closes it. {@code CANCELLING} still
+ * occupies, because the job system has not recorded a terminal result yet. Cooldown is measured on
+ * the database clock. This manager only reads, and it does not acquire or release the slot.
  */
 public final class MaintenanceActionManager {
 
@@ -89,8 +88,9 @@ public final class MaintenanceActionManager {
   /**
    * @param tableId table entity id
    * @param policyId policy entity id
-   * @return true when an open row is a live unbound claim or is bound to a job that has not reached
-   *     a terminal state, or finished less than {@code claimTimeoutMs} ago
+   * @return true when an open row is a live unbound claim, is bound to a job that is not {@code
+   *     CANCELLED} or {@code FAILED}, or is bound to a {@code SUCCEEDED} job that finished less
+   *     than {@code claimTimeoutMs} ago
    */
   public boolean isOccupied(long tableId, long policyId) {
     return actionMetaService.hasLiveUnboundClaim(tableId, policyId, claimTimeoutMs)

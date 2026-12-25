@@ -35,11 +35,12 @@ public interface TableMaintenanceActionMapper {
   String TABLE_NAME = "table_maintenance_action";
 
   /**
-   * SQL list of {@code job_run_meta.job_run_status} values after which a job can no longer call
-   * back into the action API. Matches the terminal states of {@code JobHandle.Status}; {@code
-   * CANCELLING} is not terminal because the driver may still be shutting down.
+   * Terminal statuses that TMS treats as finished immediately. When the job system records {@code
+   * CANCELLED} or {@code FAILED}, the table-policy slot is released without waiting for {@code
+   * claimTimeoutMs}. {@code CANCELLING} is not included because the job system has not recorded a
+   * terminal result yet.
    */
-  String TERMINAL_JOB_RUN_STATUSES = "'CANCELLED', 'FAILED', 'SUCCEEDED'";
+  String FAILED_OR_CANCELLED_JOB_RUN_STATUSES = "'CANCELLED', 'FAILED'";
 
   /**
    * Inserts an unbound occupancy claim and fills in the generated action id.
@@ -76,12 +77,12 @@ public interface TableMaintenanceActionMapper {
       @Param("claimTimeoutMs") long claimTimeoutMs);
 
   /**
-   * Closes the open row for the table and policy when its bound job reached a terminal state at
-   * least {@code claimTimeoutMs} ago.
+   * Closes the open row for the table and policy when its bound job is {@code CANCELLED} or {@code
+   * FAILED}, or reached {@code SUCCEEDED} at least {@code claimTimeoutMs} ago.
    *
    * @param tableId table entity id
    * @param policyId policy entity id
-   * @param claimTimeoutMs grace period after the job's terminal state before its slot is released
+   * @param claimTimeoutMs grace period after a {@code SUCCEEDED} job before its slot is released
    * @return number of rows closed
    */
   @UpdateProvider(
@@ -93,13 +94,14 @@ public interface TableMaintenanceActionMapper {
       @Param("claimTimeoutMs") long claimTimeoutMs);
 
   /**
-   * Returns the open row for the table and policy while its bound job has not reached a terminal
-   * state, or reached one less than {@code claimTimeoutMs} ago.
+   * Returns the open row for the table and policy while its bound job is still running, or reached
+   * {@code SUCCEEDED} less than {@code claimTimeoutMs} ago. A {@code CANCELLED} or {@code FAILED}
+   * job does not occupy.
    *
    * @param tableId table entity id
    * @param policyId policy entity id
-   * @param claimTimeoutMs grace period after the job's terminal state before its slot is released
-   * @return the open row bound to a live or recently finished job, or null
+   * @param claimTimeoutMs grace period after a {@code SUCCEEDED} job before its slot is released
+   * @return the open row bound to a live or recently succeeded job, or null
    */
   @Nullable
   @SelectProvider(

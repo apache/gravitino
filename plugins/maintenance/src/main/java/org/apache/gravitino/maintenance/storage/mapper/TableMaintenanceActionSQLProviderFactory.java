@@ -83,8 +83,8 @@ public class TableMaintenanceActionSQLProviderFactory {
   /**
    * @param tableId table entity id
    * @param policyId policy entity id
-   * @param claimTimeoutMs grace period after the job's terminal state before its slot is released
-   * @return UPDATE statement that closes an open row bound to a terminal job
+   * @param claimTimeoutMs grace period after a {@code SUCCEEDED} job before its slot is released
+   * @return UPDATE statement that closes an open row bound to a gone job
    */
   public static String reclaimTerminalJobAction(
       @Param("tableId") long tableId,
@@ -96,9 +96,8 @@ public class TableMaintenanceActionSQLProviderFactory {
   /**
    * @param tableId table entity id
    * @param policyId policy entity id
-   * @param claimTimeoutMs grace period after the job's terminal state before its slot is released
-   * @return SELECT statement for an open row bound to a job that has not reached a terminal state
-   *     or finished recently
+   * @param claimTimeoutMs grace period after a {@code SUCCEEDED} job before its slot is released
+   * @return SELECT statement for an open row bound to a job that still occupies the slot
    */
   public static String selectActiveBoundByTableAndPolicy(
       @Param("tableId") long tableId,
