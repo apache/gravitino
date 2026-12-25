@@ -84,4 +84,15 @@ public class OwnerMetaH2Provider extends OwnerMetaBaseSQLProvider {
         + ")"
         + "</script>";
   }
+
+  @Override
+  protected String softDeleteOwnerRelOfJobs(String jobRunIds) {
+    String now = currentTimestampMillisExpression();
+    return H2SubqueryStatements.merge(
+        OWNER_TABLE_NAME,
+        "metadata_object_id",
+        jobRunIds,
+        "t.deleted_at = 0 AND t.metadata_object_type = 'JOB'",
+        "UPDATE SET deleted_at = " + now + ", updated_at = " + now);
+  }
 }

@@ -33,7 +33,7 @@ public class GlossaryTermMetaSQLProviderFactory {
   private static final Map<JDBCBackendType, GlossaryTermMetaBaseSQLProvider> PROVIDERS =
       ImmutableMap.of(
           JDBCBackendType.MYSQL, new GlossaryTermMetaMySQLProvider(),
-          JDBCBackendType.H2, new GlossaryTermMetaBaseSQLProvider(),
+          JDBCBackendType.H2, new GlossaryTermMetaH2Provider(),
           JDBCBackendType.POSTGRESQL, new GlossaryTermMetaBaseSQLProvider());
 
   /** Delegates the exact source reference lookup to the configured backend. */
@@ -228,6 +228,18 @@ public class GlossaryTermMetaSQLProviderFactory {
           + ") AND "
           + liveTerm
           + " FOR UPDATE";
+    }
+  }
+
+  static class GlossaryTermMetaH2Provider extends GlossaryTermMetaBaseSQLProvider {
+    @Override
+    protected String termWithSynonym(String synonymFilter) {
+      // Correlated on purpose: H2 reruns an uncorrelated IN subquery for every term row.
+      return "EXISTS (SELECT 1 FROM "
+          + GlossaryTermMetaMapper.SYNONYM_TABLE_NAME
+          + " s WHERE s.term_id=t.term_id AND "
+          + synonymFilter
+          + ")";
     }
   }
 }
