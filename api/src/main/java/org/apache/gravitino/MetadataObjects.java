@@ -96,6 +96,10 @@ public class MetadataObjects {
           parent == null, "If the type is " + type + ", parent must be null");
     }
 
+    if (type == MetadataObject.Type.TOPIC && parent != null) {
+      Preconditions.checkArgument(
+          DOT_SPLITTER.splitToList(parent).size() == 2, "Invalid topic parent: %s", parent);
+    }
     String fullName = parent == null ? name : DOT_JOINER.join(parent, name);
     return parse(fullName, type);
   }
@@ -127,7 +131,22 @@ public class MetadataObjects {
     for (String name : names) {
       checkName(name);
     }
-
+    if (type == MetadataObject.Type.TOPIC) {
+      Preconditions.checkArgument(
+          StringUtils.isNotBlank(names.get(0))
+              && StringUtils.isNotBlank(names.get(1))
+              && !names.get(0).contains(".")
+              && !names.get(1).contains("."),
+          "Invalid topic parent");
+      String topic = names.get(2);
+      Preconditions.checkArgument(
+          StringUtils.isNotBlank(topic)
+              && !topic.equals(".")
+              && !topic.equals("..")
+              && !topic.contains("*"),
+          "Invalid topic name: %s",
+          topic);
+    }
     return new MetadataObjectImpl(getParentFullName(names), getLastName(names), type);
   }
 
@@ -185,6 +204,10 @@ public class MetadataObjects {
     Preconditions.checkArgument(
         StringUtils.isNotBlank(fullName), "Metadata object full name cannot be blank");
 
+    // Topic names can contain dots. Only the catalog and schema delimit the parent.
+    if (type == MetadataObject.Type.TOPIC) {
+      return of(DOT_SPLITTER.limit(3).splitToList(fullName), type);
+    }
     List<String> parts = DOT_SPLITTER.splitToList(fullName);
     if (VALID_SINGLE_LEVEL_NAME_TYPES.contains(type)) {
       return of(Collections.singletonList(fullName), type);
