@@ -59,6 +59,7 @@ import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.semantic.SemanticModelSource;
+import org.apache.gravitino.semantic.SemanticModelSourceBindings;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.relational.EntityChangeLogWriter;
 import org.apache.gravitino.storage.relational.mapper.OntologyMapper;
@@ -181,6 +182,24 @@ public class SemanticModelMetaService {
       throw missingRevision(identifier, selector.getNumber(), po.getCurrentVersion());
     }
     return fromSemanticModelPO(po, identifier.namespace());
+  }
+
+  /**
+   * Loads the published revision together with the source associations recorded for it.
+   *
+   * @param identifier The Semantic Model identifier.
+   * @return The published model and its associations.
+   * @throws NoSuchEntityException If the model does not exist or has no published revision.
+   */
+  public SemanticModelSourceBindings getPublishedSemanticModelSourceBindings(
+      NameIdentifier identifier) {
+    SemanticModelEntity model = getSemanticModelByIdentifier(identifier);
+    // Associations are kept per revision, so a concurrent publication cannot change these rows.
+    return new SemanticModelSourceBindings(
+        model,
+        SessionUtils.getWithoutCommit(
+            SemanticModelSourceMapper.class,
+            mapper -> mapper.listForModel(model.id(), model.revision())));
   }
 
   /**

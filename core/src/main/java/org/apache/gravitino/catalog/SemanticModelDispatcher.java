@@ -42,6 +42,7 @@ import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.semantic.SemanticModelSourceBindings;
 import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 
 /** Dispatches Semantic Model operations through the server pipeline. */
@@ -271,4 +272,14 @@ public interface SemanticModelDispatcher {
    * @return {@code true} if the Semantic Model was dropped, or {@code false} if it did not exist.
    */
   boolean dropSemanticModel(NameIdentifier ident);
+
+  /**
+   * Loads the published revision of a model together with the source associations recorded for it.
+   *
+   * @param ident The Semantic Model identifier.
+   * @return The published model and its associations.
+   * @throws NoSuchSemanticModelException If the model does not exist or has no published revision.
+   */
+  SemanticModelSourceBindings loadSemanticModelSourceBindings(NameIdentifier ident)
+      throws NoSuchSemanticModelException;
 }

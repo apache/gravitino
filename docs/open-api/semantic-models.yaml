@@ -390,6 +390,38 @@ paths:
         "5XX":
           $ref: "./openapi.yaml#/components/responses/ServerErrorResponse"
 
+  /metalakes/{metalake}/catalogs/{catalog}/schemas/{schema}/semantic-models/{semanticModel}/source-check:
+    parameters:
+      - $ref: "./openapi.yaml#/components/parameters/metalake"
+      - $ref: "./openapi.yaml#/components/parameters/catalog"
+      - $ref: "./openapi.yaml#/components/parameters/schema"
+      - $ref: "./openapi.yaml#/components/parameters/semanticModel"
+
+    get:
+      tags:
+        - semantic-model
+      summary: Check the published model's dataset sources
+      description: >-
+        Compares the source identity saved for each dataset of the published revision with what the
+        source name refers to now. The definition is not changed. Column and expression validity are
+        not checked.
+      operationId: checkSemanticModelSources
+      responses:
+        "200":
+          $ref: "#/components/responses/SemanticModelSourceCheckResponse"
+        "400":
+          $ref: "#/components/responses/SemanticModelBadRequestResponse"
+        "403":
+          $ref: "#/components/responses/SemanticModelForbiddenResponse"
+        "404":
+          $ref: "#/components/responses/SemanticModelRevisionNotFoundResponse"
+        "501":
+          $ref: "#/components/responses/SemanticModelUnsupportedCatalogResponse"
+        "502":
+          $ref: "#/components/responses/SemanticModelConnectionFailedResponse"
+        "5XX":
+          $ref: "./openapi.yaml#/components/responses/ServerErrorResponse"
+
   /metalakes/{metalake}/catalogs/{catalog}/schemas/{schema}/semantic-models/{semanticModel}/revisions:
     parameters:
       - $ref: "./openapi.yaml#/components/parameters/metalake"
@@ -1567,6 +1599,59 @@ components:
                 type: array
                 items:
                   $ref: "#/components/schemas/SemanticModelRevision"
+            additionalProperties: false
+
+    SemanticModelSourceCheckResponse:
+      description: One result per dataset of the published revision, in definition order
+      content:
+        application/vnd.gravitino.v1+json:
+          schema:
+            type: object
+            required: [code, revision, datasets]
+            properties:
+              code:
+                type: integer
+                format: int32
+                enum: [0]
+              revision:
+                type: integer
+                format: int32
+                minimum: 1
+                description: The published revision that was checked
+              datasets:
+                type: array
+                items:
+                  type: object
+                  required: [name, status]
+                  properties:
+                    name:
+                      type: string
+                      description: The dataset name
+                    status:
+                      type: string
+                      enum: [MATCH, MISSING, REPLACED, UNKNOWN]
+                      description: >-
+                        MATCH if the source is verifiably the saved object, MISSING if nothing has
+                        the source name, REPLACED if the name refers to a different object, and
+                        UNKNOWN if the identity cannot be verified for this caller
+                    currentSource:
+                      type: object
+                      description: >-
+                        Where the saved object now lives. Present only if it has a different name
+                        and the caller can load it.
+                      required: [namespace, name]
+                      properties:
+                        namespace:
+                          type: array
+                          description: "[catalog, schema]"
+                          minItems: 2
+                          maxItems: 2
+                          items:
+                            type: string
+                        name:
+                          type: string
+                      additionalProperties: false
+                  additionalProperties: false
             additionalProperties: false
 
     SemanticModelRevisionNotFoundResponse:

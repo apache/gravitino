@@ -83,6 +83,7 @@ import org.apache.gravitino.meta.ViewEntity;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.semantic.SemanticModelSourceBindings;
 import org.apache.gravitino.storage.relational.converters.SQLExceptionConverterFactory;
 import org.apache.gravitino.storage.relational.database.H2Database;
 import org.apache.gravitino.storage.relational.po.cache.OperateType;
@@ -1476,5 +1477,11 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     } catch (Exception e) {
       throw new RuntimeException("Failed to create and initialize JDBCBackend.", e);
     }
+  }
+
+  @Override
+  public SemanticModelSourceBindings loadSemanticModelSourceBindings(NameIdentifier ident)
+      throws IOException {
+    return SemanticModelMetaService.getInstance().getPublishedSemanticModelSourceBindings(ident);
   }
 }

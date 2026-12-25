@@ -432,6 +432,59 @@ The lookup has these limits:
 For MCP usage, see the
 [`list_semantic_model_datasets` tool](./gravitino-mcp-server.md#semantic-models).
 
+### Check Sources of a Published Model
+
+After a source table or view is renamed, dropped, or recreated, check whether the datasets of the
+published revision still refer to the objects they were saved with:
+
+```bash
+curl -H "Accept: application/vnd.gravitino.v1+json" \
+  http://localhost:8090/api/metalakes/example/catalogs/analytics/schemas/semantic/semantic-models/sales/source-check
+```
+
+```json
+{
+  "code": 0,
+  "revision": 3,
+  "datasets": [
+    {"name": "orders", "status": "MISSING",
+     "currentSource": {"namespace": ["sales", "mart"], "name": "orders_v2"}},
+    {"name": "customers", "status": "MATCH"}
+  ]
+}
+```
+
+The request needs permission to load the model. It never changes the definition or its bindings, and
+it does not check columns or SQL expressions. Each dataset has one of these statuses:
+
+| Status     | Meaning                                                              |
+|------------|----------------------------------------------------------------------|
+| `MATCH`    | The object under the source name carries the saved identifier.       |
+| `MISSING`  | Nothing exists under the source name.                                |
+| `REPLACED` | The source name now refers to a different object.                    |
+| `UNKNOWN`  | The identity cannot be verified. See the causes listed below.        |
+
+A dataset is `UNKNOWN` when:
+
+* you cannot load the source,
+* the model was written before source bindings were saved, or
+* the catalog object does not carry its Gravitino identifier. This is the case for objects created
+  outside Gravitino and for catalogs that cannot store the identifier. Such an object can be
+  replaced directly in the external system without Gravitino noticing, so a matching name is not
+  proof.
+
+A `MATCH` relies on the identifier stored with the catalog object. A statement that copies an
+object's comment or properties, such as `CREATE TABLE ... LIKE` in some systems, can copy the
+identifier too.
+
+A dataset is also `UNKNOWN` when its source catalog is disabled, or when the object under that name
+carries an identifier that conflicts with the one Gravitino stores.
+
+`currentSource` is returned only when the saved object is found under another name and you can load
+it there. Gravitino learns of a rename made through Gravitino; a rename made directly in the
+external system is usually reported as `MISSING` without `currentSource`. Loading sources has the
+same effect as loading a table or view, including importing one that Gravitino has not seen yet.
+
 ### Load a Semantic Model
 
 Load returns the stored definition, properties, comment, and audit information.

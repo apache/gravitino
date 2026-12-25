@@ -43,6 +43,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
@@ -98,6 +99,7 @@ import org.apache.gravitino.listener.api.event.semantic.ExportSemanticModelPreEv
 import org.apache.gravitino.listener.api.event.semantic.ImportSemanticModelEvent;
 import org.apache.gravitino.listener.api.event.semantic.ImportSemanticModelFailureEvent;
 import org.apache.gravitino.listener.api.event.semantic.ImportSemanticModelPreEvent;
+import org.apache.gravitino.listener.api.event.semantic.LoadSemanticModelEvent;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.SemanticModelEntity;
 import org.apache.gravitino.meta.TableEntity;
@@ -122,6 +124,7 @@ import org.apache.gravitino.semantic.SemanticModelDraftVisibilityPolicy;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.semantic.SemanticModelSource;
+import org.apache.gravitino.semantic.SemanticModelSourceBindings;
 import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
 import org.apache.gravitino.server.authorization.MetadataIdConverter;
@@ -367,6 +370,33 @@ public class TestSemanticModelOperations extends BaseOperationsTest {
     Assertions.assertEquals("tester", body.getSemanticModel().auditInfo().creator());
     verify(dispatcher).loadSemanticModel(ident);
     verifyNoMoreInteractions(dispatcher);
+  }
+
+  @Test
+  void testCheckSemanticModelSources() {
+    SemanticModel published = semanticModel("sales", null);
+    when(dispatcher.loadSemanticModelSourceBindings(semanticModelIdentifier("sales")))
+        .thenReturn(new SemanticModelSourceBindings(published, List.of()));
+
+    Response response = get(semanticModelPath() + "/sales/source-check");
+
+    Assertions.assertEquals(200, response.getStatus());
+    String json = response.readEntity(String.class);
+    Assertions.assertFalse(json.contains("currentSource"));
+    Assertions.assertFalse(json.toLowerCase(Locale.ROOT).contains("sourceid"));
+    Assertions.assertTrue(json.contains("\"status\":\"UNKNOWN\""));
+    // Reading the bindings is audited as a model load.
+    verify(eventBus).dispatchEvent(any(LoadSemanticModelEvent.class));
+
+    doThrow(new NoSuchSemanticModelException("Semantic Model is not published"))
+        .when(dispatcher)
+        .loadSemanticModelSourceBindings(any());
+    assertError(
+        get(semanticModelPath() + "/sales/source-check"),
+        Response.Status.NOT_FOUND,
+        ErrorConstants.NOT_FOUND_CODE,
+        NoSuchSemanticModelException.class.getSimpleName(),
+        "not published");
   }
 
   @Test
