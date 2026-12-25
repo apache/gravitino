@@ -19,6 +19,12 @@
 
 package org.apache.gravitino.maintenance.storage.service;
 
+import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.insertJobRun;
+import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobRunStatus;
+
+import java.util.OptionalLong;
+import org.apache.gravitino.maintenance.TableMaintenanceConfig;
+import org.apache.gravitino.maintenance.model.OccupancyClaim;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.TestTemplate;
@@ -45,5 +51,26 @@ class TestTableSnapshotMetricsMetaService extends TestJDBCBackend {
     Assertions.assertNotEquals(first, second);
     Assertions.assertEquals("{\"mse\":1}", service.getMetrics(first).metricsValue());
     Assertions.assertEquals("{\"mse\":2}", service.getMetrics(second).metricsValue());
+  }
+
+  @TestTemplate
+  void testInsertIfWritableHonorsJobStatus() throws Exception {
+    TableSnapshotMetricsMetaService metrics = TableSnapshotMetricsMetaService.getInstance();
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    TableMaintenanceConfig config = TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10);
+    long jobId = 6400L;
+    insertJobRun(jobId, "STARTED");
+    OccupancyClaim claim =
+        actions.tryAcquireInFlight(51L, 61L, config.claimTimeoutMs()).orElseThrow();
+    actions.bindJobId(claim, jobId);
+
+    OptionalLong inserted =
+        metrics.insertMetricsIfWritable(51L, 61L, 77L, "{\"mse\":3}", claim.actionId());
+    Assertions.assertTrue(inserted.isPresent());
+    Assertions.assertEquals("{\"mse\":3}", metrics.getMetrics(inserted.getAsLong()).metricsValue());
+
+    setJobRunStatus(jobId, "CANCELLING");
+    Assertions.assertTrue(
+        metrics.insertMetricsIfWritable(51L, 61L, 78L, "{\"mse\":4}", claim.actionId()).isEmpty());
   }
 }

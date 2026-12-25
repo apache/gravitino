@@ -559,26 +559,27 @@ public final class IcebergJobUtils {
    */
   public static long requireCurrentSnapshotId(
       SparkSession spark, String catalogName, String tableIdentifier) {
-    Snapshot snapshot = loadIcebergTable(spark, catalogName, tableIdentifier).currentSnapshot();
-    if (snapshot == null) {
+    Long snapshotId = currentSnapshotId(spark, catalogName, tableIdentifier);
+    if (snapshotId == null) {
       throw new IllegalStateException(
           "Iceberg table has no current snapshot: " + catalogName + "." + tableIdentifier);
     }
-    return snapshot.snapshotId();
+    return snapshotId;
   }
 
   /**
-   * After expiry/orphan, HEAD may briefly be empty; report {@code -1} in that case.
+   * Current snapshot id of the Iceberg table.
    *
    * @param spark active Spark session
    * @param catalogName Iceberg catalog name
    * @param tableIdentifier fully qualified table name
-   * @return current snapshot id, or {@code -1} when HEAD is empty
+   * @return current snapshot id, or {@code null} when HEAD is absent
    */
-  public static long currentSnapshotIdOrEmpty(
+  @Nullable
+  public static Long currentSnapshotId(
       SparkSession spark, String catalogName, String tableIdentifier) {
     Snapshot snapshot = loadIcebergTable(spark, catalogName, tableIdentifier).currentSnapshot();
-    return snapshot == null ? -1L : snapshot.snapshotId();
+    return snapshot == null ? null : snapshot.snapshotId();
   }
 
   /**

@@ -287,7 +287,7 @@ public class IcebergRewriteManifestsJob implements BuiltInJob, IcebergMaintenanc
       String catalogName,
       String tableIdentifier,
       Map<String, String> argsByName,
-      @Nullable TableSnapshotMetrics before) {
+      @Nullable TableSnapshotMetrics beforeMetrics) {
     // Prefer the id written by collectBeforeMetrics; fall back to resolve if S0 was skipped.
     String specId =
         resolveSpecIdArg(

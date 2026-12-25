@@ -36,6 +36,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.function.BiPredicate;
 import org.apache.gravitino.Config;
+import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.maintenance.MaintenanceActionManager;
 import org.apache.gravitino.maintenance.MaintenanceJobManager;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
@@ -44,6 +46,7 @@ import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec.Task;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceTaskIds;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobConfBuilder;
 import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMetaService;
+import org.apache.gravitino.rel.Table;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -210,6 +213,44 @@ class TestMaintenanceCronSubmitPipeline {
   }
 
   @Test
+  void testEmptySnapshotSkipsClaimAndSubmit() {
+    MaintenanceJobManager mgr = mock(MaintenanceJobManager.class);
+    TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
+    pipeline(false, actions, mgr, tables("none")).submit(INSTANCE, spec());
+    verify(actions, never()).tryAcquireInFlight(anyLong(), anyLong(), anyLong());
+    verify(mgr, never()).submitAndBind(anyString(), anyMap(), anyList());
+  }
+
+  @Test
+  void testBatchDropsEmptySnapshotTablesAndSubmitsTheRest() {
+    MaintenanceJobManager mgr = mock(MaintenanceJobManager.class);
+    when(mgr.submitAndBind(anyString(), anyMap(), anyList())).thenReturn(Optional.of(555L));
+    TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
+    OccupancyClaim claimB = new OccupancyClaim(2L, 20L);
+    when(actions.tryAcquireInFlight(11L, POLICY_ID, CLAIM_TIMEOUT_MS))
+        .thenReturn(Optional.of(claimB));
+    TableDispatcher tables = mock(TableDispatcher.class);
+    Table empty = table("none");
+    Table written = table("9");
+    when(tables.loadTable(NameIdentifier.of("metalake", "iceberg", "db", "t1"))).thenReturn(empty);
+    when(tables.loadTable(NameIdentifier.of("metalake", "iceberg", "db", "t2")))
+        .thenReturn(written);
+
+    pipeline(false, actions, mgr, tables)
+        .submit(MaintenanceTaskIds.forCronBatch(0L, POLICY_ID), batchSpec(10L, 11L));
+
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<Map<String, String>> confs = ArgumentCaptor.forClass(Map.class);
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<List<OccupancyClaim>> claims = ArgumentCaptor.forClass(List.class);
+    verify(actions, never()).tryAcquireInFlight(eq(10L), anyLong(), anyLong());
+    verify(mgr).submitAndBind(eq("metalake"), confs.capture(), claims.capture());
+    Assertions.assertFalse(confs.getValue().get("tasks").contains("db.t1"));
+    Assertions.assertTrue(confs.getValue().get("tasks").contains("db.t2"));
+    Assertions.assertEquals(List.of(claimB), claims.getValue());
+  }
+
+  @Test
   void testConsumesSpecJobConfWithoutRebuild() {
     MaintenanceJobManager mgr = mock(MaintenanceJobManager.class);
     when(mgr.submitAndBind(anyString(), anyMap(), anyList())).thenReturn(Optional.of(1L));
@@ -247,15 +288,45 @@ class TestMaintenanceCronSubmitPipeline {
   }
 
   private static MaintenanceCronSubmitPipeline pipeline(
+      boolean inFlight,
+      TableMaintenanceActionMetaService actions,
+      MaintenanceJobManager mgr,
+      TableDispatcher tables) {
+    return pipeline((t, p) -> inFlight, actions, mgr, tables);
+  }
+
+  private static MaintenanceCronSubmitPipeline pipeline(
       BiPredicate<Long, Long> inFlight,
       TableMaintenanceActionMetaService actions,
       MaintenanceJobManager mgr) {
+    return pipeline(inFlight, actions, mgr, tables("1"));
+  }
+
+  private static MaintenanceCronSubmitPipeline pipeline(
+      BiPredicate<Long, Long> inFlight,
+      TableMaintenanceActionMetaService actions,
+      MaintenanceJobManager mgr,
+      TableDispatcher tables) {
     return new MaintenanceCronSubmitPipeline(
         occupancyGate(inFlight),
         actions,
         mgr,
         new MaintenanceJobConfBuilder(new Config(false) {}),
+        tables,
         CLAIM_TIMEOUT_MS);
+  }
+
+  private static TableDispatcher tables(String snapshotId) {
+    TableDispatcher dispatcher = mock(TableDispatcher.class);
+    Table loaded = table(snapshotId);
+    when(dispatcher.loadTable(any(NameIdentifier.class))).thenReturn(loaded);
+    return dispatcher;
+  }
+
+  private static Table table(String snapshotId) {
+    Table table = mock(Table.class);
+    when(table.properties()).thenReturn(Map.of("current-snapshot-id", snapshotId));
+    return table;
   }
 
   /**

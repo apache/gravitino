@@ -41,6 +41,20 @@ public interface TableSnapshotMetricsMapper {
   void insertMetrics(@Param("metricsMeta") TableSnapshotMetricsPO metricsMeta);
 
   /**
+   * Inserts a snapshot metrics row only while the bound action's job still accepts callback writes.
+   *
+   * @param metricsMeta row to insert
+   * @param actionId maintenance action id that must still be writable
+   * @return number of rows inserted
+   */
+  @InsertProvider(
+      type = TableSnapshotMetricsSQLProviderFactory.class,
+      method = "insertMetricsIfWritable")
+  @Options(useGeneratedKeys = true, keyProperty = "metricsMeta.metricsId", keyColumn = "metrics_id")
+  int insertMetricsIfWritable(
+      @Param("metricsMeta") TableSnapshotMetricsPO metricsMeta, @Param("actionId") long actionId);
+
+  /**
    * Returns the snapshot metrics row with the given id.
    *
    * @param metricsId metrics row id

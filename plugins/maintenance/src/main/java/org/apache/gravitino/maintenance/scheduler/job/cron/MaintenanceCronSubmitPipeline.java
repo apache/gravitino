@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
+import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.maintenance.MaintenanceActionManager;
 import org.apache.gravitino.maintenance.MaintenanceJobManager;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
@@ -32,6 +33,7 @@ import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec.Task;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpecFactory;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceTaskIds;
+import org.apache.gravitino.maintenance.scheduler.job.IcebergEmptySnapshotSkip;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobConfBuilder;
 import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMetaService;
 import org.slf4j.Logger;
@@ -49,7 +51,9 @@ import org.slf4j.LoggerFactory;
  * removed by the caller).
  *
  * <p>Does not sample metrics or evaluate trigger-expr (both run inside Spark from per-task {@code
- * rules}).
+ * rules}). Compaction, rewrite manifests, and snapshot expiry are dropped before the soft-slot
+ * claim when {@code loadTable} reports {@code current-snapshot-id=none}. The Spark job still
+ * rechecks HEAD.
  */
 public final class MaintenanceCronSubmitPipeline {
 
@@ -59,6 +63,7 @@ public final class MaintenanceCronSubmitPipeline {
   private final TableMaintenanceActionMetaService actionMetaService;
   private final MaintenanceJobManager jobManager;
   private final MaintenanceJobConfBuilder jobConfBuilder;
+  private final TableDispatcher tableDispatcher;
   private final long claimTimeoutMs;
 
   /**
@@ -66,6 +71,7 @@ public final class MaintenanceCronSubmitPipeline {
    * @param actionMetaService soft-slot claim
    * @param jobManager runJob + bind (and orphan cancel)
    * @param jobConfBuilder resolves schedule-time conf-key refs before submit
+   * @param tableDispatcher catalog {@code loadTable} used to skip empty-snapshot tasks
    * @param claimTimeoutMs unbound claim TTL
    */
   public MaintenanceCronSubmitPipeline(
@@ -73,11 +79,13 @@ public final class MaintenanceCronSubmitPipeline {
       TableMaintenanceActionMetaService actionMetaService,
       MaintenanceJobManager jobManager,
       MaintenanceJobConfBuilder jobConfBuilder,
+      TableDispatcher tableDispatcher,
       long claimTimeoutMs) {
     this.actionManager = Preconditions.checkNotNull(actionManager);
     this.actionMetaService = Preconditions.checkNotNull(actionMetaService);
     this.jobManager = Preconditions.checkNotNull(jobManager);
     this.jobConfBuilder = Preconditions.checkNotNull(jobConfBuilder);
+    this.tableDispatcher = Preconditions.checkNotNull(tableDispatcher);
     Preconditions.checkArgument(claimTimeoutMs > 0, "claimTimeoutMs must be positive");
     this.claimTimeoutMs = claimTimeoutMs;
   }
@@ -149,6 +157,12 @@ public final class MaintenanceCronSubmitPipeline {
             task.getPolicyId());
         return;
       }
+    }
+
+    spec = IcebergEmptySnapshotSkip.dropEmptySnapshotTasks(spec, tableDispatcher);
+    if (spec.getTasks().isEmpty()) {
+      LOG.info("Skipping cron-job {} (no current snapshot; nothing to do)", instanceId);
+      return;
     }
 
     List<OccupancyClaim> claims = new ArrayList<>(spec.getTasks().size());

@@ -1,0 +1,260 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+package org.apache.gravitino.maintenance.jobs.iceberg;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.iceberg.Snapshot;
+import org.apache.spark.sql.SparkSession;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import scala.Option;
+
+/**
+ * Spark tests for {@link IcebergMaintenanceJob} on Iceberg tables with and without a current
+ * snapshot.
+ */
+public class TestIcebergMaintenanceJobWithSpark {
+
+  private static final String CATALOG = "test_catalog";
+  private static final String EMPTY_TABLE = "db.empty_table";
+  private static final String WRITTEN_TABLE = "db.written_table";
+
+  @TempDir Path tempDir;
+
+  private HttpServer server;
+  private final AtomicInteger finishCount = new AtomicInteger();
+  private final AtomicBoolean shouldContinue = new AtomicBoolean(true);
+  private String warehousePath;
+
+  @BeforeEach
+  public void setUp() throws Exception {
+    warehousePath = tempDir.resolve("warehouse").toAbsolutePath().toString();
+    finishCount.set(0);
+    shouldContinue.set(true);
+    server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/",
+        exchange -> {
+          if (exchange.getRequestURI().getPath().endsWith("/finish")) {
+            finishCount.incrementAndGet();
+          }
+          byte[] payload =
+              ("{\"code\":0,\"shouldContinue\":" + shouldContinue.get() + "}")
+                  .getBytes(StandardCharsets.UTF_8);
+          exchange.sendResponseHeaders(200, payload.length);
+          exchange.getResponseBody().write(payload);
+          exchange.close();
+        });
+    server.start();
+  }
+
+  @AfterEach
+  public void tearDown() {
+    stopActiveSpark();
+    if (server != null) {
+      server.stop(0);
+    }
+  }
+
+  /** Compaction, rewrite, and expire skip a table that has never been written. */
+  @Test
+  public void testEmptyTableSkipsSnapshotDependentMaintenance() {
+    createTables(false);
+    assertEquals(0, runMaintenance("system_iceberg_compaction", EMPTY_TABLE, 100L));
+    assertEquals(0, runMaintenance("system_iceberg_rewrite_manifests", EMPTY_TABLE, 101L));
+    assertEquals(0, runMaintenance("system_iceberg_snapshot_expiration", EMPTY_TABLE, 102L));
+    assertEquals(3, finishCount.get());
+    assertNull(currentSnapshot(EMPTY_TABLE));
+  }
+
+  /** Collecting before-metrics still requires a snapshot for CLI/action callers. */
+  @Test
+  public void testCollectBeforeMetricsStillRequiresSnapshot() {
+    createTables(false);
+    SparkSession spark = sparkForWarehouse();
+    try {
+      IcebergRewriteDataFilesJob job = new IcebergRewriteDataFilesJob();
+      IllegalStateException thrown =
+          assertThrows(
+              IllegalStateException.class,
+              () -> job.collectBeforeMetrics(spark, CATALOG, EMPTY_TABLE, Collections.emptyMap()));
+      assertTrue(thrown.getMessage().contains("Iceberg table has no current snapshot"));
+      assertNull(IcebergJobUtils.currentSnapshotId(spark, CATALOG, EMPTY_TABLE));
+    } finally {
+      spark.stop();
+    }
+  }
+
+  /** A missing table is a real failure and must still fail the Spark job. */
+  @Test
+  public void testMissingTableStillFails() {
+    createTables(false);
+    assertEquals(1, runMaintenance("system_iceberg_compaction", "db.missing_table", 200L));
+    assertEquals(1, finishCount.get());
+  }
+
+  /** Orphan cleanup already tolerates an empty HEAD and should keep succeeding. */
+  @Test
+  public void testOrphanCleanupOnEmptyTableSucceeds() throws Exception {
+    createTables(false);
+    SparkSession spark = sparkForWarehouse();
+    try {
+      TableSnapshotMetrics afterMetrics =
+          new IcebergRemoveOrphanFilesJob()
+              .executeAndCollectAfter(spark, CATALOG, EMPTY_TABLE, Collections.emptyMap(), null);
+      assertNull(afterMetrics.snapshotId());
+    } finally {
+      spark.stop();
+    }
+    assertEquals(0, runMaintenance("system_iceberg_orphan_file_removal", EMPTY_TABLE, 300L));
+    assertEquals(1, finishCount.get());
+  }
+
+  /**
+   * A refused continue check stops the job and skips finish so occupancy follows the job system.
+   */
+  @Test
+  public void testRefusedContinueStopsWithoutFinish() {
+    createTables(false);
+    shouldContinue.set(false);
+    assertEquals(0, runMaintenance("system_iceberg_orphan_file_removal", EMPTY_TABLE, 400L));
+    assertEquals(0, finishCount.get());
+  }
+
+  /** Snapshot helpers resolve HEAD after the table has been written. */
+  @Test
+  public void testWrittenTableHasCurrentSnapshot() {
+    createTables(true);
+    SparkSession spark = sparkForWarehouse();
+    try {
+      Long snapshotId = IcebergJobUtils.currentSnapshotId(spark, CATALOG, WRITTEN_TABLE);
+      assertNotNull(snapshotId);
+      assertTrue(snapshotId > 0L);
+      assertEquals(
+          snapshotId, IcebergJobUtils.requireCurrentSnapshotId(spark, CATALOG, WRITTEN_TABLE));
+    } finally {
+      spark.stop();
+    }
+  }
+
+  private int runMaintenance(String policyType, String tableIdentifier, long actionId) {
+    String tasks =
+        "[{\"table_id\":1,\"policy_type\":\""
+            + policyType
+            + "\",\"policy_id\":10,\"action_id\":"
+            + actionId
+            + ",\"params\":{\"catalog_name\":\""
+            + CATALOG
+            + "\",\"table_identifier\":\""
+            + tableIdentifier
+            + "\"}}]";
+    String updaterOptions =
+        "{\"gravitino_uri\":\"http://127.0.0.1:"
+            + server.getAddress().getPort()
+            + "\",\"metalake\":\"demo\",\"auth_type\":\"none\"}";
+    String sparkConf =
+        "{"
+            + "\"spark.master\":\"local[2]\","
+            + "\"spark.ui.enabled\":\"false\","
+            + "\"spark.sql.shuffle.partitions\":\"2\","
+            + "\"spark.sql.catalog."
+            + CATALOG
+            + "\":\"org.apache.iceberg.spark.SparkCatalog\","
+            + "\"spark.sql.catalog."
+            + CATALOG
+            + ".type\":\"hadoop\","
+            + "\"spark.sql.catalog."
+            + CATALOG
+            + ".warehouse\":\""
+            + warehousePath
+            + "\"}";
+    return IcebergMaintenanceJob.run(
+        new String[] {
+          "--tasks", tasks, "--updater-options", updaterOptions, "--spark-conf", sparkConf
+        });
+  }
+
+  private void createTables(boolean writeData) {
+    SparkSession spark = sparkForWarehouse();
+    try {
+      spark.sql("CREATE NAMESPACE IF NOT EXISTS " + CATALOG + ".db");
+      spark.sql(
+          "CREATE TABLE IF NOT EXISTS " + CATALOG + "." + EMPTY_TABLE + " (id INT) USING iceberg");
+      if (writeData) {
+        spark.sql(
+            "CREATE TABLE IF NOT EXISTS "
+                + CATALOG
+                + "."
+                + WRITTEN_TABLE
+                + " (id INT) USING iceberg");
+        spark.sql("INSERT INTO " + CATALOG + "." + WRITTEN_TABLE + " VALUES (1)");
+      }
+    } finally {
+      spark.stop();
+    }
+  }
+
+  private Snapshot currentSnapshot(String tableIdentifier) {
+    SparkSession spark = sparkForWarehouse();
+    try {
+      return IcebergJobUtils.loadIcebergTable(spark, CATALOG, tableIdentifier).currentSnapshot();
+    } finally {
+      spark.stop();
+    }
+  }
+
+  private SparkSession sparkForWarehouse() {
+    stopActiveSpark();
+    return SparkSession.builder()
+        .appName("TestIcebergMaintenanceJobWithSpark")
+        .master("local[2]")
+        .config("spark.ui.enabled", "false")
+        .config("spark.sql.shuffle.partitions", "2")
+        .config(
+            "spark.sql.extensions",
+            "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
+        .config("spark.sql.catalog." + CATALOG, "org.apache.iceberg.spark.SparkCatalog")
+        .config("spark.sql.catalog." + CATALOG + ".type", "hadoop")
+        .config("spark.sql.catalog." + CATALOG + ".warehouse", warehousePath)
+        .getOrCreate();
+  }
+
+  private static void stopActiveSpark() {
+    Option<SparkSession> active = SparkSession.getActiveSession();
+    if (active.isDefined()) {
+      active.get().stop();
+    }
+    SparkSession.clearActiveSession();
+    SparkSession.clearDefaultSession();
+  }
+}

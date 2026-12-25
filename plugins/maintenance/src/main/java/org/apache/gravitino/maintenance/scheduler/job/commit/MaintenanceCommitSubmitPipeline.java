@@ -26,6 +26,7 @@ import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
+import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.maintenance.MaintenanceActionManager;
 import org.apache.gravitino.maintenance.MaintenanceJobManager;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
@@ -33,6 +34,7 @@ import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec.Task;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpecFactory;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceTaskIds;
+import org.apache.gravitino.maintenance.scheduler.job.IcebergEmptySnapshotSkip;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobConfBuilder;
 import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMetaService;
 import org.slf4j.Logger;
@@ -51,6 +53,9 @@ import org.slf4j.LoggerFactory;
  * only picked after that finish. A task without a schedule-time interval, such as one queued before
  * the interval was recorded, takes the policy default instead. The caller always deletes the
  * one-shot {@code commit-job} row after this method returns.
+ *
+ * <p>Compaction, rewrite manifests, and snapshot expiry are dropped before the soft-slot claim when
+ * {@code loadTable} reports {@code current-snapshot-id=none}. The Spark job still rechecks HEAD.
  */
 public final class MaintenanceCommitSubmitPipeline {
 
@@ -60,6 +65,7 @@ public final class MaintenanceCommitSubmitPipeline {
   private final TableMaintenanceActionMetaService actionMetaService;
   private final MaintenanceJobManager jobManager;
   private final MaintenanceJobConfBuilder jobConfBuilder;
+  private final TableDispatcher tableDispatcher;
   private final long claimTimeoutMs;
   private final Function<Long, Long> defaultMinIntervalMs;
 
@@ -68,6 +74,7 @@ public final class MaintenanceCommitSubmitPipeline {
    * @param actionMetaService soft-slot claim
    * @param jobManager runJob + bind (and orphan cancel)
    * @param jobConfBuilder resolves schedule-time conf-key refs before submit
+   * @param tableDispatcher catalog {@code loadTable} used to skip empty-snapshot tasks
    * @param claimTimeoutMs unbound claim TTL
    * @param defaultMinIntervalMs maps a policy id to its default {@code minIntervalMs}, used for a
    *     task that has none; returns {@code null} when the policy no longer exists
@@ -77,12 +84,14 @@ public final class MaintenanceCommitSubmitPipeline {
       TableMaintenanceActionMetaService actionMetaService,
       MaintenanceJobManager jobManager,
       MaintenanceJobConfBuilder jobConfBuilder,
+      TableDispatcher tableDispatcher,
       long claimTimeoutMs,
       Function<Long, Long> defaultMinIntervalMs) {
     this.actionManager = Preconditions.checkNotNull(actionManager);
     this.actionMetaService = Preconditions.checkNotNull(actionMetaService);
     this.jobManager = Preconditions.checkNotNull(jobManager);
     this.jobConfBuilder = Preconditions.checkNotNull(jobConfBuilder);
+    this.tableDispatcher = Preconditions.checkNotNull(tableDispatcher);
     Preconditions.checkArgument(claimTimeoutMs > 0, "claimTimeoutMs must be positive");
     this.claimTimeoutMs = claimTimeoutMs;
     this.defaultMinIntervalMs = Preconditions.checkNotNull(defaultMinIntervalMs);
@@ -144,6 +153,13 @@ public final class MaintenanceCommitSubmitPipeline {
             task.getPolicyId());
         return;
       }
+    }
+
+    spec = IcebergEmptySnapshotSkip.dropEmptySnapshotTasks(spec, tableDispatcher);
+    if (spec.getTasks().isEmpty()) {
+      LOG.info(
+          "Skipping commit-job submit for table {} (no current snapshot; nothing to do)", tableId);
+      return;
     }
 
     List<Long> policyIds =

@@ -20,6 +20,7 @@ package org.apache.gravitino.maintenance.jobs.iceberg;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -116,5 +117,13 @@ public class TestIcebergMaintenanceJob {
         IcebergMaintenanceJob.withCompactionDataMseRatio(
             sample, Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION, null);
     assertEquals(sample.metricsJson(), skipped.metricsJson());
+  }
+
+  @Test
+  public void testTableSnapshotMetricsKeepsNullWhenHeadIsEmpty() {
+    TableSnapshotMetrics sample =
+        TableSnapshotMetrics.of(null, Collections.singletonMap("file-number", 0L));
+    assertNull(sample.snapshotId());
+    assertTrue(sample.metricsJson().contains("file-number"));
   }
 }

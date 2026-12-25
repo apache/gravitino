@@ -238,7 +238,7 @@ public class IcebergExpireSnapshotsJob implements BuiltInJob, IcebergMaintenance
       String catalogName,
       String tableIdentifier,
       Map<String, String> argsByName,
-      @Nullable TableSnapshotMetrics before) {
+      @Nullable TableSnapshotMetrics beforeMetrics) {
     List<Row> results =
         execute(
             spark,
@@ -267,7 +267,7 @@ public class IcebergExpireSnapshotsJob implements BuiltInJob, IcebergMaintenance
         IcebergSnapshotExpirationContent.EXPIRED_FILE_SIZE_METRIC,
         bytesReclaimed(beforeData.fileSizesByPath(), after.fileSizesByPath()));
     return TableSnapshotMetrics.of(
-        IcebergJobUtils.currentSnapshotIdOrEmpty(spark, catalogName, tableIdentifier), metrics);
+        IcebergJobUtils.currentSnapshotId(spark, catalogName, tableIdentifier), metrics);
   }
 
   /**
