@@ -228,16 +228,18 @@ public class TestClickHouseTypeConverter {
     // A LowCardinality type that falls back to ExternalType must keep its LowCardinality wrapper,
     // otherwise restating the column (e.g. a comment update) drops it and changes the type.
     // Nullability is tracked by the column, so Nullable is stripped and restored separately on the
-    // write side. See the #15734 review.
+    // write side. DateTime('UTC') is used rather than DateTime64, which ClickHouse refuses inside
+    // LowCardinality unless allow_suspicious_low_cardinality_types is enabled. See the #15734
+    // review.
     Assertions.assertEquals(
-        Types.ExternalType.of("LowCardinality(DateTime64(6, 'UTC'))"),
+        Types.ExternalType.of("LowCardinality(DateTime('UTC'))"),
         CLICKHOUSE_TYPE_CONVERTER.toGravitino(
-            createTypeBean("LowCardinality(DateTime64(6, 'UTC'))", null, null)));
+            createTypeBean("LowCardinality(DateTime('UTC'))", null, null)));
 
     Assertions.assertEquals(
-        Types.ExternalType.of("LowCardinality(DateTime64(6, 'UTC'))"),
+        Types.ExternalType.of("LowCardinality(DateTime('UTC'))"),
         CLICKHOUSE_TYPE_CONVERTER.toGravitino(
-            createTypeBean("LowCardinality(Nullable(DateTime64(6, 'UTC')))", null, null)));
+            createTypeBean("LowCardinality(Nullable(DateTime('UTC')))", null, null)));
 
     Assertions.assertEquals(
         Types.ExternalType.of("LowCardinality(" + DATE32 + ")"),

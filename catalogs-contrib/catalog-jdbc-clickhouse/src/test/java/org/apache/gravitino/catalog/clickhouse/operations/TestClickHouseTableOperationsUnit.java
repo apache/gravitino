@@ -183,30 +183,32 @@ public class TestClickHouseTableOperationsUnit {
   @Test
   void testCreateTablePlacesNullableInsideLowCardinality() {
     // A nullable LowCardinality fallback type must render as LowCardinality(Nullable(X)).
-    // ClickHouse rejects Nullable(LowCardinality(X)). See the #15734 review.
+    // ClickHouse rejects Nullable(LowCardinality(X)). DateTime('UTC') is used rather than
+    // DateTime64, which ClickHouse refuses inside LowCardinality unless
+    // allow_suspicious_low_cardinality_types is enabled. See the #15734 review.
     JdbcColumn[] nullableCol =
         new JdbcColumn[] {
           JdbcColumn.builder()
               .withName("id")
-              .withType(Types.ExternalType.of("LowCardinality(DateTime64(6, 'UTC'))"))
+              .withType(Types.ExternalType.of("LowCardinality(DateTime('UTC'))"))
               .withNullable(true)
               .build()
         };
     String nullableSql = newOps().callGenerateCreateTableSql(nullableCol, Map.of());
     Assertions.assertTrue(
-        nullableSql.contains("LowCardinality(Nullable(DateTime64(6, 'UTC')))"), nullableSql);
+        nullableSql.contains("LowCardinality(Nullable(DateTime('UTC')))"), nullableSql);
     Assertions.assertFalse(nullableSql.contains("Nullable(LowCardinality("), nullableSql);
 
     JdbcColumn[] notNullCol =
         new JdbcColumn[] {
           JdbcColumn.builder()
               .withName("id")
-              .withType(Types.ExternalType.of("LowCardinality(DateTime64(6, 'UTC'))"))
+              .withType(Types.ExternalType.of("LowCardinality(DateTime('UTC'))"))
               .withNullable(false)
               .build()
         };
     String notNullSql = newOps().callGenerateCreateTableSql(notNullCol, Map.of());
-    Assertions.assertTrue(notNullSql.contains("LowCardinality(DateTime64(6, 'UTC'))"), notNullSql);
+    Assertions.assertTrue(notNullSql.contains("LowCardinality(DateTime('UTC'))"), notNullSql);
     Assertions.assertFalse(notNullSql.contains("Nullable("), notNullSql);
   }
 
@@ -2881,6 +2883,42 @@ public class TestClickHouseTableOperationsUnit {
             ops.callGenerateAlterTableSql(
                 TableChange.removeProperty(settingProperty("a")),
                 TableChange.updateComment("new comment")));
+  }
+
+  /**
+   * Updating the comment on a nullable LowCardinality column restates the type through MODIFY
+   * COLUMN. The wrapper must survive the round trip and Nullable must stay inside it, which is the
+   * failure path #15707 reported for Nullable(DateTime64). DateTime('UTC') is used because
+   * ClickHouse refuses DateTime64 inside LowCardinality by default.
+   */
+  @Test
+  void testUpdateCommentKeepsLowCardinalityWrapper() {
+    ExposedClickHouseTableOperations ops = newOps();
+    JdbcColumn idColumn =
+        JdbcColumn.builder()
+            .withName("id")
+            .withType(Types.ExternalType.of("LowCardinality(DateTime('UTC'))"))
+            .withNullable(true)
+            .build();
+    ops.setTable(
+        JdbcTable.builder()
+            .withName("test_table")
+            .withColumns(new JdbcColumn[] {idColumn})
+            .withIndexes(Indexes.EMPTY_INDEXES)
+            .withProperties(Map.of())
+            .withTableOperation(null)
+            .build());
+
+    String sql =
+        ops.callGenerateAlterTableSql(
+            TableChange.updateColumnComment(new String[] {"id"}, "new comment"));
+    String normalized = sql.replaceAll("\\s+", " ");
+
+    Assertions.assertTrue(
+        normalized.contains("MODIFY COLUMN `id` LowCardinality(Nullable(DateTime('UTC')))"), sql);
+    Assertions.assertFalse(sql.contains("Nullable(LowCardinality("), sql);
+    Assertions.assertFalse(sql.contains("Nullable(Nullable("), sql);
+    Assertions.assertTrue(sql.contains("COMMENT 'new comment'"), sql);
   }
 
   @Test

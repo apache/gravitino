@@ -95,6 +95,7 @@ import org.apache.gravitino.catalog.clickhouse.ClickHouseConstants.TableConstant
 import org.apache.gravitino.catalog.clickhouse.ClickHouseTablePropertiesMetadata;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseTablePropertiesMetadata.ENGINE;
 import org.apache.gravitino.catalog.clickhouse.converter.ClickHouseColumnDefaultValueConverter;
+import org.apache.gravitino.catalog.clickhouse.converter.TypeUtils;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
 import org.apache.gravitino.catalog.jdbc.bean.JdbcIndexBean;
@@ -762,13 +763,18 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
    * integers (Int128/256, UInt128/256) that map to {@link Types.ExternalType}. The regex matches
    * the ClickHouse naming convention {@code U?INT<width>} to automatically cover future integer
    * variants (e.g. Int512) without code changes.
+   *
+   * <p>A {@code LowCardinality} wrapper is stripped first: the converter keeps it on fallback types
+   * so restating a column does not drop it, but it is a storage hint and does not change whether
+   * the underlying type is an integer.
    */
   private static boolean isIntegerType(Type type) {
     if (type instanceof Type.IntegralType) {
       return true;
     }
     if (type instanceof Types.ExternalType ext) {
-      return WIDE_INTEGER_PATTERN.matcher(ext.catalogString().toUpperCase(Locale.ROOT)).matches();
+      String typeName = TypeUtils.stripLowCardinality(ext.catalogString());
+      return WIDE_INTEGER_PATTERN.matcher(typeName.toUpperCase(Locale.ROOT)).matches();
     }
     return false;
   }
