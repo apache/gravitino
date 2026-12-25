@@ -161,6 +161,12 @@ INSERT INTO storage_formats_avro VALUES (true,127,32767,2147483647,9223372036854
 
 SELECT * FROM storage_formats_avro;
 
+CREATE TABLE storage_formats_avro_tinyint (c_tinyint tinyint) WITH (format='AVRO');
+
+CREATE TABLE storage_formats_avro_smallint (c_smallint smallint) WITH (format='AVRO');
+
+CREATE TABLE storage_formats_avro_map (c_map map(integer, varchar)) WITH (format='AVRO');
+
 DROP TABLE gt_hive.gt_format_db1.storage_formats_orc;
 
 DROP TABLE gt_hive.gt_format_db1.storage_formats_textfile;

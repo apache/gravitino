@@ -19,11 +19,17 @@
 package org.apache.gravitino.trino.connector.catalog.hive;
 
 import com.google.common.collect.ImmutableSet;
+import io.trino.spi.StandardErrorCode;
 import io.trino.spi.TrinoException;
 import io.trino.spi.connector.ColumnMetadata;
 import io.trino.spi.connector.ConnectorTableMetadata;
 import io.trino.spi.connector.SchemaTableName;
 import io.trino.spi.session.PropertyMetadata;
+import io.trino.spi.type.MapType;
+import io.trino.spi.type.SmallintType;
+import io.trino.spi.type.TinyintType;
+import io.trino.spi.type.Type;
+import io.trino.spi.type.VarcharType;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -34,6 +40,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.ArrayUtils;
+import org.apache.gravitino.catalog.hive.StorageFormat;
 import org.apache.gravitino.catalog.hive.TableType;
 import org.apache.gravitino.catalog.property.PropertyConverter;
 import org.apache.gravitino.rel.expressions.Expression;
@@ -160,6 +167,12 @@ public class HiveMetadataAdapter extends CatalogConnectorMetadataAdapter {
           "Sort columns can only be set when bucket columns and bucket count are set");
     }
 
+    if (isAvroTable(propertyMap)) {
+      tableMetadata.getColumns().stream()
+          .filter(column -> !partitionColumns.contains(column.getName()))
+          .forEach(column -> checkAvroColumnType(column.getName(), column.getType()));
+    }
+
     Map<String, String> properties =
         toGravitinoTableProperties(
             removeKeys(tableMetadata.getProperties(), HIVE_PROPERTIES_TO_REMOVE));
@@ -263,6 +276,46 @@ public class HiveMetadataAdapter extends CatalogConnectorMetadataAdapter {
         columnMetadataList,
         properties,
         Optional.ofNullable(gravitinoTable.getComment()));
+  }
+
+  /**
+   * Returns whether a table created with the given Trino table properties stores its data with the
+   * Hive Avro SerDe.
+   *
+   * @param properties the Trino table properties
+   * @return true if the table uses the Hive Avro SerDe
+   */
+  protected boolean isAvroTable(Map<String, Object> properties) {
+    // An individually specified SerDe overrides the SerDe of the format.
+    Object serde = properties.get(HivePropertyMeta.HIVE_TABLE_SERDE_LIB);
+    if (serde != null) {
+      return StorageFormat.AVRO.getSerde().equals(serde);
+    }
+    Object format = properties.get(HivePropertyMeta.HIVE_TABLE_FORMAT);
+    return format != null && StorageFormat.AVRO.name().equalsIgnoreCase(format.toString());
+  }
+
+  /**
+   * Refuses the column types that Trino's Hive connector refuses for a new Avro table. Avro has no
+   * tinyint or smallint and only string map keys, so such a table can be created but not used.
+   */
+  private static void checkAvroColumnType(String column, Type type) {
+    if (type instanceof TinyintType || type instanceof SmallintType) {
+      throw new TrinoException(
+          StandardErrorCode.NOT_SUPPORTED,
+          String.format(
+              "Column '%s' is %s, which is not supported by Avro. Use integer instead.",
+              column, type.getDisplayName()));
+    }
+    if (type instanceof MapType) {
+      Type keyType = ((MapType) type).getKeyType();
+      if (!(keyType instanceof VarcharType) || !((VarcharType) keyType).isUnbounded()) {
+        throw new TrinoException(
+            StandardErrorCode.NOT_SUPPORTED,
+            String.format(
+                "Column '%s' has a non-varchar map key, which is not supported by Avro", column));
+      }
+    }
   }
 
   /**
