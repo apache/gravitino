@@ -26,12 +26,18 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
+<<<<<<< HEAD
+=======
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+>>>>>>> 00f4aa147 ([#14535] fix(iceberg-rest): Preserve column tags across schema commits (#15795))
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SemanticModelEntity;
+import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
@@ -327,6 +333,98 @@ public interface EntityStore extends Closeable {
   boolean delete(NameIdentifier ident, EntityType entityType, boolean cascade) throws IOException;
 
   /**
+<<<<<<< HEAD
+=======
+   * Reads the current registration and column bindings, bypassing any local entity cache.
+   *
+   * @param ident the table identifier
+   * @return the current registration
+   * @throws NoSuchEntityException if the table is not registered
+   * @throws IOException if the read fails
+   */
+  default TableEntity getTableForReconciliation(NameIdentifier ident) throws IOException {
+    return get(ident, EntityType.TABLE, TableEntity.class);
+  }
+
+  /**
+   * Deletes a table and its dependents only if the current registration matches. The check must be
+   * atomic with the delete, including when another server reuses the name.
+   *
+   * @param ident the table identifier
+   * @param matches condition checked against the registration being deleted
+   * @return true if the expected registration was deleted, or false if it is missing or does not
+   *     match
+   * @throws IOException if the delete fails
+   * @throws UnsupportedOperationException if conditional deletion is unavailable
+   */
+  default boolean deleteTableIfMatches(NameIdentifier ident, Predicate<TableEntity> matches)
+      throws IOException {
+    throw new UnsupportedOperationException("Conditional table deletion is not supported");
+  }
+
+  /**
+   * Runs warehouse policy changes under a barrier shared with catalog cleanup. Stores that do not
+   * support shared cleanup retain their existing callback behavior. Stores implementing
+   * deleteCatalogWithCleanup must exclude publication for the duration of that cleanup.
+   *
+   * @param catalog catalog whose warehouse may be used
+   * @param change synchronous authorization callback, including location lookup
+   * @param <T> result type
+   * @return the callback result
+   * @throws OptimisticLockException if the catalog changed before the callback could run
+   */
+  default <T> T withWarehouseChange(CatalogEntity catalog, Supplier<T> change) {
+    return change.get();
+  }
+
+  /**
+   * Serializes a Hive default schema mutation with shared catalog cleanup. Callers already hold the
+   * local schema or catalog tree lock. Stores supporting cleanup must exclude it until the mutation
+   * returns.
+   *
+   * @param catalog catalog whose default schema is changing
+   * @param mutation synchronous connector operation
+   * @param <T> result type
+   * @return the connector result
+   * @throws OptimisticLockException if the catalog changed before the mutation could run
+   */
+  default <T> T withWarehouseSchemaChange(CatalogEntity catalog, Supplier<T> mutation) {
+    return mutation.get();
+  }
+
+  /**
+   * Drops a catalog after checking that no publisher appeared in its metalake. Stores supporting
+   * concurrent warehouse publication must validate the snapshot atomically with deletion.
+   *
+   * @param ident catalog to delete
+   * @param local catalogs observed in the target metalake
+   * @param cleanup catalog plugin callback after validation
+   * @return true when the catalog was deleted
+   * @throws IOException on a storage failure
+   */
+  default boolean deleteCatalogIfUnchanged(
+      NameIdentifier ident, List<CatalogEntity> local, Runnable cleanup) throws IOException {
+    cleanup.run();
+    return delete(ident, EntityType.CATALOG, true);
+  }
+
+  /**
+   * Validates and locks the catalog snapshot before cleaning up a shared resource. An exception
+   * from cleanup must abort deletion. External changes may need to be retried.
+   *
+   * @param ident catalog to delete
+   * @param snapshot all catalogs observed across metalakes before cleanup
+   * @param cleanup idempotent operation based on the snapshot
+   * @return true when the catalog was deleted
+   * @throws IOException on a storage failure
+   */
+  default boolean deleteCatalogWithCleanup(
+      NameIdentifier ident, List<CatalogEntity> snapshot, Runnable cleanup) throws IOException {
+    throw new UnsupportedOperationException("Store cannot coordinate shared catalog cleanup");
+  }
+
+  /**
+>>>>>>> 00f4aa147 ([#14535] fix(iceberg-rest): Preserve column tags across schema commits (#15795))
    * The only post-delete action an implementation that cannot run it before commit accepts.
    *
    * <p>Compared by reference, so a caller that supplies its own action reaches an implementation
