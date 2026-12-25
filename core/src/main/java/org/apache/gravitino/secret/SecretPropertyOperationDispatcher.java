@@ -19,14 +19,18 @@
 package org.apache.gravitino.secret;
 
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import javax.annotation.Nullable;
 import javax.ws.rs.NotSupportedException;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.catalog.CatalogManager;
 import org.apache.gravitino.catalog.OperationDispatcher;
+import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.connector.PropertiesMetadata;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
@@ -81,9 +85,9 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
    * Returns plaintext secret properties for the given metadata object.
    *
    * <p>When {@code includeStaticCredentials} is {@code false}, static credential keys that apply to
-   * this object (declared in its {@link PropertiesMetadata} and/or used by an enabled static {@code
-   * credential-providers} entry, including providers inferred by the catalog) are omitted. Other
-   * secrets remain.
+   * this object (declared in its {@link PropertiesMetadata}, used by an enabled static {@code
+   * credential-providers} entry including providers inferred by the catalog, or, for catalogs,
+   * declared via {@link BaseCatalog#staticCredentialKeys()}) are omitted. Other secrets remain.
    *
    * @param identifier The entity name identifier.
    * @param entityType The entity type.
@@ -98,7 +102,10 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
     if (!includeStaticCredentials) {
       secrets =
           SecretPropertyUtils.omitStaticCredentialSecrets(
-              secrets, loaded.metadata, loaded.propertiesForStaticCredentialOmit);
+              secrets,
+              loaded.metadata,
+              loaded.propertiesForStaticCredentialOmit,
+              loaded.additionalStaticCredentialKeys);
     }
     return secrets;
   }
@@ -125,12 +132,13 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
               // buildSecrets uses entity raw properties (URNs intact). Omit uses the effective
               // provider list so inferred static providers (e.g. s3-secret-key when
               // credential-providers is absent) are covered even if PropertiesMetadata omits
-              // those keys.
+              // those keys, together with any static credential keys declared by the catalog.
               return new RawPropertiesAndMetadata(
                   wrapper.catalog().entity().getProperties(),
                   resolvePropertiesMetadata(
                       wrapper, HasPropertyMetadata::catalogPropertiesMetadata),
-                  wrapper.catalog().propertiesWithCredentialProviders());
+                  wrapper.catalog().propertiesWithCredentialProviders(),
+                  resolveCatalogStaticCredentialKeys(wrapper));
             },
             NoSuchCatalogException.class);
       case SCHEMA:
@@ -291,6 +299,33 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
     }
   }
 
+  /**
+   * Returns catalog-declared static credential keys under the catalog connector classloader,
+   * detached into a plain set.
+   */
+  static Set<String> resolveCatalogStaticCredentialKeys(CatalogManager.CatalogWrapper wrapper) {
+    try {
+      return wrapper.doWithCatalog(
+          catalog -> {
+            Set<String> declared = ((BaseCatalog<?>) catalog).staticCredentialKeys();
+            if (declared == null || declared.isEmpty()) {
+              return Set.of();
+            }
+            Set<String> copied = new HashSet<>();
+            for (String key : declared) {
+              if (StringUtils.isNotBlank(key)) {
+                copied.add(key);
+              }
+            }
+            return copied;
+          });
+    } catch (RuntimeException e) {
+      throw e;
+    } catch (Exception e) {
+      throw new RuntimeException(e);
+    }
+  }
+
   private static final class RawPropertiesAndMetadata {
     private final Map<String, String> rawProperties;
     private final PropertiesMetadata metadata;
@@ -300,21 +335,27 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
      */
     private final Map<String, String> propertiesForStaticCredentialOmit;
 
+    /** Additional static credential keys declared by the catalog, if any. */
+    private final Set<String> additionalStaticCredentialKeys;
+
     private RawPropertiesAndMetadata(
         @Nullable Map<String, String> rawProperties, PropertiesMetadata metadata) {
-      this(rawProperties, metadata, rawProperties);
+      this(rawProperties, metadata, rawProperties, Set.of());
     }
 
     private RawPropertiesAndMetadata(
         @Nullable Map<String, String> rawProperties,
         PropertiesMetadata metadata,
-        @Nullable Map<String, String> propertiesForStaticCredentialOmit) {
+        @Nullable Map<String, String> propertiesForStaticCredentialOmit,
+        @Nullable Set<String> additionalStaticCredentialKeys) {
       this.rawProperties = rawProperties == null ? Map.of() : rawProperties;
       this.metadata = metadata;
       this.propertiesForStaticCredentialOmit =
           propertiesForStaticCredentialOmit == null
               ? this.rawProperties
               : propertiesForStaticCredentialOmit;
+      this.additionalStaticCredentialKeys =
+          additionalStaticCredentialKeys == null ? Set.of() : additionalStaticCredentialKeys;
     }
   }
 }

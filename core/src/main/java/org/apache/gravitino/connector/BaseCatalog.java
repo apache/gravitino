@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
@@ -668,6 +669,22 @@ public abstract class BaseCatalog<T extends BaseCatalog>
       props.put(CredentialConstants.CREDENTIAL_PROVIDERS, String.join(",", credentialProviders));
     }
     return props;
+  }
+
+  /**
+   * Returns the catalog property keys that hold static credentials and should be omitted from
+   * {@code getSecrets} when the caller holds {@code USE_SECRETS} without {@code
+   * INCLUDE_CREDENTIAL_SECRETS}.
+   *
+   * <p>Built-in static credential keys (such as S3, OSS, COS, Azure, AWS, DLF, and JDBC keys) are
+   * omitted automatically and do not need to be repeated here. Subclasses that store static
+   * credentials under other catalog property keys should override this method so those keys receive
+   * the same filtering.
+   *
+   * @return catalog property keys holding static credentials; empty by default
+   */
+  public Set<String> staticCredentialKeys() {
+    return Set.of();
   }
 
   /**
