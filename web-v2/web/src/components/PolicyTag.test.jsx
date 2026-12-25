@@ -89,7 +89,7 @@ it.each([true, false])('respects readOnly=%s while retaining policy navigation',
 
   const policyLink = [...container.querySelectorAll('.ant-tag')].find(tag => tag.textContent === 'inherited')
   await act(async () => policyLink.click())
-  expect(navigation.push).toHaveBeenCalledExactlyOnceWith('/metadataObjectsForPolicy?policy=inherited&metalake=demo')
+  expect(navigation.push).toHaveBeenCalledExactlyOnceWith('/compliance/policies?metalake=demo&policy=inherited')
   if (readOnly) expect(defHttp.post).not.toHaveBeenCalled()
 })
 
