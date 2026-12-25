@@ -50,7 +50,35 @@ public class OwnerMetaSQLProviderFactory {
     return OWNER_META_SQL_PROVIDER_MAP.get(jdbcBackendType);
   }
 
-  static class OwnerMetaMySQLProvider extends OwnerMetaBaseSQLProvider {}
+  static class OwnerMetaMySQLProvider extends OwnerMetaBaseSQLProvider {
+    @Override
+    public boolean requiresRetiredAtLookup() {
+      return true;
+    }
+  }
+
+  /**
+   * Returns whether the current backend must read the newest deleted_at before it retires owner
+   * rows.
+   *
+   * @return true if the retiring statement cannot read owner_meta itself
+   */
+  public static boolean requiresRetiredAtLookup() {
+    return getProvider().requiresRetiredAtLookup();
+  }
+
+  /** Returns SQL that reads the newest current or future deleted_at of the given objects. */
+  public static String selectLatestOwnerRetiredAt(
+      @Param("deletions") List<OwnerRelForDeletion> deletions) {
+    return getProvider().selectLatestOwnerRetiredAt(deletions);
+  }
+
+  /** Returns SQL that retires live owner rows with a deleted_at not older than the given value. */
+  public static String retireOwnerRelsNotBefore(
+      @Param("deletions") List<OwnerRelForDeletion> deletions,
+      @Param("earliestRetiredAt") long earliestRetiredAt) {
+    return getProvider().retireOwnerRelsNotBefore(deletions, earliestRetiredAt);
+  }
 
   /** Returns SQL that locks an active metadata object before assigning its owner. */
   public static String selectMetadataObjectIdForUpdate(
