@@ -143,6 +143,25 @@ public class TestSQLScripts extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void upgradeSeedsIcebergNamespaceLockOnce() throws Exception {
+    Path scripts = upgradeScriptDirectory();
+    String suffix = "-" + backendType.toLowerCase(Locale.ROOT) + ".sql";
+    dropAllTables();
+    executeScript(scripts.resolve("schema-2.0.0" + suffix).toFile());
+    File upgrade = scripts.resolve("upgrade-2.0.0-to-2.1.0" + suffix).toFile();
+    executeScript(upgrade);
+    executeScript(upgrade);
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession();
+        Statement query = session.getConnection().createStatement();
+        ResultSet rows = query.executeQuery("SELECT slot_id FROM iceberg_namespace_lock")) {
+      Assertions.assertTrue(rows.next());
+      Assertions.assertEquals(0, rows.getInt(1));
+      Assertions.assertFalse(rows.next());
+    }
+  }
+
+  @TestTemplate
   void testGeneralBackfillPreservesExistingMembershipsOnRetry() throws Exception {
     Path scripts = upgradeScriptDirectory();
     String suffix = "-" + backendType.toLowerCase(Locale.ROOT) + ".sql";
