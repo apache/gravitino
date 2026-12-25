@@ -62,6 +62,9 @@ import org.apache.gravitino.listener.api.event.ListTagsPreEvent;
 import org.apache.gravitino.listener.api.event.RemovePolicyFromTagEvent;
 import org.apache.gravitino.listener.api.event.RemovePolicyFromTagFailureEvent;
 import org.apache.gravitino.listener.api.event.RemovePolicyFromTagPreEvent;
+import org.apache.gravitino.listener.api.event.ReplacePolicySelectorForTagEvent;
+import org.apache.gravitino.listener.api.event.ReplacePolicySelectorForTagFailureEvent;
+import org.apache.gravitino.listener.api.event.ReplacePolicySelectorForTagPreEvent;
 import org.apache.gravitino.listener.api.info.TagInfo;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.storage.relational.session.SqlSessions;
@@ -266,6 +269,30 @@ public class TagEventDispatcher implements TagDispatcher {
     } catch (Exception e) {
       eventBus.dispatchEvent(
           new AddPolicyForTagFailureEvent(user, metalake, tagName, policyName, selector, e));
+      throw e;
+    }
+  }
+
+  @Override
+  public void replacePolicySelector(
+      String metalake,
+      String tagName,
+      String policyName,
+      PolicyAssociationSelector currentSelector,
+      PolicyAssociationSelector newSelector) {
+    String user = PrincipalUtils.getCurrentUserName();
+    eventBus.dispatchEvent(
+        new ReplacePolicySelectorForTagPreEvent(
+            user, metalake, tagName, policyName, currentSelector, newSelector));
+    try {
+      dispatcher.replacePolicySelector(metalake, tagName, policyName, currentSelector, newSelector);
+      eventBus.dispatchEvent(
+          new ReplacePolicySelectorForTagEvent(
+              user, metalake, tagName, policyName, currentSelector, newSelector));
+    } catch (Exception e) {
+      eventBus.dispatchEvent(
+          new ReplacePolicySelectorForTagFailureEvent(
+              user, metalake, tagName, policyName, currentSelector, newSelector, e));
       throw e;
     }
   }

@@ -52,6 +52,7 @@ import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.dto.policy.PolicyAssociationSelectorDTO;
 import org.apache.gravitino.dto.requests.PolicyTagAddRequest;
+import org.apache.gravitino.dto.requests.PolicyTagReplaceRequest;
 import org.apache.gravitino.dto.requests.TagCreateRequest;
 import org.apache.gravitino.dto.requests.TagUpdateRequest;
 import org.apache.gravitino.dto.requests.TagUpdatesRequest;
@@ -67,6 +68,7 @@ import org.apache.gravitino.dto.responses.TagListResponse;
 import org.apache.gravitino.dto.responses.TagResponse;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.PolicyAlreadyAssociatedException;
 import org.apache.gravitino.exceptions.TagAlreadyAssociatedException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
@@ -338,6 +340,49 @@ public class TestTagOperations extends BaseOperationsTest {
       assertNullRequestBodyRejected(response);
     }
     Mockito.verifyNoInteractions(tagManager);
+  }
+
+  @Test
+  void testReplacePolicySelector() {
+    PolicyAssociationSelectorDTO current =
+        PolicyAssociationSelectorDTO.fromSelector(AllValuesSelector.get());
+    PolicyAssociationSelectorDTO replacement =
+        PolicyAssociationSelectorDTO.fromSelector(TagValueSelector.of("finance"));
+    try (Response response =
+        replacePolicySelector(new PolicyTagReplaceRequest(current, replacement))) {
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+      Assertions.assertEquals(
+          replacement, response.readEntity(PolicyTagAssociationResponse.class).getSelector());
+    }
+    Mockito.verify(tagManager)
+        .replacePolicySelector(
+            metalake, "tag1", "policy1", AllValuesSelector.get(), TagValueSelector.of("finance"));
+
+    doThrow(new OptimisticLockException("stale"))
+        .when(tagManager)
+        .replacePolicySelector(
+            Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+    try (Response response =
+        replacePolicySelector(new PolicyTagReplaceRequest(current, replacement))) {
+      Assertions.assertEquals(Response.Status.CONFLICT.getStatusCode(), response.getStatus());
+    }
+    Mockito.clearInvocations(tagManager);
+    for (PolicyTagReplaceRequest invalid :
+        new PolicyTagReplaceRequest[] {
+          new PolicyTagReplaceRequest(null, replacement), new PolicyTagReplaceRequest(current, null)
+        }) {
+      try (Response response = replacePolicySelector(invalid)) {
+        Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+      }
+    }
+    Mockito.verifyNoInteractions(tagManager);
+  }
+
+  private Response replacePolicySelector(PolicyTagReplaceRequest request) {
+    return target(tagPath(metalake) + "/tag1/policies/policy1")
+        .request(MediaType.APPLICATION_JSON_TYPE)
+        .accept("application/vnd.gravitino.v1+json")
+        .put(Entity.entity(request, MediaType.APPLICATION_JSON_TYPE));
   }
 
   @Test

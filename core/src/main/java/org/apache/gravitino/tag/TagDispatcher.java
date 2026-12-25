@@ -23,7 +23,9 @@ import java.util.Map;
 import javax.annotation.Nullable;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.RelationalEntity;
+import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 
@@ -158,6 +160,30 @@ public interface TagDispatcher {
   default void addPolicyForTag(
       String metalake, String tagName, String policyName, PolicyAssociationSelector selector) {
     throw new UnsupportedOperationException("Adding a policy for a tag is not supported");
+  }
+
+  /**
+   * Atomically replace the selector of an existing policy association.
+   *
+   * <p>Readers see either the old or the new selector. The association is unchanged if the
+   * replacement fails.
+   *
+   * @param metalake The name of the metalake.
+   * @param tagName The name of the tag.
+   * @param policyName The name of the policy.
+   * @param currentSelector The selector the caller expects to replace.
+   * @param newSelector The non-null replacement selector.
+   * @throws IllegalArgumentException If the new selector violates the tag's value constraint.
+   * @throws NoSuchEntityException If the tag, policy, or association does not exist.
+   * @throws OptimisticLockException If the stored selector is not the expected one.
+   */
+  default void replacePolicySelector(
+      String metalake,
+      String tagName,
+      String policyName,
+      PolicyAssociationSelector currentSelector,
+      PolicyAssociationSelector newSelector) {
+    throw new UnsupportedOperationException("Replacing a policy selector is not supported");
   }
 
   /**

@@ -460,6 +460,40 @@ paths:
                 $ref: "./openapi.yaml#/components/schemas/ErrorModel"
         "5xx":
           $ref: "./openapi.yaml#/components/responses/ServerErrorResponse"
+    put:
+      tags:
+        - tag
+      summary: Atomically replace the selector of a policy-tag association
+      operationId: replacePolicySelectorForTag
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/requests/PolicyTagReplaceRequest"
+      responses:
+        "200":
+          description: Returns the policy-tag association with its new selector
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "#/components/responses/PolicyTagAssociationResponse"
+        "400":
+          $ref: "./openapi.yaml#/components/responses/BadRequestErrorResponse"
+        "404":
+          description: Not Found - The metalake, tag, policy, or association does not exist
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "./openapi.yaml#/components/schemas/ErrorModel"
+        "409":
+          description: Conflict - The stored selector is not currentSelector, or a concurrent change won
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "./openapi.yaml#/components/schemas/ErrorModel"
+        "5xx":
+          $ref: "./openapi.yaml#/components/responses/ServerErrorResponse"
     delete:
       tags:
         - tag
@@ -575,6 +609,21 @@ components:
       properties:
         selector:
           $ref: "./policies.yaml#/components/schemas/PolicyAssociationSelector"
+
+    PolicyTagReplaceRequest:
+      type: object
+      required:
+        - currentSelector
+        - selector
+      properties:
+        currentSelector:
+          description: The selector the caller expects to replace
+          allOf:
+            - $ref: "./policies.yaml#/components/schemas/PolicyAssociationSelector"
+        selector:
+          description: The replacement selector
+          allOf:
+            - $ref: "./policies.yaml#/components/schemas/PolicyAssociationSelector"
 
     TagCreateRequest:
       type: object

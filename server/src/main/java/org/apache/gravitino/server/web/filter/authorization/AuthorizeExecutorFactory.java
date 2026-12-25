@@ -55,6 +55,9 @@ public class AuthorizeExecutorFactory {
       case BIND_TAG_POLICY ->
           new BindTagPolicyAuthorizationExecutor(
               expression, metadataContext, pathParams, entityType, parameters, args, true);
+      case REPLACE_TAG_POLICY ->
+          new ReplaceTagPolicyAuthorizationExecutor(
+              expression, metadataContext, pathParams, entityType, parameters, args);
       case UNBIND_TAG_POLICY ->
           new BindTagPolicyAuthorizationExecutor(
               expression, metadataContext, pathParams, entityType, parameters, args, false);

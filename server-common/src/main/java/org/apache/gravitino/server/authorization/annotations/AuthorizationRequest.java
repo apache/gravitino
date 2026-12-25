@@ -32,6 +32,7 @@ public @interface AuthorizationRequest {
     COMMON,
     ASSOCIATE_TAG,
     BIND_TAG_POLICY,
+    REPLACE_TAG_POLICY,
     UNBIND_TAG_POLICY,
     ALTER_POLICY,
     /** Creates a policy with type-specific authorization. */

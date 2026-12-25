@@ -30,6 +30,7 @@ import org.apache.gravitino.dto.requests.PolicyTagAddRequest;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.policy.Policy;
+import org.apache.gravitino.rest.RESTRequest;
 import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
 import org.apache.gravitino.server.authorization.PassThroughAuthorizer;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
@@ -41,6 +42,7 @@ public class BindTagPolicyAuthorizationExecutor extends CommonAuthorizerExecutor
   private final Parameter[] parameters;
   private final Object[] args;
   private final boolean binding;
+  private final boolean replacing;
   boolean authorizationDisabled;
 
   /**
@@ -62,10 +64,23 @@ public class BindTagPolicyAuthorizationExecutor extends CommonAuthorizerExecutor
       Parameter[] parameters,
       Object[] args,
       boolean binding) {
+    this(expression, metadataContext, pathParams, entityType, parameters, args, binding, false);
+  }
+
+  BindTagPolicyAuthorizationExecutor(
+      String expression,
+      Map<Entity.EntityType, NameIdentifier> metadataContext,
+      Map<String, Object> pathParams,
+      Optional<String> entityType,
+      Parameter[] parameters,
+      Object[] args,
+      boolean binding,
+      boolean replacing) {
     super(expression, metadataContext, pathParams, entityType);
     this.parameters = parameters;
     this.args = args;
     this.binding = binding;
+    this.replacing = replacing;
     this.authorizationDisabled =
         GravitinoAuthorizerProvider.getInstance().getGravitinoAuthorizer()
             instanceof PassThroughAuthorizer;
@@ -78,7 +93,7 @@ public class BindTagPolicyAuthorizationExecutor extends CommonAuthorizerExecutor
       return super.execute(context);
     }
     if (binding) {
-      PolicyTagAddRequest request = (PolicyTagAddRequest) extractFromParameters(parameters, args);
+      RESTRequest request = (RESTRequest) extractFromParameters(parameters, args);
       try {
         (request == null ? new PolicyTagAddRequest() : request).validate();
       } catch (IllegalArgumentException e) {
@@ -97,6 +112,11 @@ public class BindTagPolicyAuthorizationExecutor extends CommonAuthorizerExecutor
       throw missing;
     }
     if (binding && checked.policyType() == Policy.BuiltInType.ACCESS_CONTROL) {
+      // A replacement also removes the old selector, so it needs the unbind authority as well.
+      if (replacing && !super.execute(context)) {
+        return false;
+      }
+      // Set after the unbind check, which records its own expression, so a denial names this one.
       context.setOriginalAuthorizationExpression(BIND_ACCESS_POLICY_AUTHORIZATION_EXPRESSION);
       return accessPolicyEvaluator.evaluate(metadataContext, pathParams, context, entityType);
     }
