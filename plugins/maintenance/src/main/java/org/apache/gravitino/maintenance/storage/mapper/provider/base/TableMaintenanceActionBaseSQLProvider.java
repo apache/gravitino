@@ -18,8 +18,8 @@
  */
 package org.apache.gravitino.maintenance.storage.mapper.provider.base;
 
+import static org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper.FAILED_OR_CANCELLED_JOB_RUN_STATUSES;
 import static org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper.TABLE_NAME;
-import static org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper.TERMINAL_JOB_RUN_STATUSES;
 
 import java.util.List;
 import org.apache.gravitino.maintenance.storage.po.TableMaintenanceActionPO;
@@ -104,16 +104,16 @@ public class TableMaintenanceActionBaseSQLProvider {
   }
 
   /**
-   * Closes an open row whose bound Gravitino job is gone (terminal, soft-deleted, or missing from
-   * {@code job_run_meta}) for at least {@code claimTimeoutMs}, by setting {@code finished_at} to
-   * the database clock. See {@link #boundToTerminalJob()} for the exact rule. Spark normally closes
-   * the row through the finish callback; a cancelled or crashed driver never reaches it, so without
+   * Closes an open row whose bound Gravitino job is gone, by setting {@code finished_at} to the
+   * database clock. See {@link #boundToTerminalJob()} for the exact rule. Spark normally closes the
+   * row through the finish callback; a cancelled or crashed driver never reaches it, so without
    * this the soft slot stays occupied forever. No metrics pointers are written. The row is
    * retained, and callers then {@code INSERT} a new in-flight row.
    *
    * @param tableId table entity id
    * @param policyId policy entity id
-   * @param claimTimeoutMs grace period after the job's terminal state before its slot is released
+   * @param claimTimeoutMs grace period after a {@code SUCCEEDED} job, a soft-deleted job, or an
+   *     unbound claim before its slot is released
    * @return UPDATE statement
    */
   public String reclaimTerminalJobAction(
@@ -131,12 +131,13 @@ public class TableMaintenanceActionBaseSQLProvider {
 
   /**
    * Returns the open row for {@code (table_id, policy_id)} only while its bound job can still call
-   * back, i.e. the job has not reached a terminal state or reached one less than {@code
-   * claimTimeoutMs} ago. This is the read-only counterpart of {@link #reclaimTerminalJobAction}.
+   * back: the job is not {@code CANCELLED} or {@code FAILED}, and a {@code SUCCEEDED} job finished
+   * less than {@code claimTimeoutMs} ago. This is the read-only counterpart of {@link
+   * #reclaimTerminalJobAction}.
    *
    * @param tableId table entity id
    * @param policyId policy entity id
-   * @param claimTimeoutMs grace period after the job's terminal state before its slot is released
+   * @param claimTimeoutMs grace period after a {@code SUCCEEDED} job before its slot is released
    * @return SELECT statement
    */
   public String selectActiveBoundByTableAndPolicy(
@@ -375,13 +376,13 @@ public class TableMaintenanceActionBaseSQLProvider {
 
   /**
    * Predicate on {@code table_maintenance_action.job_id}: the bound job is gone for good, so its
-   * driver can no longer call back, and the grace period since then has passed on the database
-   * clock. The job counts as gone when it is:
+   * driver can no longer call back. The job counts as gone when it is:
    *
    * <ul>
-   *   <li>terminal ({@code CANCELLED}, {@code FAILED}, {@code SUCCEEDED}) and finished at least
-   *       {@code claimTimeoutMs} ago; a terminal job without a finish time counts as finished long
-   *       ago;
+   *   <li>{@code CANCELLED} or {@code FAILED}: the job system has already recorded the run as
+   *       finished, so TMS releases the slot at once;
+   *   <li>{@code SUCCEEDED} and finished at least {@code claimTimeoutMs} ago; a succeeded job
+   *       without a finish time counts as finished long ago;
    *   <li>soft-deleted, for example by a template or metalake drop, and deleted at least {@code
    *       claimTimeoutMs} ago; a running driver of such a job may outlive the grace period;
    *   <li>missing from {@code job_run_meta} altogether; there is no timestamp to start the grace
@@ -399,8 +400,12 @@ public class TableMaintenanceActionBaseSQLProvider {
         + "job_id IN (SELECT job_run_id FROM "
         + JobMetaMapper.TABLE_NAME
         + " WHERE deleted_at = 0 AND job_run_status IN ("
-        + TERMINAL_JOB_RUN_STATUSES
-        + ") AND COALESCE(job_finished_at, 0) <= ("
+        + FAILED_OR_CANCELLED_JOB_RUN_STATUSES
+        + "))"
+        + " OR job_id IN (SELECT job_run_id FROM "
+        + JobMetaMapper.TABLE_NAME
+        + " WHERE deleted_at = 0 AND job_run_status = 'SUCCEEDED'"
+        + " AND COALESCE(job_finished_at, 0) <= ("
         + now
         + ") - #{claimTimeoutMs})"
         + " OR job_id IN (SELECT job_run_id FROM "

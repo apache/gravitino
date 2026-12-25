@@ -154,26 +154,24 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
     MaintenanceActionManager actionManager = new MaintenanceActionManager(actions, claimTimeoutMs);
 
     // Cancelling deletes the SparkApplication, so the driver never reaches the finish callback.
-    // A job that failed or succeeded without closing its action leaves the same stale row.
+    // A failed job that never closed its action leaves the same stale row. TMS follows the job
+    // system: CANCELLED and FAILED release the slot at once.
     for (JobHandle.Status terminal :
-        new JobHandle.Status[] {
-          JobHandle.Status.CANCELLED, JobHandle.Status.FAILED, JobHandle.Status.SUCCEEDED
-        }) {
+        new JobHandle.Status[] {JobHandle.Status.CANCELLED, JobHandle.Status.FAILED}) {
       long policyId = insertPolicy(metalakeName, "occ-policy-" + terminal).id();
       JobEntity job = insertJob(metalakeName, template.name());
       OccupancyClaim claim = actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).get();
       actions.bindJobId(claim, job.id());
       Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId), terminal.name());
 
-      // CANCELLING is not terminal: the driver may still be shutting down and can still call back.
+      // CANCELLING is not terminal: the job system has not recorded a result yet.
       setJobRunStatus(job.id(), JobHandle.Status.CANCELLING.name());
       Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId), terminal.name());
 
       setJobRunStatus(job.id(), terminal.name());
-      // Terminal alone is not enough: the driver gets a grace period to finish exiting.
-      setJobFinishedAt(job.id(), System.currentTimeMillis() - 2 * claimTimeoutMs);
+      setJobFinishedAt(job.id(), System.currentTimeMillis());
       Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId), terminal.name());
-      Assertions.assertTrue(actionManager.canStart(table.id(), policyId, 0L));
+      Assertions.assertTrue(actionManager.canStart(table.id(), policyId, 0L), terminal.name());
       // The occupancy check only reads; closing the row is left to the acquire below.
       Assertions.assertEquals(0L, actions.getById(claim.actionId()).finishedAt());
 
@@ -188,10 +186,25 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
       Assertions.assertNull(closed.afterMetricsId());
       Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId), terminal.name());
     }
+
+    long succeededPolicy = insertPolicy(metalakeName, "occ-policy-SUCCEEDED").id();
+    JobEntity succeededJob = insertJob(metalakeName, template.name());
+    OccupancyClaim succeededClaim =
+        actions.tryAcquireInFlight(table.id(), succeededPolicy, claimTimeoutMs).orElseThrow();
+    actions.bindJobId(succeededClaim, succeededJob.id());
+    setJobRunStatus(succeededJob.id(), JobHandle.Status.SUCCEEDED.name());
+    setJobFinishedAt(succeededJob.id(), System.currentTimeMillis());
+    Assertions.assertTrue(actionManager.isOccupied(table.id(), succeededPolicy));
+    setJobFinishedAt(succeededJob.id(), System.currentTimeMillis() - 2 * claimTimeoutMs);
+    Assertions.assertFalse(actionManager.isOccupied(table.id(), succeededPolicy));
+    OccupancyClaim succeededNext =
+        actions.tryAcquireInFlight(table.id(), succeededPolicy, claimTimeoutMs).orElseThrow();
+    Assertions.assertNotEquals(succeededClaim.actionId(), succeededNext.actionId());
+    Assertions.assertTrue(actions.getById(succeededClaim.actionId()).finishedAt() > 0L);
   }
 
   @TestTemplate
-  void testTerminalJobHoldsSlotDuringClaimTimeoutAfterFinish() throws Exception {
+  void testCancelledOrFailedJobReleasesSlotImmediately() throws Exception {
     String metalakeName = "maint_occ_ml6";
     createAndInsertMakeLake(metalakeName);
     createAndInsertCatalog(metalakeName, "cat");
@@ -203,20 +216,51 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
     TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
     long claimTimeoutMs = TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS;
     MaintenanceActionManager actionManager = new MaintenanceActionManager(actions, claimTimeoutMs);
-    long policyId = insertPolicy(metalakeName, "occ-policy-grace").id();
+
+    for (JobHandle.Status terminal :
+        new JobHandle.Status[] {JobHandle.Status.CANCELLED, JobHandle.Status.FAILED}) {
+      long policyId = insertPolicy(metalakeName, "occ-policy-immediate-" + terminal).id();
+      JobEntity job = insertJob(metalakeName, template.name());
+      OccupancyClaim claim =
+          actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).orElseThrow();
+      actions.bindJobId(claim, job.id());
+
+      // Job system already recorded CANCELLED / FAILED, so TMS releases the slot at once.
+      setJobRunStatus(job.id(), terminal.name());
+      setJobFinishedAt(job.id(), System.currentTimeMillis());
+      Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId), terminal.name());
+      Assertions.assertTrue(
+          actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).isPresent(),
+          terminal.name());
+      Assertions.assertTrue(actions.getById(claim.actionId()).finishedAt() > 0L, terminal.name());
+    }
+  }
+
+  @TestTemplate
+  void testSucceededJobHoldsSlotDuringClaimTimeoutAfterFinish() throws Exception {
+    String metalakeName = "maint_occ_ml6_succeeded";
+    createAndInsertMakeLake(metalakeName);
+    createAndInsertCatalog(metalakeName, "cat");
+    createAndInsertSchema(metalakeName, "cat", "sch");
+    TableEntity table = createAndInsertTableEntity(Namespace.of(metalakeName, "cat", "sch"), "tbl");
+    JobTemplateEntity template =
+        createAndInsertShellJobTemplateEntity("maint-template", "comment", metalakeName);
+
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    long claimTimeoutMs = TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS;
+    MaintenanceActionManager actionManager = new MaintenanceActionManager(actions, claimTimeoutMs);
+    long policyId = insertPolicy(metalakeName, "occ-policy-succeeded-grace").id();
     JobEntity job = insertJob(metalakeName, template.name());
     OccupancyClaim claim =
         actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).orElseThrow();
     actions.bindJobId(claim, job.id());
 
-    // A cancelled driver may still be exiting, so the slot stays held for the grace period.
-    setJobRunStatus(job.id(), JobHandle.Status.CANCELLED.name());
+    setJobRunStatus(job.id(), JobHandle.Status.SUCCEEDED.name());
     setJobFinishedAt(job.id(), System.currentTimeMillis());
     Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId));
     Assertions.assertTrue(
         actions.tryAcquireInFlight(table.id(), policyId, claimTimeoutMs).isEmpty());
 
-    // After the grace period the slot is free, and the next acquire closes the old row.
     setJobFinishedAt(job.id(), System.currentTimeMillis() - 2 * claimTimeoutMs);
     Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId));
     Assertions.assertTrue(
