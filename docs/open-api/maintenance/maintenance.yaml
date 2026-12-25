@@ -207,14 +207,14 @@ components:
         "tableId": 10,
         "policyId": 20,
         "snapshotId": 9001,
-        "metricsJson": "{\"custom-data-file-mse\":1.5,\"custom-delete-file-number\":0,\"custom-avg-file-size\":1048576,\"custom-total-file-size\":3145728,\"custom-file-number\":3,\"custom-small-file-number\":3,\"custom-data-mse-ratio\":3.7}"
+        "metricsJson": "{\"custom-data-file-mse\":1.5,\"custom-delete-file-number\":0,\"custom-data-file-number\":3,\"custom-data-total-size\":3145728,\"custom-rewrite-file-number\":3,\"custom-rewrite-total-size\":3145728,\"custom-avg-file-size\":1048576,\"custom-total-file-size\":3145728,\"custom-file-number\":3,\"custom-small-file-number\":3,\"custom-data-mse-ratio\":3.7}"
       }
     MaintenanceActionAfterMetricsRequest:
       value: {
         "tableId": 10,
         "policyId": 20,
         "snapshotId": 9002,
-        "metricsJson": "{\"custom-data-file-mse\":0.2,\"custom-delete-file-number\":0,\"custom-avg-file-size\":134217728,\"custom-total-file-size\":134217728,\"custom-file-number\":1,\"custom-small-file-number\":0,\"custom-data-mse-ratio\":0.49}"
+        "metricsJson": "{\"custom-data-file-mse\":0.2,\"custom-delete-file-number\":0,\"custom-data-file-number\":1,\"custom-data-total-size\":134217728,\"custom-rewrite-file-number\":0,\"custom-rewrite-total-size\":0,\"custom-avg-file-size\":134217728,\"custom-total-file-size\":134217728,\"custom-file-number\":1,\"custom-small-file-number\":0,\"custom-data-mse-ratio\":0.49}"
       }
     MaintenanceActionFinishRequest:
       value: {

@@ -112,11 +112,11 @@ Create that user under every metalake that runs maintenance jobs. Grant the user
 
 Three objects decide which tables run:
 
-| Object          | What to set                                                                                              |
-| --------------- | -------------------------------------------------------------------------------------------------------- |
+| Object          | What to set                                                                                                                                          |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Policy          | `policyType`, `enabled`, and exactly one trigger: `timeTrigger` **or** `commitTrigger=true` (optional `minIntervalMs` only with commitTrigger=true). |
-| Tag association | `POST /api/metalakes/{metalake}/tags/{tag}/policies/{policy}` with selector `ALL_VALUES` or `TAG_VALUE`. |
-| Tag assignment  | Assign the tag to the table, or to a catalog or schema ancestor.                                         |
+| Tag association | `POST /api/metalakes/{metalake}/tags/{tag}/policies/{policy}` with selector `ALL_VALUES` or `TAG_VALUE`.                                             |
+| Tag assignment  | Assign the tag to the table, or to a catalog or schema ancestor.                                                                                     |
 
 `minIntervalMs` is the cooldown after a finished run of that policy on that table. It is valid only when `commitTrigger` is `true`. When a `commitTrigger=true` policy omits it, the server uses the per-type default in [Table maintenance cooldowns](../gravitino-server-config.md#table-maintenance-cooldowns). Scheduled (`timeTrigger`) runs do not use `minIntervalMs`; overlap is blocked only by the in-flight check.
 
@@ -177,18 +177,29 @@ metrics.
 
 Before and after inventory comes from Spark SQL on the Iceberg `files` metadata table.
 `custom-data-mse-ratio` is computed in the job as
-`custom-data-file-mse / minDataFileMse` (policy field). It is stored as a JSON number
+`custom-data-file-mse / minDataFileMse`, where `minDataFileMse` is the derived trigger
+threshold from `targetFileSizeBytes` and `tolerance`. It is stored as a JSON number
 (`double`) for display; `minDataFileMse` itself is not stored as a metric.
 
-| Phase            | Key                         | Source                                      |
-| ---------------- | --------------------------- | ------------------------------------------- |
-| Before and After | `custom-data-file-mse`      | File inventory (also drives `trigger-expr`) |
-| Before and After | `custom-delete-file-number` | File inventory                              |
-| Before and After | `custom-avg-file-size`      | File inventory                              |
-| Before and After | `custom-total-file-size`    | File inventory                              |
-| Before and After | `custom-file-number`        | File inventory                              |
-| Before and After | `custom-small-file-number`  | File inventory (files smaller than 32 MiB)  |
-| Before and After | `custom-data-mse-ratio`     | `custom-data-file-mse / minDataFileMse`     |
+After before-metrics are reported, the Spark job evaluates `trigger-expr`.
+An unpartitioned table uses the table-level inventory.
+A partitioned table evaluates each partition separately and rewrites when any partition matches.
+Before and after metrics stay table-level.
+If `trigger-expr` is false, the job skips rewrite and does not report after-metrics.
+
+| Phase            | Key                          | Source                                                    |
+| ---------------- | ---------------------------- | --------------------------------------------------------- |
+| Before and After | `custom-data-file-mse`       | File inventory (also drives `trigger-expr`)               |
+| Before and After | `custom-delete-file-number`  | File inventory (also drives `trigger-expr`)               |
+| Before and After | `custom-data-file-number`    | Data file inventory                                       |
+| Before and After | `custom-data-total-size`     | Data file inventory                                       |
+| Before and After | `custom-rewrite-file-number` | Rewrite-eligible data files (also drives `trigger-expr`)  |
+| Before and After | `custom-rewrite-total-size`  | Rewrite-eligible data size (also drives `trigger-expr`)   |
+| Before and After | `custom-avg-file-size`       | File inventory                                            |
+| Before and After | `custom-total-file-size`     | File inventory                                            |
+| Before and After | `custom-file-number`         | File inventory                                            |
+| Before and After | `custom-small-file-number`   | File inventory (files smaller than 32 MiB)                |
+| Before and After | `custom-data-mse-ratio`      | `custom-data-file-mse / minDataFileMse`                   |
 
 #### Manifest rewrite (`system_iceberg_rewrite_manifests`)
 

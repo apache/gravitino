@@ -48,7 +48,8 @@ class TestGravitinoPolicyCompactionStrategy {
   void testPolicyGeneratesExpectedStrategyAndJobContext() {
     PolicyContent content =
         PolicyContents.icebergDataCompaction(
-            1000L,
+            1048576L,
+            IcebergDataCompactionContent.DEFAULT_TOLERANCE,
             1L,
             2L,
             10L,
@@ -73,7 +74,13 @@ class TestGravitinoPolicyCompactionStrategy {
     List<StatisticEntry<?>> tableStatistics =
         List.of(
             new StatisticEntryImpl("custom-data-file-mse", StatisticValues.longValue(3000L)),
-            new StatisticEntryImpl("custom-delete-file-number", StatisticValues.longValue(5L)));
+            new StatisticEntryImpl("custom-delete-file-number", StatisticValues.longValue(5L)),
+            new StatisticEntryImpl("custom-data-file-number", StatisticValues.longValue(4L)),
+            new StatisticEntryImpl("custom-data-total-size", StatisticValues.longValue(1048576L)),
+            new StatisticEntryImpl("custom-rewrite-file-number", StatisticValues.longValue(4L)),
+            new StatisticEntryImpl(
+                "custom-rewrite-total-size", StatisticValues.longValue(1048576L)),
+            new StatisticEntryImpl("custom-file-number", StatisticValues.longValue(4L)));
 
     StrategyHandlerContext context =
         StrategyHandlerContext.builder(tableId, strategy)
@@ -102,7 +109,8 @@ class TestGravitinoPolicyCompactionStrategy {
   void testPolicyPropagatesSortStrategyToJobContext() {
     PolicyContent content =
         PolicyContents.icebergDataCompaction(
-            1000L,
+            1048576L,
+            IcebergDataCompactionContent.DEFAULT_TOLERANCE,
             1L,
             2L,
             10L,
@@ -129,7 +137,13 @@ class TestGravitinoPolicyCompactionStrategy {
     List<StatisticEntry<?>> tableStatistics =
         List.of(
             new StatisticEntryImpl("custom-data-file-mse", StatisticValues.longValue(3000L)),
-            new StatisticEntryImpl("custom-delete-file-number", StatisticValues.longValue(5L)));
+            new StatisticEntryImpl("custom-delete-file-number", StatisticValues.longValue(5L)),
+            new StatisticEntryImpl("custom-data-file-number", StatisticValues.longValue(5L)),
+            new StatisticEntryImpl("custom-data-total-size", StatisticValues.longValue(1048576L)),
+            new StatisticEntryImpl("custom-rewrite-file-number", StatisticValues.longValue(5L)),
+            new StatisticEntryImpl(
+                "custom-rewrite-total-size", StatisticValues.longValue(1048576L)),
+            new StatisticEntryImpl("custom-file-number", StatisticValues.longValue(5L)));
 
     StrategyHandlerContext context =
         StrategyHandlerContext.builder(tableId, strategy)

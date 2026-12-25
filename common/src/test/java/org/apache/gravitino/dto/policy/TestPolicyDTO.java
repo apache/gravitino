@@ -119,7 +119,8 @@ public class TestPolicyDTO {
     AuditDTO audit = AuditDTO.builder().withCreator("user1").withCreateTime(Instant.now()).build();
     PolicyContentDTO.IcebergCompactionContentDTO typedContent =
         PolicyContentDTO.IcebergCompactionContentDTO.builder()
-            .withMinDataFileMse(1000L)
+            .withTargetFileSizeBytes(1048576L)
+            .withTolerance(0.15D)
             .withMinDeleteFileNumber(1L)
             .withDataFileMseWeight(2L)
             .withDeleteFileNumberWeight(150L)
@@ -127,7 +128,7 @@ public class TestPolicyDTO {
             .withRewriteStrategy("sort")
             .withSortOrder("zorder(c1,c2)")
             .withRewriteOptions(
-                ImmutableMap.of("target-file-size-bytes", "1048576", "min-input-files", "1"))
+                ImmutableMap.of("target-file-size-bytes", "1048576", "min-input-files", "2"))
             .build();
 
     PolicyDTO policyDTO =
@@ -164,7 +165,9 @@ public class TestPolicyDTO {
         (PolicyContentDTO.IcebergCompactionContentDTO) policyDTO.content();
 
     Assertions.assertEquals(
-        IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE, contentDTO.minDataFileMse());
+        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+        contentDTO.targetFileSizeBytes());
+    Assertions.assertEquals(IcebergDataCompactionContent.DEFAULT_TOLERANCE, contentDTO.tolerance());
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
         contentDTO.minDeleteFileNumber());
@@ -176,7 +179,11 @@ public class TestPolicyDTO {
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM, contentDTO.maxPartitionNum());
     Assertions.assertEquals(
-        IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS, contentDTO.rewriteOptions());
+        IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
+        contentDTO.rewriteOptions().get(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION));
+    Assertions.assertEquals(
+        Long.toString(IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES),
+        contentDTO.rewriteOptions().get(IcebergDataCompactionContent.TARGET_FILE_SIZE_OPTION));
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY, contentDTO.rewriteStrategy());
     Assertions.assertEquals(

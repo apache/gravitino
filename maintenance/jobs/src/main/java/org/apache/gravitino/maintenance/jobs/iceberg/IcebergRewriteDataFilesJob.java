@@ -20,6 +20,7 @@ package org.apache.gravitino.maintenance.jobs.iceberg;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -339,7 +340,49 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
    * @return map of option keys to values
    */
   static Map<String, String> parseOptionsJson(String optionsJson) {
-    return IcebergSparkConfigUtils.parseFlatJsonMap(optionsJson, "options");
+    return IcebergJobUtils.parseOptionsJson(optionsJson);
+  }
+
+  /**
+   * Resolves the MSE target from rewrite {@code options}, falling back to the policy default.
+   *
+   * @param argsByName job arguments that may contain {@code options}
+   * @return target file size in bytes
+   */
+  @VisibleForTesting
+  static long resolveTargetFileSizeBytes(Map<String, String> argsByName) {
+    if (argsByName == null) {
+      return IcebergJobUtils.resolveTargetFileSizeBytes(null);
+    }
+    return IcebergJobUtils.resolveTargetFileSizeBytes(argsByName.get("options"));
+  }
+
+  /**
+   * Resolves Iceberg {@code min-file-size-bytes} from rewrite {@code options}.
+   *
+   * @param argsByName job arguments that may contain {@code options}
+   * @return minimum file size selected for rewrite
+   */
+  @VisibleForTesting
+  static long resolveMinFileSizeBytes(Map<String, String> argsByName) {
+    if (argsByName == null) {
+      return IcebergJobUtils.resolveMinFileSizeBytes(null);
+    }
+    return IcebergJobUtils.resolveMinFileSizeBytes(argsByName.get("options"));
+  }
+
+  /**
+   * Resolves Iceberg {@code max-file-size-bytes} from rewrite {@code options}.
+   *
+   * @param argsByName job arguments that may contain {@code options}
+   * @return maximum file size selected for rewrite when exceeded
+   */
+  @VisibleForTesting
+  static long resolveMaxFileSizeBytes(Map<String, String> argsByName) {
+    if (argsByName == null) {
+      return IcebergJobUtils.resolveMaxFileSizeBytes(null);
+    }
+    return IcebergJobUtils.resolveMaxFileSizeBytes(argsByName.get("options"));
   }
 
   /**
@@ -401,7 +444,8 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
       String tableIdentifier,
       Map<String, String> argsByName) {
     long snapshotId = IcebergJobUtils.requireCurrentSnapshotId(spark, catalogName, tableIdentifier);
-    Map<String, Object> metrics = collectCompactionMetrics(spark, catalogName, tableIdentifier);
+    Map<String, Object> metrics =
+        collectCompactionMetrics(spark, catalogName, tableIdentifier, argsByName);
     return TableSnapshotMetrics.of(snapshotId, metrics);
   }
 
@@ -427,7 +471,7 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
         IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("options")));
     return TableSnapshotMetrics.of(
         IcebergJobUtils.requireCurrentSnapshotId(spark, catalogName, tableIdentifier),
-        collectCompactionMetrics(spark, catalogName, tableIdentifier));
+        collectCompactionMetrics(spark, catalogName, tableIdentifier, argsByName));
   }
 
   // -------------------------------------------------------------------------
@@ -442,34 +486,83 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
   @VisibleForTesting
   static Map<String, Object> collectCompactionMetrics(
       SparkSession spark, String catalogName, String tableIdentifier) {
+    return collectCompactionMetrics(spark, catalogName, tableIdentifier, Collections.emptyMap());
+  }
+
+  @VisibleForTesting
+  static Map<String, Object> collectCompactionMetrics(
+      SparkSession spark,
+      String catalogName,
+      String tableIdentifier,
+      Map<String, String> argsByName) {
+    long targetFileSizeBytes = resolveTargetFileSizeBytes(argsByName);
+    long minFileSizeBytes = resolveMinFileSizeBytes(argsByName);
+    long maxFileSizeBytes = resolveMaxFileSizeBytes(argsByName);
     boolean partitioned =
         IcebergUpdateStatsAndMetricsJob.isPartitionedTable(spark, catalogName, tableIdentifier);
     if (partitioned) {
       String sql =
-          IcebergUpdateStatsAndMetricsJob.buildPartitionStatsSql(catalogName, tableIdentifier);
+          IcebergUpdateStatsAndMetricsJob.buildPartitionStatsSql(
+              catalogName,
+              tableIdentifier,
+              targetFileSizeBytes,
+              minFileSizeBytes,
+              maxFileSizeBytes);
       Row[] rows = (Row[]) spark.sql(sql).collect();
       return aggregatePartitionCompactionMetrics(rows);
     }
 
-    String sql = IcebergUpdateStatsAndMetricsJob.buildTableStatsSql(catalogName, tableIdentifier);
+    String sql =
+        IcebergUpdateStatsAndMetricsJob.buildTableStatsSql(
+            catalogName, tableIdentifier, targetFileSizeBytes, minFileSizeBytes, maxFileSizeBytes);
     Row[] rows = (Row[]) spark.sql(sql).collect();
     if (rows.length == 0) {
-      return compactionMetrics(0D, 0L, 0D, 0L, 0L, 0L);
+      return compactionMetrics(0D, 0L, 0L, 0L, 0L, 0L, 0D, 0L, 0L, 0L);
     }
-    Row row = rows[0];
-    return compactionMetrics(
-        numberAsDouble(row, "data-file-mse"),
-        numberAsLong(row, "delete-file-number"),
-        numberAsDouble(row, "avg-file-size"),
-        numberAsLong(row, "total-file-size"),
-        numberAsLong(row, "file-number"),
-        numberAsLong(row, "small-file-number"));
+    return compactionMetricsFromStatsRow(rows[0]);
+  }
+
+  /**
+   * Collects one compaction metric map per partition. Used by the TMS in-job trigger so partitioned
+   * tables are gated the same way the optimizer evaluates partition statistics.
+   */
+  @VisibleForTesting
+  static List<Map<String, Object>> collectPartitionCompactionMetrics(
+      SparkSession spark,
+      String catalogName,
+      String tableIdentifier,
+      Map<String, String> argsByName) {
+    long targetFileSizeBytes = resolveTargetFileSizeBytes(argsByName);
+    long minFileSizeBytes = resolveMinFileSizeBytes(argsByName);
+    long maxFileSizeBytes = resolveMaxFileSizeBytes(argsByName);
+    String sql =
+        IcebergUpdateStatsAndMetricsJob.buildPartitionStatsSql(
+            catalogName, tableIdentifier, targetFileSizeBytes, minFileSizeBytes, maxFileSizeBytes);
+    Row[] rows = (Row[]) spark.sql(sql).collect();
+    return partitionCompactionMetrics(rows);
+  }
+
+  /**
+   * Converts each partition stats row into a compaction metric map without aggregating across
+   * partitions.
+   */
+  @VisibleForTesting
+  static List<Map<String, Object>> partitionCompactionMetrics(Row[] rows) {
+    List<Map<String, Object>> metrics = new ArrayList<>(rows.length);
+    for (Row row : rows) {
+      metrics.add(compactionMetricsFromStatsRow(row));
+    }
+    return metrics;
   }
 
   @VisibleForTesting
   static Map<String, Object> aggregatePartitionCompactionMetrics(Row[] rows) {
     double maxMse = 0D;
     long deleteFiles = 0L;
+    long dataFileNumber = 0L;
+    long dataFileSize = 0L;
+    long rewriteFileNumber = 0L;
+    long rewriteFileSize = 0L;
     long fileNumber = 0L;
     long smallFileNumber = 0L;
     long totalFileSize = 0L;
@@ -477,6 +570,10 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
     for (Row row : rows) {
       maxMse = Math.max(maxMse, numberAsDouble(row, "data-file-mse"));
       deleteFiles += numberAsLong(row, "delete-file-number");
+      dataFileNumber += numberAsLong(row, "data-file-number");
+      dataFileSize += numberAsLong(row, "data-total-size");
+      rewriteFileNumber += numberAsLong(row, "rewrite-file-number");
+      rewriteFileSize += numberAsLong(row, "rewrite-total-size");
       long partitionFiles = numberAsLong(row, "file-number");
       fileNumber += partitionFiles;
       smallFileNumber += numberAsLong(row, "small-file-number");
@@ -485,12 +582,39 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
     }
     double avgFileSize = fileNumber == 0L ? 0D : weightedAvgNumerator / fileNumber;
     return compactionMetrics(
-        maxMse, deleteFiles, avgFileSize, totalFileSize, fileNumber, smallFileNumber);
+        maxMse,
+        deleteFiles,
+        dataFileNumber,
+        dataFileSize,
+        rewriteFileNumber,
+        rewriteFileSize,
+        avgFileSize,
+        totalFileSize,
+        fileNumber,
+        smallFileNumber);
+  }
+
+  private static Map<String, Object> compactionMetricsFromStatsRow(Row row) {
+    return compactionMetrics(
+        numberAsDouble(row, "data-file-mse"),
+        numberAsLong(row, "delete-file-number"),
+        numberAsLong(row, "data-file-number"),
+        numberAsLong(row, "data-total-size"),
+        numberAsLong(row, "rewrite-file-number"),
+        numberAsLong(row, "rewrite-total-size"),
+        numberAsDouble(row, "avg-file-size"),
+        numberAsLong(row, "total-file-size"),
+        numberAsLong(row, "file-number"),
+        numberAsLong(row, "small-file-number"));
   }
 
   private static Map<String, Object> compactionMetrics(
       double dataFileMse,
       long deleteFileNumber,
+      long dataFileNumber,
+      long dataFileSize,
+      long rewriteFileNumber,
+      long rewriteFileSize,
       double avgFileSize,
       long totalFileSize,
       long fileNumber,
@@ -498,6 +622,10 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
     Map<String, Object> metrics = new HashMap<>();
     metrics.put(IcebergDataCompactionContent.DATA_FILE_MSE_METRIC, dataFileMse);
     metrics.put(IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC, deleteFileNumber);
+    metrics.put(IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC, dataFileNumber);
+    metrics.put(IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC, dataFileSize);
+    metrics.put(IcebergDataCompactionContent.REWRITE_FILE_NUMBER_METRIC, rewriteFileNumber);
+    metrics.put(IcebergDataCompactionContent.REWRITE_TOTAL_SIZE_METRIC, rewriteFileSize);
     metrics.put(IcebergDataCompactionContent.AVG_FILE_SIZE_METRIC, avgFileSize);
     metrics.put(IcebergDataCompactionContent.TOTAL_FILE_SIZE_METRIC, totalFileSize);
     metrics.put(IcebergDataCompactionContent.FILE_NUMBER_METRIC, fileNumber);

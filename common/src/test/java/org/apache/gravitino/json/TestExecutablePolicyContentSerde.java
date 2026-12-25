@@ -89,7 +89,8 @@ public class TestExecutablePolicyContentSerde {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
             PolicyContents.icebergDataCompaction(
-                1000L,
+                536870912L,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                 1L,
                 1L,
                 100L,
@@ -125,5 +126,36 @@ public class TestExecutablePolicyContentSerde {
     Assertions.assertEquals(
         ImmutableMap.of("gravitino.uri", "http://localhost:8090"),
         deserialized.executionSpec().updaterOptions());
+    Assertions.assertTrue(json.contains("\"targetFileSizeBytes\":536870912"));
+    Assertions.assertFalse(json.contains("\"minDataFileMse\""));
+  }
+
+  @Test
+  public void testCompactionContentPersistsTargetAndTolerance() throws Exception {
+    IcebergDataCompactionContent content =
+        (IcebergDataCompactionContent) PolicyContents.icebergDataCompaction();
+
+    String json = MAPPER.writeValueAsString(content);
+    Assertions.assertTrue(json.contains("\"targetFileSizeBytes\":134217728"));
+    Assertions.assertTrue(json.contains("\"tolerance\":0.15"));
+    Assertions.assertFalse(json.contains("\"minDataFileMse\""));
+
+    IcebergDataCompactionContent deserialized =
+        MAPPER.readValue(json, IcebergDataCompactionContent.class);
+    Assertions.assertEquals(content, deserialized);
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE, deserialized.minDataFileMse());
+  }
+
+  @Test
+  public void testCompactionContentIgnoresStoredMinDataFileMse() throws Exception {
+    IcebergDataCompactionContent deserialized =
+        MAPPER.readValue("{\"minDataFileMse\":1000}", IcebergDataCompactionContent.class);
+
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+        deserialized.targetFileSizeBytes());
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE, deserialized.minDataFileMse());
   }
 }

@@ -528,6 +528,8 @@ class TestOptimizerCmd {
             "submit-update-stats-job",
             "--identifiers",
             "ab.t1",
+            "--options",
+            "{\"target-file-size-bytes\":\"134217728\"}",
             "--dry-run",
             "--conf-path",
             confPath.toString());
@@ -626,6 +628,8 @@ class TestOptimizerCmd {
                 + "\"spark.sql.catalog.rest.warehouse\":\"/tmp/warehouse\","
                 + "\"spark.sql.extensions\":\"org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions\","
                 + "\"spark.master\":\"local[2]\"}",
+            "--options",
+            "{\"target-file-size-bytes\":\"134217728\"}",
             "--dry-run",
             "--conf-path",
             confPath.toString());
@@ -650,6 +654,8 @@ class TestOptimizerCmd {
             "submit-update-stats-job",
             "--identifiers",
             "rest.ab.t1",
+            "--options",
+            "{\"target-file-size-bytes\":\"134217728\"}",
             "--dry-run",
             "--conf-path",
             confPath.toString());

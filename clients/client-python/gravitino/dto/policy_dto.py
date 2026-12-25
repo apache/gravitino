@@ -224,8 +224,11 @@ class IcebergCompactionContentDTO(
     """Data transfer object for the content of an Iceberg data-compaction
     policy."""
 
-    _min_data_file_mse: int | None = field(
-        default=None, metadata=config(field_name="minDataFileMse")
+    _target_file_size_bytes: int | None = field(
+        default=None, metadata=config(field_name="targetFileSizeBytes")
+    )
+    _tolerance: float | None = field(
+        default=None, metadata=config(field_name="tolerance")
     )
     _min_delete_file_number: int | None = field(
         default=None, metadata=config(field_name="minDeleteFileNumber")
@@ -264,11 +267,18 @@ class IcebergCompactionContentDTO(
         default=None, metadata=config(field_name="updaterOptions")
     )
 
-    def min_data_file_mse(self) -> int:
+    def target_file_size_bytes(self) -> int:
         return (
-            self._min_data_file_mse
-            if self._min_data_file_mse is not None
-            else IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE
+            self._target_file_size_bytes
+            if self._target_file_size_bytes is not None
+            else IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES
+        )
+
+    def tolerance(self) -> float:
+        return (
+            self._tolerance
+            if self._tolerance is not None
+            else IcebergDataCompactionContent.DEFAULT_TOLERANCE
         )
 
     def min_delete_file_number(self) -> int:
@@ -341,7 +351,6 @@ class IcebergCompactionContentDTO(
 
     def to_domain_content(self) -> IcebergDataCompactionContent:
         return IcebergDataCompactionContent(
-            self.min_data_file_mse(),
             self.min_delete_file_number(),
             self.data_file_mse_weight(),
             self.delete_file_number_weight(),
@@ -350,6 +359,8 @@ class IcebergCompactionContentDTO(
             self.sort_order(),
             self.rewrite_options(),
             self.execution_spec(),
+            self._target_file_size_bytes,
+            self._tolerance,
         )
 
 

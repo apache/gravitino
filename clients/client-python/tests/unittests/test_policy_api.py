@@ -166,23 +166,30 @@ class TestAccessControlContent(unittest.TestCase):
 class TestIcebergDataCompactionContent(unittest.TestCase):
     def test_defaults(self) -> None:
         content = PolicyContents.iceberg_data_compaction()
+        self.assertEqual(134217728, content.target_file_size_bytes())
+        self.assertEqual(0.15, content.tolerance())
         self.assertEqual(405323966463344, content.min_data_file_mse())
         self.assertEqual(1, content.min_delete_file_number())
+        self.assertEqual(5, content.min_input_files())
         self.assertEqual(1, content.data_file_mse_weight())
         self.assertEqual(100, content.delete_file_number_weight())
         self.assertEqual(50, content.max_partition_num())
         self.assertEqual("binpack", content.rewrite_strategy())
         self.assertEqual("", content.sort_order())
         self.assertEqual(
-            IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS,
-            content.rewrite_options(),
+            "1",
+            content.rewrite_options()["delete-file-threshold"],
+        )
+        self.assertEqual(
+            "134217728", content.rewrite_options()["target-file-size-bytes"]
         )
         self.assertEqual(PolicyExecutionSpec.empty(), content.execution_spec())
         content.validate()
 
     def test_properties_and_rules(self) -> None:
         content = PolicyContents.iceberg_data_compaction(
-            rewrite_options={"target-file-size-bytes": "123"}
+            target_file_size_bytes=123,
+            rewrite_options={"target-file-size-bytes": "123"},
         )
         self.assertEqual(
             {
@@ -194,6 +201,10 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
         rules = content.rules()
         self.assertEqual(
             IcebergDataCompactionContent.TRIGGER_EXPR, rules["trigger-expr"]
+        )
+        self.assertEqual(
+            IcebergDataCompactionContent.DEFAULT_MIN_INPUT_FILES,
+            rules["minInputFiles"],
         )
         self.assertEqual(IcebergDataCompactionContent.SCORE_EXPR, rules["score-expr"])
         self.assertEqual("binpack", rules["rewriteStrategy"])
@@ -210,6 +221,13 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
             },
             content.supported_object_types(),
         )
+
+    def test_min_input_files_follows_rewrite_option(self) -> None:
+        content = PolicyContents.iceberg_data_compaction(
+            rewrite_options={"min-input-files": "4"}
+        )
+        self.assertEqual(4, content.min_input_files())
+        self.assertEqual(4, content.rules()["minInputFiles"])
 
     def test_preserves_explicit_delete_file_threshold(self) -> None:
         content = PolicyContents.iceberg_data_compaction(
@@ -245,7 +263,7 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
         with self.assertRaises(IllegalArgumentException):
             PolicyContents.iceberg_data_compaction(rewrite_strategy="zipper").validate()
         with self.assertRaises(IllegalArgumentException):
-            PolicyContents.iceberg_data_compaction(min_data_file_mse=-1).validate()
+            PolicyContents.iceberg_data_compaction(target_file_size_bytes=0).validate()
         with self.assertRaises(IllegalArgumentException):
             PolicyContents.iceberg_data_compaction(max_partition_num=0).validate()
 
@@ -262,6 +280,7 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
 
     def test_valid_rewrite_options(self) -> None:
         PolicyContents.iceberg_data_compaction(
+            target_file_size_bytes=1048576,
             rewrite_options={
                 "target-file-size-bytes": "1048576",
                 "min-input-files": "5",
@@ -270,8 +289,16 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
                 "partial-progress.enabled": "FALSE",
                 "rewrite-job-order": "Bytes-Asc",
                 "delete-ratio-threshold": "0.5",
-            }
+            },
         ).validate()
+
+    def test_rewrite_all_forces_trigger(self) -> None:
+        content = PolicyContents.iceberg_data_compaction(
+            rewrite_options={"rewrite-all": "true"}
+        )
+        self.assertEqual("true", content.rules()["trigger-expr"])
+        self.assertEqual("true", content.rules()["job.options.rewrite-all"])
+        content.validate()
 
     def test_invalid_rewrite_options(self) -> None:
         invalid_options = [
@@ -279,6 +306,7 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
             {"target-file-size-bytes": "0"},
             {"target-file-size-bytes": "1.5"},
             {"min-input-files": "0"},
+            {"min-input-files": "1"},
             {"partial-progress.max-failed-commits": "-1"},
             {"rewrite-all": "yes"},
             {"rewrite-job-order": "random"},

@@ -47,6 +47,7 @@ import org.apache.gravitino.maintenance.optimizer.common.util.GravitinoClientUti
 import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfigUtils;
 import org.apache.gravitino.maintenance.optimizer.common.util.IdentifierUtils;
 import org.apache.gravitino.maintenance.optimizer.common.util.ProviderUtils;
+import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.stats.StatisticValues;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.SparkSession;
@@ -62,10 +63,9 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
 
   private static final String NAME =
       JobTemplateProvider.BUILTIN_NAME_PREFIX + "iceberg-update-stats";
-  private static final String VERSION = "v5";
+  private static final String VERSION = "v7";
   private static final String DEFAULT_STATISTICS_UPDATER = "gravitino-statistics-updater";
   private static final String DEFAULT_METRICS_UPDATER = "gravitino-metrics-updater";
-  private static final long DEFAULT_TARGET_FILE_SIZE_BYTES = 128L * 1024 * 1024;
   private static final long SMALL_FILE_THRESHOLD_BYTES = 32L * 1024 * 1024;
   private static final String DEFAULT_UPDATE_MODE = UpdateMode.ALL.modeName;
   private static final String CUSTOM_STAT_PREFIX = "custom-";
@@ -91,6 +91,10 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
     String catalogName = argMap.get("catalog");
     String tableIdentifier = argMap.get("table");
     UpdateMode updateMode = parseUpdateMode(argMap.get("update-mode"));
+    String optionsJson = argMap.get("options");
+    long targetFileSizeBytes = IcebergJobUtils.resolveTargetFileSizeBytes(optionsJson);
+    long minFileSizeBytes = IcebergJobUtils.resolveMinFileSizeBytes(optionsJson);
+    long maxFileSizeBytes = IcebergJobUtils.resolveMaxFileSizeBytes(optionsJson);
 
     if (catalogName == null || tableIdentifier == null) {
       System.err.println("Error: --catalog and --table are required arguments");
@@ -145,7 +149,10 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
           updateMode,
           catalogName,
           tableIdentifier,
-          schemaSeparator);
+          schemaSeparator,
+          targetFileSizeBytes,
+          minFileSizeBytes,
+          maxFileSizeBytes);
     } catch (Exception e) {
       LOG.error("Failed to update Iceberg statistics/metrics", e);
       System.exit(1);
@@ -177,7 +184,60 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
       String catalogName,
       String tableIdentifier,
       String schemaSeparator) {
+    updateStatistics(
+        spark,
+        statisticsUpdater,
+        metricsUpdater,
+        updateMode,
+        catalogName,
+        tableIdentifier,
+        schemaSeparator,
+        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES);
+  }
+
+  @VisibleForTesting
+  static void updateStatistics(
+      SparkSession spark,
+      StatisticsUpdater statisticsUpdater,
+      MetricsUpdater metricsUpdater,
+      UpdateMode updateMode,
+      String catalogName,
+      String tableIdentifier,
+      String schemaSeparator,
+      long targetFileSizeBytes) {
+    updateStatistics(
+        spark,
+        statisticsUpdater,
+        metricsUpdater,
+        updateMode,
+        catalogName,
+        tableIdentifier,
+        schemaSeparator,
+        targetFileSizeBytes,
+        IcebergDataCompactionContent.defaultMinFileSizeBytes(targetFileSizeBytes),
+        IcebergDataCompactionContent.defaultMaxFileSizeBytes(targetFileSizeBytes));
+  }
+
+  @VisibleForTesting
+  static void updateStatistics(
+      SparkSession spark,
+      StatisticsUpdater statisticsUpdater,
+      MetricsUpdater metricsUpdater,
+      UpdateMode updateMode,
+      String catalogName,
+      String tableIdentifier,
+      String schemaSeparator,
+      long targetFileSizeBytes,
+      long minFileSizeBytes,
+      long maxFileSizeBytes) {
     Objects.requireNonNull(updateMode, "updateMode must not be null");
+    if (targetFileSizeBytes <= 0) {
+      throw new IllegalArgumentException("target-file-size-bytes must be a positive long");
+    }
+    if (minFileSizeBytes <= 0 || maxFileSizeBytes <= 0) {
+      throw new IllegalArgumentException(
+          "min-file-size-bytes and max-file-size-bytes must be positive longs");
+    }
 
     if (updateMode.updateStats && statisticsUpdater == null) {
       throw new IllegalArgumentException(
@@ -194,7 +254,13 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
     long metricTimestamp = System.currentTimeMillis() / 1000L;
     boolean partitioned = isPartitionedTable(spark, catalogName, tableIdentifier);
     if (partitioned) {
-      String sql = buildPartitionStatsSql(catalogName, tableIdentifier);
+      String sql =
+          buildPartitionStatsSql(
+              catalogName,
+              tableIdentifier,
+              targetFileSizeBytes,
+              minFileSizeBytes,
+              maxFileSizeBytes);
       Row[] rows = (Row[]) spark.sql(sql).collect();
       Map<PartitionPath, List<StatisticEntry<?>>> partitionStatistics = new LinkedHashMap<>();
       List<MetricPoint> tableAndPartitionMetrics = new ArrayList<>();
@@ -225,7 +291,13 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
           rows.length,
           gravitinoTableIdentifier);
     } else {
-      String sql = buildTableStatsSql(catalogName, tableIdentifier);
+      String sql =
+          buildTableStatsSql(
+              catalogName,
+              tableIdentifier,
+              targetFileSizeBytes,
+              minFileSizeBytes,
+              maxFileSizeBytes);
       Row[] rows = (Row[]) spark.sql(sql).collect();
       List<StatisticEntry<?>> tableStatistics =
           rows.length == 0 ? Collections.emptyList() : toStatistics(rows[0]);
@@ -249,34 +321,85 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
 
   @VisibleForTesting
   static String buildTableStatsSql(String catalogName, String tableIdentifier) {
+    return buildTableStatsSql(
+        catalogName, tableIdentifier, IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES);
+  }
+
+  @VisibleForTesting
+  static String buildTableStatsSql(
+      String catalogName, String tableIdentifier, long targetFileSizeBytes) {
+    return buildTableStatsSql(
+        catalogName,
+        tableIdentifier,
+        targetFileSizeBytes,
+        IcebergDataCompactionContent.defaultMinFileSizeBytes(targetFileSizeBytes),
+        IcebergDataCompactionContent.defaultMaxFileSizeBytes(targetFileSizeBytes));
+  }
+
+  @VisibleForTesting
+  static String buildTableStatsSql(
+      String catalogName,
+      String tableIdentifier,
+      long targetFileSizeBytes,
+      long minFileSizeBytes,
+      long maxFileSizeBytes) {
     String filesTable = buildFilesTableIdentifier(catalogName, tableIdentifier);
     return "SELECT "
-        + "COUNT(*) AS `file-number`, "
-        + "SUM(CASE WHEN content = 0 THEN 1 ELSE 0 END) AS `data-file-number`, "
-        + "SUM(CASE WHEN content = 1 THEN 1 ELSE 0 END) AS `position-delete-file-number`, "
-        + "SUM(CASE WHEN content = 2 THEN 1 ELSE 0 END) AS `equality-delete-file-number`, "
-        + "SUM(CASE WHEN content IN (1, 2) THEN 1 ELSE 0 END) AS `delete-file-number`, "
-        + "SUM(CASE WHEN file_size_in_bytes < "
-        + SMALL_FILE_THRESHOLD_BYTES
-        + " THEN 1 ELSE 0 END) AS `small-file-number`, "
-        + "AVG(CASE WHEN content = 0 THEN POWER("
-        + DEFAULT_TARGET_FILE_SIZE_BYTES
-        + " - LEAST("
-        + DEFAULT_TARGET_FILE_SIZE_BYTES
-        + ", file_size_in_bytes), 2) ELSE NULL END) AS `data-file-mse`, "
-        + "AVG(file_size_in_bytes) AS `avg-file-size`, "
-        + "SUM(file_size_in_bytes) AS `total-file-size` "
+        + statsSelectList(targetFileSizeBytes, minFileSizeBytes, maxFileSizeBytes)
         + "FROM "
         + filesTable;
   }
 
   @VisibleForTesting
   static String buildPartitionStatsSql(String catalogName, String tableIdentifier) {
+    return buildPartitionStatsSql(
+        catalogName, tableIdentifier, IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES);
+  }
+
+  @VisibleForTesting
+  static String buildPartitionStatsSql(
+      String catalogName, String tableIdentifier, long targetFileSizeBytes) {
+    return buildPartitionStatsSql(
+        catalogName,
+        tableIdentifier,
+        targetFileSizeBytes,
+        IcebergDataCompactionContent.defaultMinFileSizeBytes(targetFileSizeBytes),
+        IcebergDataCompactionContent.defaultMaxFileSizeBytes(targetFileSizeBytes));
+  }
+
+  @VisibleForTesting
+  static String buildPartitionStatsSql(
+      String catalogName,
+      String tableIdentifier,
+      long targetFileSizeBytes,
+      long minFileSizeBytes,
+      long maxFileSizeBytes) {
     String filesTable = buildFilesTableIdentifier(catalogName, tableIdentifier);
     return "SELECT "
         + "partition, "
-        + "COUNT(*) AS `file-number`, "
+        + statsSelectList(targetFileSizeBytes, minFileSizeBytes, maxFileSizeBytes)
+        + "FROM "
+        + filesTable
+        + " GROUP BY partition";
+  }
+
+  private static String statsSelectList(
+      long targetFileSizeBytes, long minFileSizeBytes, long maxFileSizeBytes) {
+    String rewriteEligible =
+        "content = 0 AND (file_size_in_bytes < "
+            + minFileSizeBytes
+            + " OR file_size_in_bytes > "
+            + maxFileSizeBytes
+            + ")";
+    return "COUNT(*) AS `file-number`, "
         + "SUM(CASE WHEN content = 0 THEN 1 ELSE 0 END) AS `data-file-number`, "
+        + "SUM(CASE WHEN content = 0 THEN file_size_in_bytes ELSE 0 END) AS `data-total-size`, "
+        + "SUM(CASE WHEN "
+        + rewriteEligible
+        + " THEN 1 ELSE 0 END) AS `rewrite-file-number`, "
+        + "SUM(CASE WHEN "
+        + rewriteEligible
+        + " THEN file_size_in_bytes ELSE 0 END) AS `rewrite-total-size`, "
         + "SUM(CASE WHEN content = 1 THEN 1 ELSE 0 END) AS `position-delete-file-number`, "
         + "SUM(CASE WHEN content = 2 THEN 1 ELSE 0 END) AS `equality-delete-file-number`, "
         + "SUM(CASE WHEN content IN (1, 2) THEN 1 ELSE 0 END) AS `delete-file-number`, "
@@ -284,15 +407,12 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
         + SMALL_FILE_THRESHOLD_BYTES
         + " THEN 1 ELSE 0 END) AS `small-file-number`, "
         + "AVG(CASE WHEN content = 0 THEN POWER("
-        + DEFAULT_TARGET_FILE_SIZE_BYTES
+        + targetFileSizeBytes
         + " - LEAST("
-        + DEFAULT_TARGET_FILE_SIZE_BYTES
+        + targetFileSizeBytes
         + ", file_size_in_bytes), 2) ELSE NULL END) AS `data-file-mse`, "
         + "AVG(file_size_in_bytes) AS `avg-file-size`, "
-        + "SUM(file_size_in_bytes) AS `total-file-size` "
-        + "FROM "
-        + filesTable
-        + " GROUP BY partition";
+        + "SUM(file_size_in_bytes) AS `total-file-size` ";
   }
 
   @VisibleForTesting
@@ -321,6 +441,18 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
         new StatisticEntryImpl<>(
             CUSTOM_STAT_PREFIX + "data-file-number",
             StatisticValues.longValue(toLongValue(row, "data-file-number"))));
+    statistics.add(
+        new StatisticEntryImpl<>(
+            CUSTOM_STAT_PREFIX + "data-total-size",
+            StatisticValues.longValue(toLongValue(row, "data-total-size"))));
+    statistics.add(
+        new StatisticEntryImpl<>(
+            CUSTOM_STAT_PREFIX + "rewrite-file-number",
+            StatisticValues.longValue(toLongValue(row, "rewrite-file-number"))));
+    statistics.add(
+        new StatisticEntryImpl<>(
+            CUSTOM_STAT_PREFIX + "rewrite-total-size",
+            StatisticValues.longValue(toLongValue(row, "rewrite-total-size"))));
     statistics.add(
         new StatisticEntryImpl<>(
             CUSTOM_STAT_PREFIX + "position-delete-file-number",
@@ -497,6 +629,8 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
         "{{table_identifier}}",
         "--update-mode",
         "{{update_mode:-all}}",
+        "--options",
+        "{{options:-}}",
         "--updater-options",
         "{{updater_options:-}}",
         "--spark-conf",
@@ -515,7 +649,10 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
             "  --table <identifier>      Spark table id (schema…table, dotted)"),
         IcebergJobUtils.withSparkConfUsage(
             "  --update-mode <mode>      stats | metrics | all (default: all)",
-            "                              data-file-mse target size is fixed at 134217728 (128MB)",
+            "  --options <json>          Same rewrite options map as rewrite-data-files;",
+            "                              MSE uses target-file-size-bytes (default: 134217728);",
+            "                              rewrite metrics use min/max-file-size-bytes",
+            "                              (defaults: 0.75/1.8 * target-file-size-bytes)",
             "                              small-file-number threshold is fixed at 33554432 (32MB)",
             "  --updater-options <json>  Updater and repository settings",
             "                              metrics/all require jdbcUrl, jdbcUser, jdbcDriver;",
