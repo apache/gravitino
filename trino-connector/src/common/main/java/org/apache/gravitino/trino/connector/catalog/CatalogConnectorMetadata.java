@@ -77,6 +77,7 @@ public class CatalogConnectorMetadata {
 
   private final String catalogName;
   private final boolean singleMetalakeMode;
+  private final boolean jdbcCatalog;
   private final SupportsSchemas schemaCatalog;
   private final TableCatalog tableCatalog;
   @Nullable private final FunctionCatalog functionCatalog;
@@ -95,6 +96,8 @@ public class CatalogConnectorMetadata {
     try {
       this.catalogName = catalogIdentifier.name();
       Catalog catalog = metalake.loadCatalog(catalogName);
+      String provider = catalog.provider();
+      this.jdbcCatalog = provider != null && provider.startsWith("jdbc-");
       // Make sure the catalog support schema operations.
       this.schemaCatalog = catalog.asSchemas();
       this.tableCatalog = catalog.asTableCatalog();
@@ -123,6 +126,11 @@ public class CatalogConnectorMetadata {
     } catch (RuntimeException e) {
       throw GravitinoErrorCode.toTrinoException(e);
     }
+  }
+
+  /** Returns whether the catalog uses a JDBC provider. */
+  public boolean isJdbcCatalog() {
+    return jdbcCatalog;
   }
 
   /**

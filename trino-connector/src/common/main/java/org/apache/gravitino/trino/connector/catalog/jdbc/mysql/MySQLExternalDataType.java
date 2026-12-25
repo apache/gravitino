@@ -42,7 +42,7 @@ public enum MySQLExternalDataType {
   FLOAT_UNSIGNED("float unsigned", RealType.REAL),
   DOUBLE_UNSIGNED("double unsigned", DoubleType.DOUBLE),
   TINYTEXT("tinytext", VarcharType.VARCHAR),
-  MEDIUMTEXT("mediumtext", VarcharType.VARCHAR),
+  MEDIUMTEXT("mediumtext", VarcharType.createVarcharType(16_777_215)),
   LONGTEXT("longtext", VarcharType.VARCHAR),
   YEAR("year", DateType.DATE),
   ENUM("enum", VarcharType.VARCHAR),
