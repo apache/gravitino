@@ -56,6 +56,11 @@ class TestMaintenanceCronSubmitPipeline {
   private static final long CLAIM_TIMEOUT_MS = 60_000L;
   private static final String UPDATER =
       "{\"gravitino_uri\":\"http://localhost:8090\",\"metalake\":\"metalake\"}";
+  private static final String SPARK_CONF =
+      "{\"spark.sql.catalog.iceberg\":\"org.apache.iceberg.spark.SparkCatalog\","
+          + "\"spark.sql.catalog.iceberg.type\":\"rest\","
+          + "\"spark.sql.catalog.iceberg.uri\":\"http://localhost:9001/iceberg\","
+          + "\"spark.sql.catalog.iceberg.warehouse\":\"iceberg\"}";
 
   @Test
   void testEarlyExitsSkipClaimAndSubmit() {
@@ -176,7 +181,7 @@ class TestMaintenanceCronSubmitPipeline {
                     null,
                     new LinkedHashMap<>(params))),
             UPDATER,
-            null);
+            SPARK_CONF);
 
     // Instance targets the second policy; matching only tableId would wrongly see POLICY_ID first.
     pipeline(false, actions, mgr)
@@ -215,7 +220,12 @@ class TestMaintenanceCronSubmitPipeline {
     Map<String, String> params = new LinkedHashMap<>();
     params.put("strategy", "binpack");
     pipeline(false, actions, mgr)
-        .submit(INSTANCE, spec(params, "{\"spark.sql.catalog.iceberg.rest.auth.type\":\"basic\"}"));
+        .submit(
+            INSTANCE,
+            spec(
+                params,
+                SPARK_CONF.substring(0, SPARK_CONF.length() - 1)
+                    + ",\"spark.sql.catalog.iceberg.rest.auth.type\":\"basic\"}"));
 
     @SuppressWarnings("unchecked")
     ArgumentCaptor<Map<String, String>> confCaptor = ArgumentCaptor.forClass(Map.class);
@@ -261,7 +271,7 @@ class TestMaintenanceCronSubmitPipeline {
   }
 
   private static MaintenanceJobSpec spec() {
-    return spec(Map.of(), null);
+    return spec(Map.of(), SPARK_CONF);
   }
 
   private static MaintenanceJobSpec spec(Map<String, String> parameters, String sparkConf) {
@@ -283,7 +293,7 @@ class TestMaintenanceCronSubmitPipeline {
     return new MaintenanceJobSpec(
         List.of(expireTask(table1, policy1, "db.t1"), expireTask(table2, policy2, "db.t2")),
         UPDATER,
-        null);
+        SPARK_CONF);
   }
 
   private static Task expireTask(long tableId, long policyId, String identifier) {

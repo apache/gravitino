@@ -936,6 +936,30 @@ public class TestPostgreSqlTableOperations extends TestPostgreSql {
   }
 
   @Test
+  void testListPartitionedTableAndItsPartition() throws SQLException {
+    String schema = "partition_listing";
+    try (Connection connection = DATA_SOURCE.getConnection()) {
+      JdbcConnectorUtils.executeUpdate(connection, "CREATE SCHEMA " + schema);
+      try {
+        JdbcConnectorUtils.executeUpdate(
+            connection, "CREATE TABLE partition_listing.events (id int) PARTITION BY RANGE (id)");
+        JdbcConnectorUtils.executeUpdate(
+            connection,
+            "CREATE TABLE partition_listing.events_1 PARTITION OF partition_listing.events FOR VALUES FROM (0) TO (10)");
+        JdbcConnectorUtils.executeUpdate(
+            connection,
+            "CREATE VIEW partition_listing.event_view AS SELECT * FROM partition_listing.events");
+        List<String> names = TABLE_OPERATIONS.listTables(schema);
+        Assertions.assertEquals(2, names.size());
+        Assertions.assertTrue(names.containsAll(List.of("events", "events_1")), names.toString());
+        Assertions.assertNotNull(TABLE_OPERATIONS.load(schema, "events"));
+      } finally {
+        JdbcConnectorUtils.executeUpdate(connection, "DROP SCHEMA " + schema + " CASCADE");
+      }
+    }
+  }
+
+  @Test
   void testListTablesEscapesSchemaPattern() throws SQLException {
     String schema = "list\\schema_%";
     String neighbor = "listXschema_neighbor";
@@ -2250,6 +2274,30 @@ public class TestPostgreSqlTableOperations extends TestPostgreSql {
 
     JdbcTable load = TABLE_OPERATIONS.load(TEST_DB_NAME, table_2);
     Assertions.assertEquals(table_2, load.name());
+  }
+
+  @Test
+  void testGeneratedColumnMetadata() throws Exception {
+    String table = RandomNameUtils.genRandomName("computed_");
+    String qualified = TEST_DB_NAME + "." + table;
+    try (Connection connection = DATA_SOURCE.getConnection();
+        Statement statement = connection.createStatement()) {
+      statement.executeUpdate(
+          "CREATE TABLE "
+              + qualified
+              + " (id int GENERATED ALWAYS AS IDENTITY, a int DEFAULT 7, g int GENERATED ALWAYS AS (a * 2) STORED)");
+      try {
+        Column[] columns = TABLE_OPERATIONS.load(TEST_DB_NAME, table).columns();
+        Assertions.assertTrue(columns[0].autoIncrement());
+        Assertions.assertFalse(columns[0].generated());
+        Assertions.assertFalse(columns[1].generated());
+        Assertions.assertNotEquals(Column.DEFAULT_VALUE_NOT_SET, columns[1].defaultValue());
+        Assertions.assertTrue(columns[2].generated());
+        Assertions.assertEquals(Column.DEFAULT_VALUE_NOT_SET, columns[2].defaultValue());
+      } finally {
+        statement.executeUpdate("DROP TABLE " + qualified);
+      }
+    }
   }
 
   @Test

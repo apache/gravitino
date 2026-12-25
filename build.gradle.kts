@@ -56,6 +56,16 @@ abstract class SharedTestEnvironmentLock : BuildService<BuildServiceParameters.N
 abstract class TestTaskSlots : BuildService<BuildServiceParameters.None>
 
 plugins {
+  // Add a JDK here only together with a CI job that runs the build on it (see build-jvm in
+  // .github/workflows/build.yml). The JDKs that compile and test the code are set separately, by the
+  // Java toolchains below.
+  if (JavaVersion.current() !in listOf(JavaVersion.VERSION_17, JavaVersion.VERSION_21)) {
+    throw GradleException(
+      "Gravitino must be built with Gradle running on JDK 17 or 21, " +
+        "but Gradle is running on Java version ${JavaVersion.current()}."
+    )
+  }
+
   `maven-publish`
   id("java")
   id("idea")
@@ -64,16 +74,7 @@ plugins {
   alias(libs.plugins.node) apply false
   alias(libs.plugins.shadow) apply false
 
-  // Spotless version < 6.19.0 (https://github.com/diffplug/spotless/issues/1819) has an issue running against JDK21.
-  if (JavaVersion.current() == JavaVersion.VERSION_17) {
-    alias(libs.plugins.spotless)
-  } else {
-    throw GradleException(
-      "The Gravitino Gradle toolchain currently does not support " +
-        "Java version ${JavaVersion.current()}. Please use JDK version 17."
-    )
-  }
-
+  alias(libs.plugins.spotless)
   alias(libs.plugins.publish)
   // Apply one top level rat plugin to perform any required license enforcement analysis
   alias(libs.plugins.rat)
@@ -374,6 +375,27 @@ licenseReport {
 }
 repositories { mavenCentral() }
 
+// Keep server drivers out of the test JVM classpath. The CI warm-up resolves this configuration too.
+val deployJdbcDrivers by configurations.creating {
+  isCanBeConsumed = false
+  isTransitive = false
+}
+
+dependencies {
+  deployJdbcDrivers("mysql:mysql-connector-java:8.0.26")
+  deployJdbcDrivers(libs.postgresql.driver)
+  deployJdbcDrivers(libs.clickhouse.driver) {
+    artifact { classifier = "all" }
+  }
+  deployJdbcDrivers(libs.sqlite.jdbc)
+}
+
+val deployJdbcDriverDir = layout.buildDirectory.dir("deploy-jdbc-drivers")
+val stageDeployJdbcDrivers by tasks.registering(Sync::class) {
+  from(deployJdbcDrivers)
+  into(deployJdbcDriverDir)
+}
+
 allprojects {
   // Gravitino Python client project didn't need to apply the Spotless plugin
   if (project.name == "client-python") {
@@ -463,6 +485,10 @@ allprojects {
   }
 
   val setTestEnvironment: (Test) -> Unit = { param ->
+    if (project.findProperty("testMode") == "deploy" && !project.hasProperty("skipITs")) {
+      param.dependsOn(stageDeployJdbcDrivers)
+      param.systemProperty("gravitino.test.jdbcDriverDir", deployJdbcDriverDir.get().asFile.absolutePath)
+    }
     param.doFirst {
       param.jvmArgs(project.property("extraJvmArgs") as List<*>)
 

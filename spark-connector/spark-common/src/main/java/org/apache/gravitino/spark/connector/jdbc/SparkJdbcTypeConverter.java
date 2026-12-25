@@ -59,6 +59,9 @@ public class SparkJdbcTypeConverter extends SparkTypeConverter {
     if (gravitinoType instanceof Types.VarCharType) {
       // Spark's JDBC dialects reject VarcharType, so widen it to StringType.
       return DataTypes.StringType;
+    } else if (gravitinoType instanceof Types.TimeType) {
+      // Use the JDBC reader's concrete representation when the table schema is available.
+      return DataTypes.TimestampType;
     } else if (gravitinoType instanceof Types.ExternalType) {
       String catalogString = ((Types.ExternalType) gravitinoType).catalogString();
       if (NATIVE_BINARY.matcher(catalogString).matches()) {

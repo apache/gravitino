@@ -83,6 +83,10 @@ public class TestDorisTableOperationsSqlGeneration {
       }
     }
 
+    private JdbcColumn readColumn(ResultSet row) throws SQLException {
+      return getBasicJdbcColumnInfo(row).build();
+    }
+
     void setExceptionConverter(JdbcExceptionConverter converter) {
       super.exceptionMapper = converter;
     }
@@ -157,7 +161,31 @@ public class TestDorisTableOperationsSqlGeneration {
     }
   }
 
+  @Test
+  void testExpressionDefaultAndComputedColumn() throws SQLException {
+    TestableDorisTableOperations operations = new TestableDorisTableOperations();
+    ResultSet row = Mockito.mock(ResultSet.class);
+    Mockito.when(row.getString("COLUMN_NAME")).thenReturn("counter");
+    Mockito.when(row.getString("TYPE_NAME")).thenReturn("int");
+    Mockito.when(row.getString("IS_GENERATEDCOLUMN")).thenReturn("YES");
+    Mockito.when(row.getString("COLUMN_DEF")).thenReturn("(1 + 2)", (String) null);
+    JdbcColumn withDefault = operations.readColumn(row);
+    Assertions.assertFalse(withDefault.generated());
+    Assertions.assertEquals(UnparsedExpression.of("(1 + 2)"), withDefault.defaultValue());
+    JdbcColumn computed = operations.readColumn(row);
+    Assertions.assertTrue(computed.generated());
+    Assertions.assertEquals(JdbcColumn.DEFAULT_VALUE_NOT_SET, computed.defaultValue());
+  }
+
   /** Verifies a nullable column cannot be changed to not null, without querying server version. */
+  @Test
+  void testUnsupportedPropertyChanges() {
+    TestableDorisTableOperations ops = new TestableDorisTableOperations();
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () -> ops.alterTableSql("test_table", TableChange.removeProperty("key")));
+  }
+
   @Test
   public void testUpdateColumnNullabilityRejectsNullableToNotNull() {
     TestableDorisTableOperations ops = new TestableDorisTableOperations();

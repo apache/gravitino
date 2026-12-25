@@ -357,6 +357,32 @@ applies consistently whether Trino talks to Gravitino's native API or straight t
 - For Kerberos authentication, ensure the Kerberos configuration is properly set up on all Trino nodes.
 - Authentication configuration is passed through the `gravitino.client.*` prefix to the underlying Gravitino Java client.
 
+## Catalog visibility
+
+To filter `SHOW CATALOGS` and `system.metadata.catalogs` using each user's Gravitino privileges,
+configure `gravitino.client.session.forwardUser=true` in the Gravitino connector and enable the
+Gravitino system access control in `etc/access-control.properties`:
+
+```properties
+access-control.name=gravitino
+```
+
+The access control shares the connector's Gravitino endpoint, authentication settings, and catalog
+name mapping. It supports Simple authentication and forwarded OAuth2 tokens. Sessions without a
+forwarded OAuth2 token see no Gravitino-managed catalogs. Authorization results are fetched on every
+listing, including after privilege revocation or token changes. Catalogs from other connectors
+continue through the cluster's existing access controls.
+
+When other system access controls are configured, include their property files alongside this one
+in `access-control.config-files`. Trino applies their catalog filters together. The Gravitino control retains Trino's default restrictions on impersonation and writing system information.
+The connector's internal JDBC account must be able to list the catalogs it registers. With OAuth2
+forwarding, configure its forwarded token through the JDBC driver's `extraCredentials` property,
+using `trino.jdbc.properties.extraCredentials`.
+
+With user forwarding enabled, the Gravitino `system.catalog` and `system.catalog_status` tables
+filter rows by the caller's catalog privileges. The global `system.load_status` table reports
+aggregate health and directs callers to the coordinator log for detailed service-account errors.
+
 ## See Also
 
 - [Gravitino Server Authentication Configuration](../security/how-to-authenticate.md)
