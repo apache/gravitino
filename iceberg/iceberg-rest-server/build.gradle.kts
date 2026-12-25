@@ -46,32 +46,6 @@ listOf(
   configurations.named(it) { extendsFrom(jacksonBom) }
 }
 
-// Spark 3.5 uses ANTLR 4.9.3, while the CEL compiler in Google CAB requires 4.13.2.
-// Run tests with the GCP bundle, which relocates CEL and its ANTLR runtime together.
-configurations.testRuntimeClasspath {
-  exclude(group = "org.apache.gravitino", module = "gcp")
-  exclude(group = "com.google.auth", module = "google-auth-library-cab-token-generator")
-}
-
-val gcpBundleForTests by configurations.creating {
-  isCanBeConsumed = false
-  isTransitive = false
-}
-
-val filterGcpBundleForTests by tasks.registering(Zip::class) {
-  // The Hadoop GCS connector bundles older versions of both the Storage API and the Google
-  // API client. Use the matching versions supplied by Iceberg's GCP bundle in these tests.
-  val legacyGcsPackages = listOf("com/google/api/services/storage/**", "com/google/api/client/googleapis/**")
-  inputs.property("legacyGcsPackages", legacyGcsPackages)
-  dependsOn(gcpBundleForTests)
-  from({ zipTree(gcpBundleForTests.singleFile) }) {
-    exclude(legacyGcsPackages)
-  }
-  isZip64 = true
-  archiveFileName.set("gcp-bundle-for-tests.jar")
-  destinationDirectory.set(layout.buildDirectory.dir("test-runtime"))
-}
-
 dependencies {
   jacksonBom(platform(libs.jackson.bom))
   implementation(project(":api"))
@@ -107,7 +81,6 @@ dependencies {
   implementation(libs.commons.dbcp2)
   implementation(libs.commons.lang3)
   implementation(libs.concurrent.trees)
-  implementation(libs.google.auth.cab)
   implementation(libs.guava)
   implementation(libs.jackson.annotations)
   implementation(libs.jackson.databind)
@@ -119,6 +92,9 @@ dependencies {
   implementation(libs.metrics.jersey2)
   implementation(libs.mybatis)
   implementation(libs.ognl)
+
+  // Iceberg bundles its own CEL classes, and Spark tests bring a different ANTLR runtime.
+  runtimeOnly(project(":bundles:gcp-cab"))
 
   annotationProcessor(libs.lombok)
   compileOnly(libs.lombok)
@@ -176,8 +152,6 @@ dependencies {
   testImplementation(libs.hadoop3.client.api)
   testImplementation(libs.hadoop3.client.runtime)
 
-  gcpBundleForTests(project(":bundles:gcp-bundle", configuration = "shadow"))
-  testRuntimeOnly(files(filterGcpBundleForTests))
   testRuntimeOnly(libs.junit.jupiter.engine)
 }
 
@@ -271,6 +245,10 @@ tasks.register("experimentalTest") {
 }
 
 tasks.test {
+  val serverClasspath = configurations.runtimeClasspath
+  inputs.files(serverClasspath).withPropertyName("icebergRestServerClasspath")
+  doFirst { systemProperty("icebergRestServerClasspath", serverClasspath.get().asPath) }
+
   val skipITs = project.hasProperty("skipITs")
   if (skipITs) {
     // Exclude integration tests

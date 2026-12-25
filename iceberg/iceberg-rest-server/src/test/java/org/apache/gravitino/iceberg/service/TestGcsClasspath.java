@@ -19,20 +19,28 @@ package org.apache.gravitino.iceberg.service;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import java.io.File;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.io.InputFile;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class TestGcsClasspath {
   private static final byte[] OBJECT = "hello".getBytes(StandardCharsets.UTF_8);
@@ -104,6 +112,44 @@ class TestGcsClasspath {
       }
     } finally {
       server.stop(0);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testCabInitializesOnTheServerClasspath(boolean icebergBundleFirst) throws Exception {
+    URL icebergBundle =
+        Class.forName("com.google.api.services.storage.Storage", false, getClass().getClassLoader())
+            .getProtectionDomain()
+            .getCodeSource()
+            .getLocation();
+    List<URL> classpath = new ArrayList<>();
+    for (String entry :
+        System.getProperty("icebergRestServerClasspath").split(Pattern.quote(File.pathSeparator))) {
+      classpath.add(Path.of(entry).toUri().toURL());
+    }
+    classpath.add(icebergBundleFirst ? 0 : classpath.size(), icebergBundle);
+
+    Thread thread = Thread.currentThread();
+    ClassLoader previous = thread.getContextClassLoader();
+    try (URLClassLoader loader =
+        new URLClassLoader(classpath.toArray(URL[]::new), ClassLoader.getPlatformClassLoader())) {
+      thread.setContextClassLoader(loader);
+      Class<?> credentialsType = loader.loadClass("com.google.auth.oauth2.GoogleCredentials");
+      Object credentialsBuilder = credentialsType.getMethod("newBuilder").invoke(null);
+      Object credentials =
+          credentialsBuilder.getClass().getMethod("build").invoke(credentialsBuilder);
+      Class<?> factoryType =
+          loader.loadClass(
+              "com.google.auth.credentialaccessboundary.ClientSideCredentialAccessBoundaryFactory");
+      Object builder = factoryType.getMethod("newBuilder").invoke(null);
+      builder
+          .getClass()
+          .getMethod("setSourceCredential", credentialsType)
+          .invoke(builder, credentials);
+      assertNotNull(builder.getClass().getMethod("build").invoke(builder));
+    } finally {
+      thread.setContextClassLoader(previous);
     }
   }
 
