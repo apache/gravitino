@@ -25,6 +25,7 @@
 org.apache.gravitino.flink.connector.paimon.GravitinoPaimonCatalogFactoryFlink22
 org.apache.gravitino.flink.connector.iceberg.GravitinoIcebergCatalogFactoryFlink22
 org.apache.gravitino.flink.connector.jdbc.mysql.GravitinoMysqlJdbcCatalogFactoryFlink22
+org.apache.gravitino.flink.connector.jdbc.oceanbase.GravitinoOceanBaseJdbcCatalogFactoryFlink22
 org.apache.gravitino.flink.connector.jdbc.postgresql.GravitinoPostgresJdbcCatalogFactoryFlink22
 org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactory
 org.apache.gravitino.flink.connector.store.GravitinoRestEndpointFactory

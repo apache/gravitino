@@ -77,6 +77,7 @@ public class FactoryUtils {
           GravitinoHiveCatalogFactoryOptions.IDENTIFIER,
           GravitinoIcebergCatalogFactoryOptions.IDENTIFIER,
           GravitinoJdbcCatalogFactoryOptions.MYSQL_IDENTIFIER,
+          GravitinoJdbcCatalogFactoryOptions.OCEANBASE_IDENTIFIER,
           GravitinoJdbcCatalogFactoryOptions.POSTGRESQL_IDENTIFIER,
           GravitinoPaimonCatalogFactoryOptions.IDENTIFIER);
 
