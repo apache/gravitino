@@ -60,7 +60,8 @@ execution.
    based on configured trigger conditions.
 3. Add a job adapter that converts strategy evaluation results into job
    configurations.
-4. Add the Spark job that executes Iceberg's `remove_orphan_files` procedure.
+4. Add the Spark job that lists orphans with Iceberg `SparkActions.deleteOrphanFiles` and deletes
+   the reported paths.
 5. Ensure the full flow works end-to-end: policy → strategy → job
    submission → Spark execution.
 
@@ -72,7 +73,7 @@ execution.
 - Automatic policy creation - users must explicitly create and attach
   policies.
 - Changes to the Optimizer scheduling framework itself.
-- Custom file-level filtering beyond what Iceberg's procedure supports.
+- Custom file-level filtering beyond what Iceberg's orphan listing supports.
 
 ---
 
@@ -151,10 +152,9 @@ pattern.
                            ↓
 ┌──────────────────────────────────────────────────────────────┐
 │  IcebergRemoveOrphanFilesJob (Spark)                         │
-│  CALL catalog.system.remove_orphan_files(                    │
-│      table => '…', older_than => TIMESTAMP '…',              │
-│      location => '…', dry_run => bool,                       │
-│      prefix_listing => bool?)                                │
+│  SparkActions.deleteOrphanFiles(table)                       │
+│      location, older_than, prefix_listing                    │
+│      scan once; measure paths; delete when dry_run=false     │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -214,7 +214,7 @@ public class IcebergOrphanFileRemovalContent implements PolicyContent {
 | `olderThanDays` | `long`    | 3       | Only remove orphan files older than this many days; must be at least 1. See [5.2.4](#524-why-olderthandays-defaults-to-3) for the rationale.                                                                                                                                   |
 | `location`      | `String`  | null    | Custom location to scan. When specified, **only** this location is scanned instead of the table's default location. Must be validated against the table's own location - see [Section 6.1](#61-location-validation). If null, the table's registered storage location is used. |
 | `dryRun`        | `boolean` | false   | Preview-only mode - list orphan files without deleting                                                                                                                                                                                                                         |
-| `prefixListing` | `Boolean` | null    | Optional Iceberg `prefix_listing` override. When null/omitted, the job auto-enables FileIO prefix listing if `table.io()` implements `SupportsPrefixOperations` (for example `S3FileIO`). Explicit `true`/`false` forces the procedure argument.                              |
+| `prefixListing` | `Boolean` | null    | Optional Iceberg `prefix_listing` override. When null/omitted, the job auto-enables FileIO prefix listing if `table.io()` implements `SupportsPrefixOperations` (for example `S3FileIO`). Explicit `true`/`false` forces the action setting.                                   |
 
 > **Note:** The minimum interval between runs is intentionally **not** a field
 > of this policy. A uniform minimum-interval mechanism will be defined across
@@ -235,8 +235,8 @@ A 3-day window is long enough to cover:
 - Retried or paused jobs that resume hours or days later
 - Clock skew between the storage system and the job runtime
 
-**Explicit cutoffs must be at least 24 hours old.** Iceberg's Spark SQL
-procedure enforces this minimum, including for dry runs. The planned policy
+**Explicit cutoffs must be at least 24 hours old.** The job enforces this
+minimum, including for dry runs, because SparkActions does not. The planned policy
 must require `olderThanDays >= 1`; `olderThanDays: 0` is not supported.
 The three-day default remains the recommended starting point for protecting
 in-flight writes. Use a longer interval if writers can run longer than that.
@@ -297,7 +297,7 @@ public class OrphanFileRemovalStrategyHandler
 
 **Key design decision:** Orphan file removal operates at the **table level**,
 not partition level. Unlike compaction, which scores and selects individual
-partitions, `remove_orphan_files` scans the entire table's storage location.
+partitions, orphan cleanup scans the entire table's storage location.
 Therefore:
 
 - `dataRequirements()` excludes `PARTITION_STATISTICS`.
@@ -425,19 +425,30 @@ Create `IcebergRemoveOrphanFilesJob` following the same pattern as
 - **Parameters:** `--catalog`, `--table`, `--older-than`, `--location`,
   `--dry-run`, `--prefix-listing`, `--spark-conf`
 
-#### 5.5.2 Procedure Call
+#### 5.5.2 Scan and Delete
 
-```sql
-CALL catalog.system.remove_orphan_files(
-    table => 'db.table_name',
-    older_than => TIMESTAMP '2026-06-13 00:00:00',
-    location => 's3://bucket/path/',
-    dry_run => true,
-    prefix_listing => true
-)
+The standalone job and the orphan path of `builtin-iceberg-maintenance-task` share one
+implementation:
+
+1. Load the table and validate `location`.
+2. Parse `older_than` to epoch millis with Spark `TIMESTAMP` conversion. Reject an explicit
+   cutoff newer than 24 hours unless `spark.testing=true`. Iceberg SparkActions does not apply
+   the SQL procedure's 24-hour check.
+3. Call `SparkActions.get(spark).deleteOrphanFiles(table)` with `location`, `olderThan`, and
+   `usePrefixListing`. Use a no-op `deleteWith` so the action only reports orphan paths.
+4. For each reported path, measure size with `table.io()`. When `dry_run` is `false`, delete
+   that same path with `table.io()`.
+
+```java
+DeleteOrphanFilesSparkAction action =
+    SparkActions.get(spark).deleteOrphanFiles(table).location(location);
+action.olderThan(olderThanMillis);
+action.usePrefixListing(prefixListing);
+action.deleteWith(path -> {});
+DeleteOrphanFiles.Result scan = action.execute();
 ```
 
-**Parameters (from Iceberg `remove_orphan_files` procedure):**
+**Parameters:**
 
 | Parameter        | Type        | Required | Description                                                                                                      |
 | ---------------- | ----------- | -------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -449,21 +460,20 @@ CALL catalog.system.remove_orphan_files(
 
 #### 5.5.3 Output
 
-The procedure returns a result set with one column:
+The job logs each dry-run path and a completion line with the file count and measured bytes.
+Maintenance metrics use that same scan:
 
-| Column                 | Type     | Description                            |
-| ---------------------- | -------- | -------------------------------------- |
-| `orphan_file_location` | `string` | Path of each orphan file found/removed |
-
-The job will log the count of orphan files removed (or found in dry-run mode).
+| Metric                       | Description                                                          |
+| ---------------------------- | -------------------------------------------------------------------- |
+| `custom-removed-file-number` | Orphan files found (dry-run) or deleted                              |
+| `custom-removed-file-size`   | Sum of FileIO sizes measured on the reported paths before any delete |
 
 #### 5.5.4 Security
 
-- SQL injection prevention via `escapeSqlString()` / `escapeSqlIdentifier()`
-  (same utilities as `IcebergExpireSnapshotsJob`)
 - Input validation for `dry_run` (must be `true` or `false`)
 - `location` validated against the table's own storage location - see
   [Section 6.1](#61-location-validation)
+- Explicit `older_than` newer than 24 hours is rejected in the job
 
 #### 5.5.5 Job Registration
 
@@ -491,18 +501,18 @@ are built into the design:
 | **`dry_run` mode**          | Allows previewing which files would be deleted before actual removal                                 |
 | **Location validation**     | Rejects any `location` outside the table's own storage location - see [6.1](#61-location-validation) |
 | **Policy-gated**            | Must be explicitly enabled by an administrator via policy creation                                   |
-| **Iceberg built-in safety** | The procedure itself only identifies files not referenced by any snapshot                            |
+| **Iceberg built-in safety** | `deleteOrphanFiles` only identifies files not referenced by any snapshot                             |
 
 ### 6.1 Location Validation
 
 The `location` parameter is the single most dangerous input in this job.
-Iceberg's `remove_orphan_files` deletes **every file under the given
+Iceberg's `deleteOrphanFiles` deletes **every file under the given
 location that the target table does not reference**. If a caller passes the
 location of a *different* table, that table's data files are all unreferenced
-from the target table's point of view, and the procedure deletes them -
+from the target table's point of view, and the job deletes them -
 silently destroying another table's data.
 
-The job must therefore validate `location` **before building the SQL**, not
+The job must therefore validate `location` **before running the action**, not
 rely on Iceberg to reject it:
 
 ```java
@@ -534,7 +544,7 @@ have none), so the job relies on lexical containment rather than filesystem
 symlink walking.
 
 Validation happens in the job adapter (before submission) and again in the
-Spark job (before building the procedure call), so an ad-hoc job submission
+Spark job (before running the orphan scan), so an ad-hoc job submission
 that bypasses the policy layer is still checked.
 
 ### 6.2 Setting `older_than` Safely
@@ -543,9 +553,10 @@ The `older_than` threshold should be set conservatively. Files from in-flight
 writes or concurrent operations may not yet be referenced by a committed
 snapshot. A minimum of 3 days is recommended.
 
-The Spark procedure rejects explicit cutoffs less than 24 hours old, even
-for dry runs. `olderThanDays` must be at least `1`; zero-day cleanup is not
-supported. See [Section 5.2.4](#524-why-olderthandays-defaults-to-3).
+The job rejects explicit cutoffs less than 24 hours old, even for dry runs.
+SparkActions does not apply that check. `olderThanDays` must be at least `1`;
+zero-day cleanup is not supported. See
+[Section 5.2.4](#524-why-olderthandays-defaults-to-3).
 
 ---
 
@@ -605,9 +616,10 @@ combined into a single PR.
    somewhere (e.g., job output metadata) for review before actual deletion?
 4. ~~**PR granularity**~~ - Resolved: single PR for policy + strategy +
    adapter layers since total code is expected to be under 1000 lines.
-5. ~~**`older_than` minimum**~~ - Resolved: the Spark SQL procedure enforces
-   a 24-hour minimum for explicit cutoffs. The policy must reject
-   `olderThanDays < 1`. See [Section 5.2.4](#524-why-olderthandays-defaults-to-3).
+5. ~~**`older_than` minimum**~~ - Resolved: the job enforces a 24-hour
+   minimum for explicit cutoffs because SparkActions does not. The policy
+   must reject `olderThanDays < 1`. See
+   [Section 5.2.4](#524-why-olderthandays-defaults-to-3).
 6. **Minimum run interval** - Out of scope. A uniform minimum-interval
    mechanism will be defined across all four system built-in policies.
 
@@ -623,7 +635,7 @@ combined into a single PR.
 | Scope             | Per-partition (scored, top-N selected)                         | Whole table                             | Whole table (or custom location)                   |
 | Data requirements | `TABLE_METADATA` + `TABLE_STATISTICS` + `PARTITION_STATISTICS` | `TABLE_METADATA` + `TABLE_STATISTICS`   | `TABLE_METADATA`                                   |
 | Trigger metric    | `custom-data-file-mse`, `custom-delete-file-number`            | `custom-snapshot-count`                 | Defined by shared scheduling design (out of scope) |
-| Iceberg procedure | `rewrite_data_files`                                           | `expire_snapshots`                      | `remove_orphan_files`                              |
+| Iceberg action    | `rewrite_data_files`                                           | `expire_snapshots`                      | `SparkActions.deleteOrphanFiles`                   |
 | Key parameters    | strategy, sort-order, where, options                           | older_than, retain_last, stream_results | older_than, location, dry_run, prefix_listing      |
 | Destructiveness   | Rewrites data (recoverable via snapshots)                      | Removes metadata (irreversible)         | Removes data files (irreversible)                  |
 | Safety concern    | Low - data is rewritten, not lost                              | Medium - old snapshots are removed      | High - files are permanently deleted               |

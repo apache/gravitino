@@ -26,13 +26,13 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import java.io.IOException;
 import java.time.Clock;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import javax.annotation.Nullable;
 import org.apache.gravitino.job.JobTemplateProvider;
 import org.apache.gravitino.job.SparkJobTemplate;
@@ -41,8 +41,11 @@ import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfig
 import org.apache.gravitino.maintenance.optimizer.common.util.OrphanFileLocationUtils;
 import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
 import org.apache.iceberg.Table;
+import org.apache.iceberg.actions.DeleteOrphanFiles;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.io.SupportsPrefixOperations;
+import org.apache.iceberg.spark.actions.DeleteOrphanFilesSparkAction;
+import org.apache.iceberg.spark.actions.SparkActions;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.SparkSession;
 import org.slf4j.Logger;
@@ -62,7 +65,7 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
   /**
    * Outcome of orphan cleanup with byte measurement.
    *
-   * <p>Only produced by {@link #executeWithMetrics}; CLI {@link #execute} does not collect bytes.
+   * <p>Only produced by {@link #executeWithMetrics}.
    */
   public static final class OrphanCleanupResult {
     private final long filesRemoved;
@@ -143,21 +146,14 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
 
       try (SparkSession spark = builder.getOrCreate()) {
         IcebergJobUtils.requireIcebergSparkRuntime();
-        List<Row> results =
-            execute(
-                spark,
-                argMap.get("catalog"),
-                argMap.get("table"),
-                IcebergJobUtils.nullIfUnresolvedPlaceholder(argMap.get("older-than")),
-                IcebergJobUtils.nullIfUnresolvedPlaceholder(argMap.get("location")),
-                dryRun,
-                IcebergJobUtils.nullIfUnresolvedPlaceholder(argMap.get("prefix-listing")));
-        LOG.info(
-            "Orphan file cleanup completed: {} files {}, table {}.{}",
-            results.size(),
-            dryRun ? "found (dry-run)" : "removed",
+        executeWithMetrics(
+            spark,
             argMap.get("catalog"),
-            argMap.get("table"));
+            argMap.get("table"),
+            IcebergJobUtils.nullIfUnresolvedPlaceholder(argMap.get("older-than")),
+            IcebergJobUtils.nullIfUnresolvedPlaceholder(argMap.get("location")),
+            dryRun,
+            IcebergJobUtils.nullIfUnresolvedPlaceholder(argMap.get("prefix-listing")));
       }
       return 0;
     } catch (Exception e) {
@@ -168,36 +164,9 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
   }
 
   /**
-   * Runs {@code remove_orphan_files} on an existing Spark session. Shared by CLI {@link #main} and
-   * tests. Does not measure reclaimed bytes.
-   *
-   * @return procedure result rows (one path per row)
-   */
-  static List<Row> execute(
-      SparkSession spark,
-      String catalogName,
-      String tableIdentifier,
-      @Nullable String olderThan,
-      @Nullable String location,
-      boolean dryRun,
-      @Nullable String prefixListing)
-      throws IOException {
-    IcebergJobUtils.requireEscapedStringLiteralsDisabled(spark);
-    Table table = IcebergJobUtils.loadIcebergTable(spark, catalogName, tableIdentifier);
-    String normalizedLocation = resolveAndValidateLocation(table, location);
-    return callRemoveOrphanFiles(
-        spark,
-        catalogName,
-        tableIdentifier,
-        olderThan,
-        normalizedLocation,
-        dryRun,
-        resolvePrefixListing(prefixListing, table));
-  }
-
-  /**
-   * TMS path: dry-run list → FileIO sizes → optional real delete. CLI uses {@link #execute} instead
-   * (single procedure call, no byte measurement).
+   * Shared cleanup used by the standalone job and the maintenance task. Scans once with {@link
+   * SparkActions#deleteOrphanFiles(Table)}, measures each reported path, then deletes only when
+   * {@code dryRun} is false.
    */
   static OrphanCleanupResult executeWithMetrics(
       SparkSession spark,
@@ -212,58 +181,48 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
     Table table = IcebergJobUtils.loadIcebergTable(spark, catalogName, tableIdentifier);
     String normalizedLocation = resolveAndValidateLocation(table, location);
     Boolean resolvedPrefixListing = resolvePrefixListing(prefixListing, table);
-    List<Row> listed =
-        callRemoveOrphanFiles(
-            spark,
-            catalogName,
-            tableIdentifier,
-            olderThan,
-            normalizedLocation,
-            true,
-            resolvedPrefixListing);
-    List<String> orphanPaths = new ArrayList<>(listed.size());
+    Long olderThanMillis = resolveOlderThanMillis(spark, olderThan);
+    if (olderThanMillis != null) {
+      validateOlderThanInterval(spark, olderThanMillis);
+    }
+
+    DeleteOrphanFilesSparkAction action =
+        SparkActions.get(spark).deleteOrphanFiles(table).location(normalizedLocation);
+    if (olderThanMillis != null) {
+      action.olderThan(olderThanMillis);
+    }
+    action.usePrefixListing(Boolean.TRUE.equals(resolvedPrefixListing));
+    // Scan only; this job measures sizes and optionally deletes with table.io() afterwards.
+    action.deleteWith(path -> {});
+    LOG.info(
+        "Scanning Iceberg orphan files for {}.{} location {} dryRun={} prefixListing={}",
+        catalogName,
+        tableIdentifier,
+        normalizedLocation,
+        dryRun,
+        resolvedPrefixListing);
+    DeleteOrphanFiles.Result scan = action.execute();
+
+    long files = 0L;
     long bytes = 0L;
-    for (Row row : listed) {
-      String orphanPath = row.getString(0);
-      orphanPaths.add(orphanPath);
+    for (String orphanPath : scan.orphanFileLocations()) {
+      files++;
       if (dryRun) {
         LOG.info("Orphan file (dry-run): {}", orphanPath);
       }
       bytes += sizeOf(table, orphanPath);
-    }
-    if (!dryRun && !orphanPaths.isEmpty()) {
-      callRemoveOrphanFiles(
-          spark,
-          catalogName,
-          tableIdentifier,
-          olderThan,
-          normalizedLocation,
-          false,
-          resolvedPrefixListing);
+      if (!dryRun) {
+        table.io().deleteFile(orphanPath);
+      }
     }
     LOG.info(
         "Orphan file cleanup completed: {} files {}, {} bytes, table {}.{}",
-        orphanPaths.size(),
+        files,
         dryRun ? "found (dry-run)" : "removed",
         bytes,
         catalogName,
         tableIdentifier);
-    return new OrphanCleanupResult(orphanPaths.size(), bytes);
-  }
-
-  private static List<Row> callRemoveOrphanFiles(
-      SparkSession spark,
-      String catalogName,
-      String tableIdentifier,
-      @Nullable String olderThan,
-      String normalizedLocation,
-      boolean dryRun,
-      @Nullable Boolean prefixListing) {
-    String sql =
-        buildProcedureCall(
-            catalogName, tableIdentifier, olderThan, normalizedLocation, dryRun, prefixListing);
-    LOG.info("Executing Iceberg remove_orphan_files: {}", sql);
-    return spark.sql(sql).collectAsList();
+    return new OrphanCleanupResult(files, bytes);
   }
 
   @Override
@@ -307,30 +266,6 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
     metrics.put(IcebergOrphanFileRemovalContent.REMOVED_FILE_SIZE_METRIC, orphan.bytesReclaimed());
     return TableSnapshotMetrics.of(
         IcebergJobUtils.currentSnapshotIdOrEmpty(spark, catalogName, tableIdentifier), metrics);
-  }
-
-  static String buildProcedureCall(
-      String catalog,
-      String table,
-      @Nullable String olderThan,
-      @Nullable String location,
-      boolean dryRun,
-      @Nullable Boolean prefixListing) {
-    // Render string literals using Spark so quotes and backslashes round-trip correctly.
-    StringBuilder sql = IcebergJobUtils.beginSystemProcedureCall(catalog, "remove_orphan_files");
-    sql.append("table => ").append(lit(table).expr().sql());
-    String resolvedOlderThan = IcebergJobUtils.normalizeOlderThan(olderThan, Clock.systemUTC());
-    if (resolvedOlderThan != null && !resolvedOlderThan.isEmpty()) {
-      sql.append(", older_than => TIMESTAMP ").append(lit(resolvedOlderThan).expr().sql());
-    }
-    if (location != null && !location.isEmpty()) {
-      sql.append(", location => ").append(lit(location).expr().sql());
-    }
-    sql.append(", dry_run => ").append(dryRun);
-    if (prefixListing != null) {
-      sql.append(", prefix_listing => ").append(prefixListing);
-    }
-    return sql.append(")").toString();
   }
 
   static boolean parseDryRun(@Nullable String value) {
@@ -387,6 +322,47 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
     } catch (RuntimeException e) {
       LOG.warn("Failed to measure orphan file size for {}: {}", location, e.toString());
       return 0L;
+    }
+  }
+
+  /**
+   * Converts a normalized {@code older_than} value to epoch millis using Spark {@code TIMESTAMP}
+   * parsing, matching the previous procedure CALL. Returns {@code null} when omitted so Iceberg
+   * keeps its default cutoff.
+   */
+  @Nullable
+  private static Long resolveOlderThanMillis(SparkSession spark, @Nullable String olderThan) {
+    String resolvedOlderThan = IcebergJobUtils.normalizeOlderThan(olderThan, Clock.systemUTC());
+    if (resolvedOlderThan == null || resolvedOlderThan.isEmpty()) {
+      return null;
+    }
+    Row row =
+        spark
+            .sql("SELECT unix_millis(TIMESTAMP " + lit(resolvedOlderThan).expr().sql() + ")")
+            .head();
+    if (row.isNullAt(0)) {
+      throw new IllegalArgumentException("older_than timestamp cannot be parsed: " + olderThan);
+    }
+    return row.getLong(0);
+  }
+
+  /**
+   * Rejects {@code older_than} newer than 24 hours before now, unless {@code spark.testing=true}.
+   * SparkActions does not apply this Iceberg procedure safety check.
+   */
+  private static void validateOlderThanInterval(SparkSession spark, long olderThanMillis) {
+    boolean isTesting = Boolean.parseBoolean(spark.conf().get("spark.testing", "false"));
+    if (isTesting) {
+      return;
+    }
+    long intervalMillis = System.currentTimeMillis() - olderThanMillis;
+    if (intervalMillis < TimeUnit.DAYS.toMillis(1)) {
+      throw new IllegalArgumentException(
+          "Cannot remove orphan files with an interval less than 24 hours. Executing this "
+              + "procedure with a short interval may corrupt the table if other operations are happening "
+              + "at the same time. If you are absolutely confident that no concurrent operations will be "
+              + "affected by removing orphan files with such a short interval, you can use the Action API "
+              + "to remove orphan files with an arbitrary interval.");
     }
   }
 

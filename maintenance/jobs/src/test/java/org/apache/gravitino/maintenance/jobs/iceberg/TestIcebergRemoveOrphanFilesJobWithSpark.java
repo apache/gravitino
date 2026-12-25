@@ -30,10 +30,8 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import org.apache.spark.sql.Row;
 import org.apache.spark.sql.SparkSession;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -85,16 +83,37 @@ public class TestIcebergRemoveOrphanFilesJobWithSpark {
     Path old = Files.write(data.resolve("old-orphan.parquet"), new byte[] {1});
     Files.setLastModifiedTime(old, FileTime.from(Instant.now().minus(5, ChronoUnit.DAYS)));
     Path recent = Files.write(data.resolve("recent-orphan.parquet"), new byte[] {1});
-    assertEquals(1, execute("cleanup", null, null, true).size());
+    assertEquals(1, execute("cleanup", null, null, true).filesRemoved());
     assertTrue(Files.exists(old));
-    assertEquals(1, execute("cleanup", null, null, false).size());
+    assertEquals(1, execute("cleanup", null, null, false).filesRemoved());
     assertFalse(Files.exists(old));
     assertTrue(Files.exists(recent));
     assertEquals(2, spark.table("test_catalog.db.cleanup").count());
-    assertEquals(0, execute("cleanup", null, null, false).size());
+    assertEquals(0, execute("cleanup", null, null, false).filesRemoved());
   }
 
-  /** Verifies TMS executeWithMetrics measures removed file size; CLI execute does not. */
+  /** Verifies dry-run and delete share one scan and report the same file count. */
+  @Test
+  public void testDryRunAndDeleteShareSinglePass() throws Exception {
+    spark.sql("CREATE TABLE test_catalog.db.shared_pass (id INT) USING iceberg");
+    Path root = tempDir.resolve("db/shared_pass");
+    Path first = Files.write(root.resolve("old-orphan-a"), new byte[] {1});
+    Path second = Files.write(root.resolve("old-orphan-b"), new byte[] {2, 3});
+    FileTime old = FileTime.from(Instant.now().minus(5, ChronoUnit.DAYS));
+    Files.setLastModifiedTime(first, old);
+    Files.setLastModifiedTime(second, old);
+    IcebergRemoveOrphanFilesJob.OrphanCleanupResult dry = execute("shared_pass", null, null, true);
+    assertEquals(2, dry.filesRemoved());
+    assertTrue(Files.exists(first));
+    assertTrue(Files.exists(second));
+    IcebergRemoveOrphanFilesJob.OrphanCleanupResult deleted =
+        execute("shared_pass", null, null, false);
+    assertEquals(2, deleted.filesRemoved());
+    assertFalse(Files.exists(first));
+    assertFalse(Files.exists(second));
+  }
+
+  /** Verifies removed-file bytes are measured before deletion on the shared cleanup pass. */
   @Test
   public void testRemovedFileSizeMeasuredBeforeDelete() throws Exception {
     spark.sql("CREATE TABLE test_catalog.db.bytes (id INT) USING iceberg");
@@ -102,17 +121,29 @@ public class TestIcebergRemoveOrphanFilesJobWithSpark {
     byte[] payload = new byte[] {1, 2, 3, 4, 5, 6, 7};
     Path old = Files.write(root.resolve("old-orphan.bin"), payload);
     Files.setLastModifiedTime(old, FileTime.from(Instant.now().minus(5, ChronoUnit.DAYS)));
-    assertEquals(1, execute("bytes", null, null, true).size());
-    IcebergRemoveOrphanFilesJob.OrphanCleanupResult dry =
-        executeWithMetrics("bytes", null, null, true);
+    IcebergRemoveOrphanFilesJob.OrphanCleanupResult dry = execute("bytes", null, null, true);
     assertEquals(1, dry.filesRemoved());
     assertEquals(payload.length, dry.bytesReclaimed());
     assertTrue(Files.exists(old));
-    IcebergRemoveOrphanFilesJob.OrphanCleanupResult deleted =
-        executeWithMetrics("bytes", null, null, false);
+    IcebergRemoveOrphanFilesJob.OrphanCleanupResult deleted = execute("bytes", null, null, false);
     assertEquals(1, deleted.filesRemoved());
     assertEquals(payload.length, deleted.bytesReclaimed());
     assertFalse(Files.exists(old));
+  }
+
+  /** Verifies older_than under 24 hours still fails when spark.testing is not true. */
+  @Test
+  public void testOlderThanUnder24HoursFailsUnlessSparkTesting() throws Exception {
+    spark.sql("CREATE TABLE test_catalog.db.short_interval (id INT) USING iceberg");
+    Path root = tempDir.resolve("db/short_interval");
+    Path old = Files.write(root.resolve("old-orphan"), new byte[] {1});
+    Files.setLastModifiedTime(old, FileTime.from(Instant.now().minus(5, ChronoUnit.DAYS)));
+    String recentCutoff =
+        Instant.now().minus(1, ChronoUnit.HOURS).toString().replace("T", " ").substring(0, 19);
+    assertEquals("false", spark.conf().get("spark.testing", "false"));
+    assertThrows(
+        IllegalArgumentException.class, () -> execute("short_interval", recentCutoff, null, false));
+    assertTrue(Files.exists(old));
   }
 
   /** Verifies blank locations default to the table root without CLI argument parsing. */
@@ -123,10 +154,10 @@ public class TestIcebergRemoveOrphanFilesJobWithSpark {
     Path old = Files.write(root.resolve("old-orphan"), new byte[] {1});
     Files.setLastModifiedTime(old, FileTime.from(Instant.now().minus(5, ChronoUnit.DAYS)));
     for (String location : new String[] {"", " ", "\t", "\u2003"}) {
-      assertEquals(1, execute("blank_location", null, location, true).size());
+      assertEquals(1, execute("blank_location", null, location, true).filesRemoved());
       assertTrue(Files.exists(old));
     }
-    assertEquals(1, execute("blank_location", null, "", false).size());
+    assertEquals(1, execute("blank_location", null, "", false).filesRemoved());
     assertFalse(Files.exists(old));
   }
 
@@ -141,7 +172,7 @@ public class TestIcebergRemoveOrphanFilesJobWithSpark {
     FileTime old = FileTime.from(Instant.now().minus(5, ChronoUnit.DAYS));
     Files.setLastModifiedTime(inside, old);
     Files.setLastModifiedTime(outside, old);
-    assertEquals(1, execute("scoped", null, sub.toString(), false).size());
+    assertEquals(1, execute("scoped", null, sub.toString(), false).filesRemoved());
     assertFalse(Files.exists(inside));
     assertTrue(Files.exists(outside));
     assertThrows(
@@ -163,7 +194,7 @@ public class TestIcebergRemoveOrphanFilesJobWithSpark {
     String timezone = spark.conf().get("spark.sql.session.timeZone");
     spark.conf().set("spark.sql.session.timeZone", "America/Los_Angeles");
     try {
-      assertEquals(1, execute("utc_cutoff", olderThan, null, false).size());
+      assertEquals(1, execute("utc_cutoff", olderThan, null, false).filesRemoved());
       assertFalse(Files.exists(older));
       assertTrue(Files.exists(newer));
     } finally {
@@ -217,26 +248,20 @@ public class TestIcebergRemoveOrphanFilesJobWithSpark {
     String table = "db.`quo'te`";
     assertEquals(
         1,
-        IcebergRemoveOrphanFilesJob.execute(
+        IcebergRemoveOrphanFilesJob.executeWithMetrics(
                 spark, "test_catalog", table, "2024-01-01 00:00:00", null, true, null)
-            .size());
+            .filesRemoved());
     assertTrue(Files.exists(old));
     assertEquals(
         1,
-        IcebergRemoveOrphanFilesJob.execute(
+        IcebergRemoveOrphanFilesJob.executeWithMetrics(
                 spark, "test_catalog", table, "2024-01-01 00:00:00", null, false, null)
-            .size());
+            .filesRemoved());
     assertFalse(Files.exists(old));
     assertTrue(Files.exists(newer));
   }
 
-  private static List<Row> execute(String table, String olderThan, String location, boolean dryRun)
-      throws IOException {
-    return IcebergRemoveOrphanFilesJob.execute(
-        spark, "test_catalog", "db." + table, olderThan, location, dryRun, null);
-  }
-
-  private static IcebergRemoveOrphanFilesJob.OrphanCleanupResult executeWithMetrics(
+  private static IcebergRemoveOrphanFilesJob.OrphanCleanupResult execute(
       String table, String olderThan, String location, boolean dryRun) throws IOException {
     return IcebergRemoveOrphanFilesJob.executeWithMetrics(
         spark, "test_catalog", "db." + table, olderThan, location, dryRun, null);
