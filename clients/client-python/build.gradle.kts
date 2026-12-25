@@ -517,3 +517,58 @@ tasks {
     finalizedBy(pipInstall, black, pylint, build)
   }
 }
+
+// Optional development tasks. Existing Gradle tasks keep their Miniforge setup.
+tasks {
+  val uvEnvironment = layout.buildDirectory.dir("uv-dev-venv")
+  val uvCoverageData = layout.buildDirectory.file(".coverage-uv")
+  val uvCoverageHtml = layout.buildDirectory.dir("reports/uv-coverage")
+  val unitTestsDir = projectDir.resolve("tests/unittests")
+
+  val uvSetup by registering(Exec::class) {
+    group = "python"
+    description = "Install the locked Python client development environment with uv."
+    workingDir(projectDir)
+    environment("UV_PROJECT_ENVIRONMENT", uvEnvironment.get().asFile.absolutePath)
+    commandLine(
+      "uv", "sync", "--locked", "--extra", "dev", "--python",
+      rootProject.extra["pythonVersion"].toString()
+    )
+  }
+
+  fun Exec.runUvPython(vararg arguments: String) {
+    group = "python"
+    dependsOn(uvSetup)
+    workingDir(projectDir)
+    executable(uvEnvironment.get().file("bin/python").asFile)
+    args(*arguments)
+  }
+
+  val uvPylint by registering(Exec::class) {
+    description = "Lint the Python client using the locked uv environment."
+    runUvPython("-m", "pylint", "./gravitino", "./tests", "./scripts")
+  }
+
+  val uvBuild by registering(Exec::class) {
+    description = "Lint the Python client and generate version metadata using uv."
+    dependsOn(uvPylint)
+    runUvPython("scripts/generate_version.py")
+  }
+
+  val uvCoverageReport by registering(Exec::class) {
+    description = "Generate the HTML report for the uv unit tests."
+    runUvPython("-m", "coverage", "html", "-d", uvCoverageHtml.get().asFile.absolutePath)
+    workingDir(unitTestsDir)
+    environment("COVERAGE_FILE", uvCoverageData.get().asFile.absolutePath)
+  }
+
+  register<Exec>("uvTest") {
+    description = "Run Python client unit tests and coverage using uv."
+    dependsOn(uvBuild)
+    runUvPython("-m", "coverage", "run", "--branch", "-m", "unittest")
+    workingDir(unitTestsDir)
+    environment("PYTHONPATH", projectDir.absolutePath)
+    environment("COVERAGE_FILE", uvCoverageData.get().asFile.absolutePath)
+    finalizedBy(uvCoverageReport)
+  }
+}
