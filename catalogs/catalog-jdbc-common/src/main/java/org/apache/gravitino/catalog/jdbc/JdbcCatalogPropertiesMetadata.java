@@ -52,6 +52,7 @@ public class JdbcCatalogPropertiesMetadata extends BaseCatalogPropertiesMetadata
           JdbcConfig.POOL_MAX_WAIT_MS.getKey(),
           JdbcConfig.TEST_ON_BORROW.getKey(),
           JdbcConfig.CONNECT_TIMEOUT_MS.getKey(),
+          JdbcConfig.STATEMENT_TIMEOUT_SECONDS.getKey(),
           JdbcConfig.VERIFY_ON_CREATE.getKey());
 
   static {
@@ -139,6 +140,14 @@ public class JdbcCatalogPropertiesMetadata extends BaseCatalogPropertiesMetadata
                 false /* immutable */,
                 JdbcConfig.CONNECT_TIMEOUT_MS.getDefaultValue(),
                 false /* hidden */),
+            integerPropertyEntry(
+                JdbcConfig.STATEMENT_TIMEOUT_SECONDS.getKey(),
+                JdbcConfig.STATEMENT_TIMEOUT_SECONDS.getDoc(),
+                false /* required */,
+                false /* immutable */,
+                JdbcConfig.STATEMENT_TIMEOUT_SECONDS.getDefaultValue(),
+                false /* hidden */,
+                false /* reserved */),
             booleanPropertyEntry(
                 JdbcConfig.VERIFY_ON_CREATE.getKey(),
                 JdbcConfig.VERIFY_ON_CREATE.getDoc(),

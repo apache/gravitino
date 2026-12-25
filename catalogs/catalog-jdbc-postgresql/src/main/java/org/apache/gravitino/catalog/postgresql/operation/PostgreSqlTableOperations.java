@@ -434,7 +434,8 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
     try (Connection connection = getConnection(schemaName)) {
       JdbcConnectorUtils.executeUpdate(
           connection,
-          "DROP TABLE " + quotedIdentifier(schemaName) + "." + quotedIdentifier(tableName));
+          "DROP TABLE " + quotedIdentifier(schemaName) + "." + quotedIdentifier(tableName),
+          ddlStatementTimeoutSeconds);
     } catch (final SQLException se) {
       throw this.exceptionMapper.toGravitinoException(se);
     }
