@@ -608,6 +608,81 @@ class TestClickHouseTableOperationsCluster {
     Assertions.assertTrue(sql.contains("Distributed"));
   }
 
+  /**
+   * A bare {@code LowCardinality(UInt128)} column as shard key should be accepted. LowCardinality
+   * is a storage hint, so stripping it must leave the wide integer recognizable to isIntegerType();
+   * otherwise preserving the wrapper on fallback types silently breaks sharding key validation for
+   * remote columns that carry it.
+   */
+  @Test
+  void testShardingKeyLowCardinalityWideIntegerAccepted() {
+    Map<String, String> props = new HashMap<>();
+    props.put(ClusterConstants.CLUSTER_NAME, "ck_cluster");
+    props.put(ClusterConstants.ON_CLUSTER, "true");
+    props.put(GRAVITINO_ENGINE_KEY, "Distributed");
+    props.put(DistributedTableConstants.REMOTE_DATABASE, "remote_db");
+    props.put(DistributedTableConstants.REMOTE_TABLE, "remote_table");
+    props.put(DistributedTableConstants.SHARDING_KEY, "id");
+
+    for (String typeName :
+        new String[] {
+          "LowCardinality(UInt128)",
+          "LowCardinality(Int128)",
+          "LowCardinality(UInt256)",
+          "LowCardinality(Int256)"
+        }) {
+      JdbcColumn[] columns =
+          new JdbcColumn[] {
+            JdbcColumn.builder()
+                .withName("id")
+                .withType(Types.ExternalType.of(typeName))
+                .withNullable(false)
+                .build()
+          };
+
+      String sql =
+          ops.buildCreateSql(
+              "tbl", columns, "comment", props, null, Distributions.NONE, new Index[0], null);
+      Assertions.assertTrue(sql.contains("Distributed"), typeName + " should be a valid shard key");
+    }
+  }
+
+  /** A LowCardinality non-integer column as shard key is still rejected. */
+  @Test
+  void testShardingKeyLowCardinalityStringRejected() {
+    Map<String, String> props = new HashMap<>();
+    props.put(ClusterConstants.CLUSTER_NAME, "ck_cluster");
+    props.put(ClusterConstants.ON_CLUSTER, "true");
+    props.put(GRAVITINO_ENGINE_KEY, "Distributed");
+    props.put(DistributedTableConstants.REMOTE_DATABASE, "remote_db");
+    props.put(DistributedTableConstants.REMOTE_TABLE, "remote_table");
+    props.put(DistributedTableConstants.SHARDING_KEY, "id");
+
+    JdbcColumn[] columns =
+        new JdbcColumn[] {
+          JdbcColumn.builder()
+              .withName("id")
+              .withType(Types.ExternalType.of("LowCardinality(Date32)"))
+              .withNullable(false)
+              .build()
+        };
+
+    IllegalArgumentException exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.buildCreateSql(
+                    "tbl",
+                    columns,
+                    "comment",
+                    props,
+                    null,
+                    Distributions.NONE,
+                    new Index[0],
+                    null));
+    Assertions.assertTrue(exception.getMessage().contains("must be an integer type"));
+  }
+
   /** A non-numeric index granularity should be rejected to avoid malformed DDL. */
   @Test
   void testIndexNonNumericGranularityRejected() {
