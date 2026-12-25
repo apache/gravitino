@@ -19,7 +19,11 @@ allprojects {
   tasks.register("warmGradleDependencies") {
     doLast {
       configurations
-        .filter { it.isCanBeResolved && !it.name.startsWith("lanceSparkBundle_") }
+        .filter { it.isCanBeResolved &&
+            !it.name.startsWith("lanceSparkBundle_") &&
+            // Zinc's analysis configurations cannot select a variant of project dependencies.
+            !it.name.startsWith("incrementalScalaAnalysis")
+        }
         .forEach { cfg ->
           cfg.incoming.artifactView {
             componentFilter {

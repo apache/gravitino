@@ -229,6 +229,7 @@ public class TestGravitinoAuthProvider {
 
     ConnectorSession session = mock(ConnectorSession.class);
     when(session.getUser()).thenReturn("alice");
+    when(session.getIdentity()).thenReturn(ConnectorIdentity.ofUser("alice"));
 
     GravitinoAdminClient client = GravitinoAuthProvider.buildForSession(config, session);
     assertNotNull(client);
@@ -240,6 +241,7 @@ public class TestGravitinoAuthProvider {
         buildConfig(ImmutableMap.of(GravitinoAuthProvider.AUTH_TYPE_KEY, "simple"));
     ConnectorSession session = mock(ConnectorSession.class);
     when(session.getUser()).thenReturn("alice");
+    when(session.getIdentity()).thenReturn(ConnectorIdentity.ofUser("alice"));
 
     assertThrows(
         IllegalArgumentException.class,
@@ -255,6 +257,7 @@ public class TestGravitinoAuthProvider {
                 GravitinoAuthProvider.FORWARD_SESSION_USER_KEY, "true"));
     ConnectorSession session = mock(ConnectorSession.class);
     when(session.getUser()).thenReturn("alice");
+    when(session.getIdentity()).thenReturn(ConnectorIdentity.ofUser("alice"));
 
     assertThrows(
         UnsupportedOperationException.class,
@@ -271,6 +274,7 @@ public class TestGravitinoAuthProvider {
 
     ConnectorSession session = mock(ConnectorSession.class);
     when(session.getUser()).thenReturn("alice");
+    when(session.getIdentity()).thenReturn(ConnectorIdentity.ofUser("alice"));
     when(session.getIdentity())
         .thenReturn(
             ConnectorIdentity.forUser("alice")
@@ -292,6 +296,7 @@ public class TestGravitinoAuthProvider {
 
     ConnectorSession session = mock(ConnectorSession.class);
     when(session.getUser()).thenReturn("alice");
+    when(session.getIdentity()).thenReturn(ConnectorIdentity.ofUser("alice"));
     when(session.getIdentity())
         .thenReturn(
             ConnectorIdentity.forUser("alice")
@@ -312,6 +317,7 @@ public class TestGravitinoAuthProvider {
 
     ConnectorSession session = mock(ConnectorSession.class);
     when(session.getUser()).thenReturn("alice");
+    when(session.getIdentity()).thenReturn(ConnectorIdentity.ofUser("alice"));
     when(session.getIdentity()).thenReturn(ConnectorIdentity.forUser("alice").build());
 
     assertThrows(
