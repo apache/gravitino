@@ -519,7 +519,9 @@ curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
 
 ```
 
-A table can add `lance.storage.*` table properties for keys that the catalog does not set. If the
-catalog sets a key, the catalog value is used, and the table value is ignored. This prevents a table
-creator from sending the catalog credentials to another endpoint. Put tables that need a different
-endpoint or credentials in a separate catalog.
+If a table does not set any `lance.storage.*` table properties, it inherits the catalog's
+`lance.storage.*` properties. If a table sets any `lance.storage.*` properties, the table's storage
+options replace the catalog's storage options as a whole and do not inherit any catalog storage
+keys. This prevents a table creator from combining catalog credentials with table-supplied routing
+or network options such as `endpoint`. When overriding storage on a single table, provide the full
+set of `lance.storage.*` properties required for that table.
