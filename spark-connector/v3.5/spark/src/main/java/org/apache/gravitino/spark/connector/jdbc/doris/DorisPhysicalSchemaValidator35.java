@@ -145,6 +145,11 @@ final class DorisPhysicalSchemaValidator35 {
     return columns;
   }
 
+  static boolean isJson(Type type) {
+    return type instanceof Types.ExternalType
+        && "json".equalsIgnoreCase(((Types.ExternalType) type).catalogString());
+  }
+
   static void validateColumns(
       Identifier identifier,
       Table logicalTable,
@@ -184,9 +189,7 @@ final class DorisPhysicalSchemaValidator35 {
         throw mismatch(identifier, "FE and JDBC type signatures differ for " + logical.name());
       }
       Type logicalType = logical.dataType();
-      boolean logicalJson =
-          logicalType instanceof Types.ExternalType
-              && "json".equalsIgnoreCase(((Types.ExternalType) logicalType).catalogString());
+      boolean logicalJson = isJson(logicalType);
       boolean physicalJson = "json".equals(fe.signature());
       if (logicalJson != physicalJson) {
         throw mismatch(identifier, "logical and physical JSON types differ for " + logical.name());

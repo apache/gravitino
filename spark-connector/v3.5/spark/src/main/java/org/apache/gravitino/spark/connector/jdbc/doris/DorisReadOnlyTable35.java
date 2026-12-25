@@ -22,11 +22,14 @@ package org.apache.gravitino.spark.connector.jdbc.doris;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
+import javax.annotation.Nullable;
 import org.apache.gravitino.spark.connector.jdbc.SparkJdbcTable;
 import org.apache.spark.sql.connector.catalog.SupportsRead;
 import org.apache.spark.sql.connector.catalog.Table;
 import org.apache.spark.sql.connector.catalog.TableCapability;
 import org.apache.spark.sql.connector.read.ScanBuilder;
+import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCScanBuilder;
 import org.apache.spark.sql.types.StructType;
 import org.apache.spark.sql.util.CaseInsensitiveStringMap;
 
@@ -34,9 +37,16 @@ import org.apache.spark.sql.util.CaseInsensitiveStringMap;
 final class DorisReadOnlyTable35 implements Table, SupportsRead {
 
   private final SparkJdbcTable jdbcTable;
+  @Nullable private final Function<JDBCScanBuilder, ScanBuilder> nativeScan;
 
   DorisReadOnlyTable35(SparkJdbcTable jdbcTable) {
+    this(jdbcTable, null);
+  }
+
+  DorisReadOnlyTable35(
+      SparkJdbcTable jdbcTable, @Nullable Function<JDBCScanBuilder, ScanBuilder> nativeScan) {
     this.jdbcTable = jdbcTable;
+    this.nativeScan = nativeScan;
   }
 
   @Override
@@ -62,7 +72,8 @@ final class DorisReadOnlyTable35 implements Table, SupportsRead {
 
   @Override
   public ScanBuilder newScanBuilder(CaseInsensitiveStringMap options) {
-    DorisPropertiesConverter35.validateReadOptions(options);
-    return jdbcTable.newScanBuilder(options);
+    DorisPropertiesConverter35.validateReadOptions(options, nativeScan != null);
+    JDBCScanBuilder jdbc = jdbcTable.newScanBuilder(options);
+    return nativeScan == null ? jdbc : nativeScan.apply(jdbc);
   }
 }
