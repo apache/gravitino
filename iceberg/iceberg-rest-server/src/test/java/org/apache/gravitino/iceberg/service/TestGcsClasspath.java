@@ -19,12 +19,16 @@ package org.apache.gravitino.iceberg.service;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.net.InetSocketAddress;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -32,8 +36,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import org.apache.iceberg.io.FileIO;
@@ -117,7 +123,7 @@ class TestGcsClasspath {
 
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
-  void testCabInitializesOnTheServerClasspath(boolean icebergBundleFirst) throws Exception {
+  void testCabValidationOnTheServerClasspath(boolean icebergBundleFirst) throws Exception {
     URL icebergBundle =
         Class.forName("com.google.api.services.storage.Storage", false, getClass().getClassLoader())
             .getProtectionDomain()
@@ -147,10 +153,48 @@ class TestGcsClasspath {
           .getClass()
           .getMethod("setSourceCredential", credentialsType)
           .invoke(builder, credentials);
-      assertNotNull(builder.getClass().getMethod("build").invoke(builder));
+      Object factory = builder.getClass().getMethod("build").invoke(builder);
+      preloadIntermediateCredentials(factory, loader);
+
+      Class<?> generatorType =
+          loader.loadClass("org.apache.gravitino.gcs.credential.GCSTokenGenerator");
+      Object generator = generatorType.getConstructor().newInstance();
+      Field tokenFactory = generatorType.getDeclaredField("tokenFactory");
+      tokenFactory.setAccessible(true);
+      tokenFactory.set(generator, factory);
+      Class<?> contextType = loader.loadClass("org.apache.gravitino.credential.CredentialContext");
+      Object context =
+          loader
+              .loadClass("org.apache.gravitino.credential.PathBasedCredentialContext")
+              .getConstructor(String.class, Set.class, Set.class)
+              .newInstance("test-user", Set.of("gs://bucket/invalid'path"), Set.of());
+
+      InvocationTargetException failure =
+          assertThrows(
+              InvocationTargetException.class,
+              () -> generatorType.getMethod("generate", contextType).invoke(generator, context));
+      IOException ioFailure = assertInstanceOf(IOException.class, failure.getCause());
+      assertEquals("Failed to generate downscoped GCS token", ioFailure.getMessage());
+      assertEquals(
+          "org.apache.gravitino.gcp.cab.shaded.dev.cel.common.CelValidationException",
+          ioFailure.getCause().getClass().getName());
     } finally {
       thread.setContextClassLoader(previous);
     }
+  }
+
+  private static void preloadIntermediateCredentials(Object factory, ClassLoader loader)
+      throws ReflectiveOperationException {
+    // Skip the HTTP exchange so that the real CAB factory reaches CEL validation offline.
+    Class<?> accessTokenType = loader.loadClass("com.google.auth.oauth2.AccessToken");
+    Object token =
+        accessTokenType.getConstructor(String.class, Date.class).newInstance("test-token", null);
+    Field intermediateCredentials = factory.getClass().getDeclaredField("intermediateCredentials");
+    Constructor<?> constructor =
+        intermediateCredentials.getType().getDeclaredConstructor(accessTokenType, String.class);
+    constructor.setAccessible(true);
+    intermediateCredentials.setAccessible(true);
+    intermediateCredentials.set(factory, constructor.newInstance(token, "unused-session-key"));
   }
 
   private static void assertSingleClass(String resource) throws IOException {
