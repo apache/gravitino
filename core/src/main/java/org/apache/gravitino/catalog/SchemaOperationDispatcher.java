@@ -34,6 +34,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.commons.lang3.tuple.Triple;
@@ -243,7 +244,10 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
                             c.doWithSchemaOps(
                                 s -> {
                                   Schema created =
-                                      s.createSchema(ident, comment, updatedProperties);
+                                      mutateSchema(
+                                          c,
+                                          ident,
+                                          () -> s.createSchema(ident, comment, updatedProperties));
                                   createdInCatalog.set(true);
                                   return created;
                                 }),
@@ -509,6 +513,16 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
     }
   }
 
+  private <T> T mutateSchema(
+      CatalogManager.CatalogWrapper wrapper, NameIdentifier ident, Supplier<T> mutation) {
+    // Hive writes the entire database on alter, including its location. Even a catalog
+    // without pushdown can address the same HMS as a Ranger-enabled peer.
+    if ("default".equalsIgnoreCase(ident.name()) && "hive".equals(wrapper.catalog().provider())) {
+      return store.withWarehouseSchemaChange(wrapper.catalog().entity(), mutation);
+    }
+    return mutation.get();
+  }
+
   private Triple<Schema, SchemaChange[], SecretVersionChanges> alterExternalSchemaUnderLock(
       NameIdentifier ident, NameIdentifier catalogIdent, SchemaChange... changes)
       throws NoSuchSchemaException {
@@ -568,7 +582,9 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
       Schema alteredSchema =
           doWithCatalog(
               catalogIdent,
-              c -> c.doWithSchemaOps(s -> s.alterSchema(ident, effectiveChanges)),
+              c ->
+                  c.doWithSchemaOps(
+                      s -> mutateSchema(c, ident, () -> s.alterSchema(ident, effectiveChanges))),
               NoSuchSchemaException.class);
       alterCommitted = true;
       if (schemaEntityForSecrets == null) {
@@ -648,7 +664,9 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
           boolean droppedFromCatalog =
               doWithCatalog(
                   catalogIdent,
-                  c -> c.doWithSchemaOps(s -> s.dropSchema(ident, cascade)),
+                  c ->
+                      c.doWithSchemaOps(
+                          s -> mutateSchema(c, ident, () -> s.dropSchema(ident, cascade))),
                   NonEmptySchemaException.class,
                   RuntimeException.class);
 

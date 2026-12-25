@@ -312,6 +312,114 @@ class TestOssieOntologyDocuments {
   }
 
   @Test
+  void testDottedRelationshipErrorMessages() {
+    String ontology =
+        """
+        version: 0.3.0.dev0
+        name: Places
+        ontology:
+          - concept: Thing
+            type: EntityType
+            identify_by: [id]
+            relationships:
+              - name: id
+                roles: [{concept: Integer}]
+                verbalizes: [id]
+              - name: geo.distance
+                roles: [{concept: Integer}]
+                verbalizes: [distance]
+          - concept: Airport
+            type: EntityType
+            extends: [Thing]
+            identify_by: [id]
+          - concept: Unrelated
+            type: EntityType
+        """;
+    OntologyReferences references =
+        OntologyReferences.of(
+            OssieOntologyDocuments.importOntology(OssieDocument.yaml(ontology)).definition());
+
+    // Qualified form resolves the dotted relationship name.
+    references.validateMapping(linkMappingFor("Thing", "Thing.geo.distance"));
+    references.validateMapping(linkMappingFor("Airport", "Thing.geo.distance"));
+
+    // Case 1: prefix before the first dot is not a declared concept.
+    IllegalOntologyMappingException unknownConcept =
+        Assertions.assertThrows(
+            IllegalOntologyMappingException.class,
+            () -> references.validateMapping(linkMappingFor("Thing", "geo.distance")));
+    Assertions.assertEquals(
+        "$.conceptMappings[0].linkMappings[0].children[0].relationship: concept 'geo' in qualified"
+            + " relationship 'geo.distance' is not declared; use 'Thing.geo.distance' to"
+            + " reference it",
+        unknownConcept.getMessage());
+
+    // Case 1 inherited: suggestion uses the declaring supertype.
+    IllegalOntologyMappingException unknownConceptInherited =
+        Assertions.assertThrows(
+            IllegalOntologyMappingException.class,
+            () -> references.validateMapping(linkMappingFor("Airport", "geo.distance")));
+    Assertions.assertEquals(
+        "$.conceptMappings[0].linkMappings[0].children[0].relationship: concept 'geo' in qualified"
+            + " relationship 'geo.distance' is not declared; use 'Thing.geo.distance' to"
+            + " reference it",
+        unknownConceptInherited.getMessage());
+
+    // Case 1 without a matching dotted relationship: no suggestion.
+    IllegalOntologyMappingException unknownConceptNoMatch =
+        Assertions.assertThrows(
+            IllegalOntologyMappingException.class,
+            () -> references.validateMapping(linkMappingFor("Thing", "missing.rel")));
+    Assertions.assertEquals(
+        "$.conceptMappings[0].linkMappings[0].children[0].relationship: concept 'missing' in"
+            + " qualified relationship 'missing.rel' is not declared",
+        unknownConceptNoMatch.getMessage());
+
+    // Case 2: prefix is a declared concept, but neither the mapped concept nor a supertype.
+    IllegalOntologyMappingException unrelatedConcept =
+        Assertions.assertThrows(
+            IllegalOntologyMappingException.class,
+            () -> references.validateMapping(linkMappingFor("Thing", "Unrelated.distance")));
+    Assertions.assertEquals(
+        "$.conceptMappings[0].linkMappings[0].children[0].relationship: concept 'Unrelated' in"
+            + " qualified relationship 'Unrelated.distance' is neither 'Thing' nor one of its"
+            + " supertypes",
+        unrelatedConcept.getMessage());
+
+    // Case 3: prefix is in lineage, but relationship is not declared on it or its supertypes.
+    IllegalOntologyMappingException missingRelationship =
+        Assertions.assertThrows(
+            IllegalOntologyMappingException.class,
+            () -> references.validateMapping(linkMappingFor("Airport", "Thing.missing")));
+    Assertions.assertEquals(
+        "$.conceptMappings[0].linkMappings[0].children[0].relationship: relationship 'missing' is"
+            + " not declared or inherited by 'Thing'",
+        missingRelationship.getMessage());
+  }
+
+  private static OntologyMappingDefinition linkMappingFor(String concept, String relationship) {
+    return OntologyMappingDefinition.of(
+        Map.of(
+            "conceptMappings",
+            List.of(
+                Map.of(
+                    "concept",
+                    concept,
+                    "linkMappings",
+                    List.of(
+                        Map.of(
+                            "objectMapping",
+                            Map.of("expression", "places.id"),
+                            "children",
+                            List.of(
+                                Map.of(
+                                    "relationship",
+                                    relationship,
+                                    "objectMapping",
+                                    Map.of("expression", "places.distance")))))))));
+  }
+
+  @Test
   void testOntologyRoleNamesAndIdentifierArity() {
     String ontology =
         """
