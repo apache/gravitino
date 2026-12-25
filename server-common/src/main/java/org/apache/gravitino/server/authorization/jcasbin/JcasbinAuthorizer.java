@@ -173,10 +173,12 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
 
   /**
    * How many times a single authorization check reloads each bound role after its policies were
-   * cleared. Distinct roles do not share a retry budget. Beyond this the check fails closed; see
-   * {@link #evaluateWithLoadedRolePolicies}.
+   * cleared. Beyond this the check fails closed; see {@link #evaluateWithLoadedRolePolicies}.
    */
   private static final int MAX_ROLE_POLICY_RELOADS = 3;
+
+  /** Bounds reload rounds per check even when a different role is evicted on every pass. */
+  private static final int MAX_TOTAL_ROLE_POLICY_RELOAD_ROUNDS = 16;
 
   /**
    * Guards every access to the in-memory JCasbin enforcer state. Policy reload mutates that state
@@ -2254,16 +2256,34 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
       return Optional.empty();
     }
     Map<Long, Integer> reloadsByRole = null;
-    while (true) {
+    boolean historyPruned = false;
+    for (int rounds = 0; ; rounds++) {
       List<Long> clearedRoles;
       rolePolicyLock.readLock().lock();
       try {
-        clearedRoles = clearedBoundRoles(requestContext);
+        if (requestContext.getRolePolicyGeneration() < prunedRoleClearGeneration) {
+          // Missing history means any bound role could have been cleared.
+          historyPruned = true;
+          clearedRoles = requestContext.getBoundRoleIds();
+        } else {
+          clearedRoles = clearedBoundRoles(requestContext);
+        }
         if (clearedRoles.isEmpty()) {
           return Optional.of(evaluation.getAsBoolean());
         }
       } finally {
         rolePolicyLock.readLock().unlock();
+      }
+
+      // Check after evaluation of stable policies so the last allowed round can succeed.
+      if (rounds == MAX_TOTAL_ROLE_POLICY_RELOAD_ROUNDS) {
+        LOG.warn(
+            "Role policies did not stabilize after {} reload rounds in one authorization check "
+                + "(bound roles: {}, used pruned clear history fallback: {}), failing closed",
+            rounds,
+            requestContext.getBoundRoleIds().size(),
+            historyPruned);
+        return Optional.empty();
       }
 
       // Different roles may expire in successive passes. Only count retries for roles
@@ -2274,11 +2294,12 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
       for (Long roleId : clearedRoles) {
         if (reloadsByRole.merge(roleId, 1, Integer::sum) > MAX_ROLE_POLICY_RELOADS) {
           LOG.warn(
-              "Policies of role {} were cleared again after {} reloads within one authorization "
-                  + "check, failing closed. Check for frequent privilege changes on this role or a "
-                  + "loaded role cache that is too small on this node.",
+              "Role {} exhausted its {} policy reloads in one authorization check "
+                  + "(bound roles: {}, used pruned clear history fallback: {}), failing closed",
               roleId,
-              MAX_ROLE_POLICY_RELOADS);
+              MAX_ROLE_POLICY_RELOADS,
+              requestContext.getBoundRoleIds().size(),
+              historyPruned);
           return Optional.empty();
         }
       }
@@ -2319,10 +2340,6 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
   private List<Long> clearedBoundRoles(AuthorizationRequestContext requestContext) {
     long rolePolicyGeneration = requestContext.getRolePolicyGeneration();
     List<Long> boundRoleIds = requestContext.getBoundRoleIds();
-    if (!boundRoleIds.isEmpty() && rolePolicyGeneration < prunedRoleClearGeneration) {
-      // A clear of one of these roles may have been pruned from roleClearGenerations.
-      return boundRoleIds;
-    }
     List<Long> clearedRoles = Collections.emptyList();
     for (Long roleId : boundRoleIds) {
       Long clearedAt = roleClearGenerations.get(roleId);

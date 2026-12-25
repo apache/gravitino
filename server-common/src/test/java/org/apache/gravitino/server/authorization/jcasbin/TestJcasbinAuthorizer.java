@@ -56,6 +56,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -3795,7 +3796,7 @@ public class TestJcasbinAuthorizer {
             eq(RoleEntity.class));
   }
 
-  /** Different roles expiring once each must not exhaust a shared retry budget. */
+  /** Distinct expirations within the round limit must preserve both ALLOW and DENY policies. */
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   public void testCascadingRoleExpirationsReloadEveryRole(boolean denyLastRole) throws Exception {
@@ -3854,6 +3855,22 @@ public class TestJcasbinAuthorizer {
         denyLastRole,
         jcasbinAuthorizer.deny(principal, METALAKE, catalogObject(), USE_CATALOG, context),
         "a deny on the last role must survive the cascading reloads");
+  }
+
+  /** Interleaving other roles must allow three reloads of A but never a fourth. */
+  @ParameterizedTest
+  @CsvSource({"ABACA,true", "ABACADA,false"})
+  public void testPerRoleReloadLimit(String expirationOrder, boolean expectedAllowed)
+      throws Exception {
+    assertReloadBoundary(expirationOrder, expectedAllowed);
+  }
+
+  /** A stable sixteenth round may succeed, but a seventeenth round must not start. */
+  @ParameterizedTest
+  @CsvSource({"ABCDEFGHIJKLMNOP,true", "ABCDEFGHIJKLMNOPQ,false"})
+  public void testTotalRoleReloadRoundLimit(String expirationOrder, boolean expectedAllowed)
+      throws Exception {
+    assertReloadBoundary(expirationOrder, expectedAllowed);
   }
 
   @Test
@@ -5841,6 +5858,51 @@ public class TestJcasbinAuthorizer {
     when(roleMetaMapper.listRolesByUserId(eq(USER_ID))).thenReturn(ImmutableList.of());
     when(userMetaMapper.getUserUpdatedAt(eq(METALAKE), eq(USERNAME)))
         .thenReturn(new UserUpdatedAt(USER_ID, nextUserVersion()));
+  }
+
+  private void assertReloadBoundary(String expirationOrder, boolean expectedAllowed)
+      throws Exception {
+    Principal principal = PrincipalUtils.getCurrentPrincipal();
+    GravitinoCache<Long, Long> loadedRoles = getLoadedRolesCache(jcasbinAuthorizer);
+    Map<Character, RoleEntity> roles = new LinkedHashMap<>();
+    for (int i = 0; i < expirationOrder.length(); i++) {
+      char name = expirationOrder.charAt(i);
+      if (!roles.containsKey(name)) {
+        roles.put(
+            name,
+            mockRoleInStore(
+                100L + name, "role" + name, ImmutableList.of(getAllowSecurableObject())));
+      }
+    }
+    mockDirectUserRoles(roles.values().toArray(new RoleEntity[0]));
+    AuthorizationRequestContext context = new AuthorizationRequestContext();
+    assertFalse(
+        jcasbinAuthorizer.authorize(principal, METALAKE, metalakeObject(), USE_CATALOG, context));
+
+    // Each store read expires the next role after this round has selected its stale roles.
+    StringBuilder reloaded = new StringBuilder();
+    for (Map.Entry<Character, RoleEntity> entry : roles.entrySet()) {
+      RoleEntity role = entry.getValue();
+      doAnswer(
+              invocation -> {
+                reloaded.append(entry.getKey());
+                if (reloaded.length() < expirationOrder.length()) {
+                  loadedRoles.invalidate(roles.get(expirationOrder.charAt(reloaded.length())).id());
+                }
+                return role;
+              })
+          .when(entityStore)
+          .get(eq(role.nameIdentifier()), eq(Entity.EntityType.ROLE), eq(RoleEntity.class));
+    }
+    loadedRoles.invalidate(roles.get(expirationOrder.charAt(0)).id());
+    assertEquals(
+        expectedAllowed,
+        jcasbinAuthorizer.authorize(principal, METALAKE, catalogObject(), USE_CATALOG, context));
+    assertEquals(
+        expectedAllowed
+            ? expirationOrder
+            : expirationOrder.substring(0, expirationOrder.length() - 1),
+        reloaded.toString());
   }
 
   /**
