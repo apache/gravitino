@@ -227,20 +227,39 @@ class IntegrationTestEnv(unittest.TestCase):
             cls._append_conf(config, conf_path)
 
     @classmethod
+    def _restore_gravitino_user(cls):
+        if hasattr(cls, "_previous_gravitino_user"):
+            if cls._previous_gravitino_user is None:
+                os.environ.pop("GRAVITINO_USER", None)
+            else:
+                os.environ["GRAVITINO_USER"] = cls._previous_gravitino_user
+            del cls._previous_gravitino_user
+
+    @classmethod
     def set_up_authorization_test_env(
         cls, service_admins: str | None = "anonymous"
     ) -> GravitinoAdminClient:
-        cls.configure_authorization(True, service_admins)
-        if cls.use_external_gravitino():
-            cls.restart_server()
-        else:
-            cls.setUpClass()
+        if service_admins:
+            # Authenticate as the configured service admin. SimpleAuthProvider
+            # otherwise falls back to the OS user, which cannot create metalakes.
+            cls._previous_gravitino_user = os.environ.get("GRAVITINO_USER")
+            os.environ["GRAVITINO_USER"] = service_admins.split(",")[0].strip()
+        try:
+            cls.configure_authorization(True, service_admins)
+            if cls.use_external_gravitino():
+                cls.restart_server()
+            else:
+                cls.setUpClass()
+        except Exception:
+            cls._restore_gravitino_user()
+            raise
         return GravitinoAdminClient(uri="http://localhost:8090")
 
     @classmethod
     def tear_down_authorization_test_env(
         cls, service_admins: str | None = "anonymous", append: bool = True
     ):
+        cls._restore_gravitino_user()
         cls.configure_authorization(False, service_admins, append)
         if cls.use_external_gravitino():
             cls.restart_server()

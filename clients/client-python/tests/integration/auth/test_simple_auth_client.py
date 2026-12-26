@@ -17,6 +17,7 @@
 
 import logging
 import os
+from unittest.mock import patch
 
 from gravitino import (
     GravitinoClient,
@@ -32,7 +33,9 @@ logger = logging.getLogger(__name__)
 
 class TestSimpleAuthClient(IntegrationTestEnv, TestCommonAuth):
     def setUp(self):
-        os.environ["GRAVITINO_USER"] = self.creator
+        patcher = patch.dict(os.environ, {"GRAVITINO_USER": self.creator})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.gravitino_admin_client = GravitinoAdminClient(
             uri="http://localhost:8090", auth_data_provider=SimpleAuthProvider()
         )
