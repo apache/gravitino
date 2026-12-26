@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import List, Optional
 
@@ -85,10 +86,14 @@ class SecurableObjectDTO(SecurableObject):
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, SecurableObject):
             return False
-        return self._full_name == other.full_name() and self._type == other.type()
+        return (
+            self._full_name == other.full_name()
+            and self._type == other.type()
+            and Counter(self._privileges or []) == Counter(other.privileges())
+        )
 
     def __hash__(self) -> int:
-        return hash((self._full_name, self._type))
+        return hash((self._full_name, self._type, frozenset(self._privileges or [])))
 
     @staticmethod
     def builder() -> SecurableObjectDTO.Builder:

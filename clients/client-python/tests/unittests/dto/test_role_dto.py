@@ -133,6 +133,31 @@ class TestRoleDTO(unittest.TestCase):
         self.assertEqual(hash(role1), hash(role2))
         self.assertNotEqual(role1, role3)
 
+    def test_equality_includes_securable_objects(self):
+        def role_with(condition):
+            securable_object = SecurableObjectDTO(
+                "catalog.schema.table",
+                MetadataObject.Type.TABLE,
+                [PrivilegeDTO(Privilege.Name.SELECT_TABLE, condition)],
+            )
+            return (
+                RoleDTO.builder()
+                .with_name("role1")
+                .with_securable_objects([securable_object])
+                .with_audit(self._audit())
+                .build()
+            )
+
+        allow = role_with(Privilege.Condition.ALLOW)
+        deny = role_with(Privilege.Condition.DENY)
+        self.assertNotEqual(allow, deny)
+        self.assertEqual(2, len({allow, deny}))
+
+        without_grants = (
+            RoleDTO.builder().with_name("role1").with_audit(self._audit()).build()
+        )
+        self.assertNotEqual(allow, without_grants)
+
     def test_json_roundtrip(self):
         sec_objs = [
             SecurableObjectDTO(
