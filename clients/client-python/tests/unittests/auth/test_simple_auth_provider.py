@@ -18,6 +18,7 @@
 import base64
 import os
 import unittest
+from unittest.mock import patch
 
 from gravitino.auth.auth_constants import AuthConstants
 from gravitino.auth.auth_data_provider import AuthDataProvider
@@ -51,3 +52,35 @@ class TestSimpleAuthProvider(unittest.TestCase):
         ).decode("utf-8")
         self.assertEqual(f"{user}:dummy", token_string)
         os.environ["GRAVITINO_USER"] = original_gravitino_user
+
+    def _token_user(self, provider):
+        token = provider.get_token_data().decode("utf-8")
+        return base64.b64decode(
+            token[len(AuthConstants.AUTHORIZATION_BASIC_HEADER) :]
+        ).decode("utf-8")
+
+    def test_system_user_fallback(self):
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("GRAVITINO_USER", "user.name")
+        }
+        with patch.dict(os.environ, env, clear=True), patch(
+            "gravitino.auth.simple_auth_provider.getpass.getuser",
+            return_value="system_user",
+        ):
+            self.assertEqual(
+                "system_user:dummy", self._token_user(SimpleAuthProvider())
+            )
+
+    def test_anonymous_when_system_user_unavailable(self):
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("GRAVITINO_USER", "user.name")
+        }
+        with patch.dict(os.environ, env, clear=True), patch(
+            "gravitino.auth.simple_auth_provider.getpass.getuser",
+            side_effect=KeyError("no user"),
+        ):
+            self.assertEqual("anonymous:dummy", self._token_user(SimpleAuthProvider()))
