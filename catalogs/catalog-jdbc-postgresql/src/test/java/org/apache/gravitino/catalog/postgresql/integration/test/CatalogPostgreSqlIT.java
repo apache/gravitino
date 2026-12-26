@@ -283,8 +283,21 @@ public class CatalogPostgreSqlIT extends BaseIT {
       Assertions.assertTrue(locked.await(30, TimeUnit.SECONDS), "lock was not acquired in time");
 
       long start = System.nanoTime();
-      Assertions.assertThrows(Exception.class, () -> tableCatalog.dropTable(tableId));
+      Exception failure =
+          Assertions.assertThrows(Exception.class, () -> tableCatalog.dropTable(tableId));
       long elapsedSeconds = (System.nanoTime() - start) / 1_000_000_000L;
+
+      // Exception.class alone also passes for an unrelated failure, so check the drop failed for
+      // the timeout. PostgreSQL reports query_canceled (57014) rather than a SQLTimeoutException,
+      // so PostgreSqlExceptionConverter names the property in the message. Walk the cause chain:
+      // the server may wrap the converted exception before it reaches the client.
+      StringBuilder messages = new StringBuilder();
+      for (Throwable t = failure; t != null; t = t.getCause()) {
+        messages.append(t.getMessage()).append('\n');
+      }
+      Assertions.assertTrue(
+          messages.toString().contains(JdbcConfig.STATEMENT_TIMEOUT_SECONDS.getKey()),
+          "dropTable failed, but not with the statement-timeout message: " + messages);
 
       // The drop must have been bounded by the 1s timeout, not left waiting on the lock.
       Assertions.assertTrue(

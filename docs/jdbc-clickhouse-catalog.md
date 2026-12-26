@@ -63,6 +63,7 @@ When using the JDBC catalog you must provide `jdbc-url`, `jdbc-driver`, `jdbc-us
 | `jdbc.pool.max-size`    | Maximum pool size                                                                                                                                                                        | `10`          | No       |
 | `jdbc.pool.max-idle`    | Maximum idle connections retained per catalog per server; capped by `jdbc.pool.max-size`; takes precedence over `gravitino.bypass.maxIdle`. Idle connections are not evicted by default. | `8`           | No       |
 | `jdbc.pool.max-wait-ms` | The maximum Duration that the pool will wait for a connection to be returned; takes precedence over `gravitino.bypass.maxWaitMillis`.                                                    | `30000`       | No       |
+| `jdbc-statement-timeout-seconds` | The query timeout applied to table DDL (create, alter, rename, drop and purge table), in seconds. `0` means no timeout. A positive value bounds a statement that waits on a source-side lock so it fails instead of waiting as long as the source does. Table DDL only: schema-level operations are not covered. | `0` | No |
 
 ### Create a ClickHouse Catalog
 

@@ -58,6 +58,25 @@ public class TestPostgreSqlExceptionConverter {
   }
 
   @Test
+  void testCancelledStatementNamesTheTimeoutProperty() {
+    // PostgreSQL reports a statement stopped by jdbc-statement-timeout-seconds as a plain
+    // query_canceled (57014) reading "canceling statement due to user request", which reads as if
+    // an operator cancelled it. The converted message must name the property so an admin can tell
+    // the two apart, while still allowing for a genuine administrator cancel. See the #15685
+    // review.
+    SQLException failure =
+        new SQLException("ERROR: canceling statement due to user request", "57014");
+    Exception error = new PostgreSqlExceptionConverter().toGravitinoException(failure);
+
+    Assertions.assertInstanceOf(GravitinoRuntimeException.class, error);
+    Assertions.assertSame(failure, error.getCause());
+    Assertions.assertTrue(
+        error.getMessage().contains("jdbc-statement-timeout-seconds"), error.getMessage());
+    Assertions.assertTrue(error.getMessage().contains("possibly"), error.getMessage());
+    Assertions.assertTrue(error.getMessage().contains(failure.getMessage()), error.getMessage());
+  }
+
+  @Test
   void testInsufficientPrivilegePreservesCauseAndReason() {
     SQLException failure = new SQLException("permission denied for schema restricted", "42501");
     Exception error = new PostgreSqlExceptionConverter().toGravitinoException(failure);
