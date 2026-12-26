@@ -16,6 +16,7 @@
 # under the License.
 
 import base64
+import getpass
 import os
 
 from gravitino.auth.auth_constants import AuthConstants
@@ -33,7 +34,14 @@ class SimpleAuthProvider(AuthDataProvider):
     def __init__(self):
         gravitino_user = os.environ.get("GRAVITINO_USER")
         if gravitino_user is None or len(gravitino_user) == 0:
+            # Legacy fallback kept for compatibility.
             gravitino_user = os.environ.get("user.name")
+
+        if gravitino_user is None or len(gravitino_user) == 0:
+            try:
+                gravitino_user = getpass.getuser()
+            except (ImportError, KeyError, OSError):
+                gravitino_user = None
 
         if gravitino_user is None or len(gravitino_user) == 0:
             gravitino_user = "anonymous"
