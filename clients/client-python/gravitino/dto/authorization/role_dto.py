@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -50,6 +51,8 @@ class RoleDTO(Role):
         return (
             self._name == other._name
             and self._properties == other._properties
+            and Counter(self._securable_objects or [])
+            == Counter(other._securable_objects or [])
             and self._audit == other._audit
         )
 
@@ -58,6 +61,7 @@ class RoleDTO(Role):
             (
                 self._name,
                 frozenset(self._properties.items()) if self._properties else None,
+                frozenset(self._securable_objects or []),
                 self._audit,
             )
         )
