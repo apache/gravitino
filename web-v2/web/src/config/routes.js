@@ -19,6 +19,7 @@
 
 export const ROUTES = {
   Catalogs: '/catalogs',
+  Ontologies: '/ontologies',
   Jobs: '/jobs',
   Lineage: '/lineage',
   Compliance: '/compliance',

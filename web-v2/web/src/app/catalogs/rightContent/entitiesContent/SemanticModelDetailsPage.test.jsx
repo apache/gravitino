@@ -33,7 +33,7 @@ import reducer, {
 import SemanticModelDetailsPage from './SemanticModelDetailsPage'
 import SemanticMetadataEditor from '../SemanticMetadataEditor'
 
-const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), name: 'sales model' }))
+const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), name: 'sales model', tab: null }))
 
 vi.mock('@/lib/utils/axios', () => ({ defHttp: { get: vi.fn(), put: vi.fn() } }))
 vi.mock('react-hot-toast', () => ({ default: { error: vi.fn() } }))
@@ -45,7 +45,8 @@ vi.mock('next/navigation', () => ({
       catalog: 'sales',
       schema: 'mart',
       semanticModel: navigation.name,
-      catalogType: 'relational'
+      catalogType: 'relational',
+      ...(navigation.tab && { semanticModelTab: navigation.tab })
     })
 }))
 vi.mock('@/components/GetOwner', () => ({ default: () => null }))
@@ -59,6 +60,7 @@ let downloads
 beforeEach(() => {
   vi.clearAllMocks()
   navigation.name = 'sales model'
+  navigation.tab = null
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const getComputedStyle = window.getComputedStyle
 
@@ -1119,4 +1121,135 @@ it.each([true, false])('shows inherited=%s policies without editing or navigatio
   expect(defHttp.get).toHaveBeenCalledTimes(requestsBeforeClick)
   expect(link.textContent).toBe('1')
   expect(document.querySelector('.ant-popover').textContent).toContain('retention')
+})
+
+it.each([false, true])('shows mapping fields and ontology links (deep link: %s)', async deepLink => {
+  if (deepLink) navigation.tab = 'Mappings'
+  const identifier = { namespace: ['demo', 'sales', 'mart', 'sales model'], name: 'customer map' }
+  defHttp.get.mockImplementation(async ({ url }) => {
+    if (url.endsWith('/ontology-mappings')) return { identifiers: [identifier] }
+    if (url.endsWith('/ontology-mappings/customer%20map'))
+      return {
+        ontologyMapping: {
+          name: 'customer map',
+          ontology: 'Business concepts',
+          definition: {
+            conceptMappings: [
+              {
+                concept: 'Customer',
+                objectMappings: [{ referentMappings: [{ relationship: 'identity', expression: 'CUSTOMER.id' }] }],
+                linkMappings: [
+                  {
+                    objectMapping: { expression: 'CUSTOMER.id' },
+                    children: [
+                      { relationship: 'locates', objectMapping: { concept: 'Address', expression: 'CUSTOMER.address' } }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+
+    return {}
+  })
+  await renderDetails(definitionWith(() => null))
+  if (!deepLink) {
+    expect(defHttp.get.mock.calls.some(([request]) => request.url.endsWith('/ontology-mappings'))).toBe(false)
+    await selectTab('Mappings')
+  }
+  expect(findText('[role="tab"]', 'Mappings').getAttribute('aria-selected')).toBe('true')
+  expect(findText('code', 'CUSTOMER.id')).toBeTruthy()
+  expect(findText('code', 'CUSTOMER.address')).toBeTruthy()
+  expect(findText('a', 'Customer').getAttribute('href')).toBe(
+    '/ontologies?metalake=demo&ontology=Business+concepts&concept=Customer'
+  )
+  expect(findText('a', 'Address').getAttribute('href')).toContain('concept=Address')
+})
+
+it('resolves nested referents with one lookup per ontology and preserves source expressions if an ontology is unavailable', async () => {
+  navigation.tab = 'Mappings'
+  const namespace = ['demo', 'sales', 'mart', 'sales model']
+  const identifiers = ['runway map', 'private map'].map(name => ({ namespace, name }))
+
+  const flightOntology = {
+    definition: {
+      ontology: [
+        { concept: 'Runway', relationships: [{ name: 'airport', roles: [{ concept: 'Airport' }] }] },
+        { concept: 'Airport', relationships: [{ name: 'code', roles: [{ concept: 'AirportCode' }] }] },
+        { concept: 'AirportCode' }
+      ]
+    }
+  }
+  let resolveFlights
+  defHttp.get.mockImplementation(async ({ url }) => {
+    if (url.endsWith('/ontology-mappings')) return { identifiers }
+    if (url.endsWith('/ontology-mappings/runway%20map')) {
+      return {
+        ontologyMapping: {
+          name: 'runway map',
+          ontology: 'Flights',
+          definition: {
+            conceptMappings: [
+              {
+                concept: 'Runway',
+                objectMappings: [
+                  {
+                    referentMappings: [
+                      {
+                        relationship: 'airport',
+                        referentMappings: [{ relationship: 'code', expression: 'RUNWAY.airport_code' }]
+                      }
+                    ]
+                  }
+                ]
+              },
+              { concept: 'AirportCode', objectMappings: [{ expression: 'AIRPORT.code' }] }
+            ]
+          }
+        }
+      }
+    }
+    if (url.endsWith('/ontology-mappings/private%20map')) {
+      return {
+        ontologyMapping: {
+          name: 'private map',
+          ontology: 'Private',
+          definition: {
+            conceptMappings: [
+              {
+                concept: 'Plane',
+                objectMappings: [{ referentMappings: [{ relationship: 'code', expression: 'PLANE.code' }] }]
+              }
+            ]
+          }
+        }
+      }
+    }
+    if (url.endsWith('/ontologies/Flights')) {
+      return new Promise(resolve => {
+        resolveFlights = resolve
+      })
+    }
+    if (url.endsWith('/ontologies/Private')) throw new Error('Forbidden')
+
+    return {}
+  })
+  await renderDetails(definitionWith(() => null))
+  const source = findText('code', 'RUNWAY.airport_code').closest('li')
+  expect(source.textContent).toContain('airport / code')
+  expect(source.querySelector('a')).toBeNull()
+  expect(findText('code', 'PLANE.code')).toBeTruthy()
+
+  await act(async () => resolveFlights({ ontology: flightOntology }))
+  expect(findText('code', 'RUNWAY.airport_code').closest('li').querySelector('a').getAttribute('href')).toBe(
+    '/ontologies?metalake=demo&ontology=Flights&concept=AirportCode'
+  )
+  expect(findText('code', 'PLANE.code').closest('li').querySelector('a')).toBeNull()
+  expect(container.textContent).toContain('Some ontology concept links could not be resolved.')
+  expect(defHttp.get.mock.calls.filter(([request]) => request.url.includes('/ontologies/'))).toEqual([
+    [expect.objectContaining({ url: '/api/metalakes/demo/ontologies/Flights' }), expect.anything()],
+    [expect.objectContaining({ url: '/api/metalakes/demo/ontologies/Private' }), expect.anything()]
+  ])
 })

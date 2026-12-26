@@ -112,6 +112,10 @@ export default function UserSetting() {
                   // Build new searchParams with updated metalake, preserving other params
                   const params = new URLSearchParams(searchParams.toString())
                   params.set('metalake', metalake.name)
+                  if (pathname === '/ontologies' && currentMetalake !== metalake.name) {
+                    params.delete('ontology')
+                    params.delete('concept')
+                  }
 
                   // Reset metalake store to avoid data inconsistency
                   dispatch(resetMetalakeStore({ isCacheMetalakes: true }))

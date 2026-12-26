@@ -23,8 +23,10 @@ import React, { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { ConfigProvider, Menu } from 'antd'
+import { DeploymentUnitOutlined } from '@ant-design/icons'
 import Icons from '@/components/Icons'
 import { ROUTES } from '@/config/routes'
+import { ontologyHref } from '@/lib/utils/ontology'
 import { usePathname, useSearchParams } from 'next/navigation'
 
 import { useAppSelector, useAppDispatch } from '@/lib/hooks/useStore'
@@ -69,6 +71,9 @@ export function MainNav() {
             icon: <Icons.iconify icon='carbon:catalog' className='my-icon' />,
             label: 'Catalogs'
           },
+          ...(currentMetalake
+            ? [{ key: ROUTES.Ontologies, icon: <DeploymentUnitOutlined aria-hidden='true' />, label: 'Ontologies' }]
+            : []),
           {
             key: ROUTES.Jobs,
             icon: <Icons.iconify icon='carbon:job-run' className='my-icon' />,
@@ -155,6 +160,8 @@ export function MainNav() {
     setCurrent(menuItem.key)
     if (menuItem.key === ROUTES.Catalogs) {
       router.push(`/catalogs?metalake=${currentMetalake}&catalogType=relational`)
+    } else if (menuItem.key === ROUTES.Ontologies) {
+      router.push(ontologyHref(currentMetalake))
     } else {
       router.push(currentMetalake ? `${menuItem.key}?metalake=${currentMetalake}` : menuItem.key)
     }
