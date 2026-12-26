@@ -49,9 +49,11 @@ public class TestSparkJdbcTypeConverter {
   }
 
   @Test
-  void testConvertVarCharTypeToSparkString() {
+  void testConvertJdbcCharacterTypesToSparkString() {
     Assertions.assertEquals(
         DataTypes.StringType, sparkJdbcTypeConverter.toSparkType(Types.VarCharType.of(10)));
+    Assertions.assertEquals(
+        DataTypes.StringType, sparkJdbcTypeConverter.toSparkType(Types.FixedCharType.of(10)));
   }
 
   @Test

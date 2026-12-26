@@ -57,6 +57,10 @@ public class TestPostgreSQLDataTypeTransformer {
     Assertions.assertEquals(
         generalDataTypeTransformer.getGravitinoType(varcharTypeWithLength2),
         Types.StringType.get());
+
+    Assertions.assertEquals(
+        Types.ExternalType.of("jsonb"),
+        generalDataTypeTransformer.getGravitinoType(PostgreSQLDataTypeTransformer.JSON_TYPE));
   }
 
   @Test
@@ -75,6 +79,12 @@ public class TestPostgreSQLDataTypeTransformer {
     Assertions.assertEquals(
         generalDataTypeTransformer.getTrinoType(Types.ExternalType.of("money")),
         io.trino.spi.type.VarcharType.createUnboundedVarcharType());
+    Assertions.assertEquals(
+        PostgreSQLDataTypeTransformer.JSON_TYPE,
+        generalDataTypeTransformer.getTrinoType(Types.ExternalType.of("json")));
+    Assertions.assertEquals(
+        PostgreSQLDataTypeTransformer.JSON_TYPE,
+        generalDataTypeTransformer.getTrinoType(Types.ExternalType.of("jsonb")));
   }
 
   @Test

@@ -18,6 +18,54 @@ Gravitino resolves which catalog holds the object being granted on, hands the op
 
 Once a catalog is configured, grants are made through the ordinary [authorization REST API](https://gravitino.apache.org/docs/latest/api/rest/grant-role-to-user). No separate pushdown call exists.
 
+## Dropping catalogs
+
+A catalog drop checks whether deletion is allowed before requesting permission cleanup.
+If a plugin fails, Gravitino keeps the catalog. Fix the reported problem and retry the drop.
+A retry can repeat an earlier plugin's cleanup. A forced metalake drop also runs each catalog's
+cleanup and emits its drop events. Catalogs already dropped stay deleted. Retry the force drop
+if another client added a catalog during cleanup.
+
+If setting the owner or applying grants fails during creation, Gravitino tries to drop the new
+catalog. If the post-create hook reports an optimistic lock conflict, Gravitino skips the
+rollback because the name may already refer to a different catalog. Check the current catalog
+and its grants before retrying. For other failures, if cleanup also fails, verify the catalog
+identity and retry the drop after restoring the plugin before creating it again.
+
+For Hive catalogs with Ranger HDFS pushdown, Gravitino reads the warehouse from the default
+schema. It keeps the managed policy items while another Hive catalog in any metalake uses
+that path on the same Ranger admin endpoint and service. Metalake grants can cover a Hive
+warehouse through another catalog's HDFS plugin, including a fileset catalog. When dropping
+the final Hive catalog using the path, Gravitino also uses HDFS plugins configured on other
+catalogs in its metalake, even if the Hive catalog has no plugin of its own. Other members
+of those catalogs' authorization chains do not receive the removal. Keep the publishing
+catalog configured until the Hive warehouses it covers have been cleaned up. Force-dropping
+a metalake removes Hive catalogs before fileset publishers. If several Hive catalogs are
+the sole publishers for different Ranger services, deletion order alone cannot keep every
+service available. Retain a separate publisher for each service until all its Hive warehouses
+have been removed. Disabled peers
+still count. Cleanup reads their default schema without enabling or caching the catalog.
+The HDFS authority is ignored when comparing Ranger paths.
+Use the same Ranger hostname across catalogs. Gravitino does not
+resolve DNS aliases. A secret-backed service identifier on a peer prevents comparison and
+stops the drop. Cleanup covers the warehouse and the exact schema and table patterns generated
+by catalog grants. Other services in a chain still receive the drop. If a required warehouse
+cannot be read, restore access to Hive and retry.
+
+Cleanup locks live metalakes and catalogs, checks for newly committed metalakes, and keeps
+the locks through the Ranger update and local deletion. Metalake creation and Ranger HDFS warehouse
+policy callbacks lock the first live metalake. Callbacks read Hive locations directly from
+the connector without importing schemas or tables. Hive default schema changes lock the catalog
+row. These locks are shared on MySQL and PostgreSQL and exclusive on H2. A slow Ranger
+response can delay those operations and catalog changes across metalakes. A callback that
+finds its catalog deleted or changed fails before writing to Ranger.
+
+Gravitino checks the warehouse locations after the Ranger policy search and again after
+cleanup. If they changed, Gravitino aborts local deletion. Check surviving grants and restore
+any missing grants before retrying. These locks coordinate Gravitino writers only.
+Schedule direct HMS warehouse moves and external Ranger edits separately from catalog drops.
+An external change after the last location check cannot be made atomic with the Ranger write.
+
 ## Ranger
 
 The Ranger provider covers two Ranger service types. `HadoopSQL` governs schemas, tables, and columns for the Hive, Iceberg, and Paimon catalogs. `HDFS` governs paths, which is what a fileset catalog needs. A catalog selects one of them with `authorization.ranger.service.type`.
@@ -73,11 +121,11 @@ authorization.ranger.service.name=hiveRepo
 
 Gravitino creates the following managed roles in Ranger and manages their membership itself, so treat them as owned by Gravitino rather than editing them in the Ranger UI.
 
-| Role                            | Purpose                                                                                          |
-|---------------------------------|---------------------------------------------------------------------------------------------------|
+| Role                                          | Purpose                                                                                                 |
+|-----------------------------------------------|---------------------------------------------------------------------------------------------------------|
 | `GRAVITINO_METALAKE_OWNER_ROLE_<metalake_id>` | Holds the user or group that owns the identified metalake, carrying owner privileges in Ranger policies |
-| `GRAVITINO_CATALOG_OWNER_ROLE_<catalog_id>` | Holds the user or group that owns the identified catalog, carrying owner privileges in Ranger policies |
-| `GRAVITINO_OWNER_ROLE`          | Labels the policy items covering schema and table owner privileges, and holds no members          |
+| `GRAVITINO_CATALOG_OWNER_ROLE_<catalog_id>`   | Holds the user or group that owns the identified catalog, carrying owner privileges in Ranger policies  |
+| `GRAVITINO_OWNER_ROLE`                        | Labels the policy items covering schema and table owner privileges, and holds no members                |
 
 ### Migrate Owner Roles from 1.x to 2.0
 
@@ -126,15 +174,15 @@ One catalog often needs permissions applied in more than one place. A Hive catal
 
 The `chain` provider handles this. Set `authorization.chain.plugins` to a comma-separated list of names you choose, then configure each named plugin with `authorization.chain.{plugin_name}` as its property prefix. Every plugin in the chain is applied on each authorization operation.
 
-| Property Name                                            | Description                                                    |
-|----------------------------------------------------------|-----------------------------------------------------------------|
-| `authorization-provider`                                 | Set to `chain` to apply several plugins to this catalog         |
-| `authorization.chain.plugins`                            | Comma-separated plugin names, each naming a prefix below        |
-| `authorization.chain.{plugin_name}.ranger.admin.url`     | The admin URI for that plugin                                   |
-| `authorization.chain.{plugin_name}.ranger.service.type`  | `HadoopSQL` or `HDFS` for that plugin                           |
-| `authorization.chain.{plugin_name}.ranger.service.name`  | The Ranger service for that plugin                              |
-| `authorization.chain.{plugin_name}.ranger.username`      | The Ranger admin login username for that plugin                 |
-| `authorization.chain.{plugin_name}.ranger.password`      | The Ranger admin login password for that plugin                 |
+| Property Name                                           | Description                                              |
+|---------------------------------------------------------|----------------------------------------------------------|
+| `authorization-provider`                                | Set to `chain` to apply several plugins to this catalog  |
+| `authorization.chain.plugins`                           | Comma-separated plugin names, each naming a prefix below |
+| `authorization.chain.{plugin_name}.ranger.admin.url`    | The admin URI for that plugin                            |
+| `authorization.chain.{plugin_name}.ranger.service.type` | `HadoopSQL` or `HDFS` for that plugin                    |
+| `authorization.chain.{plugin_name}.ranger.service.name` | The Ranger service for that plugin                       |
+| `authorization.chain.{plugin_name}.ranger.username`     | The Ranger admin login username for that plugin          |
+| `authorization.chain.{plugin_name}.ranger.password`     | The Ranger admin login password for that plugin          |
 
 The names in `authorization.chain.plugins` are labels rather than plugin types, so any name works as long as it matches the prefix used by its properties. Every plugin in a chain is a Ranger plugin, since Ranger is the only provider available to chain.
 

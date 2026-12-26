@@ -166,7 +166,8 @@ def _create_gravitino_mcp(setting: Setting) -> FastMCP:
     # Audit the original exception before the error handler returns a tool result.
     mcp.add_middleware(
         GravitinoErrorHandlingMiddleware(
-            include_traceback=True,
+            # The full exception chain adds tens of kilobytes to stderr per failed call.
+            include_traceback=False,
             transform_errors=True,
         )
     )

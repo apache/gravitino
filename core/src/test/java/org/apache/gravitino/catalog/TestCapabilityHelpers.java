@@ -340,6 +340,19 @@ public class TestCapabilityHelpers {
   }
 
   @Test
+  void testCreateRejectsGeneratedColumnMetadata() {
+    Column computed = Mockito.mock(Column.class);
+    Mockito.when(computed.name()).thenReturn("computed");
+    Mockito.when(computed.generated()).thenReturn(true);
+    IllegalArgumentException error =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> CapabilityHelpers.applyCapabilities(new Column[] {computed}, Capability.DEFAULT));
+    Assertions.assertTrue(error.getMessage().contains("computed"));
+    Assertions.assertTrue(error.getMessage().contains("read-only"));
+  }
+
+  @Test
   void testApplyCapabilitiesRejectsInitialDefaultEvenWhenWriteDefaultSupported() {
     // Capability.DEFAULT supports write-default (like MySQL), but catalogs do not apply
     // Iceberg-style initial defaults. Create must reject a set initialDefaultValue rather than
