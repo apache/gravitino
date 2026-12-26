@@ -222,11 +222,11 @@ class TestHiveCatalogCleanup {
       if (sqlTarget) {
         Mockito.when(last.catalog().getAuthorizationPlugin()).thenReturn(sql);
         Mockito.when(sql.onCatalogRemoval(any(), any(), any())).thenReturn(true);
-        Mockito.doReturn(null).when(last).doWithSchemaOps(any());
+        // Stub the retry up front because the cache retires the wrapper asynchronously.
+        Mockito.doReturn(null, "/warehouse").when(last).doWithSchemaOps(any());
         Assertions.assertThrows(
             AuthorizationPluginException.class, () -> catalogs.dropCatalog(lastId, true));
         Mockito.verify(sql, Mockito.never()).onCatalogRemoval(any(), any(), any());
-        Mockito.doReturn("/warehouse").when(last).doWithSchemaOps(any());
         catalogs.getCatalogCache().put(lastId, last);
       }
       Assertions.assertThrows(
