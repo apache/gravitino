@@ -29,6 +29,7 @@ import org.apache.gravitino.maintenance.policy.MaintenanceAuthConfigs;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
+import org.apache.gravitino.policy.IcebergSnapshotExpirationContent;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.utils.NamespaceUtil;
@@ -257,6 +258,43 @@ class TestMaintenanceJobConfBuilder {
 
     Assertions.assertEquals("false", conf.get("dry_run"));
     Assertions.assertEquals("7", conf.get("older_than"));
+  }
+
+  @Test
+  void testSnapshotExpirationUsesTypedFieldsAndIgnoresProcedureJobOptions() {
+    Map<String, String> jobOptions = new HashMap<>();
+    jobOptions.putAll(catalogJobOptions());
+    jobOptions.put("older_than", "0");
+    jobOptions.put("retain_last", "99");
+    jobOptions.put(IcebergSnapshotExpirationContent.OLDER_THAN_DAYS_KEY, "1");
+    jobOptions.put("spark.executor.memory", "2g");
+    PolicyEntity policy =
+        PolicyEntity.builder()
+            .withId(POLICY_ID)
+            .withName("expire")
+            .withNamespace(NamespaceUtil.ofPolicy("ml"))
+            .withPolicyType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
+            .withEnabled(true)
+            .withContent(
+                PolicyContents.icebergSnapshotExpiration(
+                    7L, 3L, false, null, null, null, jobOptions, Map.of()))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
+            .build();
+
+    Map<String, String> conf =
+        new MaintenanceJobConfBuilder(configWithUri()).build(policy, "iceberg").asMap();
+
+    Assertions.assertEquals("7", conf.get("older_than"));
+    Assertions.assertEquals("3", conf.get("retain_last"));
+    Assertions.assertEquals("false", conf.get("stream_results"));
+    Assertions.assertFalse(conf.containsKey("olderThanDays"));
+    Assertions.assertTrue(conf.get("spark_conf").contains("\"spark.executor.memory\":\"2g\""));
+    Assertions.assertTrue(
+        conf.get("spark_conf").contains("\"spark.sql.catalog.iceberg.type\":\"rest\""));
+    Assertions.assertFalse(conf.get("spark_conf").contains("older_than"));
+    Assertions.assertFalse(conf.get("spark_conf").contains("retain_last"));
+    Assertions.assertFalse(conf.get("spark_conf").contains("olderThanDays"));
   }
 
   @Test

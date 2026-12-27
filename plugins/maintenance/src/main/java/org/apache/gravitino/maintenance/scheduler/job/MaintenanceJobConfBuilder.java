@@ -51,10 +51,12 @@ import org.apache.gravitino.policy.PolicyExecutionSpec;
  * Builds job configuration for TMS Iceberg maintenance cron-job and commit-job rows: per-task
  * procedure {@code parameters} plus shared {@code updater_options} / {@code spark_conf}.
  *
- * <p>Policy {@code jobOptions} (including overlay from {@code gravitino.maintenance.ircAuth.*})
- * keep short IRC keys such as {@code rest.auth.type}; those are expanded to {@code
- * spark.sql.catalog.<catalog>.*} only when writing {@code spark_conf}. Dot-form Spark resource keys
- * ({@code spark.executor.memory}) land in {@code spark_conf} (never as catalog properties).
+ * <p>Policy {@code jobOptions} carries Spark native configuration and Iceberg catalog / REST
+ * connection settings. Keys such as {@code rest.auth.type} (including overlay from {@code
+ * gravitino.maintenance.ircAuth.*}) are expanded to {@code spark.sql.catalog.<catalog>.*} only when
+ * writing {@code spark_conf}. Dot-form Spark resource keys ({@code spark.executor.memory}) land in
+ * {@code spark_conf} (never as catalog properties). Procedure parameters come from typed policy
+ * content.
  *
  * <p>{@link #build} stores cluster {@code gravitinoAuth} / {@code ircAuth} as conf <em>keys</em>
  * (not secret values). Call {@link #resolveForSubmit} immediately before {@code runJob} to expand
@@ -69,7 +71,9 @@ public final class MaintenanceJobConfBuilder {
 
   private static final String SPARK_SQL_CATALOG_PREFIX = "spark.sql.catalog.";
 
-  /** Procedure / CALL flags for {@code Task.parameters} (later {@code tasks[].params}). */
+  /**
+   * Iceberg procedure / CALL flags. These belong on typed policy content, not {@code jobOptions}.
+   */
   private static final Set<String> PROCEDURE_PARAMETER_KEYS =
       ImmutableSet.of(
           "strategy",
@@ -133,13 +137,7 @@ public final class MaintenanceJobConfBuilder {
           || "updater_options".equals(key)) {
         continue;
       }
-      if (IcebergSnapshotExpirationContent.OLDER_THAN_DAYS_KEY.equals(key)) {
-        long days = parsePositiveDays(value, IcebergSnapshotExpirationContent.OLDER_THAN_DAYS_KEY);
-        IcebergSnapshotExpirationContent.validateOlderThanDays(days);
-        parameters.put("older_than", Long.toString(days));
-        continue;
-      }
-      routeJobOption(parameters, sparkConf, catalogName, key, value);
+      routeJobOption(sparkConf, catalogName, key, value);
     }
     // Same priority as update-stats: flat jobOptions win over nested spark_conf.
     IcebergSparkConfigUtils.overlayFlatResourceAndCatalogKeys(sparkConf, jobOptions, catalogName);
@@ -355,18 +353,14 @@ public final class MaintenanceJobConfBuilder {
   }
 
   /**
-   * Routes jobOptions like main: procedure → parameters; other keys → {@code spark_conf}. Resource
-   * / catalog placeholders are applied by {@link
+   * Routes Spark native and Iceberg catalog / REST keys from {@code jobOptions} into {@code
+   * spark_conf}. Resource / catalog placeholders are applied by {@link
    * IcebergSparkConfigUtils#overlayFlatResourceAndCatalogKeys}.
    */
   private static void routeJobOption(
-      Map<String, String> parameters,
-      Map<String, String> sparkConf,
-      String catalogName,
-      String key,
-      String value) {
-    if (PROCEDURE_PARAMETER_KEYS.contains(key)) {
-      parameters.put(key, value);
+      Map<String, String> sparkConf, String catalogName, String key, String value) {
+    if (PROCEDURE_PARAMETER_KEYS.contains(key)
+        || IcebergSnapshotExpirationContent.OLDER_THAN_DAYS_KEY.equals(key)) {
       return;
     }
     if (IcebergSparkConfigUtils.isFlatResourceOrCatalogKey(key)) {
@@ -446,14 +440,6 @@ public final class MaintenanceJobConfBuilder {
         parameters.putIfAbsent("retain_last", Long.toString(expire.retainLast()));
       }
       parameters.putIfAbsent("stream_results", Boolean.toString(expire.streamResults()));
-    }
-  }
-
-  private static long parsePositiveDays(String value, String field) {
-    try {
-      return Long.parseLong(value.trim());
-    } catch (NumberFormatException e) {
-      throw new IllegalArgumentException(field + " must be an integer", e);
     }
   }
 
