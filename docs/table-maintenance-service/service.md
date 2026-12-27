@@ -44,8 +44,7 @@ curl -s -X POST -H "Accept: application/vnd.gravitino.v1+json" \
       "timeTrigger": "0 */5 * * * ?",
       "jobOptions": {
         "catalog_type": "rest",
-        "catalog_uri": "http://localhost:9001/iceberg",
-        "warehouse_location": "rest_catalog"
+        "catalog_uri": "http://localhost:9001/iceberg"
       }
     }
   }' \
@@ -244,7 +243,7 @@ Without the listener, time triggers still run. Commit-triggered maintenance does
 2. TMS loads the nearest policies with `commitTrigger` set to `true`, in order: compaction, manifest rewrite, then snapshot expiry.
 3. A policy still inside `minIntervalMs` is dropped from the chain.
 4. If the effective `gravitinoAuth` or `ircAuth` bags disagree across the remaining policies, the chain is not submitted.
-5. Otherwise one chained `builtin-iceberg-maintenance-task` job runs every remaining policy. The job needs the same Spark catalog `type`, `uri`, and `warehouse` settings as the cron path.
+5. Otherwise one chained `builtin-iceberg-maintenance-task` job runs every remaining policy. The job needs the same Spark catalog settings as the cron path.
 
 ## Related
 
