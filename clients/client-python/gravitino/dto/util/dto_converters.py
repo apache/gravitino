@@ -40,6 +40,7 @@ from gravitino.api.rel.indexes.indexes import Indexes
 from gravitino.api.rel.partitions.identity_partition import IdentityPartition
 from gravitino.api.rel.partitions.list_partition import ListPartition
 from gravitino.api.rel.partitions.partition import Partition
+from gravitino.api.rel.partitions.partitions import Partitions
 from gravitino.api.rel.partitions.range_partition import RangePartition
 from gravitino.api.rel.representation import Representation
 from gravitino.api.rel.sql_representation import SQLRepresentation
@@ -263,6 +264,48 @@ class DTOConverters:
             SQLRepresentation: The SQLRepresentation.
         """
         return SQLRepresentation(_dialect=dto.dialect(), _sql=dto.sql())
+
+    @from_dto.register
+    @staticmethod
+    def _(dto: PartitionDTO) -> Partition:
+        """Converts a PartitionDTO to a Partition.
+
+        Args:
+            dto (PartitionDTO): The partition DTO to be converted.
+
+        Returns:
+            Partition: The partition.
+        """
+        if isinstance(dto, IdentityPartitionDTO):
+            return Partitions.identity(
+                dto.name(),
+                dto.field_names(),
+                [
+                    cast(Literal, DTOConverters.from_function_arg(value))
+                    for value in dto.values()
+                ],
+                dto.properties(),
+            )
+        if isinstance(dto, RangePartitionDTO):
+            return Partitions.range(
+                dto.name(),
+                cast(Literal, DTOConverters.from_function_arg(dto.upper())),
+                cast(Literal, DTOConverters.from_function_arg(dto.lower())),
+                dto.properties(),
+            )
+        if isinstance(dto, ListPartitionDTO):
+            return Partitions.list(
+                dto.name(),
+                [
+                    [
+                        cast(Literal, DTOConverters.from_function_arg(value))
+                        for value in values
+                    ]
+                    for values in dto.lists()
+                ],
+                dto.properties(),
+            )
+        raise IllegalArgumentException(f"Unsupported partition type: {dto.type()}")
 
     @from_dto.register
     @staticmethod

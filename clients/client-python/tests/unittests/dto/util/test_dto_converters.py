@@ -395,6 +395,100 @@ class TestDTOConverters(unittest.TestCase):
             mock_strategy.return_value = "invalid_strategy"
             DTOConverters.from_dto(IdentityPartitioningDTO(*field_name))
 
+    def test_from_dto_partitioning_assignments(self):
+        def literal(value):
+            return (
+                LiteralDTO.builder()
+                .with_value(value)
+                .with_data_type(Types.StringType.get())
+                .build()
+            )
+
+        list_transform = DTOConverters.from_dto(
+            ListPartitioningDTO(
+                [["city"]],
+                [ListPartitionDTO("p1", [[literal("nyc")]], {"k": "v"})],
+            )
+        )
+        self.assertEqual(
+            list_transform.assignments(),
+            [
+                Partitions.list(
+                    "p1",
+                    [[Literals.of("nyc", Types.StringType.get())]],
+                    {"k": "v"},
+                )
+            ],
+        )
+
+        range_transform = DTOConverters.from_dto(
+            RangePartitioningDTO(
+                ["score"],
+                [
+                    RangePartitionDTO(
+                        name="p1",
+                        properties={"k": "v"},
+                        upper=literal("10"),
+                        lower=literal("0"),
+                    )
+                ],
+            )
+        )
+        self.assertEqual(
+            range_transform.assignments(),
+            [
+                Partitions.range(
+                    "p1",
+                    Literals.of("10", Types.StringType.get()),
+                    Literals.of("0", Types.StringType.get()),
+                    {"k": "v"},
+                )
+            ],
+        )
+
+        range_partition = DTOConverters.from_dto(
+            RangePartitionDTO(
+                name="p1",
+                properties=None,
+                upper=LiteralDTO.NULL,
+                lower=literal("0"),
+            )
+        )
+        self.assertEqual(range_partition.properties(), {})
+        self.assertEqual(
+            range_partition,
+            Partitions.range(
+                "p1",
+                Literals.NULL,
+                Literals.of("0", Types.StringType.get()),
+                {},
+            ),
+        )
+        self.assertEqual(
+            hash(range_partition),
+            hash(
+                Partitions.range(
+                    "p1",
+                    Literals.NULL,
+                    Literals.of("0", Types.StringType.get()),
+                    {},
+                )
+            ),
+        )
+
+        identity_partition = DTOConverters.from_dto(
+            IdentityPartitionDTO("p1", [literal("x")], [["a"]], {"k": "v"})
+        )
+        self.assertEqual(
+            identity_partition,
+            Partitions.identity(
+                "p1",
+                [["a"]],
+                [Literals.of("x", Types.StringType.get())],
+                {"k": "v"},
+            ),
+        )
+
     def test_from_dtos_index_dto(self):
         field_names = [[f"field_{i}"] for i in range(2)]
 
