@@ -40,7 +40,13 @@ class GravitinoClientConfig:
     CLIENT_REQUEST_TIMEOUT: str = "gravitino_client_request_timeout"
     """Configuration key for request timeout"""
 
-    SUPPORT_CLIENT_CONFIG_KEYS: set = {CLIENT_REQUEST_TIMEOUT}
+    CLIENT_CONNECTION_POOL_SIZE = "gravitino_client_connection_pool_size"
+    """Maximum simultaneous connections to the configured origin, if enabled."""
+
+    SUPPORT_CLIENT_CONFIG_KEYS: set = {
+        CLIENT_REQUEST_TIMEOUT,
+        CLIENT_CONNECTION_POOL_SIZE,
+    }
     """Set of supported configuration keys"""
 
     def __init__(self, properties: dict):
@@ -70,6 +76,18 @@ class GravitinoClientConfig:
             if key not in cls.SUPPORT_CLIENT_CONFIG_KEYS:
                 raise ValueError(f"Invalid property for client: {key}")
         return cls({key: properties[key] for key in properties})
+
+    def get_connection_pool_size(self) -> int | None:
+        """Return the opt-in pool size without truncating fractional values."""
+        key = self.CLIENT_CONNECTION_POOL_SIZE
+        if key not in self._properties:
+            return None
+        value = self._properties[key]
+        if isinstance(value, str) and value.isdecimal():
+            value = int(value)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"{key} must be a positive integer")
+        return value
 
     def get_client_request_timeout(self) -> int:
         """Retrieves and validates HTTP request timeout
