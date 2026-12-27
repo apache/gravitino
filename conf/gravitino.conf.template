@@ -160,9 +160,10 @@ gravitino.lance-rest.namespace-backend = gravitino
 # Spark Iceberg catalog connection for TMS jobs. Required unless the policy jobOptions
 # already set type and uri. For type=rest, TMS uses the current catalog name as warehouse
 # unless spark.sql.catalog.<catalog>.warehouse is set. Short names warehouse and
-# warehouse_location are overridden by that default.
+# warehouse_location are overridden by that default. Non-REST catalogs still need warehouse.
 # gravitino.maintenance.ircAuth.type = rest
 # gravitino.maintenance.ircAuth.uri = http://localhost:9001/iceberg
+# gravitino.maintenance.ircAuth.warehouse = rest_catalog
 
 # The user TMS uses to submit jobs when gravitino.authorization.enable is true.
 # Create the user in each metalake that runs maintenance jobs, and grant RUN_JOB plus
