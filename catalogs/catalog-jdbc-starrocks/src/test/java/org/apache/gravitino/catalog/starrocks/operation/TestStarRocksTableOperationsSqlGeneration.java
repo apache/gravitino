@@ -214,6 +214,53 @@ public class TestStarRocksTableOperationsSqlGeneration {
   }
 
   @Test
+  void testRejectJsonHashDistributionColumn() {
+    TestableStarRocksTableOperations ops = new TestableStarRocksTableOperations();
+    JdbcColumn[] columns = {
+      JdbcColumn.builder().withName("id").withType(Types.IntegerType.get()).build(),
+      JdbcColumn.builder().withName("payload").withType(Types.VariantType.get()).build()
+    };
+    NamedReference id = NamedReference.field("id");
+    Distribution validDistribution = Distributions.hash(1, id);
+    Assertions.assertTrue(
+        ops.createTableSql("test_table", columns, validDistribution)
+            .contains("DISTRIBUTED BY HASH(`id`)"));
+
+    Distribution invalidDistribution = Distributions.hash(1, id, NamedReference.field("PAYLOAD"));
+    IllegalArgumentException error =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> ops.createTableSql("test_table", columns, invalidDistribution));
+    Assertions.assertEquals(
+        "StarRocks does not support JSON column 'PAYLOAD' as a hash distribution key",
+        error.getMessage());
+  }
+
+  @Test
+  void testJsonDefaultsAreRenderedAsSqlLiterals() {
+    TestableStarRocksTableOperations ops = new TestableStarRocksTableOperations();
+    Types.VariantType jsonType = Types.VariantType.get();
+    JdbcColumn[] columns = {
+      JdbcColumn.builder().withName("id").withType(Types.IntegerType.get()).build(),
+      JdbcColumn.builder()
+          .withName("payload")
+          .withType(jsonType)
+          .withDefaultValue(Literals.stringLiteral("{\"status\":\"active\"}"))
+          .build(),
+      JdbcColumn.builder()
+          .withName("optional_payload")
+          .withType(jsonType)
+          .withDefaultValue(Literals.NULL)
+          .build()
+    };
+    Distribution distribution = Distributions.hash(1, NamedReference.field("id"));
+    String sql = ops.createTableSql("test_table", columns, distribution);
+    Assertions.assertTrue(
+        sql.contains("`payload` json NULL DEFAULT '{\"status\":\"active\"}'"), sql);
+    Assertions.assertTrue(sql.contains("`optional_payload` json NULL DEFAULT NULL"), sql);
+  }
+
+  @Test
   public void testCreateTableWithEmptyStringDefaultValue() {
     TestableStarRocksTableOperations ops = new TestableStarRocksTableOperations();
     String tableName = "test_table";

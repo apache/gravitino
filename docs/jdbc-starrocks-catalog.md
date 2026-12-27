@@ -120,6 +120,7 @@ Refer to
 | `Binary`       | `Binary`       |
 | `Variant`      | `JSON`         |
 
+StarRocks JSON columns cannot be hash distribution keys. JSON defaults depend on the StarRocks version. StarRocks 3.3 accepts SQL `NULL` and rejects non-NULL defaults. StarRocks 4.1 supports JSON-formatted string defaults.
 
 StarRocks doesn't support Gravitino `Fixed` `Timestamp_tz` `IntervalDay` `IntervalYear` `Union` `UUID` type.
 The data types other than those listed above are mapped to Gravitino's **[Unparsed Type](./tables-and-views.md#unparsed-type)** that represents an unresolvable data type.

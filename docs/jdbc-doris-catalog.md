@@ -169,6 +169,7 @@ Doris `array`, `map`, and `struct` types are loaded as `ExternalType` with the f
 :::tip Version Compatibility
 - `DateV2` type: Doris 1.2+ (required on 4.0.x where `disable_datev1=true`)
 - `JSON` type name: Doris 2.0+; Doris 1.2 uses `JSONB`, which Gravitino represents as `ExternalType("jsonb")`.
+- Gravitino rejects `Variant` columns as hash distribution keys in Doris. JSON columns support only SQL `NULL` as a default.
 - `Binary` / `VarBinary` type: Doris 4.0+ (not available on 3.x)
 - `Auto-Increment` column: Doris 2.1+
 - `INVERTED` index: Doris 3.0+

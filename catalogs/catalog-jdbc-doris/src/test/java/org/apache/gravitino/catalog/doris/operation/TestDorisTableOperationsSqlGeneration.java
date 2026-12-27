@@ -535,6 +535,89 @@ public class TestDorisTableOperationsSqlGeneration {
   }
 
   @Test
+  void testRejectJsonHashDistributionColumn() {
+    TestableDorisTableOperations ops = Mockito.spy(new TestableDorisTableOperations());
+    Mockito.doAnswer(invocation -> invocation.getArgument(0))
+        .when(ops)
+        .appendNecessaryProperties(Mockito.anyMap());
+    JdbcColumn[] columns = {
+      JdbcColumn.builder().withName("id").withType(Types.IntegerType.get()).build(),
+      JdbcColumn.builder().withName("payload").withType(Types.VariantType.get()).build()
+    };
+    NamedReference id = NamedReference.field("id");
+    Distribution validDistribution = Distributions.hash(1, id);
+    Assertions.assertTrue(
+        ops.createTableSql("test_table", columns, validDistribution)
+            .contains("DISTRIBUTED BY HASH(`id`)"));
+
+    Distribution invalidDistribution = Distributions.hash(1, id, NamedReference.field("PAYLOAD"));
+    IllegalArgumentException error =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> ops.createTableSql("test_table", columns, invalidDistribution));
+    Assertions.assertEquals(
+        "Doris does not support JSON column 'payload' as a hash distribution key",
+        error.getMessage());
+  }
+
+  @Test
+  void testJsonColumnOnlySupportsNullDefault() {
+    TestableDorisTableOperations ops = Mockito.spy(new TestableDorisTableOperations());
+    Mockito.doAnswer(invocation -> invocation.getArgument(0))
+        .when(ops)
+        .appendNecessaryProperties(Mockito.anyMap());
+    Types.VariantType jsonType = Types.VariantType.get();
+    JdbcColumn id = JdbcColumn.builder().withName("id").withType(Types.IntegerType.get()).build();
+    JdbcColumn nullDefault =
+        JdbcColumn.builder()
+            .withName("payload")
+            .withType(jsonType)
+            .withDefaultValue(Literals.NULL)
+            .build();
+    Distribution distribution = Distributions.hash(1, NamedReference.field("id"));
+    Assertions.assertTrue(
+        ops.createTableSql("test_table", new JdbcColumn[] {id, nullDefault}, distribution)
+            .contains("`payload` json NULL DEFAULT NULL"));
+
+    Expression objectDefault = Literals.stringLiteral("{\"status\":\"active\"}");
+    JdbcColumn invalidDefault =
+        JdbcColumn.builder()
+            .withName("payload")
+            .withType(jsonType)
+            .withDefaultValue(objectDefault)
+            .build();
+    String message = "Doris JSON column 'payload' only supports NULL as a default value";
+    Assertions.assertEquals(
+        message,
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                    ops.createTableSql(
+                        "test_table", new JdbcColumn[] {id, invalidDefault}, distribution))
+            .getMessage());
+    Assertions.assertEquals(
+        message,
+        Assertions.assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                    ops.alterTableSql(
+                        "test_table",
+                        TableChange.addColumn(new String[] {"payload"}, jsonType, objectDefault)))
+            .getMessage());
+    JdbcColumn original =
+        JdbcColumn.builder()
+            .withName("payload")
+            .withType(Types.VarCharType.of(128))
+            .withDefaultValue(objectDefault)
+            .build();
+    Assertions.assertEquals(
+        message,
+        Assertions.assertThrows(
+                IllegalArgumentException.class, () -> ops.updateColumnTypeSql(original, jsonType))
+            .getMessage());
+  }
+
+  @Test
   public void testCreateTableWithEmptyStringDefaultValue() {
     TestableDorisTableOperations ops = new TestableDorisTableOperations();
     String tableName = "test_table";
