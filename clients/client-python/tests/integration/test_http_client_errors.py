@@ -15,17 +15,33 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import json
 import threading
+import time
 import traceback
 import unittest
 from concurrent.futures import ProcessPoolExecutor
+from http.client import RemoteDisconnected
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from multiprocessing import get_context
 from unittest.mock import patch
 
-from gravitino.exceptions.base import HTTPResponseException, UnauthorizedException
+from gravitino import Catalog, GravitinoAdminClient, GravitinoClient, NameIdentifier
+from gravitino.audit.caller_context import CallerContext, CallerContextHolder
+from gravitino.audit.fileset_audit_constants import FilesetAuditConstants
+from gravitino.audit.fileset_data_operation import FilesetDataOperation
+from gravitino.client.fileset_catalog import FilesetCatalog
+from gravitino.client.gravitino_metalake import GravitinoMetalake
+from gravitino.dto.audit_dto import AuditDTO
+from gravitino.dto.metalake_dto import MetalakeDTO
+from gravitino.exceptions.base import (
+    HTTPResponseException,
+    ServiceUnavailableException,
+    UnauthorizedException,
+)
 from gravitino.exceptions.handlers.oauth_error_handler import OAUTH_ERROR_HANDLER
 from gravitino.exceptions.handlers.rest_error_handler import REST_ERROR_HANDLER
+from gravitino.namespace import Namespace
 from gravitino.utils.http_client import HTTPClient
 
 
@@ -38,8 +54,31 @@ def _request_status(origin, endpoint):
 
 
 class _ErrorServer(BaseHTTPRequestHandler):
+    def do_POST(self):  # pylint: disable=invalid-name
+        # Accept a job submission, then lose its response.
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.jobs.append((self.path, json.loads(body)))
+
     def do_GET(self):  # pylint: disable=invalid-name
         """Serve deliberately malformed responses and valid domain errors."""
+        self.server.paths.append(self.path)
+        self.server.operation = self.headers.get(
+            FilesetAuditConstants.HTTP_HEADER_FILESET_DATA_OPERATION
+        )
+        if self.server.replies:
+            status, body = self.server.replies.pop(0)
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/slow":
+            self.send_response(200)
+            self.end_headers()
+            for _ in range(10):
+                self.wfile.write(b"x")
+                self.wfile.flush()
+                time.sleep(0.04)
+            return
         if self.path == "/success":
             self.send_response(200)
             self.end_headers()
@@ -72,6 +111,9 @@ class TestHTTPClientErrors(unittest.TestCase):
     def setUp(self):
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _ErrorServer)
         self.server.release = threading.Event()
+        self.server.replies = []
+        self.server.paths = []
+        self.server.jobs = []
         self.thread = threading.Thread(target=self.server.serve_forever)
         self.thread.start()
         self.addCleanup(self._stop_server)
@@ -82,6 +124,118 @@ class TestHTTPClientErrors(unittest.TestCase):
         self.addCleanup(self.environment.stop)
         self.origin = f"http://127.0.0.1:{self.server.server_port}"
         self.client = HTTPClient(self.origin)
+
+    def test_attempt_limit_includes_initial_version_read(self):
+        busy = (
+            503,
+            b'{"code":1013,"type":"ServiceUnavailableException","message":"busy"}',
+        )
+        version = (
+            200,
+            b'{"code":0,"version":{"version":"2.1.0","compileDate":"today","gitCommit":"test"}}',
+        )
+        for attempts in (1, 2, 3):
+            with self.subTest(attempts=attempts):
+                self.server.replies = [busy, busy, version]
+                self.server.paths.clear()
+                config = (
+                    {} if attempts == 1 else {"gravitino_client_max_attempts": attempts}
+                )
+                client = GravitinoAdminClient(
+                    self.origin, check_version=False, client_config=config
+                )
+                self.addCleanup(client.close)
+                if attempts == 3:
+                    self.assertEqual("2.1.0", client.get_server_version().version())
+                else:
+                    with self.assertRaises(ServiceUnavailableException):
+                        client.get_server_version()
+                self.assertEqual(["/api/version"] * attempts, self.server.paths)
+
+    def test_metadata_reads_have_independent_attempt_limits(self):
+        self.server.replies = [
+            (502, b"<html>gateway</html>"),
+            (200, b'{"code":0,"metalake":{"name":"lake","properties":{},"audit":{}}}'),
+            (429, b""),
+            (200, b'{"code":0,"identifiers":[{"namespace":["lake"],"name":"files"}]}'),
+            (504, b""),
+            (
+                200,
+                b'{"code":0,"catalog":{"name":"files","type":"fileset","provider":"hadoop",'
+                b'"properties":{},"comment":"","audit":{}}}',
+            ),
+        ]
+        client = GravitinoClient(
+            self.origin,
+            "lake",
+            check_version=False,
+            client_config={"gravitino_client_max_attempts": 2},
+        )
+        self.addCleanup(client.close)
+        self.assertEqual(["files"], client.list_catalogs())
+        self.assertEqual("files", client.load_catalog("files").name())
+        self.assertEqual(
+            ["/api/metalakes/lake"] * 2
+            + ["/api/metalakes/lake/catalogs"] * 2
+            + ["/api/metalakes/lake/catalogs/files"] * 2,
+            self.server.paths,
+        )
+
+    def test_lost_job_response_is_not_replayed(self):
+        client = HTTPClient(
+            self.origin, client_config={"gravitino_client_max_attempts": 3}
+        )
+        lake = GravitinoMetalake(MetalakeDTO("lake", None, {}, None), client)
+        with self.assertRaises(RemoteDisconnected):
+            lake.run_job("job", {})
+        self.assertEqual(
+            [
+                (
+                    "/api/metalakes/lake/jobs/runs",
+                    {"jobTemplateName": "job", "jobConf": {}},
+                )
+            ],
+            self.server.jobs,
+        )
+
+    def test_fileset_rename_get_is_not_replayed(self):
+        client = HTTPClient(
+            self.origin, client_config={"gravitino_client_max_attempts": 3}
+        )
+        catalog = FilesetCatalog(
+            Namespace.of("lake"),
+            name="files",
+            catalog_type=Catalog.Type.FILESET,
+            provider="hadoop",
+            audit=AuditDTO(),
+            rest_client=client,
+        )
+        operation = FilesetDataOperation.RENAME.name
+        CallerContextHolder.set(
+            CallerContext(
+                {FilesetAuditConstants.HTTP_HEADER_FILESET_DATA_OPERATION: operation}
+            )
+        )
+        self.server.replies = [(503, b"")]
+        with self.assertRaises(HTTPResponseException):
+            catalog.get_file_location(NameIdentifier.of("schema", "fileset"), "/file")
+        self.assertEqual(operation, self.server.operation)
+        self.assertEqual(1, len(self.server.paths))
+        self.assertIsNone(CallerContextHolder.get())
+
+    def test_progressing_body_can_finish_after_budget(self):
+        client = HTTPClient(
+            self.origin,
+            client_config={
+                "gravitino_client_max_attempts": 2,
+                "gravitino_client_retry_timeout": 0.25,
+            },
+        )
+        start = time.monotonic()
+        response = client.get("slow", retry_safe=True)
+        self.assertGreater(time.monotonic() - start, 0.25)
+        self.assertEqual(b"x" * 10, response.body)
+        self.assertEqual(["/slow"], self.server.paths)
 
     def _stop_server(self):
         self.server.release.set()

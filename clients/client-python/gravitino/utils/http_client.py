@@ -22,17 +22,24 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
-from typing import Tuple
-from http.client import IncompleteRead
-from urllib.request import Request, build_opener
-from urllib.parse import urlencode, urlsplit
-
-from urllib.error import HTTPError
 import json as _json
+import re
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import timezone
+from email.utils import parsedate_to_datetime
+from http.client import IncompleteRead, RemoteDisconnected
+from math import isfinite
+from random import uniform
+from time import monotonic, sleep, time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request, build_opener
 
 from gravitino.auth.auth_constants import AuthConstants
 from gravitino.auth.auth_data_provider import AuthDataProvider
 from gravitino.client.gravitino_client_config import GravitinoClientConfig
+from gravitino.constants.error import ErrorConstants
 from gravitino.typing import JSONType
 
 from gravitino.dto.responses.error_response import ErrorResponse
@@ -43,6 +50,57 @@ from gravitino.exceptions.base import (
     UnknownError,
 )
 from gravitino.exceptions.handlers.error_handler import ErrorHandler
+
+# The email parser skips the weekday and accepts missing zones and trailing
+# text. Limit its input to the three HTTP-date formats in RFC 9110 section 5.6.7.
+_SHORT_WEEKDAY = r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)"
+_LONG_WEEKDAY = r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)"
+_HTTP_DATE = re.compile(
+    rf"(?:{_SHORT_WEEKDAY}, "
+    r"\d{2} [A-Za-z]{3} \d{4}"
+    rf"|{_LONG_WEEKDAY}, "
+    r"\d{2}-[A-Za-z]{3}-\d{2}) \d{2}:\d{2}:\d{2} GMT"
+    rf"|{_SHORT_WEEKDAY} "
+    r"[A-Za-z]{3} [ \d]\d \d{2}:\d{2}:\d{2} \d{4}",
+    re.ASCII,
+)
+
+
+def _retry_after_seconds(value: str | None) -> float:
+    """Convert a server hint once. The operation deadline stays monotonic."""
+    if not isinstance(value, str) or not value:
+        return 0
+    value = value.strip()
+    if value.isascii() and value.isdecimal():
+        return float(value)
+    if not _HTTP_DATE.fullmatch(value):
+        return 0
+    try:
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is None:
+            # The obsolete asctime form of HTTP-date is also in GMT.
+            date = date.replace(tzinfo=timezone.utc)
+        return max(0, date.timestamp() - time())
+    except (TypeError, ValueError, OverflowError, OSError):
+        return 0
+
+
+def _check_retry_timeout(timeout):
+    try:
+        if not isinstance(timeout, bool) and isfinite(timeout) and timeout > 0:
+            return
+    except (TypeError, OverflowError):
+        pass
+    raise ValueError("Retries require a finite positive request timeout")
+
+
+@dataclass
+class _Failure:
+    """Keep HTTP metadata separate from the domain error until the last attempt."""
+
+    error: ErrorResponse | HTTPResponseException | OSError
+    retryable: bool = False
+    retry_after: str | None = None
 
 
 class Response:
@@ -94,12 +152,12 @@ class HTTPClient:
         is_debug=False,
         auth_data_provider: AuthDataProvider = None,
     ) -> None:
-        gravitino_client_config = GravitinoClientConfig.build_from_properties(
-            client_config
-        )
+        self._config = GravitinoClientConfig.build_from_properties(client_config)
         self.host = host
         self.request_headers = dict(request_headers or {})
-        self.timeout = gravitino_client_config.get_client_request_timeout()
+        self.timeout = self._config.get_client_request_timeout()
+        if self._config.max_attempts > 1:
+            _check_retry_timeout(self.timeout)
         self.is_debug = is_debug
         self.auth_data_provider = auth_data_provider
         self._closed = False
@@ -134,19 +192,89 @@ class HTTPClient:
                 _headers[key] = value
         return _headers
 
-    def _make_request(self, opener, request, timeout=None) -> Tuple[bool, Response]:
-        timeout = timeout or self.timeout
+    def _make_request(
+        self, method, url, data, headers, timeout, attempts
+    ) -> tuple[bool, Response | ErrorResponse]:
+        deadline = None
+        if attempts > 1:
+            _check_retry_timeout(timeout)
+            deadline = monotonic() + (self._config.retry_timeout or timeout)
+
+        opener = build_opener()
+        backoff = 0.1
+        result = None
+        while attempts:
+            request = Request(url, data=data, headers=headers, method=method)
+            if deadline is not None and monotonic() >= deadline:
+                break
+            # Provider errors are terminal, even when the token request timed out.
+            if self.auth_data_provider is not None:
+                request.add_header(
+                    AuthConstants.HTTP_HEADER_AUTHORIZATION,
+                    self.auth_data_provider.get_token_data().decode("utf-8"),
+                )
+            attempt_timeout = timeout
+            if deadline is not None:
+                attempt_timeout = min(timeout, deadline - monotonic())
+                if attempt_timeout <= 0:
+                    break
+
+            result = self._send(opener, request, attempt_timeout)
+            if isinstance(result, Response):
+                return True, result
+            attempts -= 1
+            if deadline is None or not attempts or not result.retryable:
+                break
+            delay = max(uniform(0, backoff), _retry_after_seconds(result.retry_after))
+            if delay >= deadline - monotonic():
+                break
+            sleep(delay)
+            backoff = min(2.0, backoff * 2)
+
+        if result is None:
+            raise TimeoutError("Retry budget expired before sending request")
+        if isinstance(result.error, ErrorResponse):
+            return False, result.error
+        raise result.error
+
+    def _send(self, opener, request, timeout) -> Response | _Failure:
+        """Perform one exchange, releasing the response before any backoff."""
+        host = request.host
+        response = None
         try:
-            return (True, Response(opener.open(request, timeout=timeout)))
+            response = opener.open(request, timeout=timeout)
+            try:
+                return Response(response)
+            finally:
+                with suppress(OSError):
+                    response.close()
         except HTTPError as err:
             try:
-                return (False, self._read_error_response(err, request))
-            finally:
+                hint = (err.headers or {}).get("Retry-After")
                 try:
+                    error = self._read_error_response(err, request)
+                except HTTPResponseException as fallback:
+                    return _Failure(fallback, err.code in (429, 502, 503, 504), hint)
+                retryable = (
+                    err.code == 503
+                    and error.code() == ErrorConstants.SERVICE_UNAVAILABLE_CODE
+                )
+                return _Failure(error, retryable, hint)
+            finally:
+                with suppress(OSError):
                     err.close()
-                except OSError:
-                    # Closing a failed response must not replace its HTTP failure.
-                    pass
+        except OSError as err:
+            # urllib rewrites the host for proxies. Once headers have arrived,
+            # a body read failure cannot be a proxy setup failure.
+            if response is None and (request.host != host or request.has_proxy()):
+                raise
+            cause = err.reason if isinstance(err, URLError) else err
+            # RemoteDisconnected is also a protocol error, not a confirmed reset.
+            if isinstance(cause, RemoteDisconnected) or not isinstance(
+                cause, (ConnectionRefusedError, ConnectionResetError, TimeoutError)
+            ):
+                raise
+            return _Failure(err, retryable=True)
 
     def _read_error_response(self, err, request) -> ErrorResponse:
         try:
@@ -233,6 +361,7 @@ class HTTPClient:
         headers=None,
         timeout=None,
         error_handler: ErrorHandler = None,
+        retry_safe=False,
     ):
         method = method.upper()
         request_data = None
@@ -252,20 +381,16 @@ class HTTPClient:
         if headers:
             request_headers.update(headers)
 
-        opener = build_opener()
-        request = Request(self._build_url(endpoint, params), data=request_data)
-        if request_headers:
-            for key, value in request_headers.items():
-                request.add_header(key, value)
-        if request_data and ("Content-Type" not in request_headers):
-            request.add_header("Content-Type", "application/json")
-        if self.auth_data_provider is not None:
-            request.add_header(
-                AuthConstants.HTTP_HEADER_AUTHORIZATION,
-                self.auth_data_provider.get_token_data().decode("utf-8"),
-            )
-        request.get_method = lambda: method
-        is_success, resp = self._make_request(opener, request, timeout=timeout)
+        # A GET alone does not imply safe replay (e.g. Fileset rename context).
+        eligible = retry_safe and method == "GET" and request_data is None
+        is_success, resp = self._make_request(
+            method,
+            self._build_url(endpoint, params),
+            request_data,
+            request_headers,
+            timeout or self.timeout,
+            self._config.max_attempts if eligible else 1,
+        )
 
         if is_success:
             return resp
