@@ -1194,6 +1194,18 @@ class TestLocalFilesystem(unittest.TestCase):
             virtual_path,
         )
 
+        # test storage location repeated inside the sub-path: only the
+        # leading prefix should be replaced
+        for storage_location in ("file:/data", "file:/data/"):
+            virtual_path = LOCA_HANDLER.actual_path_to_gvfs_path(
+                "/data/data/file.txt",
+                storage_location,
+                "fileset/catalog/schema/test_f1",
+            )
+            self.assertEqual(
+                "fileset/catalog/schema/test_f1/data/file.txt", virtual_path
+            )
+
     def test_convert_info(self, *mock_methods):
         # test actual path not start with storage location
         entry = {
