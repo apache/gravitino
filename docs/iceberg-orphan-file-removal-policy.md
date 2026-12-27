@@ -33,6 +33,11 @@ The typed content for `system_iceberg_orphan_file_removal` supports the followin
 | `dryRun`        | No       | `false`        | When `true`, list candidates without deleting. JSON boolean only.                                                                                                                    |
 | `prefixListing` | No       | Omitted        | Optional Iceberg `prefix_listing` override. When omitted, the job auto-enables it if `table.io()` implements `SupportsPrefixOperations` (for example `S3FileIO`). JSON boolean only. |
 
+`olderThanDays`, `location`, `dryRun`, and `prefixListing` belong on content. Do not put them,
+or the procedure names `older_than`, `dry_run`, and `prefix_listing`, in `jobOptions` or
+`updaterOptions`. See [Table Maintenance Service](./table-maintenance-service/service.md)
+for `jobOptions` rules.
+
 ## Generated Rules and Properties
 
 Typed content fields on CREATE/GET are the REST payload. The optimizer (and other consumers)

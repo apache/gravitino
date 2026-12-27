@@ -29,7 +29,6 @@ import org.apache.gravitino.maintenance.policy.MaintenanceAuthConfigs;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
-import org.apache.gravitino.policy.IcebergSnapshotExpirationContent;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.utils.NamespaceUtil;
@@ -261,12 +260,9 @@ class TestMaintenanceJobConfBuilder {
   }
 
   @Test
-  void testSnapshotExpirationUsesTypedFieldsAndIgnoresProcedureJobOptions() {
+  void testSnapshotExpirationUsesTypedFields() {
     Map<String, String> jobOptions = new HashMap<>();
     jobOptions.putAll(catalogJobOptions());
-    jobOptions.put("older_than", "0");
-    jobOptions.put("retain_last", "99");
-    jobOptions.put(IcebergSnapshotExpirationContent.OLDER_THAN_DAYS_KEY, "1");
     jobOptions.put("spark.executor.memory", "2g");
     PolicyEntity policy =
         PolicyEntity.builder()
@@ -294,7 +290,88 @@ class TestMaintenanceJobConfBuilder {
         conf.get("spark_conf").contains("\"spark.sql.catalog.iceberg.type\":\"rest\""));
     Assertions.assertFalse(conf.get("spark_conf").contains("older_than"));
     Assertions.assertFalse(conf.get("spark_conf").contains("retain_last"));
-    Assertions.assertFalse(conf.get("spark_conf").contains("olderThanDays"));
+  }
+
+  @Test
+  void testStoredProcedureJobOptionsFailAtAssemble() {
+    Map<String, String> jobOptions = new HashMap<>();
+    jobOptions.putAll(catalogJobOptions());
+    jobOptions.put("older_than", "0");
+    PolicyEntity policy =
+        PolicyEntity.builder()
+            .withId(POLICY_ID)
+            .withName("expire-dirty")
+            .withNamespace(NamespaceUtil.ofPolicy("ml"))
+            .withPolicyType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
+            .withEnabled(true)
+            .withContent(
+                PolicyContents.icebergSnapshotExpiration(
+                    7L, 3L, false, null, null, null, jobOptions, Map.of()))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
+            .buildSkippingContentValidation();
+
+    IllegalArgumentException thrown =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> new MaintenanceJobConfBuilder(configWithUri()).build(policy, "iceberg"));
+    Assertions.assertTrue(thrown.getMessage().contains("older_than"));
+  }
+
+  @Test
+  void testStoredSparkSqlCatalogJobOptionsFailAtAssemble() {
+    Map<String, String> jobOptions = new HashMap<>();
+    jobOptions.putAll(catalogJobOptions());
+    jobOptions.put("spark.sql.catalog.iceberg.type", "rest");
+    PolicyEntity policy =
+        PolicyEntity.builder()
+            .withId(POLICY_ID)
+            .withName("expire-catalog-prefix")
+            .withNamespace(NamespaceUtil.ofPolicy("ml"))
+            .withPolicyType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
+            .withEnabled(true)
+            .withContent(
+                PolicyContents.icebergSnapshotExpiration(
+                    7L, 3L, false, null, null, null, jobOptions, Map.of()))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
+            .buildSkippingContentValidation();
+
+    IllegalArgumentException thrown =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> new MaintenanceJobConfBuilder(configWithUri()).build(policy, "iceberg"));
+    Assertions.assertTrue(thrown.getMessage().contains("spark.sql.catalog.iceberg.type"));
+  }
+
+  @Test
+  void testStoredReservedUpdaterOptionsFailAtAssemble() {
+    PolicyEntity policy =
+        PolicyEntity.builder()
+            .withId(POLICY_ID)
+            .withName("expire-updater")
+            .withNamespace(NamespaceUtil.ofPolicy("ml"))
+            .withPolicyType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
+            .withEnabled(true)
+            .withContent(
+                PolicyContents.icebergSnapshotExpiration(
+                    7L,
+                    3L,
+                    false,
+                    null,
+                    null,
+                    null,
+                    catalogJobOptions(),
+                    Map.of("older_than", "1")))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
+            .buildSkippingContentValidation();
+
+    IllegalArgumentException thrown =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> new MaintenanceJobConfBuilder(configWithUri()).build(policy, "iceberg"));
+    Assertions.assertTrue(thrown.getMessage().contains("older_than"));
   }
 
   @Test

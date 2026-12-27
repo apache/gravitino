@@ -336,7 +336,15 @@ components:
         type: string
         minLength: 1
         pattern: '[\s\S]*\S[\s\S]*'
-      description: Optional Spark/job option bag. Keys and values must be non-blank.
+      description: >
+        Optional Spark and Iceberg catalog/REST option bag. Keys and values must be
+        non-blank. Keys that start with `spark.` are Spark settings. Other keys are
+        expanded to `spark.sql.catalog.<catalog>.<key>` when TMS builds the job, except
+        the placeholders `catalog_type`, `catalog_uri`, `warehouse_location`,
+        `spark_master`, `spark_executor_instances`, `spark_executor_cores`,
+        `spark_executor_memory`, `spark_driver_memory`, and nested `spark_conf`.
+        `jobOptions` cannot contain typed policy fields, Iceberg procedure parameter
+        names, or keys that start with `spark.sql.catalog.`.
     updaterOptions:
       type: object
       nullable: true
@@ -346,7 +354,8 @@ components:
         pattern: '[\s\S]*\S[\s\S]*'
       description: >
         Optional updater option bag (for example `gravitino_uri`). Keys and values must be
-        non-blank.
+        non-blank. `updaterOptions` cannot contain typed policy fields or Iceberg
+        procedure parameter names.
 
   parameters:
     details:
@@ -611,19 +620,19 @@ components:
       additionalProperties: false
       properties:
         <<: *policy-execution-peer-properties
-        manifest_count_threshold:
+        manifestCountThreshold:
           type: integer
           format: int64
           minimum: 1
           default: 100
           description: Inclusive manifest count trigger. Aligns with Iceberg commit.manifest.min-count-to-merge.
-        spec_id:
+        specId:
           type: integer
           format: int32
           minimum: 0
           nullable: true
           description: Existing partition spec. Omission uses Iceberg's current default at evaluation (optimizer retains the resolved ID through submit) or at TMS job runtime.
-        use_caching:
+        useCaching:
           type: boolean
           nullable: true
           description: Optional caching setting. Omission preserves the Iceberg runtime default.

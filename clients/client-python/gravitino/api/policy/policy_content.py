@@ -29,6 +29,74 @@ from gravitino.exceptions.base import (
     UnsupportedOperationException,
 )
 
+_RESERVED_OPTION_KEYS = frozenset(
+    {
+        "timeTrigger",
+        "commitTrigger",
+        "minIntervalMs",
+        "jobOptions",
+        "updaterOptions",
+        "olderThanDays",
+        "retainLast",
+        "streamResults",
+        "older_than",
+        "retain_last",
+        "stream_results",
+        "location",
+        "dryRun",
+        "prefixListing",
+        "dry_run",
+        "prefix_listing",
+        "minDataFileMse",
+        "minDeleteFileNumber",
+        "dataFileMseWeight",
+        "deleteFileNumberWeight",
+        "maxPartitionNum",
+        "rewriteStrategy",
+        "sortOrder",
+        "rewriteOptions",
+        "strategy",
+        "sort_order",
+        "options",
+        "max-partition-num",
+        "manifestCountThreshold",
+        "specId",
+        "useCaching",
+        "manifest_count_threshold",
+        "spec_id",
+        "use_caching",
+    }
+)
+_SPARK_SQL_CATALOG_PREFIX = "spark.sql.catalog."
+
+
+def _validate_reserved_option_keys(options: dict[str, str], map_name: str) -> None:
+    for key in options:
+        if key in _RESERVED_OPTION_KEYS:
+            raise IllegalArgumentException(
+                f"{map_name} cannot contain reserved key '{key}'"
+            )
+
+
+def validate_job_options(job_options: dict[str, str] | None) -> None:
+    """Rejects reserved keys and ``spark.sql.catalog.*`` in policy jobOptions."""
+    if not job_options:
+        return
+    _validate_reserved_option_keys(job_options, "jobOptions")
+    for key in job_options:
+        if key.startswith(_SPARK_SQL_CATALOG_PREFIX):
+            raise IllegalArgumentException(
+                f"jobOptions cannot contain '{key}'; set catalog properties "
+                "without the Spark catalog prefix"
+            )
+
+
+def validate_updater_options(updater_options: dict[str, str] | None) -> None:
+    """Rejects reserved keys in policy updaterOptions."""
+    if not updater_options:
+        return
+    _validate_reserved_option_keys(updater_options, "updaterOptions")
+
 
 class PolicyExecutionSpec:
     """Immutable maintenance execution peers for executable policy contents.
@@ -244,6 +312,11 @@ class AbstractExecutablePolicyContent(ExecutablePolicyContent):
 
     def execution_spec(self) -> PolicyExecutionSpec:
         return self._execution_spec
+
+    def validate(self) -> None:
+        super().validate()
+        validate_job_options(self._execution_spec.job_options())
+        validate_updater_options(self._execution_spec.updater_options())
 
     def _execution_fields_equal(self, that: AbstractExecutablePolicyContent) -> bool:
         return self.execution_spec() == that.execution_spec()

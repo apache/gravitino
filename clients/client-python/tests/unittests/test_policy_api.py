@@ -91,6 +91,30 @@ class TestPolicyExecutionSpec(unittest.TestCase):
         self.assertEqual(hash(left), hash(right))
         self.assertNotEqual(left, PolicyExecutionSpec.empty())
 
+    def test_content_validate_rejects_reserved_job_options(self) -> None:
+        content = PolicyContents.iceberg_snapshot_expiration(
+            job_options={"older_than": "1", "catalog_type": "rest"}
+        )
+        with self.assertRaises(IllegalArgumentException) as ctx:
+            content.validate()
+        self.assertIn("older_than", str(ctx.exception))
+
+    def test_content_validate_rejects_spark_sql_catalog_job_options(self) -> None:
+        content = PolicyContents.iceberg_snapshot_expiration(
+            job_options={"spark.sql.catalog.iceberg.type": "rest"}
+        )
+        with self.assertRaises(IllegalArgumentException) as ctx:
+            content.validate()
+        self.assertIn("spark.sql.catalog.iceberg.type", str(ctx.exception))
+
+    def test_content_validate_rejects_reserved_updater_options(self) -> None:
+        content = PolicyContents.iceberg_snapshot_expiration(
+            updater_options={"olderThanDays": "7"}
+        )
+        with self.assertRaises(IllegalArgumentException) as ctx:
+            content.validate()
+        self.assertIn("olderThanDays", str(ctx.exception))
+
 
 class TestReadRestrictionContents(unittest.TestCase):
     def test_row_filter(self) -> None:

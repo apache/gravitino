@@ -446,15 +446,14 @@ class IcebergRewriteManifestsContentDTO(
     PolicyContentDTO, ExecutionPeersDTO
 ):  # pylint: disable=too-many-instance-attributes
     """Data transfer object for the content of an Iceberg rewrite-manifests
-    policy. Note that the threshold fields use snake_case wire names, unlike
-    the camelCase execution peer fields."""
+    policy."""
 
     _manifest_count_threshold: int | None = field(
-        default=None, metadata=config(field_name="manifest_count_threshold")
+        default=None, metadata=config(field_name="manifestCountThreshold")
     )
-    _spec_id: int | None = field(default=None, metadata=config(field_name="spec_id"))
+    _spec_id: int | None = field(default=None, metadata=config(field_name="specId"))
     _use_caching: bool | None = field(
-        default=None, metadata=config(field_name="use_caching")
+        default=None, metadata=config(field_name="useCaching")
     )
     _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")

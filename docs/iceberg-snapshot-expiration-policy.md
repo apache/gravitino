@@ -30,6 +30,11 @@ The typed content for `system_iceberg_snapshot_expiration` supports the followin
 | `retainLast`    | No       | `1`     | Minimum number of recent snapshots to keep regardless of age. Must be `>= 1`.               |
 | `streamResults` | No       | `false` | Whether the expire job should stream intermediate delete results. JSON boolean only.        |
 
+`olderThanDays`, `retainLast`, and `streamResults` belong on content. Do not put them, or the
+procedure names `older_than`, `retain_last`, and `stream_results`, in `jobOptions` or
+`updaterOptions`. See [Table Maintenance Service](./table-maintenance-service/service.md)
+for `jobOptions` rules.
+
 ## Generated Rules and Properties
 
 Typed content fields on CREATE/GET are the REST payload. The optimizer (and other consumers)

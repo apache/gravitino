@@ -23,14 +23,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.base.Preconditions;
-import com.google.common.collect.ImmutableSet;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeMap;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Config;
@@ -44,6 +42,7 @@ import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
 import org.apache.gravitino.policy.IcebergRewriteManifestsContent;
 import org.apache.gravitino.policy.IcebergSnapshotExpirationContent;
+import org.apache.gravitino.policy.MaintenancePolicyOptionKeys;
 import org.apache.gravitino.policy.PolicyContent;
 import org.apache.gravitino.policy.PolicyExecutionSpec;
 
@@ -69,25 +68,8 @@ import org.apache.gravitino.policy.PolicyExecutionSpec;
  */
 public final class MaintenanceJobConfBuilder {
 
-  private static final String SPARK_SQL_CATALOG_PREFIX = "spark.sql.catalog.";
-
-  /**
-   * Iceberg procedure / CALL flags. These belong on typed policy content, not {@code jobOptions}.
-   */
-  private static final Set<String> PROCEDURE_PARAMETER_KEYS =
-      ImmutableSet.of(
-          "strategy",
-          "sort_order",
-          "where_clause",
-          "options",
-          "use_caching",
-          "spec_id",
-          "older_than",
-          "retain_last",
-          "stream_results",
-          "location",
-          "dry_run",
-          "prefix_listing");
+  private static final String SPARK_SQL_CATALOG_PREFIX =
+      MaintenancePolicyOptionKeys.SPARK_SQL_CATALOG_PREFIX;
 
   private final Config gravitinoConfig;
 
@@ -118,6 +100,8 @@ public final class MaintenanceJobConfBuilder {
             MaintenanceAuthConfigs.overlayUpdaterOptions(
                 spec.updaterOptions(),
                 MaintenanceAuthConfigs.loadGravitinoAuthAsConfigKeys(gravitinoConfig)));
+    MaintenancePolicyOptionKeys.validateJobOptions(jobOptions);
+    MaintenancePolicyOptionKeys.validateUpdaterOptions(updaterOptions);
 
     Map<String, String> parameters = new LinkedHashMap<>();
     Map<String, String> sparkConf = new LinkedHashMap<>();
@@ -359,14 +343,14 @@ public final class MaintenanceJobConfBuilder {
    */
   private static void routeJobOption(
       Map<String, String> sparkConf, String catalogName, String key, String value) {
-    if (PROCEDURE_PARAMETER_KEYS.contains(key)
-        || IcebergSnapshotExpirationContent.OLDER_THAN_DAYS_KEY.equals(key)) {
-      return;
-    }
     if (IcebergSparkConfigUtils.isFlatResourceOrCatalogKey(key)) {
       return;
     }
-    if (key.startsWith("spark.") || key.startsWith(SPARK_SQL_CATALOG_PREFIX)) {
+    Preconditions.checkArgument(
+        !key.startsWith(SPARK_SQL_CATALOG_PREFIX),
+        "jobOptions cannot contain '%s'; set catalog properties without the Spark catalog prefix",
+        key);
+    if (key.startsWith("spark.")) {
       sparkConf.put(key, value);
       return;
     }
@@ -430,16 +414,16 @@ public final class MaintenanceJobConfBuilder {
       IcebergSnapshotExpirationContent.validateOlderThanDays(expire.olderThanDays());
       IcebergSnapshotExpirationContent.validateRetainLast(expire.retainLast());
       if (expire.olderThanDays() == IcebergSnapshotExpirationContent.DEFAULT_OLDER_THAN_DAYS) {
-        parameters.putIfAbsent("older_than", "");
+        parameters.put("older_than", "");
       } else {
-        parameters.putIfAbsent("older_than", Long.toString(expire.olderThanDays()));
+        parameters.put("older_than", Long.toString(expire.olderThanDays()));
       }
       if (expire.retainLast() == IcebergSnapshotExpirationContent.DEFAULT_RETAIN_LAST) {
-        parameters.putIfAbsent("retain_last", "");
+        parameters.put("retain_last", "");
       } else {
-        parameters.putIfAbsent("retain_last", Long.toString(expire.retainLast()));
+        parameters.put("retain_last", Long.toString(expire.retainLast()));
       }
-      parameters.putIfAbsent("stream_results", Boolean.toString(expire.streamResults()));
+      parameters.put("stream_results", Boolean.toString(expire.streamResults()));
     }
   }
 

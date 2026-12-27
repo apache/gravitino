@@ -58,13 +58,16 @@ public abstract class AbstractExecutablePolicyContent implements ExecutablePolic
    * Validates universal {@link PolicyContent} rules.
    *
    * <p>Shared execution-peer constraints are enforced when constructing {@link
-   * PolicyExecutionSpec}. Type-specific maintenance contracts (for example orphan cleanup
-   * forbidding {@code commitTrigger}, or cron parsing) belong on concrete subclasses or the server
-   * create/alter path with the real {@link Policy.BuiltInType}.
+   * PolicyExecutionSpec}. Reserved {@code jobOptions} and {@code updaterOptions} keys are rejected
+   * here so create and update fail while persistence can still load previously stored maps.
+   * Type-specific maintenance contracts (for example orphan cleanup forbidding {@code
+   * commitTrigger}, or cron parsing) belong on concrete subclasses or the server create/alter path
+   * with the real {@link Policy.BuiltInType}.
    */
   @Override
   public void validate() throws IllegalArgumentException {
     ExecutablePolicyContent.super.validate();
+    MaintenancePolicyOptionKeys.validateExecutionSpec(executionSpec());
   }
 
   /**

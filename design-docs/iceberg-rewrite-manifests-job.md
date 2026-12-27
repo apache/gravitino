@@ -83,7 +83,7 @@ The follow-up `system_iceberg_rewrite_manifests` policy uses the following confi
 
 | Policy setting             | Default | Meaning                                                                                    |
 | -------------------------- | ------- | ------------------------------------------------------------------------------------------ |
-| `manifest_count_threshold` | `100`   | Trigger at or above this count (Iceberg `commit.manifest.min-count-to-merge` default)      |
+| `manifestCountThreshold` | `100`   | Trigger at or above this count (Iceberg `commit.manifest.min-count-to-merge` default)      |
 
 Evaluate the following expression using statistics for the resolved target spec only
 (`custom-manifest-number` / `custom-avg-manifest-size` for that spec):

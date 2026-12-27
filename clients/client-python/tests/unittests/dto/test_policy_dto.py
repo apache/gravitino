@@ -188,14 +188,14 @@ class TestPolicyDTO(unittest.TestCase):
         self.assertTrue(content.dry_run())
         self.assertEqual(policy, PolicyDTO.from_json(policy.to_json()))
 
-    def test_rewrite_manifests_snake_case_wire_names(self) -> None:
+    def test_rewrite_manifests_camel_case_wire_names(self) -> None:
         policy = PolicyDTO.from_json(
             _policy_json(
                 "system_iceberg_rewrite_manifests",
                 {
-                    "manifest_count_threshold": 900,
-                    "spec_id": 3,
-                    "use_caching": True,
+                    "manifestCountThreshold": 900,
+                    "specId": 3,
+                    "useCaching": True,
                 },
             )
         )
@@ -205,8 +205,8 @@ class TestPolicyDTO(unittest.TestCase):
         self.assertEqual(3, content.spec_id())
         self.assertTrue(content.use_caching())
         wire = policy.to_dict()["content"]
-        self.assertEqual(900, wire["manifest_count_threshold"])
-        self.assertEqual(3, wire["spec_id"])
+        self.assertEqual(900, wire["manifestCountThreshold"])
+        self.assertEqual(3, wire["specId"])
         self.assertEqual(policy, PolicyDTO.from_json(policy.to_json()))
 
     def test_rewrite_manifests_defaults(self) -> None:

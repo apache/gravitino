@@ -140,7 +140,7 @@ public interface PolicyContentDTO extends PolicyContent {
    * Reads a boolean without silently coercing numbers or strings.
    *
    * <p>Shared by Iceberg maintenance policy boolean fields ({@code dryRun}, {@code prefixListing},
-   * {@code streamResults}, {@code use_caching}, {@code commitTrigger}).
+   * {@code streamResults}, {@code useCaching}, {@code commitTrigger}).
    */
   class StrictBooleanDeserializer extends JsonDeserializer<Boolean> {
     @Override
@@ -157,7 +157,7 @@ public interface PolicyContentDTO extends PolicyContent {
    * Reads an int without silently coercing fractional values or strings.
    *
    * <p>Shared by Iceberg maintenance policy 32-bit integer fields (for example rewrite-manifests
-   * {@code spec_id}).
+   * {@code specId}).
    */
   class StrictIntegerDeserializer extends JsonDeserializer<Integer> {
     @Override
@@ -712,15 +712,15 @@ public interface PolicyContentDTO extends PolicyContent {
   @Builder(setterPrefix = "with")
   @AllArgsConstructor(access = AccessLevel.PRIVATE)
   class IcebergRewriteManifestsContentDTO implements PolicyContentDTO, ExecutionPeersDTO {
-    @JsonProperty("manifest_count_threshold")
+    @JsonProperty("manifestCountThreshold")
     @JsonDeserialize(using = StrictLongDeserializer.class)
     private Long manifestCountThreshold;
 
-    @JsonProperty("spec_id")
+    @JsonProperty("specId")
     @JsonDeserialize(using = StrictIntegerDeserializer.class)
     private Integer specId;
 
-    @JsonProperty("use_caching")
+    @JsonProperty("useCaching")
     @JsonDeserialize(using = StrictBooleanDeserializer.class)
     private Boolean useCaching;
 
@@ -769,9 +769,9 @@ public interface PolicyContentDTO extends PolicyContent {
     }
 
     /**
-     * Returns manifest_count_threshold.
+     * Returns manifestCountThreshold.
      *
-     * @return manifest_count_threshold
+     * @return manifestCountThreshold
      */
     public Long manifestCountThreshold() {
       return manifestCountThreshold == null
@@ -780,9 +780,9 @@ public interface PolicyContentDTO extends PolicyContent {
     }
 
     /**
-     * Returns spec_id.
+     * Returns specId.
      *
-     * @return spec_id or null when omitted
+     * @return specId or null when omitted
      */
     @Nullable
     public Integer specId() {
@@ -790,9 +790,9 @@ public interface PolicyContentDTO extends PolicyContent {
     }
 
     /**
-     * Returns use_caching.
+     * Returns useCaching.
      *
-     * @return use_caching or null when omitted
+     * @return useCaching or null when omitted
      */
     @Nullable
     public Boolean useCaching() {

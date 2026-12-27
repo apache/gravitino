@@ -147,6 +147,8 @@ The cron path is what `timeTrigger` does after it is due.
 
 TMS fills `action_ids` when it builds the job. Do not put `action_ids` in policy `jobOptions`.
 
+`jobOptions` is for Spark settings and Iceberg catalog / REST connection settings. Keys that start with `spark.` stay unchanged. Other keys become `spark.sql.catalog.<catalog>.<key>` for the table catalog. Placeholders `catalog_type`, `catalog_uri`, `warehouse_location`, `spark_master`, `spark_executor_instances`, `spark_executor_cores`, `spark_executor_memory`, `spark_driver_memory`, and nested `spark_conf` are still converted. Do not put typed policy fields, Iceberg procedure parameters, or `spark.sql.catalog.*` in `jobOptions` or `updaterOptions`. Create and update reject those keys. TMS also fails the job if a stored policy still contains them.
+
 The job reads two bags that were snapshotted at enqueue time:
 
 - `gravitinoAuth` becomes `updater_options`, including `gravitino_uri` and `metalake`. `metalake` always comes from the policy namespace.

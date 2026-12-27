@@ -495,7 +495,9 @@ Optional TMS peer fields on content (`timeTrigger`, `commitTrigger`, `minInterva
 `updaterOptions`) are shared with other maintenance policy types. A policy may set at most one of
 `timeTrigger` or `commitTrigger=true`. `minIntervalMs` is allowed only with `commitTrigger=true`.
 Orphan cleanup is timeTrigger-only (`commitTrigger=true` and therefore `minIntervalMs` are
-rejected). See [Iceberg compaction policy](../iceberg-compaction-policy.md),
+rejected). `jobOptions` holds Spark and catalog/REST settings only; typed fields such as
+`olderThanDays` stay on the content object. See
+[Iceberg compaction policy](../iceberg-compaction-policy.md),
 [Iceberg snapshot expiration policy](../iceberg-snapshot-expiration-policy.md), and
 [Iceberg orphan file removal policy](../iceberg-orphan-file-removal-policy.md) for peer-field
 semantics. `olderThanDays` defaults to 3 (1–36500). The adapter always emits `older_than` as an

@@ -153,6 +153,28 @@ class TestSnapshotExpirationPolicyDTO {
                 .readValue(update, PolicyUpdateRequest.UpdatePolicyContentRequest.class));
   }
 
+  @Test
+  void createRequestRejectsReservedJobOptionsAndCatalogPrefix() throws Exception {
+    String reserved =
+        "{\"name\":\"expire\",\"policyType\":\"system_iceberg_snapshot_expiration\","
+            + "\"enabled\":true,\"content\":{\"jobOptions\":{\"older_than\":\"1\"}}}";
+    PolicyCreateRequest reservedRequest =
+        JsonUtils.objectMapper().readValue(reserved, PolicyCreateRequest.class);
+    IllegalArgumentException reservedEx =
+        Assertions.assertThrows(IllegalArgumentException.class, reservedRequest::validate);
+    Assertions.assertTrue(reservedEx.getMessage().contains("older_than"));
+
+    String prefixed =
+        "{\"name\":\"expire\",\"policyType\":\"system_iceberg_snapshot_expiration\","
+            + "\"enabled\":true,\"content\":{\"jobOptions\":"
+            + "{\"spark.sql.catalog.iceberg.type\":\"rest\"}}}";
+    PolicyCreateRequest prefixedRequest =
+        JsonUtils.objectMapper().readValue(prefixed, PolicyCreateRequest.class);
+    IllegalArgumentException prefixedEx =
+        Assertions.assertThrows(IllegalArgumentException.class, prefixedRequest::validate);
+    Assertions.assertTrue(prefixedEx.getMessage().contains("spark.sql.catalog.iceberg.type"));
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void booleanStreamResultsValues(boolean streamResults) throws Exception {

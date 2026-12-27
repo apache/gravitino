@@ -41,6 +41,11 @@ files. Explicit values are kept as provided.
 `rewriteStrategy` and `sortOrder` are **not** part of `rewriteOptions`. Iceberg treats them as procedure
 parameters separate from the `options` map.
 
+Typed compaction fields and the procedure names `strategy`, `sort_order`, and `options` belong
+on content, not in `jobOptions` or `updaterOptions`. Nested `rewriteOptions` keys such as
+`delete-file-threshold` are Iceberg rewrite options and are not reserved option-bag keys. See
+[Table Maintenance Service](./table-maintenance-service/service.md) for `jobOptions` rules.
+
 ## Generated Rules and Properties
 
 Typed content fields on CREATE/GET are the REST payload. The optimizer (and other consumers)
