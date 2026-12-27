@@ -348,8 +348,7 @@ class TestMaintenanceJobConfBuilder {
             .contains("\"spark.sql.catalog.iceberg.uri\":\"http://localhost:9001/iceberg\""));
     Assertions.assertTrue(
         conf.get("spark_conf").contains("\"spark.sql.catalog.iceberg.warehouse\":\"iceberg\""));
-    Assertions.assertTrue(
-        conf.get("spark_conf").contains("\"spark.sql.catalog.other.type\":\"hadoop\""));
+    Assertions.assertFalse(conf.get("spark_conf").contains("spark.sql.catalog.other.type"));
     Assertions.assertFalse(
         conf.get("spark_conf").contains("spark.sql.catalog.iceberg.spark.sql.catalog"));
   }
@@ -549,7 +548,7 @@ class TestMaintenanceJobConfBuilder {
   }
 
   @Test
-  void testMissingWarehouseFailsClosed() {
+  void testRestWarehouseDefaultsToCatalogNameWhenShortNameMissing() {
     PolicyEntity policy =
         PolicyEntity.builder()
             .withId(POLICY_ID)
@@ -576,13 +575,59 @@ class TestMaintenanceJobConfBuilder {
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
             .build();
 
+    Map<String, String> conf =
+        new MaintenanceJobConfBuilder(configWithUri()).build(policy, "iceberg").asMap();
+    Assertions.assertTrue(
+        conf.get("spark_conf").contains("\"spark.sql.catalog.iceberg.warehouse\":\"iceberg\""));
+  }
+
+  @Test
+  void testRestWarehouseOverridesShortName() {
+    PolicyEntity policy =
+        compactionPolicy(
+            Map.of(
+                "catalog_type",
+                "rest",
+                "catalog_uri",
+                "http://localhost:9001/iceberg",
+                "warehouse_location",
+                "rest_catalog"));
+
+    Map<String, String> conf =
+        new MaintenanceJobConfBuilder(configWithUri()).build(policy, "iceberg").asMap();
+    Assertions.assertTrue(
+        conf.get("spark_conf").contains("\"spark.sql.catalog.iceberg.warehouse\":\"iceberg\""));
+    Assertions.assertFalse(conf.get("spark_conf").contains("rest_catalog"));
+  }
+
+  @Test
+  void testRestWarehouseKeepsExplicitLongName() {
+    Map<String, String> jobOptions = new HashMap<>();
+    jobOptions.put("catalog_type", "rest");
+    jobOptions.put("catalog_uri", "http://localhost:9001/iceberg");
+    jobOptions.put("warehouse_location", "rest_catalog");
+    jobOptions.put("spark.sql.catalog.iceberg.warehouse", "custom_wh");
+    PolicyEntity policy = compactionPolicy(jobOptions);
+
+    Map<String, String> conf =
+        new MaintenanceJobConfBuilder(configWithUri()).build(policy, "iceberg").asMap();
+    Assertions.assertTrue(
+        conf.get("spark_conf").contains("\"spark.sql.catalog.iceberg.warehouse\":\"custom_wh\""));
+    Assertions.assertFalse(
+        conf.get("spark_conf").contains("\"spark.sql.catalog.iceberg.warehouse\":\"iceberg\""));
+  }
+
+  @Test
+  void testNonRestMissingWarehouseFailsClosed() {
+    PolicyEntity policy =
+        compactionPolicy(
+            Map.of("catalog_type", "hadoop", "catalog_uri", "thrift://localhost:9083"));
+
     IllegalArgumentException thrown =
         Assertions.assertThrows(
             IllegalArgumentException.class,
             () -> new MaintenanceJobConfBuilder(configWithUri()).build(policy, "iceberg"));
     Assertions.assertTrue(thrown.getMessage().contains("spark.sql.catalog.iceberg.warehouse"));
-    Assertions.assertFalse(thrown.getMessage().contains("spark.sql.catalog.iceberg.type"));
-    Assertions.assertFalse(thrown.getMessage().contains("spark.sql.catalog.iceberg.uri"));
   }
 
   @Test
@@ -595,7 +640,7 @@ class TestMaintenanceJobConfBuilder {
             "gravitino.maintenance.ircAuth.uri",
             "http://localhost:9001/iceberg",
             "gravitino.maintenance.ircAuth.warehouse",
-            "iceberg"),
+            "rest_catalog"),
         t -> true);
     PolicyEntity policy =
         PolicyEntity.builder()
@@ -648,6 +693,32 @@ class TestMaintenanceJobConfBuilder {
     Map<String, String> jobConf = new LinkedHashMap<>(conf);
     jobConf.put(MaintenanceJobTemplates.TASKS_KEY, "[{\"params\":{\"catalog_name\":\"iceberg\"}}]");
     return jobConf;
+  }
+
+  private static PolicyEntity compactionPolicy(Map<String, String> jobOptions) {
+    return PolicyEntity.builder()
+        .withId(POLICY_ID)
+        .withName("c")
+        .withNamespace(NamespaceUtil.ofPolicy("ml"))
+        .withPolicyType(Policy.BuiltInType.ICEBERG_COMPACTION)
+        .withEnabled(true)
+        .withContent(
+            PolicyContents.icebergDataCompaction(
+                IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
+                IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
+                IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
+                IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM,
+                IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
+                IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
+                null,
+                null,
+                null,
+                null,
+                jobOptions,
+                Map.of()))
+        .withAuditInfo(AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
+        .build();
   }
 
   private static Map<String, String> catalogJobOptions() {

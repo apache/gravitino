@@ -147,14 +147,14 @@ The cron path is what `timeTrigger` does after it is due.
 
 TMS fills `action_ids` when it builds the job. Do not put `action_ids` in policy `jobOptions`.
 
-`jobOptions` is for Spark settings and Iceberg catalog / REST connection settings. Keys that start with `spark.`, including `spark.sql.catalog.*`, stay unchanged. Other keys become `spark.sql.catalog.<catalog>.<key>` for the table catalog. An explicit `spark.sql.catalog.<catalog>.*` key overrides the expanded short name for that catalog property. Placeholders `catalog_type`, `catalog_uri`, `warehouse_location`, `spark_master`, `spark_executor_instances`, `spark_executor_cores`, `spark_executor_memory`, `spark_driver_memory`, and nested `spark_conf` are still converted. Do not put typed policy fields or Iceberg procedure parameters in `jobOptions` or `updaterOptions`. Create and update reject those keys. TMS also fails the job if a stored policy still contains them.
+`jobOptions` is for Spark settings and Iceberg catalog / REST connection settings. Keys that start with `spark.` stay unchanged, except `spark.sql.catalog.<catalog>.*`: TMS writes those keys to `spark_conf` only when `<catalog>` equals `tasks[].params.catalog_name`. Other keys become `spark.sql.catalog.<catalog>.<key>` for the table catalog. An explicit matching `spark.sql.catalog.<catalog>.*` key overrides the expanded short name for that catalog property. Placeholders `catalog_type`, `catalog_uri`, `warehouse_location`, `spark_master`, `spark_executor_instances`, `spark_executor_cores`, `spark_executor_memory`, `spark_driver_memory`, and nested `spark_conf` are still converted. Do not put typed policy fields or Iceberg procedure parameters in `jobOptions` or `updaterOptions`. Create and update reject those keys. TMS also fails the job if a stored policy still contains them.
 
 The job reads two bags that were snapshotted at enqueue time:
 
 - `gravitinoAuth` becomes `updater_options`, including `gravitino_uri` and `metalake`. `metalake` always comes from the policy namespace.
 - `ircAuth` becomes Iceberg REST catalog properties under `spark.sql.catalog.<catalog>.*`.
 
-Spark catalog `type`, `uri`, and `warehouse` must be set in policy `jobOptions` (`catalog_type` / `type`, `catalog_uri` / `uri`, `warehouse_location` / `warehouse`) or in `gravitino.maintenance.ircAuth.*`. TMS does not derive these three values from Gravitino catalog metadata. Cron and commit enqueue, and later submit, fail closed when any of them is missing.
+Spark catalog `type` and `uri` must be set in policy `jobOptions` (`catalog_type` / `type`, `catalog_uri` / `uri`) or in `gravitino.maintenance.ircAuth.*`. For `type=rest`, TMS sets `warehouse` to the current catalog name when the policy or cluster config uses the short names `warehouse` / `warehouse_location`, or when warehouse is omitted. An explicit `spark.sql.catalog.<catalog>.warehouse` is kept. Cron and commit enqueue, and later submit, fail closed when `type` or `uri` is missing.
 
 On Kubernetes, leave `spark_master` empty. See [Built-in jobs](../k8s-job-executor.md#built-in-jobs).
 
