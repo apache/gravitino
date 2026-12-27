@@ -961,9 +961,7 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
         if self._location is not None:
             rules[self.JOB_OPTIONS_PREFIX + self.LOCATION_KEY] = self._location
         if self._prefix_listing is not None:
-            rules[self.JOB_OPTIONS_PREFIX + self.PREFIX_LISTING_KEY] = (
-                self._prefix_listing
-            )
+            rules[self.JOB_OPTIONS_PREFIX + self.PREFIX_LISTING_KEY] = self._prefix_listing
         return rules
 
     @staticmethod
