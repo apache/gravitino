@@ -47,7 +47,9 @@ public class TestMaintenancePolicyOptionKeys {
             "warehouse_location",
             "s3://wh",
             "spark_conf",
-            "{\"spark.master\":\"local\"}");
+            "{\"spark.master\":\"local\"}",
+            "spark.sql.catalog.iceberg.type",
+            "rest");
     PolicyContents.icebergSnapshotExpiration(7L, 3L, false, null, null, null, jobOptions, Map.of())
         .validate();
     MaintenancePolicyOptionKeys.validateJobOptions(jobOptions);
@@ -74,14 +76,21 @@ public class TestMaintenancePolicyOptionKeys {
   }
 
   @Test
-  void rejectsSparkSqlCatalogPrefixInJobOptions() {
-    IllegalArgumentException ex =
-        Assertions.assertThrows(
-            IllegalArgumentException.class,
-            () ->
-                MaintenancePolicyOptionKeys.validateJobOptions(
-                    ImmutableMap.of("spark.sql.catalog.iceberg.type", "rest")));
-    Assertions.assertTrue(ex.getMessage().contains("spark.sql.catalog.iceberg.type"));
+  void acceptsSparkSqlCatalogPrefixInJobOptions() {
+    Assertions.assertDoesNotThrow(
+        () ->
+            MaintenancePolicyOptionKeys.validateJobOptions(
+                ImmutableMap.of("spark.sql.catalog.iceberg.type", "rest")));
+    PolicyContents.icebergSnapshotExpiration(
+            7L,
+            3L,
+            false,
+            null,
+            null,
+            null,
+            ImmutableMap.of("spark.sql.catalog.iceberg.uri", "http://irc"),
+            Map.of())
+        .validate();
   }
 
   @Test

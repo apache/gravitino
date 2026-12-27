@@ -154,7 +154,7 @@ class TestSnapshotExpirationPolicyDTO {
   }
 
   @Test
-  void createRequestRejectsReservedJobOptionsAndCatalogPrefix() throws Exception {
+  void createRequestRejectsReservedJobOptionsAndAcceptsCatalogPrefix() throws Exception {
     String reserved =
         "{\"name\":\"expire\",\"policyType\":\"system_iceberg_snapshot_expiration\","
             + "\"enabled\":true,\"content\":{\"jobOptions\":{\"older_than\":\"1\"}}}";
@@ -170,9 +170,7 @@ class TestSnapshotExpirationPolicyDTO {
             + "{\"spark.sql.catalog.iceberg.type\":\"rest\"}}}";
     PolicyCreateRequest prefixedRequest =
         JsonUtils.objectMapper().readValue(prefixed, PolicyCreateRequest.class);
-    IllegalArgumentException prefixedEx =
-        Assertions.assertThrows(IllegalArgumentException.class, prefixedRequest::validate);
-    Assertions.assertTrue(prefixedEx.getMessage().contains("spark.sql.catalog.iceberg.type"));
+    Assertions.assertDoesNotThrow(prefixedRequest::validate);
   }
 
   @ParameterizedTest

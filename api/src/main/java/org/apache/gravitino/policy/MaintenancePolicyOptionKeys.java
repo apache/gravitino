@@ -29,12 +29,12 @@ import javax.annotation.Nullable;
  * updaterOptions}.
  *
  * <p>Typed policy fields and Iceberg procedure parameters belong on policy content, not in these
- * option bags. {@code jobOptions} also rejects {@code spark.sql.catalog.*} because TMS adds the
- * current table catalog name when it builds the Spark job.
+ * option bags. Spark catalog keys such as {@code spark.sql.catalog.<catalog>.type} are Spark
+ * settings and are accepted.
  */
 public final class MaintenancePolicyOptionKeys {
 
-  /** Prefix of Spark catalog keys that must not be stored on a metalake-scoped policy. */
+  /** Prefix of Spark catalog configuration keys. */
   public static final String SPARK_SQL_CATALOG_PREFIX = "spark.sql.catalog.";
 
   /**
@@ -84,22 +84,10 @@ public final class MaintenancePolicyOptionKeys {
    * Rejects reserved keys in policy {@code jobOptions}.
    *
    * @param jobOptions policy job options; {@code null} or empty is accepted
-   * @throws IllegalArgumentException if a reserved key or {@code spark.sql.catalog.*} is present
+   * @throws IllegalArgumentException if a reserved key is present
    */
   public static void validateJobOptions(@Nullable Map<String, String> jobOptions) {
     validateReservedKeys(jobOptions, "jobOptions");
-    if (jobOptions == null || jobOptions.isEmpty()) {
-      return;
-    }
-    jobOptions
-        .keySet()
-        .forEach(
-            key ->
-                Preconditions.checkArgument(
-                    key == null || !key.startsWith(SPARK_SQL_CATALOG_PREFIX),
-                    "jobOptions cannot contain '%s'; set catalog properties without the Spark"
-                        + " catalog prefix",
-                    key));
   }
 
   /**

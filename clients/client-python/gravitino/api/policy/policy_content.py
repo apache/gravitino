@@ -67,7 +67,6 @@ _RESERVED_OPTION_KEYS = frozenset(
         "use_caching",
     }
 )
-_SPARK_SQL_CATALOG_PREFIX = "spark.sql.catalog."
 
 
 def _validate_reserved_option_keys(options: dict[str, str], map_name: str) -> None:
@@ -79,16 +78,10 @@ def _validate_reserved_option_keys(options: dict[str, str], map_name: str) -> No
 
 
 def validate_job_options(job_options: dict[str, str] | None) -> None:
-    """Rejects reserved keys and ``spark.sql.catalog.*`` in policy jobOptions."""
+    """Rejects reserved keys in policy jobOptions."""
     if not job_options:
         return
     _validate_reserved_option_keys(job_options, "jobOptions")
-    for key in job_options:
-        if key.startswith(_SPARK_SQL_CATALOG_PREFIX):
-            raise IllegalArgumentException(
-                f"jobOptions cannot contain '{key}'; set catalog properties "
-                "without the Spark catalog prefix"
-            )
 
 
 def validate_updater_options(updater_options: dict[str, str] | None) -> None:
@@ -968,7 +961,9 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
         if self._location is not None:
             rules[self.JOB_OPTIONS_PREFIX + self.LOCATION_KEY] = self._location
         if self._prefix_listing is not None:
-            rules[self.JOB_OPTIONS_PREFIX + self.PREFIX_LISTING_KEY] = self._prefix_listing
+            rules[self.JOB_OPTIONS_PREFIX + self.PREFIX_LISTING_KEY] = (
+                self._prefix_listing
+            )
         return rules
 
     @staticmethod

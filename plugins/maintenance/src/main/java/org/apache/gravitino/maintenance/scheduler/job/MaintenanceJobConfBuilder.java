@@ -53,9 +53,10 @@ import org.apache.gravitino.policy.PolicyExecutionSpec;
  * <p>Policy {@code jobOptions} carries Spark native configuration and Iceberg catalog / REST
  * connection settings. Keys such as {@code rest.auth.type} (including overlay from {@code
  * gravitino.maintenance.ircAuth.*}) are expanded to {@code spark.sql.catalog.<catalog>.*} only when
- * writing {@code spark_conf}. Dot-form Spark resource keys ({@code spark.executor.memory}) land in
- * {@code spark_conf} (never as catalog properties). Procedure parameters come from typed policy
- * content.
+ * writing {@code spark_conf}. Keys that start with {@code spark.}, including {@code
+ * spark.sql.catalog.*}, stay unchanged in {@code spark_conf}. Explicit {@code
+ * spark.sql.catalog.<catalog>.*} keys for the current catalog override expanded short names.
+ * Procedure parameters come from typed policy content.
  *
  * <p>{@link #build} stores cluster {@code gravitinoAuth} / {@code ircAuth} as conf <em>keys</em>
  * (not secret values). Call {@link #resolveForSubmit} immediately before {@code runJob} to expand
@@ -125,6 +126,7 @@ public final class MaintenanceJobConfBuilder {
     }
     // Same priority as update-stats: flat jobOptions win over nested spark_conf.
     IcebergSparkConfigUtils.overlayFlatResourceAndCatalogKeys(sparkConf, jobOptions, catalogName);
+    overlayExplicitSparkCatalogKeys(sparkConf, jobOptions);
 
     putTypedProcedureParams(parameters, content);
     ensureIcebergCatalogImpl(sparkConf, catalogName);
@@ -346,15 +348,26 @@ public final class MaintenanceJobConfBuilder {
     if (IcebergSparkConfigUtils.isFlatResourceOrCatalogKey(key)) {
       return;
     }
-    Preconditions.checkArgument(
-        !key.startsWith(SPARK_SQL_CATALOG_PREFIX),
-        "jobOptions cannot contain '%s'; set catalog properties without the Spark catalog prefix",
-        key);
     if (key.startsWith("spark.")) {
       sparkConf.put(key, value);
       return;
     }
     sparkConf.put(SPARK_SQL_CATALOG_PREFIX + catalogName + "." + key, value);
+  }
+
+  /**
+   * Re-applies explicit {@code spark.sql.catalog.*} keys after short-name expansion so a matching
+   * long name overrides the expanded short name for the same catalog property.
+   */
+  private static void overlayExplicitSparkCatalogKeys(
+      Map<String, String> sparkConf, Map<String, String> jobOptions) {
+    for (Map.Entry<String, String> entry : jobOptions.entrySet()) {
+      String key = entry.getKey();
+      String value = entry.getValue();
+      if (key != null && value != null && key.startsWith(SPARK_SQL_CATALOG_PREFIX)) {
+        sparkConf.put(key, value);
+      }
+    }
   }
 
   private Map<String, String> ensureUpdaterCallbackOptions(

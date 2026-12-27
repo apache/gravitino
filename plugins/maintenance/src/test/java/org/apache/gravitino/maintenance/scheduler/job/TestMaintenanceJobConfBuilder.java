@@ -319,10 +319,12 @@ class TestMaintenanceJobConfBuilder {
   }
 
   @Test
-  void testStoredSparkSqlCatalogJobOptionsFailAtAssemble() {
+  void testSparkSqlCatalogJobOptionsKeptAsIs() {
     Map<String, String> jobOptions = new HashMap<>();
-    jobOptions.putAll(catalogJobOptions());
     jobOptions.put("spark.sql.catalog.iceberg.type", "rest");
+    jobOptions.put("spark.sql.catalog.iceberg.uri", "http://localhost:9001/iceberg");
+    jobOptions.put("spark.sql.catalog.iceberg.warehouse", "iceberg");
+    jobOptions.put("spark.sql.catalog.other.type", "hadoop");
     PolicyEntity policy =
         PolicyEntity.builder()
             .withId(POLICY_ID)
@@ -335,13 +337,50 @@ class TestMaintenanceJobConfBuilder {
                     7L, 3L, false, null, null, null, jobOptions, Map.of()))
             .withAuditInfo(
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
-            .buildSkippingContentValidation();
+            .build();
 
-    IllegalArgumentException thrown =
-        Assertions.assertThrows(
-            IllegalArgumentException.class,
-            () -> new MaintenanceJobConfBuilder(configWithUri()).build(policy, "iceberg"));
-    Assertions.assertTrue(thrown.getMessage().contains("spark.sql.catalog.iceberg.type"));
+    Map<String, String> conf =
+        new MaintenanceJobConfBuilder(configWithUri()).build(policy, "iceberg").asMap();
+    Assertions.assertTrue(
+        conf.get("spark_conf").contains("\"spark.sql.catalog.iceberg.type\":\"rest\""));
+    Assertions.assertTrue(
+        conf.get("spark_conf")
+            .contains("\"spark.sql.catalog.iceberg.uri\":\"http://localhost:9001/iceberg\""));
+    Assertions.assertTrue(
+        conf.get("spark_conf").contains("\"spark.sql.catalog.iceberg.warehouse\":\"iceberg\""));
+    Assertions.assertTrue(
+        conf.get("spark_conf").contains("\"spark.sql.catalog.other.type\":\"hadoop\""));
+    Assertions.assertFalse(
+        conf.get("spark_conf").contains("spark.sql.catalog.iceberg.spark.sql.catalog"));
+  }
+
+  @Test
+  void testMatchingSparkSqlCatalogKeyOverridesShortName() {
+    Map<String, String> jobOptions = new HashMap<>();
+    jobOptions.putAll(catalogJobOptions());
+    jobOptions.put("spark.sql.catalog.iceberg.uri", "http://override:9001/iceberg");
+    PolicyEntity policy =
+        PolicyEntity.builder()
+            .withId(POLICY_ID)
+            .withName("expire-catalog-override")
+            .withNamespace(NamespaceUtil.ofPolicy("ml"))
+            .withPolicyType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
+            .withEnabled(true)
+            .withContent(
+                PolicyContents.icebergSnapshotExpiration(
+                    7L, 3L, false, null, null, null, jobOptions, Map.of()))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
+            .build();
+
+    Map<String, String> conf =
+        new MaintenanceJobConfBuilder(configWithUri()).build(policy, "iceberg").asMap();
+    Assertions.assertTrue(
+        conf.get("spark_conf")
+            .contains("\"spark.sql.catalog.iceberg.uri\":\"http://override:9001/iceberg\""));
+    Assertions.assertFalse(
+        conf.get("spark_conf")
+            .contains("\"spark.sql.catalog.iceberg.uri\":\"http://localhost:9001/iceberg\""));
   }
 
   @Test

@@ -99,13 +99,11 @@ class TestPolicyExecutionSpec(unittest.TestCase):
             content.validate()
         self.assertIn("older_than", str(ctx.exception))
 
-    def test_content_validate_rejects_spark_sql_catalog_job_options(self) -> None:
+    def test_content_validate_accepts_spark_sql_catalog_job_options(self) -> None:
         content = PolicyContents.iceberg_snapshot_expiration(
             job_options={"spark.sql.catalog.iceberg.type": "rest"}
         )
-        with self.assertRaises(IllegalArgumentException) as ctx:
-            content.validate()
-        self.assertIn("spark.sql.catalog.iceberg.type", str(ctx.exception))
+        content.validate()
 
     def test_content_validate_rejects_reserved_updater_options(self) -> None:
         content = PolicyContents.iceberg_snapshot_expiration(
