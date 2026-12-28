@@ -249,6 +249,10 @@ they will be removed in a future release. Use the current names in new roles.
 | `USE_JOB_TEMPLATE`        | Metalake, JobTemplate                                                                     | Run jobs from a job template                         |
 | `RUN_JOB`                 | Metalake                                                                                  | Run jobs                                             |
 
+Running `builtin-iceberg-rewrite-data-files`, `builtin-iceberg-rewrite-manifests`,
+`builtin-iceberg-expire-snapshots`, `builtin-iceberg-remove-orphan-files`, or
+`builtin-iceberg-maintenance-task` also requires `MODIFY_TABLE` on every target table.
+
 `MANAGE_GRANTS` bound to a metalake additionally allows granting and revoking roles for users and
 groups across that metalake. Bound to anything else it covers privilege management only, on that
 object and its descendants.
@@ -431,7 +435,7 @@ support is a missing source (`400`); no unsupported View lookup is attempted.
 | Role               | `CREATE_ROLE`             | `MANAGE_GRANTS`, or a holder or owner                                                                 | Owner             | Grant or revoke: `MANAGE_GRANTS`                                                                              |
 | Tag                | `CREATE_TAG`              | `VIEW_TAG` or `APPLY_TAG`                                                                             | Owner             | Assign: `APPLY_TAG` and access to the object                                                                  |
 | Policy             | `CREATE_POLICY`           | `VIEW_POLICY` or `APPLY_POLICY`                                                                       | Owner             | Associate with tag: see [governance and administrative privileges](#governance-and-administrative-privileges) |
-| Job template       | `REGISTER_JOB_TEMPLATE`   | `USE_JOB_TEMPLATE`; built-in (`builtin-*`) templates: membership, unless `USE_JOB_TEMPLATE` is denied | Owner             | Run a job: `RUN_JOB` and `USE_JOB_TEMPLATE`                                                                   |
+| Job template       | `REGISTER_JOB_TEMPLATE`   | `USE_JOB_TEMPLATE`; built-in (`builtin-*`) templates: membership, unless `USE_JOB_TEMPLATE` is denied | Owner             | Run a job: `RUN_JOB` and `USE_JOB_TEMPLATE`. Running `builtin-iceberg-rewrite-data-files`, `builtin-iceberg-rewrite-manifests`, `builtin-iceberg-expire-snapshots`, `builtin-iceberg-remove-orphan-files`, or `builtin-iceberg-maintenance-task` also requires `MODIFY_TABLE` on every target table |
 | Job                |                           | Owner                                                                                                 | Owner             |                                                                                                               |
 | Secret providers   |                           | Owner or `VIEW_SECRET_PROVIDERS`                                                                      |                   |                                                                                                               |
 
