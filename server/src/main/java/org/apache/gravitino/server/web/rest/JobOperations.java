@@ -446,8 +446,6 @@ public class JobOperations {
             request.validate();
             Map<String, String> jobConf =
                 request.getJobConf() != null ? request.getJobConf() : Collections.emptyMap();
-            BuiltinIcebergMaintenanceJobAuthorizer.authorize(
-                metalake, request.getJobTemplateName(), jobConf);
 
             JobEntity jobEntity =
                 jobOperationDispatcher.runJob(metalake, request.getJobTemplateName(), jobConf);

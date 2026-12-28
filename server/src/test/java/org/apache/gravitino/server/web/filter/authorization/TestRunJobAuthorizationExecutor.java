@@ -32,6 +32,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.google.common.collect.ImmutableMap;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.HashMap;
@@ -51,7 +52,9 @@ import org.apache.gravitino.dto.requests.JobRunRequest;
 import org.apache.gravitino.dto.responses.ErrorResponse;
 import org.apache.gravitino.exceptions.BadRequestException;
 import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
+import org.apache.gravitino.server.authorization.PassThroughAuthorizer;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationRequest;
+import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
 import org.apache.gravitino.server.web.filter.GravitinoInterceptionService;
 import org.apache.gravitino.server.web.rest.JobOperations;
@@ -115,6 +118,185 @@ public class TestRunJobAuthorizationExecutor {
   }
 
   @Test
+  public void testBuiltInRewriteRequiresModifyTable() throws Exception {
+    JobRunRequest request =
+        new JobRunRequest(
+            "builtin-iceberg-rewrite-data-files",
+            ImmutableMap.of("catalog_name", "iceberg", "table_identifier", "db.sample"));
+    Map<Entity.EntityType, NameIdentifier> metadataContext = new HashMap<>();
+    metadataContext.put(Entity.EntityType.METALAKE, NameIdentifier.of("ml"));
+    RunJobAuthorizationExecutor executor = createExecutor(request, metadataContext);
+    AuthorizationExpressionEvaluator runJobEvaluator = mock(AuthorizationExpressionEvaluator.class);
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    when(runJobEvaluator.evaluate(
+            anyMap(), anyMap(), any(AuthorizationRequestContext.class), any()))
+        .thenReturn(true);
+    when(modifyTableEvaluator.evaluate(
+            anyMap(), anyMap(), any(AuthorizationRequestContext.class), any()))
+        .thenReturn(false);
+    FieldUtils.writeField(executor, "authorizationExpressionEvaluator", runJobEvaluator, true);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    AuthorizationRequestContext context = new AuthorizationRequestContext();
+    assertFalse(executor.execute(context));
+    assertEquals(
+        NameIdentifier.of("ml", "iceberg", "db", "sample"),
+        metadataContext.get(Entity.EntityType.TABLE));
+    assertEquals(
+        AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION,
+        context.getOriginalAuthorizationExpression());
+    verify(modifyTableEvaluator)
+        .evaluate(anyMap(), anyMap(), any(AuthorizationRequestContext.class), any());
+  }
+
+  @Test
+  public void testBuiltInUpdateStatsAllowsWhenModifyTablePasses() throws Exception {
+    JobRunRequest request =
+        new JobRunRequest(
+            "builtin-iceberg-update-stats",
+            ImmutableMap.of("catalog_name", "iceberg", "table_identifier", "db.sample"));
+    Map<Entity.EntityType, NameIdentifier> metadataContext = new HashMap<>();
+    metadataContext.put(Entity.EntityType.METALAKE, NameIdentifier.of("ml"));
+    RunJobAuthorizationExecutor executor = createExecutor(request, metadataContext);
+    AuthorizationExpressionEvaluator runJobEvaluator = mock(AuthorizationExpressionEvaluator.class);
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    when(runJobEvaluator.evaluate(
+            anyMap(), anyMap(), any(AuthorizationRequestContext.class), any()))
+        .thenReturn(true);
+    when(modifyTableEvaluator.evaluate(
+            anyMap(), anyMap(), any(AuthorizationRequestContext.class), any()))
+        .thenReturn(true);
+    FieldUtils.writeField(executor, "authorizationExpressionEvaluator", runJobEvaluator, true);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    assertTrue(executor.execute(new AuthorizationRequestContext()));
+  }
+
+  @Test
+  public void testBuiltInRewriteConvertsNestedSchemaIdentifier() throws Exception {
+    JobRunRequest request =
+        new JobRunRequest(
+            "builtin-iceberg-rewrite-data-files",
+            ImmutableMap.of("catalog_name", "iceberg", "table_identifier", "a.b.sample"));
+    Map<Entity.EntityType, NameIdentifier> metadataContext = new HashMap<>();
+    metadataContext.put(Entity.EntityType.METALAKE, NameIdentifier.of("ml"));
+    RunJobAuthorizationExecutor executor = createExecutor(request, metadataContext);
+    AuthorizationExpressionEvaluator runJobEvaluator = mock(AuthorizationExpressionEvaluator.class);
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    when(runJobEvaluator.evaluate(
+            anyMap(), anyMap(), any(AuthorizationRequestContext.class), any()))
+        .thenReturn(true);
+    when(modifyTableEvaluator.evaluate(
+            anyMap(), anyMap(), any(AuthorizationRequestContext.class), any()))
+        .thenReturn(true);
+    FieldUtils.writeField(executor, "authorizationExpressionEvaluator", runJobEvaluator, true);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    assertTrue(executor.execute(new AuthorizationRequestContext()));
+    assertEquals(
+        NameIdentifier.of("ml", "iceberg", "a:b", "sample"),
+        metadataContext.get(Entity.EntityType.TABLE));
+    assertEquals(
+        NameIdentifier.of("ml", "iceberg", "a:b"), metadataContext.get(Entity.EntityType.SCHEMA));
+  }
+
+  @Test
+  public void testBuiltInRewriteRejectsMissingTableIdentifier() throws Exception {
+    JobRunRequest request =
+        new JobRunRequest(
+            "builtin-iceberg-expire-snapshots", ImmutableMap.of("catalog_name", "iceberg"));
+    RunJobAuthorizationExecutor executor = createExecutor(request);
+    AuthorizationExpressionEvaluator runJobEvaluator = mock(AuthorizationExpressionEvaluator.class);
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    when(runJobEvaluator.evaluate(
+            anyMap(), anyMap(), any(AuthorizationRequestContext.class), any()))
+        .thenReturn(true);
+    FieldUtils.writeField(executor, "authorizationExpressionEvaluator", runJobEvaluator, true);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    BadRequestException thrown =
+        assertThrows(
+            BadRequestException.class, () -> executor.execute(new AuthorizationRequestContext()));
+    assertTrue(thrown.getMessage().contains("table_identifier"));
+    verifyNoInteractions(modifyTableEvaluator);
+  }
+
+  @Test
+  public void testBuiltInRewriteRejectsInvalidTableIdentifier() throws Exception {
+    JobRunRequest request =
+        new JobRunRequest(
+            "builtin-iceberg-expire-snapshots",
+            ImmutableMap.of("catalog_name", "iceberg", "table_identifier", "sample"));
+    RunJobAuthorizationExecutor executor = createExecutor(request);
+    AuthorizationExpressionEvaluator runJobEvaluator = mock(AuthorizationExpressionEvaluator.class);
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    when(runJobEvaluator.evaluate(
+            anyMap(), anyMap(), any(AuthorizationRequestContext.class), any()))
+        .thenReturn(true);
+    FieldUtils.writeField(executor, "authorizationExpressionEvaluator", runJobEvaluator, true);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    BadRequestException thrown =
+        assertThrows(
+            BadRequestException.class, () -> executor.execute(new AuthorizationRequestContext()));
+    assertTrue(thrown.getMessage().contains("schema.table"));
+    verifyNoInteractions(modifyTableEvaluator);
+  }
+
+  @Test
+  public void testBuiltInRewriteSkipsModifyTableWhenRunJobDenied() throws Exception {
+    JobRunRequest request =
+        new JobRunRequest(
+            "builtin-iceberg-rewrite-data-files",
+            ImmutableMap.of("catalog_name", "iceberg", "table_identifier", "db.sample"));
+    RunJobAuthorizationExecutor executor = createExecutor(request);
+    AuthorizationExpressionEvaluator runJobEvaluator = mock(AuthorizationExpressionEvaluator.class);
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    when(runJobEvaluator.evaluate(
+            anyMap(), anyMap(), any(AuthorizationRequestContext.class), any()))
+        .thenReturn(false);
+    FieldUtils.writeField(executor, "authorizationExpressionEvaluator", runJobEvaluator, true);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    assertFalse(executor.execute(new AuthorizationRequestContext()));
+    verifyNoInteractions(modifyTableEvaluator);
+  }
+
+  @Test
+  public void testMaintenanceTaskDoesNotRequireModifyTable() throws Exception {
+    JobRunRequest request =
+        new JobRunRequest("builtin-iceberg-maintenance-task", ImmutableMap.of("tasks", "[]"));
+    RunJobAuthorizationExecutor executor = createExecutor(request);
+    AuthorizationExpressionEvaluator runJobEvaluator = mock(AuthorizationExpressionEvaluator.class);
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    when(runJobEvaluator.evaluate(
+            anyMap(), anyMap(), any(AuthorizationRequestContext.class), any()))
+        .thenReturn(true);
+    FieldUtils.writeField(executor, "authorizationExpressionEvaluator", runJobEvaluator, true);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    assertTrue(executor.execute(new AuthorizationRequestContext()));
+    verifyNoInteractions(modifyTableEvaluator);
+  }
+
+  @Test
+  public void testInterceptorReturns400ForUnparseableBuiltInTable() throws Throwable {
+    Response response =
+        invokeRunJobThroughInterceptor(
+            new JobRunRequest(
+                "builtin-iceberg-expire-snapshots", ImmutableMap.of("catalog_name", "iceberg")),
+            new PassThroughAuthorizer());
+    assertBadRequest(response, "table_identifier");
+  }
+
+  @Test
   public void testInterceptorReturns400ForNullBody() throws Throwable {
     Response response = invokeRunJobThroughInterceptor(null);
     assertBadRequest(response, "Request body cannot be null");
@@ -139,6 +321,11 @@ public class TestRunJobAuthorizationExecutor {
   }
 
   private static Response invokeRunJobThroughInterceptor(JobRunRequest request) throws Throwable {
+    return invokeRunJobThroughInterceptor(request, mock(GravitinoAuthorizer.class));
+  }
+
+  private static Response invokeRunJobThroughInterceptor(
+      JobRunRequest request, GravitinoAuthorizer authorizer) throws Throwable {
     Method method = JobOperations.class.getMethod("runJob", String.class, JobRunRequest.class);
     MethodInvocation invocation = mock(MethodInvocation.class);
     when(invocation.getMethod()).thenReturn(method);
@@ -159,7 +346,7 @@ public class TestRunJobAuthorizationExecutor {
 
       GravitinoAuthorizerProvider provider = mock(GravitinoAuthorizerProvider.class);
       authorizerProvider.when(GravitinoAuthorizerProvider::getInstance).thenReturn(provider);
-      when(provider.getGravitinoAuthorizer()).thenReturn(mock(GravitinoAuthorizer.class));
+      when(provider.getGravitinoAuthorizer()).thenReturn(authorizer);
 
       MethodInterceptor interceptor =
           new GravitinoInterceptionService().getMethodInterceptors(method).get(0);

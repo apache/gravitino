@@ -21,27 +21,64 @@ package org.apache.gravitino.server.web.filter.authorization;
 import static org.apache.gravitino.server.web.filter.ParameterUtil.extractFromParameters;
 
 import com.google.common.base.Preconditions;
+import com.google.common.base.Strings;
+import com.google.common.collect.ImmutableSet;
 import java.lang.reflect.Parameter;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.dto.requests.JobRunRequest;
 import org.apache.gravitino.exceptions.BadRequestException;
+import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
 import org.apache.gravitino.server.web.filter.RequestValidation;
+import org.apache.gravitino.utils.HierarchicalSchemaUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 
+/**
+ * Authorizes {@code POST /jobs/runs}.
+ *
+ * <p>The annotated expression still requires {@code RUN_JOB} and {@code USE_JOB_TEMPLATE}. Built-in
+ * Iceberg templates that mutate a table or write table statistics also require {@code MODIFY_TABLE}
+ * on the target table from {@code jobConf}.
+ */
 public class RunJobAuthorizationExecutor implements AuthorizationExecutor {
+  private static final String CATALOG_NAME_KEY = "catalog_name";
+  private static final String TABLE_IDENTIFIER_KEY = "table_identifier";
+
+  private static final Set<String> MODIFY_TABLE_TEMPLATES =
+      ImmutableSet.of(
+          "builtin-iceberg-rewrite-data-files",
+          "builtin-iceberg-rewrite-manifests",
+          "builtin-iceberg-expire-snapshots",
+          "builtin-iceberg-remove-orphan-files",
+          "builtin-iceberg-update-stats");
+
   private final Parameter[] parameters;
   private final Object[] args;
   private final Map<Entity.EntityType, NameIdentifier> metadataContext;
   private final AuthorizationExpressionEvaluator authorizationExpressionEvaluator;
+  private final AuthorizationExpressionEvaluator modifyTableExpressionEvaluator;
   private final Map<String, Object> pathParams;
   private final Optional<String> entityType;
   private final String expression;
 
+  /**
+   * Creates an executor for a {@code runJob} request.
+   *
+   * @param parameters method parameters
+   * @param args method arguments
+   * @param expression annotated {@code RUN_JOB} authorization expression
+   * @param metadataContext metadata identifiers extracted from the request path
+   * @param pathParams path parameters
+   * @param entityType optional entity type from the authorization annotation
+   */
   public RunJobAuthorizationExecutor(
       Parameter[] parameters,
       Object[] args,
@@ -54,6 +91,9 @@ public class RunJobAuthorizationExecutor implements AuthorizationExecutor {
     this.expression = expression;
     this.metadataContext = metadataContext;
     this.authorizationExpressionEvaluator = new AuthorizationExpressionEvaluator(expression);
+    this.modifyTableExpressionEvaluator =
+        new AuthorizationExpressionEvaluator(
+            AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION);
     this.pathParams = pathParams;
     this.entityType = entityType;
   }
@@ -79,7 +119,63 @@ public class RunJobAuthorizationExecutor implements AuthorizationExecutor {
         NameIdentifierUtil.ofJobTemplate(metalake.name(), jobTemplateName);
     metadataContext.put(Entity.EntityType.JOB_TEMPLATE, jobTemplateNameIdentifier);
 
-    return authorizationExpressionEvaluator.evaluate(
-        metadataContext, pathParams, context, entityType);
+    if (!authorizationExpressionEvaluator.evaluate(
+        metadataContext, pathParams, context, entityType)) {
+      return false;
+    }
+    if (!MODIFY_TABLE_TEMPLATES.contains(jobTemplateName)) {
+      return true;
+    }
+
+    NameIdentifier table =
+        parseTargetTable(metalake.name(), jobTemplateName, jobRunRequest.getJobConf());
+    metadataContext.put(
+        Entity.EntityType.CATALOG,
+        NameIdentifierUtil.ofCatalog(metalake.name(), table.namespace().level(1)));
+    metadataContext.put(
+        Entity.EntityType.SCHEMA,
+        NameIdentifierUtil.ofSchema(
+            metalake.name(), table.namespace().level(1), table.namespace().level(2)));
+    metadataContext.put(Entity.EntityType.TABLE, table);
+    context.setOriginalAuthorizationExpression(
+        AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION);
+    return modifyTableExpressionEvaluator.evaluate(
+        metadataContext, pathParams, context, Optional.of(Entity.EntityType.TABLE.name()));
+  }
+
+  private static NameIdentifier parseTargetTable(
+      String metalake, String jobTemplateName, @Nullable Map<String, String> jobConf) {
+    Map<String, String> conf = jobConf != null ? jobConf : Collections.emptyMap();
+    String catalogName = conf.get(CATALOG_NAME_KEY);
+    String tableIdentifier = conf.get(TABLE_IDENTIFIER_KEY);
+    if (Strings.isNullOrEmpty(catalogName) || catalogName.trim().isEmpty()) {
+      throw new BadRequestException(
+          "Job template %s requires jobConf key '%s'", jobTemplateName, CATALOG_NAME_KEY);
+    }
+    if (Strings.isNullOrEmpty(tableIdentifier) || tableIdentifier.trim().isEmpty()) {
+      throw new BadRequestException(
+          "Job template %s requires jobConf key '%s'", jobTemplateName, TABLE_IDENTIFIER_KEY);
+    }
+
+    String sparkTableIdentifier = tableIdentifier.trim();
+    String[] levels = sparkTableIdentifier.split("\\.", -1);
+    if (levels.length < 2) {
+      throw new BadRequestException(
+          "Job template %s table_identifier must be schema.table, but got: %s",
+          jobTemplateName, sparkTableIdentifier);
+    }
+    for (String level : levels) {
+      if (Strings.isNullOrEmpty(level)) {
+        throw new BadRequestException(
+            "Job template %s table_identifier contains an empty level: %s",
+            jobTemplateName, sparkTableIdentifier);
+      }
+    }
+
+    String table = levels[levels.length - 1];
+    String schema =
+        String.join(
+            HierarchicalSchemaUtil.schemaSeparator(), Arrays.copyOf(levels, levels.length - 1));
+    return NameIdentifierUtil.ofTable(metalake, catalogName.trim(), schema, table);
   }
 }

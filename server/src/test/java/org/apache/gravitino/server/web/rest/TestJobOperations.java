@@ -52,7 +52,6 @@ import javax.ws.rs.core.Response;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.GravitinoEnv;
-import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
 import org.apache.gravitino.dto.job.JobDTO;
 import org.apache.gravitino.dto.job.JobTemplateDTO;
@@ -87,8 +86,6 @@ import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.JobEntity;
 import org.apache.gravitino.meta.JobTemplateEntity;
 import org.apache.gravitino.rest.RESTUtils;
-import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
-import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.server.web.ObjectMapperProvider;
 import org.apache.gravitino.server.web.mapper.ParamExceptionMapper;
 import org.apache.gravitino.storage.IdGenerator;
@@ -103,8 +100,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.mockito.MockedStatic;
-import org.mockito.Mockito;
 
 public class TestJobOperations extends JerseyTest {
 
@@ -1463,163 +1458,6 @@ public class TestJobOperations extends JerseyTest {
     ErrorResponse errorResp = resp2.readEntity(ErrorResponse.class);
     Assertions.assertEquals(ErrorConstants.NOT_FOUND_CODE, errorResp.getCode());
     Assertions.assertEquals(NoSuchJobTemplateException.class.getSimpleName(), errorResp.getType());
-  }
-
-  @Test
-  public void testRunBuiltInIcebergMaintenanceJobRequiresModifyTable() throws Exception {
-    Config config = GravitinoEnv.getInstance().config();
-    doReturn(true).when(config).get(ENABLE_AUTHORIZATION);
-    String templateName = "builtin-iceberg-rewrite-data-files";
-    Map<String, String> jobConf =
-        ImmutableMap.of("catalog_name", "iceberg", "table_identifier", "db.sample");
-    JobRunRequest req = new JobRunRequest(templateName, jobConf);
-    NameIdentifier table = NameIdentifier.of(metalake, "iceberg", "db", "sample");
-    JobEntity job = newJobEntity(templateName, JobHandle.Status.QUEUED);
-    when(jobOperationDispatcher.runJob(metalake, templateName, jobConf)).thenReturn(job);
-
-    // Invoke JobOperations on the test thread so the static MetadataAuthzHelper mock applies.
-    // Jersey runs the resource on another thread, where Mockito's thread-local static mock is
-    // invisible.
-    JobOperations operations = new JobOperations(jobOperationDispatcher);
-    FieldUtils.writeField(operations, "httpRequest", mock(HttpServletRequest.class), true);
-
-    try (MockedStatic<MetadataAuthzHelper> helper = Mockito.mockStatic(MetadataAuthzHelper.class)) {
-      helper
-          .when(
-              () ->
-                  MetadataAuthzHelper.checkAccess(
-                      eq(table),
-                      eq(org.apache.gravitino.Entity.EntityType.TABLE),
-                      eq(AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION)))
-          .thenReturn(false);
-
-      Response denied = operations.runJob(metalake, req);
-      Assertions.assertEquals(Response.Status.FORBIDDEN.getStatusCode(), denied.getStatus());
-      ErrorResponse errorResponse = (ErrorResponse) denied.getEntity();
-      Assertions.assertTrue(errorResponse.getMessage().contains("MODIFY_TABLE"));
-      verify(jobOperationDispatcher, never()).runJob(metalake, templateName, jobConf);
-
-      helper
-          .when(
-              () ->
-                  MetadataAuthzHelper.checkAccess(
-                      eq(table),
-                      eq(org.apache.gravitino.Entity.EntityType.TABLE),
-                      eq(AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION)))
-          .thenReturn(true);
-
-      Response allowed = operations.runJob(metalake, req);
-      Assertions.assertEquals(Response.Status.OK.getStatusCode(), allowed.getStatus());
-      verify(jobOperationDispatcher).runJob(metalake, templateName, jobConf);
-    } finally {
-      doReturn(false).when(config).get(ENABLE_AUTHORIZATION);
-    }
-  }
-
-  @Test
-  public void testRunBuiltInIcebergMaintenanceJobRejectsUnparseableTarget() {
-    Config config = GravitinoEnv.getInstance().config();
-    doReturn(true).when(config).get(ENABLE_AUTHORIZATION);
-    String templateName = "builtin-iceberg-expire-snapshots";
-    JobRunRequest req = new JobRunRequest(templateName, ImmutableMap.of("catalog_name", "iceberg"));
-
-    try {
-      Response resp =
-          target(jobRunPath())
-              .request(APPLICATION_JSON_TYPE)
-              .accept("application/vnd.gravitino.v1+json")
-              .post(Entity.entity(req, APPLICATION_JSON_TYPE));
-
-      Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), resp.getStatus());
-      ErrorResponse errorResponse = resp.readEntity(ErrorResponse.class);
-      Assertions.assertEquals(ErrorConstants.ILLEGAL_ARGUMENTS_CODE, errorResponse.getCode());
-      Assertions.assertTrue(errorResponse.getMessage().contains("table_identifier"));
-      verify(jobOperationDispatcher, never()).runJob(eq(metalake), eq(templateName), any());
-    } finally {
-      doReturn(false).when(config).get(ENABLE_AUTHORIZATION);
-    }
-  }
-
-  @Test
-  public void testRunBuiltInUpdateStatsRequiresModifyTable() throws Exception {
-    Config config = GravitinoEnv.getInstance().config();
-    doReturn(true).when(config).get(ENABLE_AUTHORIZATION);
-    String templateName = "builtin-iceberg-update-stats";
-    Map<String, String> jobConf =
-        ImmutableMap.of("catalog_name", "iceberg", "table_identifier", "db.sample");
-    JobRunRequest req = new JobRunRequest(templateName, jobConf);
-    NameIdentifier table = NameIdentifier.of(metalake, "iceberg", "db", "sample");
-    JobEntity job = newJobEntity(templateName, JobHandle.Status.QUEUED);
-    when(jobOperationDispatcher.runJob(metalake, templateName, jobConf)).thenReturn(job);
-
-    JobOperations operations = new JobOperations(jobOperationDispatcher);
-    FieldUtils.writeField(operations, "httpRequest", mock(HttpServletRequest.class), true);
-
-    try (MockedStatic<MetadataAuthzHelper> helper = Mockito.mockStatic(MetadataAuthzHelper.class)) {
-      helper
-          .when(
-              () ->
-                  MetadataAuthzHelper.checkAccess(
-                      eq(table),
-                      eq(org.apache.gravitino.Entity.EntityType.TABLE),
-                      eq(AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION)))
-          .thenReturn(false);
-
-      Response denied = operations.runJob(metalake, req);
-      Assertions.assertEquals(Response.Status.FORBIDDEN.getStatusCode(), denied.getStatus());
-      ErrorResponse errorResponse = (ErrorResponse) denied.getEntity();
-      Assertions.assertTrue(errorResponse.getMessage().contains("MODIFY_TABLE"));
-      verify(jobOperationDispatcher, never()).runJob(metalake, templateName, jobConf);
-
-      helper
-          .when(
-              () ->
-                  MetadataAuthzHelper.checkAccess(
-                      eq(table),
-                      eq(org.apache.gravitino.Entity.EntityType.TABLE),
-                      eq(AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION)))
-          .thenReturn(true);
-
-      Response allowed = operations.runJob(metalake, req);
-      Assertions.assertEquals(Response.Status.OK.getStatusCode(), allowed.getStatus());
-      verify(jobOperationDispatcher).runJob(metalake, templateName, jobConf);
-    } finally {
-      doReturn(false).when(config).get(ENABLE_AUTHORIZATION);
-    }
-  }
-
-  @Test
-  public void testRunBuiltInMaintenanceTaskDoesNotRequireModifyTable() throws Exception {
-    Config config = GravitinoEnv.getInstance().config();
-    doReturn(true).when(config).get(ENABLE_AUTHORIZATION);
-    String templateName = "builtin-iceberg-maintenance-task";
-    Map<String, String> jobConf = ImmutableMap.of("tasks", "[]");
-    JobRunRequest req = new JobRunRequest(templateName, jobConf);
-    JobEntity job = newJobEntity(templateName, JobHandle.Status.QUEUED);
-    when(jobOperationDispatcher.runJob(metalake, templateName, jobConf)).thenReturn(job);
-
-    JobOperations operations = new JobOperations(jobOperationDispatcher);
-    FieldUtils.writeField(operations, "httpRequest", mock(HttpServletRequest.class), true);
-
-    try (MockedStatic<MetadataAuthzHelper> helper = Mockito.mockStatic(MetadataAuthzHelper.class)) {
-      helper
-          .when(
-              () ->
-                  MetadataAuthzHelper.checkAccess(
-                      any(), any(org.apache.gravitino.Entity.EntityType.class), any()))
-          .thenReturn(false);
-
-      Response resp = operations.runJob(metalake, req);
-      Assertions.assertEquals(Response.Status.OK.getStatusCode(), resp.getStatus());
-      verify(jobOperationDispatcher).runJob(metalake, templateName, jobConf);
-      helper.verify(
-          () ->
-              MetadataAuthzHelper.checkAccess(
-                  any(), any(org.apache.gravitino.Entity.EntityType.class), any()),
-          never());
-    } finally {
-      doReturn(false).when(config).get(ENABLE_AUTHORIZATION);
-    }
   }
 
   @Test
