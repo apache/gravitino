@@ -164,13 +164,15 @@ public class TypeUtils {
       case STRING:
         return DataTypes.STRING();
       case INTEGER:
-        return DataTypes.INT();
+        return ((Types.IntegerType) gravitinoType).signed() ? DataTypes.INT() : DataTypes.BIGINT();
       case LONG:
-        return DataTypes.BIGINT();
+        return ((Types.LongType) gravitinoType).signed()
+            ? DataTypes.BIGINT()
+            : DataTypes.DECIMAL(20, 0);
       case FLOAT:
         return DataTypes.FLOAT();
       case SHORT:
-        return DataTypes.SMALLINT();
+        return ((Types.ShortType) gravitinoType).signed() ? DataTypes.SMALLINT() : DataTypes.INT();
       case DECIMAL:
         Types.DecimalType decimalType = (Types.DecimalType) gravitinoType;
         return DataTypes.DECIMAL(decimalType.precision(), decimalType.scale());
@@ -186,7 +188,9 @@ public class TypeUtils {
       case BINARY:
         return DataTypes.BYTES();
       case BYTE:
-        return DataTypes.TINYINT();
+        return ((Types.ByteType) gravitinoType).signed()
+            ? DataTypes.TINYINT()
+            : DataTypes.SMALLINT();
       case BOOLEAN:
         return DataTypes.BOOLEAN();
       case DATE:
@@ -255,6 +259,10 @@ public class TypeUtils {
       case EXTERNAL:
         Types.ExternalType externalType = (Types.ExternalType) gravitinoType;
         String catalogString = externalType.catalogString();
+        // MySQL reports MEDIUMINT as an external type. Its unsigned range fits in a Flink INT.
+        if ("mediumint unsigned".equalsIgnoreCase(catalogString)) {
+          return DataTypes.INT();
+        }
         if (NATIVE_BINARY.matcher(catalogString).matches()) {
           return DataTypes.BYTES();
         }
