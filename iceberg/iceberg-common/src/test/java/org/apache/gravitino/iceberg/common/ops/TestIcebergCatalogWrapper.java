@@ -56,6 +56,7 @@ import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.exceptions.BadRequestException;
 import org.apache.iceberg.exceptions.NamespaceNotEmptyException;
+import org.apache.iceberg.exceptions.NoSuchNamespaceException;
 import org.apache.iceberg.exceptions.NoSuchViewException;
 import org.apache.iceberg.exceptions.RuntimeIOException;
 import org.apache.iceberg.jdbc.JdbcCatalog;
@@ -999,6 +1000,39 @@ public class TestIcebergCatalogWrapper {
       Assertions.assertFalse(catalog.namespaceExists(leaf));
       Assertions.assertTrue(table.io().newInputFile(metadata).exists());
       Assertions.assertTrue(catalog.tableExists(parentTable));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testJdbcCascadeDropsImplicitNamespace(boolean viewOnly, @TempDir Path warehouseDir)
+      throws Exception {
+    Map<String, String> config = sqliteConfig(warehouseDir);
+    config.put(IcebergConstants.ICEBERG_JDBC_STRICT_MODE, "false");
+    Namespace namespace = Namespace.of("implicit");
+    TableIdentifier id = TableIdentifier.of(namespace, "object");
+    Schema schema = new Schema(Types.NestedField.required(1, "id", Types.IntegerType.get()));
+    try (IcebergCatalogWrapper wrapper = new IcebergCatalogWrapper(new IcebergConfig(config))) {
+      JdbcCatalog catalog = (JdbcCatalog) wrapper.getCatalog();
+      if (viewOnly) {
+        catalog
+            .buildView(id)
+            .withSchema(schema)
+            .withDefaultNamespace(namespace)
+            .withQuery("trino", "SELECT 1 AS id")
+            .create();
+      } else {
+        catalog.createTable(id, schema);
+      }
+      Assertions.assertTrue(wrapper.namespaceExists(namespace));
+
+      wrapper.dropNamespace(namespace, true);
+
+      Assertions.assertFalse(catalog.tableExists(id));
+      Assertions.assertFalse(catalog.viewExists(id));
+      Assertions.assertFalse(wrapper.namespaceExists(namespace));
+      Assertions.assertThrows(
+          NoSuchNamespaceException.class, () -> wrapper.dropNamespace(namespace, true));
     }
   }
 

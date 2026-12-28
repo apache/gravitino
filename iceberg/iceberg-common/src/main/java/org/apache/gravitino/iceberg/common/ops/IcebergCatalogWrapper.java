@@ -22,6 +22,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Maps;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -240,16 +241,22 @@ public class IcebergCatalogWrapper implements AutoCloseable {
         throw new NamespaceNotEmptyException(
             "Drop child namespaces of %s before dropping their parent", namespace);
       }
+      // Listing tables requires an existing namespace, even if it contains only a view.
+      List<TableIdentifier> tables = listTable(namespace).identifiers();
       if (supportsViewOperations()) {
         for (TableIdentifier view : listView(namespace).identifiers()) {
           dropView(view);
         }
       }
-      for (TableIdentifier table : listTable(namespace).identifiers()) {
+      for (TableIdentifier table : tables) {
         // Hive can list non-Iceberg tables when list-all-tables is enabled.
         if (!(getCatalog() instanceof HiveCatalog) || tableExists(table)) {
           dropTable(table);
         }
+      }
+      // A JDBC namespace created implicitly disappears with its last table or view.
+      if (getCatalog() instanceof JdbcCatalog && !namespaceExists(namespace)) {
+        return;
       }
     }
     CatalogHandlers.dropNamespace(getNamespaceCatalog(), namespace);
