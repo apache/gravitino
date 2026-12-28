@@ -365,6 +365,16 @@ class TestGlueMetadataAdapter {
   }
 
   @Test
+  void testCreateCsvTableRejectsTinyint() {
+    TrinoException e =
+        assertThrows(
+            TrinoException.class, () -> adapter.createTable(tinyintTable(Map.of("format", "CSV"))));
+    assertEquals(
+        "Hive CSV storage format only supports VARCHAR (unbounded). Unsupported columns: a tinyint",
+        e.getMessage());
+  }
+
+  @Test
   void testCheckColumnTypeFollowsTableFormat() {
     GravitinoTable hiveTable = existingTable(Map.of("table_type", "EXTERNAL_TABLE"));
     GravitinoTable icebergTable = existingTable(Map.of("table_type", "ICEBERG"));

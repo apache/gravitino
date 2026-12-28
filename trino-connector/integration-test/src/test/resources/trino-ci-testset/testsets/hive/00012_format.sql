@@ -167,6 +167,14 @@ CREATE TABLE storage_formats_avro_smallint (c_smallint smallint) WITH (format='A
 
 CREATE TABLE storage_formats_avro_map (c_map map(integer, varchar)) WITH (format='AVRO');
 
+CREATE TABLE storage_formats_csv_invalid (c_string varchar, c_int integer, c_varchar varchar(10)) WITH (format='CSV');
+
+CREATE TABLE storage_formats_csv (c_string varchar, c_part integer) WITH (format='CSV', partitioned_by=ARRAY['c_part']);
+
+INSERT INTO storage_formats_csv VALUES ('ala ma kota', 1);
+
+SELECT * FROM storage_formats_csv;
+
 DROP TABLE gt_hive.gt_format_db1.storage_formats_orc;
 
 DROP TABLE gt_hive.gt_format_db1.storage_formats_textfile;
@@ -178,5 +186,7 @@ DROP TABLE gt_hive.gt_format_db1.storage_formats_rcfile;
 DROP TABLE gt_hive.gt_format_db1.storage_formats_sequencefile;
 
 DROP TABLE gt_hive.gt_format_db1.storage_formats_avro;
+
+DROP TABLE gt_hive.gt_format_db1.storage_formats_csv;
 
 DROP SCHEMA gt_hive.gt_format_db1;
