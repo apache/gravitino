@@ -1541,12 +1541,59 @@ public class TestJobOperations extends JerseyTest {
   }
 
   @Test
-  public void testRunBuiltInUpdateStatsDoesNotRequireModifyTable() throws Exception {
+  public void testRunBuiltInUpdateStatsRequiresModifyTable() throws Exception {
     Config config = GravitinoEnv.getInstance().config();
     doReturn(true).when(config).get(ENABLE_AUTHORIZATION);
     String templateName = "builtin-iceberg-update-stats";
     Map<String, String> jobConf =
         ImmutableMap.of("catalog_name", "iceberg", "table_identifier", "db.sample");
+    JobRunRequest req = new JobRunRequest(templateName, jobConf);
+    NameIdentifier table = NameIdentifier.of(metalake, "iceberg", "db", "sample");
+    JobEntity job = newJobEntity(templateName, JobHandle.Status.QUEUED);
+    when(jobOperationDispatcher.runJob(metalake, templateName, jobConf)).thenReturn(job);
+
+    JobOperations operations = new JobOperations(jobOperationDispatcher);
+    FieldUtils.writeField(operations, "httpRequest", mock(HttpServletRequest.class), true);
+
+    try (MockedStatic<MetadataAuthzHelper> helper = Mockito.mockStatic(MetadataAuthzHelper.class)) {
+      helper
+          .when(
+              () ->
+                  MetadataAuthzHelper.checkAccess(
+                      eq(table),
+                      eq(org.apache.gravitino.Entity.EntityType.TABLE),
+                      eq(AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION)))
+          .thenReturn(false);
+
+      Response denied = operations.runJob(metalake, req);
+      Assertions.assertEquals(Response.Status.FORBIDDEN.getStatusCode(), denied.getStatus());
+      ErrorResponse errorResponse = (ErrorResponse) denied.getEntity();
+      Assertions.assertTrue(errorResponse.getMessage().contains("MODIFY_TABLE"));
+      verify(jobOperationDispatcher, never()).runJob(metalake, templateName, jobConf);
+
+      helper
+          .when(
+              () ->
+                  MetadataAuthzHelper.checkAccess(
+                      eq(table),
+                      eq(org.apache.gravitino.Entity.EntityType.TABLE),
+                      eq(AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION)))
+          .thenReturn(true);
+
+      Response allowed = operations.runJob(metalake, req);
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), allowed.getStatus());
+      verify(jobOperationDispatcher).runJob(metalake, templateName, jobConf);
+    } finally {
+      doReturn(false).when(config).get(ENABLE_AUTHORIZATION);
+    }
+  }
+
+  @Test
+  public void testRunBuiltInMaintenanceTaskDoesNotRequireModifyTable() throws Exception {
+    Config config = GravitinoEnv.getInstance().config();
+    doReturn(true).when(config).get(ENABLE_AUTHORIZATION);
+    String templateName = "builtin-iceberg-maintenance-task";
+    Map<String, String> jobConf = ImmutableMap.of("tasks", "[]");
     JobRunRequest req = new JobRunRequest(templateName, jobConf);
     JobEntity job = newJobEntity(templateName, JobHandle.Status.QUEUED);
     when(jobOperationDispatcher.runJob(metalake, templateName, jobConf)).thenReturn(job);

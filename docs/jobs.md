@@ -75,7 +75,7 @@ owner. Every user of the metalake can list and read them, unless `USE_JOB_TEMPLA
 that user. Running one still requires `RUN_JOB` and `USE_JOB_TEMPLATE`. Running
 `builtin-iceberg-rewrite-data-files`, `builtin-iceberg-rewrite-manifests`,
 `builtin-iceberg-expire-snapshots`, `builtin-iceberg-remove-orphan-files`, or
-`builtin-iceberg-maintenance-task` also requires `MODIFY_TABLE` on every target table.
+`builtin-iceberg-update-stats` also requires `MODIFY_TABLE` on every target table.
 
 ## Using the API
 

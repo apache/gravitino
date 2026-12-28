@@ -18,12 +18,9 @@
  */
 package org.apache.gravitino.server.web.rest;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableSet;
-import com.google.common.collect.Sets;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -36,14 +33,14 @@ import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.ForbiddenException;
-import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.utils.HierarchicalSchemaUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 
 /**
- * Authorizes REST submits of built-in Iceberg maintenance jobs that mutate table data or metadata.
+ * Authorizes REST submits of built-in Iceberg jobs that mutate table data or write table
+ * statistics.
  *
  * <p>This check applies only to {@code POST /jobs/runs}. Scheduled and commit-triggered maintenance
  * submits use a dedicated job submitter identity and do not go through this helper.
@@ -56,36 +53,28 @@ final class BuiltinIcebergMaintenanceJobAuthorizer {
   /** JobConf key for the Iceberg table identifier used by standalone built-in templates. */
   static final String TABLE_IDENTIFIER_KEY = "table_identifier";
 
-  /** JobConf key for the chained maintenance task list. */
-  static final String TASKS_KEY = "tasks";
-
-  /**
-   * Nested {@code tasks[]} object that holds {@link #CATALOG_NAME_KEY} and {@link
-   * #TABLE_IDENTIFIER_KEY}.
-   */
-  static final String PARAMS_KEY = "params";
-
   private static final String REWRITE_DATA_FILES_TEMPLATE = "builtin-iceberg-rewrite-data-files";
   private static final String REWRITE_MANIFESTS_TEMPLATE = "builtin-iceberg-rewrite-manifests";
   private static final String EXPIRE_SNAPSHOTS_TEMPLATE = "builtin-iceberg-expire-snapshots";
   private static final String REMOVE_ORPHAN_FILES_TEMPLATE = "builtin-iceberg-remove-orphan-files";
-  private static final String MAINTENANCE_TASK_TEMPLATE = "builtin-iceberg-maintenance-task";
+  private static final String UPDATE_STATS_TEMPLATE = "builtin-iceberg-update-stats";
 
   private static final Set<String> STANDALONE_MUTATING_TEMPLATES =
       ImmutableSet.of(
           REWRITE_DATA_FILES_TEMPLATE,
           REWRITE_MANIFESTS_TEMPLATE,
           EXPIRE_SNAPSHOTS_TEMPLATE,
-          REMOVE_ORPHAN_FILES_TEMPLATE);
+          REMOVE_ORPHAN_FILES_TEMPLATE,
+          UPDATE_STATS_TEMPLATE);
 
   private BuiltinIcebergMaintenanceJobAuthorizer() {}
 
   /**
-   * Requires {@code MODIFY_TABLE} on every target table of a mutating built-in Iceberg job.
+   * Requires {@code MODIFY_TABLE} on the target table of a mutating built-in Iceberg job.
    *
    * <p>The check is skipped when authorization is disabled, and for templates that do not mutate
-   * table data or metadata. Unparseable catalog or table values fail the request instead of
-   * skipping authorization.
+   * table data or write table statistics. Unparseable catalog or table values fail the request
+   * instead of skipping authorization.
    *
    * @param metalake metalake name
    * @param jobTemplateName job template being run
@@ -116,12 +105,11 @@ final class BuiltinIcebergMaintenanceJobAuthorizer {
    * MODIFY_TABLE}.
    *
    * @param jobTemplateName job template name
-   * @return {@code true} for the five mutating built-in Iceberg maintenance templates
+   * @return {@code true} for the five standalone built-in Iceberg templates that mutate a table
    */
   @VisibleForTesting
   static boolean requiresModifyTable(@Nullable String jobTemplateName) {
-    return STANDALONE_MUTATING_TEMPLATES.contains(jobTemplateName)
-        || MAINTENANCE_TASK_TEMPLATE.equals(jobTemplateName);
+    return STANDALONE_MUTATING_TEMPLATES.contains(jobTemplateName);
   }
 
   /**
@@ -137,9 +125,6 @@ final class BuiltinIcebergMaintenanceJobAuthorizer {
   static List<NameIdentifier> parseTargetTables(
       String metalake, String jobTemplateName, @Nullable Map<String, String> jobConf) {
     Map<String, String> conf = jobConf != null ? jobConf : Collections.emptyMap();
-    if (MAINTENANCE_TASK_TEMPLATE.equals(jobTemplateName)) {
-      return parseMaintenanceTaskTables(metalake, conf.get(TASKS_KEY));
-    }
     if (STANDALONE_MUTATING_TEMPLATES.contains(jobTemplateName)) {
       return Collections.singletonList(
           toTableIdentifier(
@@ -154,52 +139,6 @@ final class BuiltinIcebergMaintenanceJobAuthorizer {
   private static boolean authorizationEnabled() {
     Config config = GravitinoEnv.getInstance().config();
     return config != null && Boolean.TRUE.equals(config.get(Configs.ENABLE_AUTHORIZATION));
-  }
-
-  private static List<NameIdentifier> parseMaintenanceTaskTables(
-      String metalake, @Nullable String tasksJson) {
-    if (Strings.isNullOrEmpty(tasksJson) || tasksJson.trim().isEmpty()) {
-      throw new IllegalArgumentException(
-          "Job template builtin-iceberg-maintenance-task requires jobConf key 'tasks'");
-    }
-
-    List<Map<String, Object>> tasks;
-    try {
-      tasks =
-          JsonUtils.anyFieldMapper()
-              .readValue(tasksJson, new TypeReference<List<Map<String, Object>>>() {});
-    } catch (JsonProcessingException e) {
-      throw new IllegalArgumentException(
-          "Job template builtin-iceberg-maintenance-task has invalid tasks JSON", e);
-    }
-    if (tasks == null || tasks.isEmpty()) {
-      throw new IllegalArgumentException(
-          "Job template builtin-iceberg-maintenance-task requires a non-empty tasks array");
-    }
-
-    Set<NameIdentifier> tables = Sets.newLinkedHashSet();
-    for (int i = 0; i < tasks.size(); i++) {
-      Map<String, Object> task = tasks.get(i);
-      if (task == null) {
-        throw new IllegalArgumentException(
-            "Job template builtin-iceberg-maintenance-task tasks[" + i + "] must not be null");
-      }
-      Object paramsRaw = task.get(PARAMS_KEY);
-      if (!(paramsRaw instanceof Map)) {
-        throw new IllegalArgumentException(
-            "Job template builtin-iceberg-maintenance-task tasks["
-                + i
-                + "] requires params with catalog_name and table_identifier");
-      }
-      Map<?, ?> params = (Map<?, ?>) paramsRaw;
-      tables.add(
-          toTableIdentifier(
-              metalake,
-              stringValue(params.get(CATALOG_NAME_KEY)),
-              stringValue(params.get(TABLE_IDENTIFIER_KEY)),
-              MAINTENANCE_TASK_TEMPLATE));
-    }
-    return List.copyOf(tables);
   }
 
   private static NameIdentifier toTableIdentifier(
@@ -244,10 +183,5 @@ final class BuiltinIcebergMaintenanceJobAuthorizer {
         String.join(
             HierarchicalSchemaUtil.schemaSeparator(), Arrays.copyOf(levels, levels.length - 1));
     return NameIdentifierUtil.ofTable(metalake, catalogName.trim(), schema, table);
-  }
-
-  @Nullable
-  private static String stringValue(@Nullable Object value) {
-    return value == null ? null : String.valueOf(value);
   }
 }

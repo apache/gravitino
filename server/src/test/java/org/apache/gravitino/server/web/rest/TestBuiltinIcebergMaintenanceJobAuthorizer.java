@@ -77,10 +77,10 @@ public class TestBuiltinIcebergMaintenanceJobAuthorizer {
         BuiltinIcebergMaintenanceJobAuthorizer.requiresModifyTable(
             "builtin-iceberg-remove-orphan-files"));
     Assertions.assertTrue(
+        BuiltinIcebergMaintenanceJobAuthorizer.requiresModifyTable("builtin-iceberg-update-stats"));
+    Assertions.assertFalse(
         BuiltinIcebergMaintenanceJobAuthorizer.requiresModifyTable(
             "builtin-iceberg-maintenance-task"));
-    Assertions.assertFalse(
-        BuiltinIcebergMaintenanceJobAuthorizer.requiresModifyTable("builtin-iceberg-update-stats"));
     Assertions.assertFalse(
         BuiltinIcebergMaintenanceJobAuthorizer.requiresModifyTable(
             "builtin-iceberg-update-manifest-stats"));
@@ -98,6 +98,12 @@ public class TestBuiltinIcebergMaintenanceJobAuthorizer {
             METALAKE, "builtin-iceberg-rewrite-data-files", jobConf);
     Assertions.assertEquals(
         List.of(NameIdentifier.of(METALAKE, "iceberg", "db", "sample")), tables);
+
+    List<NameIdentifier> statsTables =
+        BuiltinIcebergMaintenanceJobAuthorizer.parseTargetTables(
+            METALAKE, "builtin-iceberg-update-stats", jobConf);
+    Assertions.assertEquals(
+        List.of(NameIdentifier.of(METALAKE, "iceberg", "db", "sample")), statsTables);
   }
 
   @Test
@@ -109,24 +115,6 @@ public class TestBuiltinIcebergMaintenanceJobAuthorizer {
             METALAKE, "builtin-iceberg-expire-snapshots", jobConf);
     Assertions.assertEquals(
         List.of(NameIdentifier.of(METALAKE, "iceberg", "a:b:c", "events")), tables);
-  }
-
-  @Test
-  public void testParseMaintenanceTaskTablesFromParams() {
-    String tasks =
-        "["
-            + "{\"params\":{\"catalog_name\":\"iceberg\",\"table_identifier\":\"db.t1\"}},"
-            + "{\"params\":{\"catalog_name\":\"iceberg\",\"table_identifier\":\"db.t2\"}},"
-            + "{\"params\":{\"catalog_name\":\"iceberg\",\"table_identifier\":\"db.t1\"}}"
-            + "]";
-    List<NameIdentifier> tables =
-        BuiltinIcebergMaintenanceJobAuthorizer.parseTargetTables(
-            METALAKE, "builtin-iceberg-maintenance-task", ImmutableMap.of("tasks", tasks));
-    Assertions.assertEquals(
-        List.of(
-            NameIdentifier.of(METALAKE, "iceberg", "db", "t1"),
-            NameIdentifier.of(METALAKE, "iceberg", "db", "t2")),
-        tables);
   }
 
   @Test
@@ -147,7 +135,7 @@ public class TestBuiltinIcebergMaintenanceJobAuthorizer {
             () ->
                 BuiltinIcebergMaintenanceJobAuthorizer.parseTargetTables(
                     METALAKE,
-                    "builtin-iceberg-remove-orphan-files",
+                    "builtin-iceberg-update-stats",
                     ImmutableMap.of("catalog_name", "iceberg")));
     Assertions.assertTrue(missingTable.getMessage().contains("table_identifier"));
   }
@@ -164,29 +152,6 @@ public class TestBuiltinIcebergMaintenanceJobAuthorizer {
   }
 
   @Test
-  public void testParseRejectsInvalidMaintenanceTasks() {
-    Assertions.assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            BuiltinIcebergMaintenanceJobAuthorizer.parseTargetTables(
-                METALAKE, "builtin-iceberg-maintenance-task", ImmutableMap.of()));
-    Assertions.assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            BuiltinIcebergMaintenanceJobAuthorizer.parseTargetTables(
-                METALAKE,
-                "builtin-iceberg-maintenance-task",
-                ImmutableMap.of("tasks", "not-json")));
-    Assertions.assertThrows(
-        IllegalArgumentException.class,
-        () ->
-            BuiltinIcebergMaintenanceJobAuthorizer.parseTargetTables(
-                METALAKE,
-                "builtin-iceberg-maintenance-task",
-                ImmutableMap.of("tasks", "[{\"params\":{\"catalog_name\":\"iceberg\"}}]")));
-  }
-
-  @Test
   public void testAuthorizeSkipsWhenAuthorizationDisabled() {
     Mockito.when(config.get(Configs.ENABLE_AUTHORIZATION)).thenReturn(false);
     try (MockedStatic<MetadataAuthzHelper> helper = Mockito.mockStatic(MetadataAuthzHelper.class)) {
@@ -197,40 +162,29 @@ public class TestBuiltinIcebergMaintenanceJobAuthorizer {
   }
 
   @Test
-  public void testAuthorizeSkipsNonMutatingTemplates() {
+  public void testAuthorizeSkipsMaintenanceTaskAndOtherUncheckedTemplates() {
     try (MockedStatic<MetadataAuthzHelper> helper = Mockito.mockStatic(MetadataAuthzHelper.class)) {
       BuiltinIcebergMaintenanceJobAuthorizer.authorize(
           METALAKE,
-          "builtin-iceberg-update-stats",
+          "builtin-iceberg-maintenance-task",
+          ImmutableMap.of("tasks", "[{\"params\":{\"catalog_name\":\"iceberg\"}}]"));
+      BuiltinIcebergMaintenanceJobAuthorizer.authorize(
+          METALAKE,
+          "builtin-iceberg-update-manifest-stats",
           ImmutableMap.of("catalog_name", "iceberg", "table_identifier", "db.t"));
       helper.verify(() -> MetadataAuthzHelper.checkAccess(any(), any(), any()), never());
     }
   }
 
   @Test
-  public void testAuthorizeRequiresModifyTableOnEveryTarget() {
-    NameIdentifier allowed = NameIdentifier.of(METALAKE, "iceberg", "db", "t1");
-    NameIdentifier denied = NameIdentifier.of(METALAKE, "iceberg", "db", "t2");
-    String tasks =
-        "["
-            + "{\"params\":{\"catalog_name\":\"iceberg\",\"table_identifier\":\"db.t1\"}},"
-            + "{\"params\":{\"catalog_name\":\"iceberg\",\"table_identifier\":\"db.t2\"}}"
-            + "]";
-
+  public void testAuthorizeRequiresModifyTableOnTarget() {
+    NameIdentifier table = NameIdentifier.of(METALAKE, "iceberg", "db", "sample");
     try (MockedStatic<MetadataAuthzHelper> helper = Mockito.mockStatic(MetadataAuthzHelper.class)) {
       helper
           .when(
               () ->
                   MetadataAuthzHelper.checkAccess(
-                      eq(allowed),
-                      eq(Entity.EntityType.TABLE),
-                      eq(AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION)))
-          .thenReturn(true);
-      helper
-          .when(
-              () ->
-                  MetadataAuthzHelper.checkAccess(
-                      eq(denied),
+                      eq(table),
                       eq(Entity.EntityType.TABLE),
                       eq(AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION)))
           .thenReturn(false);
@@ -241,8 +195,8 @@ public class TestBuiltinIcebergMaintenanceJobAuthorizer {
               () ->
                   BuiltinIcebergMaintenanceJobAuthorizer.authorize(
                       METALAKE,
-                      "builtin-iceberg-maintenance-task",
-                      ImmutableMap.of("tasks", tasks)));
+                      "builtin-iceberg-update-stats",
+                      ImmutableMap.of("catalog_name", "iceberg", "table_identifier", "db.sample")));
       Assertions.assertTrue(exception.getMessage().contains("MODIFY_TABLE"));
     }
   }
