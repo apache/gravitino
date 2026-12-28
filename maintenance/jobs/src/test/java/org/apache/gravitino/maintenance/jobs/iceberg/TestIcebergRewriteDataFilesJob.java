@@ -660,4 +660,20 @@ public class TestIcebergRewriteDataFilesJob {
         () -> IcebergRewriteDataFilesJob.validateRewriteResults(Collections.emptyList()));
     assertDoesNotThrow(() -> IcebergRewriteDataFilesJob.validateRewriteResults(null));
   }
+
+  @Test
+  public void testValidateRewriteResultsFailsWhenCommitsFailedWithZeroFileCounts() {
+    IllegalStateException ex =
+        assertThrows(
+            IllegalStateException.class,
+            () -> IcebergRewriteDataFilesJob.validateRewriteResults(0, 0, 2));
+    assertTrue(ex.getMessage().contains("0 data files rewritten"));
+    assertTrue(ex.getMessage().contains("2 rewrite commits failed"));
+
+    // Partial success with failed commits still succeeds
+    assertDoesNotThrow(() -> IcebergRewriteDataFilesJob.validateRewriteResults(3, 0, 2));
+
+    // Genuine no-op succeeds
+    assertDoesNotThrow(() -> IcebergRewriteDataFilesJob.validateRewriteResults(0, 0, 0));
+  }
 }

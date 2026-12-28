@@ -20,21 +20,49 @@ package org.apache.gravitino.maintenance.jobs.iceberg;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 import org.apache.gravitino.job.JobTemplateProvider;
 import org.apache.gravitino.job.SparkJobTemplate;
 import org.apache.gravitino.maintenance.jobs.BuiltInJob;
 import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfigUtils;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
+import org.apache.iceberg.RewriteFiles;
+import org.apache.iceberg.SortDirection;
+import org.apache.iceberg.SortOrder;
+import org.apache.iceberg.Table;
+import org.apache.iceberg.Transaction;
+import org.apache.iceberg.actions.RewriteDataFiles;
+import org.apache.iceberg.expressions.Expression;
+import org.apache.iceberg.spark.ExtendedParser;
+import org.apache.iceberg.spark.SparkV2Filters;
+import org.apache.iceberg.spark.actions.SparkActions;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.SparkSession;
+import org.apache.spark.sql.catalyst.analysis.Analyzer;
+import org.apache.spark.sql.catalyst.expressions.GenericRowWithSchema;
+import org.apache.spark.sql.catalyst.plans.logical.Filter;
+import org.apache.spark.sql.catalyst.plans.logical.LogicalPlan;
+import org.apache.spark.sql.connector.expressions.filter.Predicate;
+import org.apache.spark.sql.execution.datasources.v2.DataSourceV2Strategy$;
+import org.apache.spark.sql.types.DataTypes;
+import org.apache.spark.sql.types.StructType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import scala.Option;
 
 /**
  * Built-in job for rewriting Iceberg table data files.
@@ -53,6 +81,8 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
   // Valid strategy values for Iceberg rewrite_data_files procedure
   private static final String STRATEGY_BINPACK = "binpack";
   private static final String STRATEGY_SORT = "sort";
+  private static final Pattern ZORDER_PATTERN =
+      Pattern.compile("^zorder\\s*\\((.*)\\)$", Pattern.CASE_INSENSITIVE);
 
   @Override
   public SparkJobTemplate jobTemplate() {
@@ -371,6 +401,13 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
    * Runs {@code rewrite_data_files} on an existing Spark session. Shared by CLI {@link #main} and
    * TMS {@link #executeAndCollectAfter}.
    *
+   * <p>When {@code partial-progress.enabled=true}, Iceberg 1.12.0 can return zero for both {@code
+   * rewritten_data_files_count} and {@code failed_data_files_count} even when every file group
+   * rewrote successfully and every commit conflicted, because {@code failedDataFilesCount()} only
+   * counts rewrite failures and default {@code partial-progress.max-failed-commits} permits all
+   * commits to fail. That path therefore runs via {@link SparkActions} with commit-failure tracking
+   * on the Iceberg {@link Table}.
+   *
    * @return procedure result rows
    */
   static List<Row> execute(
@@ -382,6 +419,15 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
       @Nullable String whereClause,
       @Nullable String optionsJson) {
     validateStrategy(strategy);
+    Map<String, String> options =
+        optionsJson != null && !optionsJson.isEmpty()
+            ? parseOptionsJson(optionsJson)
+            : Collections.emptyMap();
+    if (Boolean.parseBoolean(options.get("partial-progress.enabled"))) {
+      Table table = IcebergJobUtils.loadIcebergTable(spark, catalogName, tableIdentifier);
+      return executeRewriteWithCommitTracking(
+          spark, catalogName, tableIdentifier, table, strategy, sortOrder, whereClause, options);
+    }
     String sql =
         buildProcedureCall(
             catalogName, tableIdentifier, strategy, sortOrder, whereClause, optionsJson);
@@ -392,11 +438,50 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
   }
 
   /**
-   * Fails the job when every rewrite commit failed and no data files were rewritten.
+   * Executes {@code rewrite_data_files} via {@link SparkActions} while tracking commit failures on
+   * {@code table.newRewrite()} and {@code table.newTransaction().newRewrite()}.
+   */
+  @VisibleForTesting
+  static List<Row> executeRewriteWithCommitTracking(
+      SparkSession spark,
+      String catalogName,
+      String tableIdentifier,
+      Table table,
+      @Nullable String strategy,
+      @Nullable String sortOrder,
+      @Nullable String whereClause,
+      Map<String, String> options) {
+    AtomicInteger failedCommits = new AtomicInteger(0);
+    Table trackedTable = trackCommitFailures(table, failedCommits);
+    RewriteDataFiles action = SparkActions.get(spark).rewriteDataFiles(trackedTable);
+    if (STRATEGY_SORT.equals(strategy)) {
+      applySortOrder(spark, table, action, sortOrder);
+    } else {
+      action = action.binPack();
+    }
+    if (whereClause != null && !whereClause.isEmpty()) {
+      action = action.filter(parseWhereFilter(spark, catalogName, tableIdentifier, whereClause));
+    }
+    if (!options.isEmpty()) {
+      action = action.options(options);
+    }
+    LOG.info(
+        "Executing Iceberg rewrite_data_files with commit tracking on {}.{} (options={})",
+        catalogName,
+        tableIdentifier,
+        options);
+    RewriteDataFiles.Result result = action.execute();
+    validateRewriteResults(
+        result.rewrittenDataFilesCount(), result.failedDataFilesCount(), failedCommits.get());
+    return Collections.singletonList(toProcedureResultRow(result));
+  }
+
+  /**
+   * Fails the job when no data files were rewritten and either file rewrites or commits failed.
    *
    * <p>When {@code partial-progress.enabled=true}, Iceberg's {@code rewrite_data_files} procedure
-   * returns normally even if every commit failed, reporting {@code rewritten_data_files_count = 0}
-   * and {@code failed_data_files_count > 0}.
+   * returns normally even if every commit failed, and {@code failedDataFilesCount()} may still be
+   * {@code 0} when every file group rewrote cleanly but every commit conflicted.
    *
    * @param results procedure result rows
    * @throws IllegalStateException if no data files were rewritten and at least one data file failed
@@ -410,14 +495,208 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
     if (result.size() < 4 || result.isNullAt(0) || result.isNullAt(3)) {
       return;
     }
-    int rewrittenFiles = result.getInt(0);
-    int failedFiles = result.getInt(3);
-    if (rewrittenFiles == 0 && failedFiles > 0) {
+    validateRewriteResults(result.getInt(0), result.getInt(3), 0);
+  }
+
+  /**
+   * Fails the job when no data files were rewritten and either data files or commits failed.
+   *
+   * @param rewrittenFiles number of committed rewritten data files
+   * @param failedFiles number of failed data files reported by Iceberg
+   * @param failedCommits number of failed {@code RewriteFiles#commit()} calls observed
+   * @throws IllegalStateException if {@code rewrittenFiles == 0} and any failure occurred
+   */
+  @VisibleForTesting
+  static void validateRewriteResults(int rewrittenFiles, int failedFiles, int failedCommits) {
+    if (rewrittenFiles == 0 && (failedFiles > 0 || failedCommits > 0)) {
       throw new IllegalStateException(
           String.format(
-              "Iceberg rewrite_data_files failed: 0 data files rewritten and %d data files failed",
-              failedFiles));
+              "Iceberg rewrite_data_files failed: 0 data files rewritten, %d data files failed, "
+                  + "%d rewrite commits failed",
+              failedFiles, failedCommits));
     }
+  }
+
+  /**
+   * Wraps an Iceberg {@link Table} in a dynamic proxy that counts failed {@link
+   * RewriteFiles#commit()} calls from {@code newRewrite()} and {@code
+   * newTransaction().newRewrite()} while preserving all underlying exceptions and behavior.
+   */
+  @VisibleForTesting
+  static Table trackCommitFailures(Table table, AtomicInteger failedCommits) {
+    Class<?>[] interfaces = collectAllInterfaces(table.getClass());
+    return (Table)
+        Proxy.newProxyInstance(
+            table.getClass().getClassLoader(),
+            interfaces,
+            (proxy, method, args) -> {
+              if (isObjectMethod(method)) {
+                return invokeObjectMethod(proxy, table, method, args);
+              }
+              Object result;
+              try {
+                result = method.invoke(table, args);
+              } catch (InvocationTargetException e) {
+                throw e.getCause();
+              }
+              if ("newRewrite".equals(method.getName())
+                  && method.getParameterCount() == 0
+                  && result instanceof RewriteFiles) {
+                return wrapRewriteFiles((RewriteFiles) result, failedCommits);
+              }
+              if ("newTransaction".equals(method.getName())
+                  && method.getParameterCount() == 0
+                  && result instanceof Transaction) {
+                return wrapTransaction((Transaction) result, failedCommits);
+              }
+              return result;
+            });
+  }
+
+  private static Transaction wrapTransaction(Transaction tx, AtomicInteger failedCommits) {
+    return (Transaction)
+        Proxy.newProxyInstance(
+            tx.getClass().getClassLoader(),
+            collectAllInterfaces(tx.getClass()),
+            (proxy, method, args) -> {
+              if (isObjectMethod(method)) {
+                return invokeObjectMethod(proxy, tx, method, args);
+              }
+              Object result;
+              try {
+                result = method.invoke(tx, args);
+              } catch (InvocationTargetException e) {
+                throw e.getCause();
+              }
+              if ("newRewrite".equals(method.getName())
+                  && method.getParameterCount() == 0
+                  && result instanceof RewriteFiles) {
+                return wrapRewriteFiles((RewriteFiles) result, failedCommits);
+              }
+              return result;
+            });
+  }
+
+  private static RewriteFiles wrapRewriteFiles(
+      RewriteFiles rewriteFiles, AtomicInteger failedCommits) {
+    return (RewriteFiles)
+        Proxy.newProxyInstance(
+            rewriteFiles.getClass().getClassLoader(),
+            collectAllInterfaces(rewriteFiles.getClass()),
+            (proxy, method, args) -> {
+              if (isObjectMethod(method)) {
+                return invokeObjectMethod(proxy, rewriteFiles, method, args);
+              }
+              try {
+                Object result = method.invoke(rewriteFiles, args);
+                return result == rewriteFiles ? proxy : result;
+              } catch (InvocationTargetException e) {
+                if ("commit".equals(method.getName()) && method.getParameterCount() == 0) {
+                  failedCommits.incrementAndGet();
+                }
+                throw e.getCause();
+              }
+            });
+  }
+
+  private static Class<?>[] collectAllInterfaces(Class<?> type) {
+    Set<Class<?>> interfaces = new LinkedHashSet<>();
+    for (Class<?> c = type; c != null; c = c.getSuperclass()) {
+      Collections.addAll(interfaces, c.getInterfaces());
+    }
+    return interfaces.toArray(new Class<?>[0]);
+  }
+
+  private static boolean isObjectMethod(Method method) {
+    return method.getDeclaringClass() == Object.class;
+  }
+
+  private static Object invokeObjectMethod(
+      Object proxy, Object delegate, Method method, @Nullable Object[] args) {
+    switch (method.getName()) {
+      case "equals":
+        return proxy == args[0] || delegate.equals(args[0]);
+      case "hashCode":
+        return delegate.hashCode();
+      case "toString":
+        return delegate.toString();
+      default:
+        throw new IllegalStateException("Unexpected Object method: " + method.getName());
+    }
+  }
+
+  private static void applySortOrder(
+      SparkSession spark, Table table, RewriteDataFiles action, @Nullable String sortOrder) {
+    if (sortOrder == null || sortOrder.trim().isEmpty()) {
+      action.sort();
+      return;
+    }
+    String trimmed = sortOrder.trim();
+    Matcher matcher = ZORDER_PATTERN.matcher(trimmed);
+    if (matcher.matches()) {
+      String[] rawColumns = matcher.group(1).split(",");
+      List<String> columns = new ArrayList<>();
+      for (String rawColumn : rawColumns) {
+        String col = rawColumn.trim();
+        if (!col.isEmpty()) {
+          columns.add(col);
+        }
+      }
+      action.zOrder(columns.toArray(new String[0]));
+      return;
+    }
+    SortOrder.Builder builder = SortOrder.builderFor(table.schema());
+    for (ExtendedParser.RawOrderField field : ExtendedParser.parseSortOrder(spark, trimmed)) {
+      if (field.direction() == SortDirection.ASC) {
+        builder.asc(field.term(), field.nullOrder());
+      } else {
+        builder.desc(field.term(), field.nullOrder());
+      }
+    }
+    action.sort(builder.build());
+  }
+
+  private static Expression parseWhereFilter(
+      SparkSession spark, String catalogName, String tableIdentifier, String whereClause) {
+    try {
+      String qualifiedTable = IcebergJobUtils.qualifyCatalogTableSql(catalogName, tableIdentifier);
+      LogicalPlan tablePlan = spark.table(qualifiedTable).queryExecution().logical();
+      org.apache.spark.sql.catalyst.expressions.Expression parsed =
+          spark.sessionState().sqlParser().parseExpression(whereClause);
+      Analyzer analyzer = spark.sessionState().analyzer();
+      Filter filterPlan = new Filter(parsed, tablePlan);
+      LogicalPlan analyzed = analyzer.execute(filterPlan);
+      org.apache.spark.sql.catalyst.expressions.Expression resolved =
+          ((Filter) analyzed).condition();
+      Option<Predicate> translated = DataSourceV2Strategy$.MODULE$.translateFilterV2(resolved);
+      if (translated.isEmpty()) {
+        throw new IllegalArgumentException(
+            "Cannot translate where clause to Iceberg filter: " + whereClause);
+      }
+      return SparkV2Filters.convert(translated.get());
+    } catch (RuntimeException e) {
+      throw e;
+    } catch (Exception e) {
+      throw new IllegalArgumentException(
+          "Failed to parse where clause for rewrite_data_files: " + whereClause, e);
+    }
+  }
+
+  private static Row toProcedureResultRow(RewriteDataFiles.Result result) {
+    StructType schema =
+        new StructType()
+            .add("rewritten_data_files_count", DataTypes.IntegerType)
+            .add("added_data_files_count", DataTypes.IntegerType)
+            .add("rewritten_bytes_count", DataTypes.LongType)
+            .add("failed_data_files_count", DataTypes.IntegerType);
+    return new GenericRowWithSchema(
+        new Object[] {
+          result.rewrittenDataFilesCount(),
+          result.addedDataFilesCount(),
+          result.rewrittenBytesCount(),
+          result.failedDataFilesCount()
+        },
+        schema);
   }
 
   @Override
