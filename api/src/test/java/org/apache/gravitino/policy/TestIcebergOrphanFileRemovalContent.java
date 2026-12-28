@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.policy;
 
+import java.util.Map;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -127,5 +128,25 @@ class TestIcebergOrphanFileRemovalContent {
               () -> PolicyContents.icebergOrphanFileRemoval(3, location, true).validate());
       Assertions.assertTrue(error.getMessage().contains("location"));
     }
+  }
+
+  @Test
+  void rejectsReservedUpdaterOptions() {
+    IllegalArgumentException ex =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergOrphanFileRemoval(
+                        3L,
+                        null,
+                        false,
+                        null,
+                        null,
+                        null,
+                        null,
+                        Map.of(),
+                        Map.of("dry_run", "true"))
+                    .validate());
+    Assertions.assertTrue(ex.getMessage().contains("dry_run"));
   }
 }

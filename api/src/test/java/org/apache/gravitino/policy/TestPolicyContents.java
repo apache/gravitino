@@ -516,6 +516,69 @@ public class TestPolicyContents {
         PolicyContents.accessControl(privileges, Collections.singletonList("data_engineer")));
   }
 
+  @Test
+  void testExecutableContentAcceptsSparkCatalogJobOptions() {
+    Map<String, String> jobOptions =
+        ImmutableMap.of(
+            "spark.executor.memory",
+            "4g",
+            "type",
+            "rest",
+            "uri",
+            "http://irc",
+            "warehouse",
+            "s3://wh",
+            "spark.sql.catalog.iceberg.type",
+            "rest");
+    PolicyContents.icebergSnapshotExpiration(7L, 3L, false, null, null, null, jobOptions, Map.of())
+        .validate();
+    PolicyContents.icebergSnapshotExpiration(
+            7L,
+            3L,
+            false,
+            null,
+            null,
+            null,
+            ImmutableMap.of("spark.sql.catalog.iceberg.uri", "http://irc"),
+            Map.of())
+        .validate();
+  }
+
+  @Test
+  void testExecutableContentRejectsReservedOptionBagKeys() {
+    IllegalArgumentException jobEx =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergSnapshotExpiration(
+                        7L,
+                        3L,
+                        false,
+                        null,
+                        null,
+                        null,
+                        ImmutableMap.of("older_than", "1"),
+                        Map.of())
+                    .validate());
+    Assertions.assertTrue(jobEx.getMessage().contains("older_than"));
+
+    IllegalArgumentException updaterEx =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergSnapshotExpiration(
+                        7L,
+                        3L,
+                        false,
+                        null,
+                        null,
+                        null,
+                        Map.of(),
+                        ImmutableMap.of("olderThanDays", "7"))
+                    .validate());
+    Assertions.assertTrue(updaterEx.getMessage().contains("olderThanDays"));
+  }
+
   private static Map<String, String> mapOf(String key, String value) {
     Map<String, String> map = new HashMap<>();
     map.put(key, value);

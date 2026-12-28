@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.policy;
 
+import java.util.Map;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -65,5 +66,17 @@ class TestIcebergRewriteManifestsContent {
         PolicyContents.icebergRewriteManifests(null, Integer.MAX_VALUE, (Boolean) null);
     largestSpec.validate();
     Assertions.assertEquals(Integer.MAX_VALUE, largestSpec.specId());
+  }
+
+  @Test
+  void testValidateRejectsReservedJobOptions() {
+    IllegalArgumentException ex =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergRewriteManifests(
+                        100L, 0, false, null, null, null, Map.of("spec_id", "1"), Map.of())
+                    .validate());
+    Assertions.assertTrue(ex.getMessage().contains("spec_id"));
   }
 }
