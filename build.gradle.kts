@@ -644,6 +644,7 @@ fun excludePackagesForSparkConnector(project: Project) {
 
 val commonsBeanutilsVersion: String = libs.versions.commons.beanutils.get()
 val httpcore5Version: String = libs.versions.httpcore5.get()
+val aliyunTeaVersion: String = libs.versions.aliyun.tea.get()
 val jsr305Dependency = libs.jsr305
 
 subprojects {
@@ -682,6 +683,13 @@ subprojects {
     resolutionStrategy.force("org.xerial.snappy:snappy-java:$snappyJavaVersion")
     resolutionStrategy.force("org.apache.httpcomponents.core5:httpcore5:$httpcore5Version")
     resolutionStrategy.force("org.apache.httpcomponents.core5:httpcore5-h2:$httpcore5Version")
+    // Pin com.aliyun:tea before resolution so credentials-java's [1.1.14, 2.0.0) range does not
+    // trigger Maven Central maven-metadata.xml lookups on cached CI builds.
+    resolutionStrategy.eachDependency {
+      if (requested.group == "com.aliyun" && requested.name == "tea") {
+        useVersion(aliyunTeaVersion)
+      }
+    }
 
     // Exclude log4j 1.x (CVE-2020-9493, CVSS 9.8) pulled transitively by Hive and Hadoop.
     // The safe log4j-1.2-api bridge from Log4j 2.x is already included in the log4j bundle.
