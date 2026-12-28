@@ -52,9 +52,15 @@ version: 0.3.0.dev0
 name: orders_model
 datasets:
   - name: orders
-    source: sales.public.orders
+    source:
+      kind: table
+      identifier: [sales, public, orders]
     fields:
       - name: amount
+        display_name: Order amount
+        extended_metadata:
+          default_aggregation: sum
+          hidden: false
         expression:
           sql: amount
       - name: dt
@@ -62,6 +68,10 @@ datasets:
           sql: dt
     metrics:
       - name: revenue
+        display_name: Revenue
+        extended_metadata:
+          desired_direction: higher_is_better
+          group_labels: [Sales, Finance]
         expression:
           sql: SUM(amount) FILTER (WHERE dt = '2026-11-26')
       - name: order_count
@@ -107,33 +117,18 @@ release tag, immutable commit, schema version string, and fixtures together when
 release artifact name and the version declared inside the specification are not assumed identical.
 As of this revision no release is available to pin; do not invent its tag or SHA.
 
-The release preparation schedule reported by the Ossie community in the December 1 review is new
-spec proposals by December 6, specification finalization by December 13, followed by release
-preparation for 0.3.0-incubating. These are planning milestones, not a guarantee of a release date.
-The reviewer also reports the community's policy that 0.x patch releases will not break compatibility.
-Still review release notes and explicitly test any subsequent supported release before changing the pin.
+The December 28 review uses Ossie
+[`edc3a0ce`](https://github.com/apache/ossie/tree/edc3a0ce7f2320af3d0364fc95d8895374cbfc17)
+(`0.3.0.dev0`) for the example and proposed mappings below. The original audit used
+`4366ddaeb96f95908c19254aef1eaa9a73ebdc46`. Neither snapshot authorizes imports under a
+development version. The proposed mappings reflect the merged expression changes
+([#817](https://github.com/apache/ossie/pull/817), [#868](https://github.com/apache/ossie/pull/868)),
+metric scoping ([#778](https://github.com/apache/ossie/pull/778)) and relationship cardinality
+([#794](https://github.com/apache/ossie/pull/794)). Compare the entire schema and its semantic
+rules with the release before starting P1. Review release notes and test each later patch before
+changing the pin.
 
-Development SHA `4366ddaeb96f95908c19254aef1eaa9a73ebdc46` is retained only as the historical snapshot
-used for the original audit and example. It is not the implementation target. Ossie
-[#817](https://github.com/apache/ossie/pull/817), merged December 1, already renamed the portable
-document's expression.dialects member to nonportable_dialects. Source-related
-[#704](https://github.com/apache/ossie/pull/704) and
-[#698](https://github.com/apache/ossie/pull/698) were open at this review and must not be treated as
-settled source contracts.
-
-Continue reviewing the Gravitino-side compatibility, discovery API, single extension model, and
-optional-field storage design in this document. All implementation, including native/backend P1,
-waits for the formal 0.3.0-incubating release and a whole-design re-review against that release.
-P1 also depends on the final specification: native sql and dataset metrics follow its expression and
-metric shape. Finalization or agreement on individual sections is not permission to start coding.
-
-The December 4 review identifies ongoing changes in Ossie
-[#868](https://github.com/apache/ossie/pull/868) (sql and dialect semantics) and
-[#778](https://github.com/apache/ossie/pull/778) (dataset-metric column naming). The intended mapping
-below follows that review, remains subject to the released specification, and must be reconciled
-with the release before implementation.
-
-Before enabling the feature, replace the historical schema inventory with one generated from the
+Before enabling the feature, replace the development schema inventory with one generated from the
 release, record every intentional profile restriction, validate all fixtures, and identify the first
 supporting Gravitino release. A changed development snapshot must not silently become a new baseline.
 Legacy support continues to use the actual supported Gravitino fixtures and the historical Ossie
@@ -142,8 +137,8 @@ Legacy support continues to use the actual supported Gravitino fixtures and the 
 ### Complete coverage within existing design boundaries
 
 Cover every member and variant of the selected release core schema in JSON and YAML **except explicitly
-documented intentional restrictions of the existing Gravitino design**. The table below is the historical inventory to reconcile at finalization, not a freeze of the
-pre-release document field names. Coverage means each schema
+documented intentional restrictions of the existing Gravitino design**. The table summarizes the reviewed
+development schema. Coverage means each schema
 member/variant has a supported mapping or an explicit, tested restriction, not that upgrading Ossie
 requires removing unrelated design boundaries. No additional restrictions may be hidden as omissions.
 
@@ -151,9 +146,12 @@ requires removing unrelated design boundaries. No additional restrictions may be
 |---|---|---|
 | Document | version, name, description, ai_context, datasets, relationships, metrics, nonportable_extensions | Existing flat single-model converter; version registry, model name/comment, complete definition |
 | Dataset | name, source, primary_key, unique_keys, description, ai_context, fields, metrics, nonportable_extensions | Add metrics; retain existing relation-source binding and key rules |
-| Field | name, expression, dimension, label, description, datatype, ai_context, nonportable_extensions | Full existing mapping plus sql; dimension.is_time omitted/true/false and empty dimension fixtures |
-| Metric in either scope | name, expression, description, datatype, ai_context, nonportable_extensions | Same Metric value; preserve placement, no flattening |
-| Relationship | name, from, to, from_columns, to_columns, ai_context, nonportable_extensions | Retain compound-key order and existing reference checks; reconcile cardinality in the post-release review below |
+| Field | name, expression, dimension, label, display_name, description, datatype, ai_context, extended_metadata, nonportable_extensions | Full existing mapping plus sql; dimension.is_time omitted/true/false and empty dimension fixtures |
+| Metric in either scope | name, expression, display_name, description, datatype, ai_context, extended_metadata, nonportable_extensions | Same Metric value; preserve placement, no flattening |
+| Relationship | name, from, to, from_columns, to_columns, cardinality, ai_context, nonportable_extensions | Preserve key order, references and explicit cardinality |
+| Source | String or object with kind: table and identifier | Resolve supported relation identifiers as described below |
+| FieldExtendedMetadata | default_aggregation, default_time_granularity, hidden, group_labels | Typed optional field metadata |
+| MetricExtendedMetadata | desired_direction, hidden, group_labels | Typed optional metadata in both scopes |
 | Expression | sql only, dialect variants only, both; dialect/expression per entry | Native dialects remains compatible; portable nonportable_dialects mapping is release-dependent; preserve both as-is, with no precedence |
 | AIContext | String or object with instructions, synonyms, examples, arbitrary additional properties | Preserve deep JSON values and exact numbers on all supported objects |
 | Extensions | vendor_name plus object data | Adapt to existing CustomExtension JSON-text payload, section 6 |
@@ -161,14 +159,23 @@ requires removing unrelated design boundaries. No additional restrictions may be
 | Dialect/Vendor | Arbitrary nonempty strings | Preserve exact values; schema examples are not enums |
 | Optional members | Absent/empty collections where valid, omitted nullable native fields, Unicode names | Do not emit unsupported JSON null or alter ordering/identity |
 
-The existing native source is a NameIdentifier resolved through Gravitino catalog metadata. A raw SQL
-query or arbitrary unresolved source string remains outside the existing Gravitino source profile.
-Reconcile this profile with the finalized table/query-source schema; the exact portable mapping is
-intentionally deferred rather than rejected according to an obsolete development shape. Import
-must return a path-specific error for unsupported sources, not invent a table name or silently change text. Do not add sourceText, a source union, unresolved-source persistence, or a new lineage
-policy as part of this upgrade. Expanding source kinds requires a separate use case and design.
-Sources that use the existing identifier grammar must round-trip using existing escaping rules;
-ambiguous/unrepresentable forms receive an explicit error.
+### Catalog-backed sources
+
+Keep the native NameIdentifier and existing catalog resolution and authorization checks. The
+reviewed schema permits a string (including a query) or a structured table or view reference.
+Gravitino supports only resolvable relation identifiers. A query, unknown kind, unresolved name
+or unrepresentable path fails at the source path. Do not store raw queries or guess missing levels.
+
+- Parse strings with the existing quoted-identifier grammar. Preserve escaped quotes and literal
+  dots within quoted parts.
+- For `kind: table`, pass the ordered, nonempty `identifier` parts directly to NameIdentifier.
+  The final part names the relation. Ossie assigns no fixed catalog or schema meaning to earlier
+  parts. Apply Gravitino's existing namespace rules and reject unsupported depths explicitly.
+  For example, `[sales, public, "orders.v1"]` has three parts. Joining and splitting on dots
+  would incorrectly turn it into four.
+- Propose canonical structured table output for 0.3 regardless of input spelling. Preserve the
+  identifier parts across reimport. Legacy exports keep their existing escaped string format.
+  Neither the input spelling nor the choice of string versus object needs a storage column.
 
 Retain existing catalog-backed source authorization, key/reference validation, naming rules, and
 native-versus-portable model separation. Record each restriction with its rationale and negative
@@ -186,32 +193,45 @@ DTO, storage, and consumer tests, or the documented restriction test. Schema upd
 checks until the manifest is reviewed. Do not claim support for future snapshots or optional external
 vendor specifications based on this core-schema profile.
 
-### Relationship cardinality: post-release review item
+### Relationship cardinality
 
-The reported relationship `cardinality` use case requires explicit review against the released
-Ossie 0.3 schema. The intended coverage is JSON/YAML import, native representation, persistence,
-and export that preserve the declared value. Confirm the released values, omission/default semantics,
-and validation rules before agreeing on the mapping; do not infer them from a development snapshot.
-Gravitino provides this metadata to consumers; query planning and detection of join fanout remain
-consumer responsibilities.
+Add optional `cardinality` to Relationship. For `ManyToOne`, each row in `from` matches at most
+one row in `to`. For `OneToMany`, each row in `to` matches at most one row in `from`.
+`OneToOne` imposes both limits. Reject unsupported values such as `ManyToMany` at the relationship member path.
+The effective default is `ManyToOne`. Preserve absence on historical reads and export, and preserve
+an explicitly supplied `ManyToOne` through storage and export. Never swap endpoints or key arrays
+to encode direction. Consumers handle join fanout and query planning.
 
-Review compatibility for existing models and revisions without `cardinality`, including their
-read/export behavior, and define any default only from the released specification. Include the field
-in the old-client read projection and replacement-protection review so a client that cannot represent
-it cannot silently erase it during a whole-model update. Reconcile storage readers, SDKs, UI/MCP,
-and the P1/P2/P3 scope with the final mapping. This item does not relax the formal-release and
-whole-design re-review gates or start implementation.
-
-Required implementation fixtures cover each released cardinality value, omitted values and invalid
-values with path-specific errors, JSON/YAML import-storage-export round trips, historical revision
-reads, and old-client read/replacement behavior. Include an order-to-order-lines relationship to
-verify metadata preservation without claiming query-time duplicate-count prevention.
+Exercise every value, omission and invalid input in JSON/YAML. Include orders as `from` and order
+lines as `to` with `OneToMany`. Verify the direction and composite field order after revision
+reads, publication and export.
 
 ## 3. Native values and validation
 
 Add optional Metric[] metrics to Dataset and optional String sql to Expression, with Java builders,
 Python values, DTOs, defensive copying, equality, and serialization. Preserve existing constructors,
 getters, and absent/empty distinctions where applicable. Reuse Metric for both scopes.
+
+### Display names and extended metadata
+
+Add optional `displayName` and `extendedMetadata` to Field and Metric in both SDKs and DTOs.
+Map them to `display_name` and `extended_metadata` on interchange. References, collision checks,
+sorting and edit targets continue to use `name`. A field's `label` remains an independent category.
+Use two immutable values with optional members and defensive copies of lists.
+
+| Native value | Portable members | Allowed values in the reviewed snapshot |
+|---|---|---|
+| Both | hidden, group_labels | Boolean and ordered array of strings, respectively |
+| FieldExtendedMetadata | default_aggregation | sum, avg, min, max, count, count_distinct, median, stddev, variance, none |
+| FieldExtendedMetadata | default_time_granularity | day, week, month, quarter, year, auto |
+| MetricExtendedMetadata | desired_direction | higher_is_better, lower_is_better, neutral |
+
+Keep these standard properties separate from vendor extensions. Reject unknown enum values and
+misplaced members such as a field's `desired_direction`. Preserve omission, an empty metadata
+object, explicit false and empty lists distinctly. These hints never change query results or grant
+access. A hidden member remains referenceable and must survive discovery and complete edits.
+
+### Expressions and scope
 
 The proposed native expression contains nonblank sql, nonempty dialects, or both. The native
 dialects member remains backward compatible; its portable document spelling is determined by the
@@ -224,9 +244,18 @@ semantics against the formal release before implementing the native mapping.
 
 Dataset fields and metrics share a local namespace; enforce collisions under reviewed name rules.
 Model metrics and different datasets may have same-named metrics because scope disambiguates them.
-Dataset expressions use local fields or source.column; model expressions use dataset.field and may
+Dataset metric expressions use local fields or source.column; model expressions use dataset.field and may
 use AGG(dataset.metric). Preserve the pinned AGG(source.measure) representation within supported
 sources without claiming Gravitino knows which columns are measures.
+
+Separate field expressions over source columns from dataset **metric** expressions. In a dataset
+metric a bare name must resolve to a declared field. The qualifier `source` is case insensitive.
+A field named `source` shadows it, so that dataset's metrics cannot address source columns.
+Model metrics cannot access source columns. Each AGG takes one reference of the appropriate
+kind and cannot carry FILTER. Rejecting AGG of a field, a bare metric reference or a source
+measure in a field expression requires semantic resolution. Keep these cases in parser/planner
+tests, separate from metadata round trips. Keys and relationship column arrays refer to declared
+fields, even when their underlying source column names differ.
 
 Keep validation layers explicit:
 
@@ -296,9 +325,17 @@ selection, not authenticated capability negotiation. Raw callers that omit or sp
 responsible for the full-replacement payload they construct. Do not add a second contract header,
 capabilities endpoint, opt-in contract parameter, or persisted compatibility marker.
 
-Keep requiredContract as a conceptual content rule, not a new header/field: a full native definition
-containing dataset metrics or sql requires a writer at least T for complete replacement. Existing
-customExtensions with JSON-text data alone do not require T, even after 0.3 import. An editable
+The conceptual requiredContract rule uses member presence in the full native definition. It
+requires a writer at least T for complete replacement if any of these members is present:
+
+- Dataset metrics or expression sql.
+- Field or metric displayName or extendedMetadata in either scope.
+- Relationship cardinality, including an explicit ManyToOne.
+
+An empty metrics array, empty metadata object or explicit hidden=false also requires T.
+Check presence before applying defaults. An omitted cardinality alone never raises the minimum
+version. A structured table source maps to the existing native identifier and adds no new member.
+Existing customExtensions with JSON-text data alone do not require T, even after 0.3 import. An editable
 ossie-version property does not bypass the content rule; section 8 separately checks version/content
 consistency.
 
@@ -309,7 +346,7 @@ consistency.
 | Model/revision metadata listing | Existing behavior | Existing/additive metadata |
 | Create/replace legacy definition | Existing validation and expectedRevision for replacement | Same behavior |
 | Create definition containing new native members | Reject rather than accept data the legacy contract cannot retain | Allow after feature enablement and model-version validation |
-| Replace current definition containing dataset metrics or sql | Reject even if incoming request omits them and expectedRevision matches | Allow with expectedRevision and normal validation |
+| Replace current definition requiring T | Reject even if incoming request omits them and expectedRevision matches | Allow with expectedRevision and normal validation |
 | Rename/comment/unrelated property changes | Preserve complete definition on server | Same |
 | Publish retained revision | Existing authorization and publication rules; no replacement guard | Same |
 
@@ -330,7 +367,10 @@ Construct a response copy; never mutate or save the stored snapshot. For older c
    legacy response encoding of top-level sql, not a precedence rule between the stored representations.
    The original opaque entry remains unchanged in storage and in complete modern responses.
    Preserve other dialect entries and order under a documented stable rule.
-3. Keep the existing native dialects spelling, customExtensions, identity, revision, properties,
+3. Omit displayName and extendedMetadata on fields and model metrics and omit relationship
+   cardinality. This view cannot communicate join direction for OneToMany or uniqueness for
+   OneToOne. Consumers that rely on cardinality must upgrade before using those models.
+4. Keep the existing native dialects spelling, customExtensions, identity, revision, properties,
    publication metadata, and other supported members. Do not change the model's actual ossie-version
    property to pretend a stored migration occurred.
 
@@ -418,7 +458,9 @@ per metric. Sort by model, fixed MODEL/DATASET scope order, dataset, then metric
 model visibility. Missing/unreadable selected snapshots fail the request, not a partial successful list.
 Results for one model use one committed snapshot; there is no new global snapshot promise.
 
-Identifier-only legacy discovery can remain available. Legacy info discovery applies the same response-only sql projection as model loads. It does not
+Modern info results retain displayName and extendedMetadata, including hidden metrics. Apply
+display preferences in presentation lists after authorization. Legacy info discovery applies
+the same response projection as model loads, including metadata omission. It does not
 reject a whole list merely because a model metric uses sql, and it never returns dataset metric info
 through identifier-only/default model discovery. Stored definitions remain complete.
 
@@ -466,15 +508,15 @@ No new tables, columns, indexes, or SQL upgrade scripts are required by this des
 
 | Existing storage | Content change | Required code change |
 |---|---|---|
-| version_info.datasets JSON text | Optional nested metrics; expressions can include sql | DatasetDTO, converter, readers/writers and fixture tests |
-| version_info.metrics JSON text | Optional sql within model metric expressions | ExpressionDTO and snapshot/discovery decoding |
-| version_info.relationships and nested extension values | Same native customExtensions/string data representation | Preserve existing serialization; interchange handles object conversion |
+| version_info.datasets JSON text | Nested metrics, sql, field and metric display names and extended metadata | DatasetDTO, converter, readers/writers and fixture tests |
+| version_info.metrics JSON text | Model metric sql, display names and extended metadata | ExpressionDTO and snapshot/discovery decoding |
+| version_info.relationships and nested extension values | Optional cardinality and existing customExtensions | Preserve absent versus explicit cardinality and JSON-text extension payloads |
 | version_info.custom_extensions | Same root extension JSON array with JSON-text payloads | No column rename or parallel column |
 | version_info.properties, audit, version and publication metadata | Existing representation | No format discriminator derived from editable properties |
 | semantic_model_metric_meta | Existing model-only identities | No scope/dataset columns or new reconciliation |
 | Existing source indexes | Existing resolved relation sources | No new source kind or structural migration |
 
-Use one backward-compatible decoder with optional new fields. Historical JSON lacking sql/metrics
+Use one backward-compatible decoder with optional new fields. Historical JSON lacking the new members
 maps to the existing values. Read-time builders must continue accepting supported legacy fixtures;
 new-write validators must not make old revisions unreadable. No per-revision encoding marker is
 needed, and such a marker would not protect an old binary that does not understand it.
@@ -488,8 +530,8 @@ model-level metric reconciliation remain transactional.
 ### Storage verification
 
 Run against MySQL, PostgreSQL, and H2 even without DDL changes. Test legacy snapshots, modern dataset
-metrics, sql-only and dual expressions, exact extension JSON values, drafts/active revisions,
-publication, deletion, failed replacements, and unchanged model IDs. Verify row counts, revision IDs,
+metrics, sql-only and dual expressions, typed metadata, cardinality, exact extension JSON values,
+drafts/active revisions, publication, deletion, failed replacements, and unchanged model IDs. Verify row counts, revision IDs,
 payload checksums for untouched rows, and publication metadata before and after upgrade tests.
 
 Removing DDL does not establish binary downgrade safety: an old server may reject new JSON members
@@ -515,7 +557,7 @@ fallback for reading/exporting it, not the new-create default. Test this before 
 ### Validate candidate version and content atomically
 
 For create and complete replacement, determine the final property map and definition, then validate
-their consistency. A legacy-version model cannot store dataset metrics or sql: return an actionable
+their consistency. Reject any member requiring T (section 4) in a legacy-version model. Return an actionable
 error asking the caller to update ossie-version. Do not bump it silently. A caller may explicitly
 update the property and definition in the same atomic alter request with expectedRevision; validate
 the final candidate rather than rejecting a temporary intermediate state between changes.
@@ -544,8 +586,9 @@ documents. Reject multi-model input rather than selecting its first model. Route
 version through a registry of known released or explicitly supported legacy shapes; a nonblank
 version alone is insufficient. Do not claim every historical document sharing a dev label is supported.
 
-Source mapping and exact release export structure remain pending formal release and whole-design
-re-review. Each document version accepts only its own schema members; there are no transitional
+Use the source mapping in section 2 for the proposed 0.3 adapter. Confirm the canonical export shape
+against the release. Check both source forms, quoted and dotted parts, invalid identifiers and
+authorization failures. Each version accepts only its own schema members. There are no transitional
 expression input aliases. Keep native dialects and CustomExtension APIs
 stable; portable renames belong in target-version adapters. Do not implement an intermediate
 pre-release mapping and call it released 0.3 support. Explicit off-version conversion tooling, if
@@ -667,8 +710,9 @@ not round-trip. Parser/planner semantic verification remains separate from forma
 
 ### SDKs
 
-Extend existing Dataset/Expression values and DTOs; preserve constructors, getters, and default
-operations. Add optional dataset on existing metric info and explicit info scope options. Do not
+Extend Dataset, Expression, Field, Metric and Relationship values and DTOs. Preserve existing
+constructors, getters and default operations. Expose nullable members without synthesizing defaults.
+Add optional dataset on existing metric info and explicit info scope options. Do not
 create duplicate reference/info types. Reuse the existing X-Client-Version header, keep expectedRevision, and
 surface compatibility failures with upgrade guidance. Use existing server version metadata rather
 than a new endpoint. A current SDK sends its normal version. Application code that rebuilds a definition remains
@@ -687,9 +731,9 @@ its existing client version behavior and the
 server's missing-header convention, not a new capability assertion.
 
 Update registered-tool descriptions for dataset versus model metrics, portable sql versus opaque
-dialect entries, revision and
-client-version replacement rules, metadata-only behavior, and source restrictions. Failures are errors, not
-empty or partial success. Existing native tools are in scope; do not claim interchange tools exist
+dialect entries, display hints, cardinality, revision and client-version replacement rules,
+metadata-only behavior, and source restrictions. Report failures explicitly.
+Existing native tools are in scope; do not claim interchange tools exist
 if not registered. Tests must exercise registered tools and REST helpers, not only dictionary copying.
 
 ### Web UI
@@ -703,6 +747,10 @@ Extend existing authoring, details, metadata editing, revision, import, and expo
 - Validate dataset metrics and field/metric collisions; preserve unedited definition members.
 - Display extension JSON through existing native string values, with object-conversion diagnostics for
   modern export. Do not replace native data with a mutable object or silently reformat untouched text.
+- Show display names with stable identifiers. Honor hidden in pickers and keep hidden items
+  accessible in the editor. Preserve group order and expose only the hints valid for each type.
+- Show relationship direction and distinguish implicit ManyToOne from an explicit selection.
+  Opening and saving an unrelated edit must not materialize defaults.
 - Keep the existing source identifier UI and explain intentional source/profile restrictions.
 - Keep expectedRevision and the existing client-version convention; do not silently retry conflicts.
 - Render historical definitions without forcing new validation; export according to the model's
@@ -743,15 +791,15 @@ rollback. A model-version change is explicit and must be representable; exported
 
 | Area | Concrete changes | Verification |
 |---|---|---|
-| api/.../semantic/{Dataset,Expression,SemanticModelMetric,SemanticModelCatalog}.java | Optional metrics/sql; default nullable dataset(); scoped info overload | Value-model/API compatibility and old implementor tests |
-| common/.../dto/semantic/ and util converters | Optional metrics/sql/dataset; unchanged customExtensions type | Null/empty/order/copying, unknown member rejection, precise JSON tests |
+| api/.../semantic/ | Dataset metrics, sql, display names, typed metadata, cardinality; default nullable dataset(); scoped info overload | Value-model/API compatibility and old implementor tests |
+| common/.../dto/semantic/ and util converters | All new optional members and info scope; unchanged customExtensions type | Null/empty/order/copying, unknown member rejection, precise JSON tests |
 | common/.../dto/requests and server request handling | Existing client version, revision check, stored-content replacement guard and final version/content checks | Raw old/new requests, direct and HTTP entry points |
 | core dispatchers/hooks/events and managed operations | Protect replace/import, project read DTOs only, preserve publication behavior and full event content | No bypass, failure atomicity, concurrent upgrade/replacement |
 | core relational PO/converters, metric services and SQL projections | One decoder, optional nested members, datasets in scoped info projection; no DDL or identity changes | MySQL/PostgreSQL/H2 snapshots, active/draft/publication tests |
 | common/.../semantic/OssieDocumentConverter.java and fixtures | Release-version adapters, model-owned export, extension/properties adapters, post-finalization manifest | YAML/JSON golden fixtures, pinned schema and local checks |
 | clients/client-java and clients/client-python semantic operations/DTOs | Existing client/server version reuse, new members and info scope | Released old clients plus modern/old-server matrix |
 | mcp-server semantic_model tools/client/helpers | Info scope options and existing dictionary/version transport | Registered-tool integration and no-loss tests |
-| web-v2 semanticModel/semanticMetadata utilities, API/store, dialogs/details/expression/export | New metrics/sql behavior, dataset targets, existing extension UI adaptation, version/guard errors | Unit/store concurrency and browser tests |
+| web-v2 semanticModel/semanticMetadata utilities, API/store, dialogs/details/expression/export | Scoped metrics, display hints, cardinality, dataset targets, existing extension UI adaptation, version/guard errors | Unit/store concurrency and browser tests |
 | docs/open-api and user/client/MCP/UI docs | Requests, nullable dataset, scope, headers/errors, intentional restrictions and upgrade guide | OpenAPI build and examples verified against implementation |
 
 Minimum regression cases include: a matching revision with an old client still fails modern replacement;
@@ -768,6 +816,13 @@ Also cover missing/blank/old/current client versions, publication without replac
 version downgrade/removal, combined version+definition updates, explicit upgrade of legacy extension
 payloads, and the changed new-create default versus unchanged stored/historical versions.
 
+For each independently representable member in section 4, test a model where only that member
+requires T. Verify an old
+client can read the projection but cannot replace the model even with a matching revision. Test
+metadata on fields and both metric scopes, including false, empty collections, invalid enums and
+wrong-object properties. Verify dotted identifier parts and omitted versus explicit cardinality
+across native edits, history and JSON/YAML export. Verify MCP and UI retain unedited hidden members.
+
 Run fixture coverage over every pinned schema member/variant, including each intentional restriction.
 Metadata tests do not substitute for query-time execution tests, nor for released-client/backend/browser
 integration. No such future implementation checks are claimed complete by this design document.
@@ -782,14 +837,14 @@ subsequent design agreement.
 
 | Implementation PR | Scope | Depends on | Exit condition |
 |---|---|---|---|
-| P1: native/backend compatibility | Dataset metrics and sql values/DTOs, optional-field storage readers, client-version replacement guard/read projection, lifecycle and Java/Python SDK support; no database DDL | Formal Ossie release, whole-design re-review/agreement and its sub-issue | Old/new client matrix; three-backend history/publication; failure atomicity; modern writes still disabled |
-| P2: discovery and interchange | Existing metric-info type with nullable dataset and scope; release-pinned full-profile JSON/YAML with version-specific members and canonical output; single extension-model conversion | P1 and its own sub-issue | Default compatibility, scoped discovery/auth, member manifest, exact-value round trips and restriction diagnostics |
-| P3: UI/MCP and upgrade delivery | Existing UI flows and registered tools, existing version conventions, browser/tool tests, release/upgrade/recovery documentation and enablement checks | P1, P2 and its own sub-issue | User-facing no-loss paths verified; version combinations covered; all readers compatible before modern writes |
+| P1: native/backend compatibility | Dataset metrics, sql, display names, typed metadata and cardinality in native values/DTOs, storage readers, client-version replacement guard/read projection, lifecycle and Java/Python SDK support; no database DDL | Formal Ossie release, whole-design re-review/agreement and its sub-issue | Old/new client matrix; three-backend history/publication; failure atomicity; modern writes still disabled |
+| P2: discovery and interchange | Existing metric-info type with nullable dataset and scope; release-pinned JSON/YAML including both source forms, typed metadata and cardinality; single extension-model conversion | P1 and its own sub-issue | Default compatibility, scoped discovery/auth, member manifest, exact-value round trips and restriction diagnostics |
+| P3: UI/MCP and upgrade delivery | Display hints, hidden items and relationship direction in existing UI and tools, version conventions, browser/tool tests, release/upgrade/recovery documentation and enablement checks | P1, P2 and its own sub-issue | User-facing no-loss paths verified; version combinations covered; all readers compatible before modern writes |
 
 Gravitino-side compatibility/discovery/extension/storage decisions can be reviewed while Ossie
 stabilizes. Implementation is paused for all three PRs, including P1; do not open implementation
 sub-issues or PRs before the formal release and subsequent whole-design agreement. After release,
-reconcile native sql/dataset-metric members, source and interchange mappings, fixtures, and upgrade
+reconcile all proposed native members, source and interchange mappings, fixtures, and upgrade
 and rollout (section 10) against the pinned release. Specification finalization alone does not lift
 the hold. These dependencies do not add a fourth implementation PR.
 
@@ -804,6 +859,10 @@ covers supported backends. OpenAPI changes require `./gradlew :docs:build`; Dock
 repository tags and flags. Avoid dependency changes that force unrelated connector/runtime upgrades.
 
 ## References
+
+- [Reviewed development schema](https://github.com/apache/ossie/blob/edc3a0ce7f2320af3d0364fc95d8895374cbfc17/core-spec/ossie-schema.json).
+- [Reviewed core specification](https://github.com/apache/ossie/blob/edc3a0ce7f2320af3d0364fc95d8895374cbfc17/core-spec/spec.md).
+- [Upstream serialization fixtures](https://github.com/apache/ossie/blob/edc3a0ce7f2320af3d0364fc95d8895374cbfc17/python/tests/test_serialization.py).
 
 - [Existing Semantic Model design at the audited commit](https://github.com/apache/gravitino/blob/d44140c38146abaf960d851ae66d265f216aa601/design-docs/gravitino-semantic-model-design.md).
 - [Historical development specification, not the release target](https://github.com/apache/ossie/blob/4366ddaeb96f95908c19254aef1eaa9a73ebdc46/core-spec/spec.md).
