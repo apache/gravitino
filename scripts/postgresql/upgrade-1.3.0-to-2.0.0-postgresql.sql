@@ -322,6 +322,7 @@ CREATE TABLE IF NOT EXISTS table_maintenance_action (
     job_id BIGINT,
     table_id BIGINT NOT NULL,
     policy_id BIGINT NOT NULL,
+    policy_type VARCHAR(64) NOT NULL,
     before_metrics_id BIGINT,
     after_metrics_id BIGINT,
     created_at BIGINT NOT NULL,
@@ -338,6 +339,7 @@ COMMENT ON COLUMN table_maintenance_action.action_id IS 'maintenance action id';
 COMMENT ON COLUMN table_maintenance_action.job_id IS 'job run id, maps to job_run_meta.job_run_id';
 COMMENT ON COLUMN table_maintenance_action.table_id IS 'table id from table_meta';
 COMMENT ON COLUMN table_maintenance_action.policy_id IS 'policy id from policy_meta';
+COMMENT ON COLUMN table_maintenance_action.policy_type IS 'policy type snapshot, kept after the policy is deleted';
 COMMENT ON COLUMN table_maintenance_action.before_metrics_id IS 'table_snapshot_metrics.metrics_id for S0 sample';
 COMMENT ON COLUMN table_maintenance_action.after_metrics_id IS 'table_snapshot_metrics.metrics_id for S1 sample';
 COMMENT ON COLUMN table_maintenance_action.created_at IS 'creation timestamp in milliseconds';
@@ -347,6 +349,7 @@ CREATE TABLE IF NOT EXISTS table_snapshot_metrics (
     metrics_id BIGSERIAL PRIMARY KEY,
     table_id BIGINT NOT NULL,
     policy_id BIGINT NOT NULL,
+    policy_type VARCHAR(64) NOT NULL,
     snapshot_id BIGINT NOT NULL,
     metrics_value TEXT NOT NULL,
     created_at BIGINT NOT NULL
@@ -357,6 +360,7 @@ COMMENT ON TABLE table_snapshot_metrics IS 'table snapshot metrics metadata';
 COMMENT ON COLUMN table_snapshot_metrics.metrics_id IS 'metrics row id';
 COMMENT ON COLUMN table_snapshot_metrics.table_id IS 'table id from table_meta';
 COMMENT ON COLUMN table_snapshot_metrics.policy_id IS 'policy id from policy_meta';
+COMMENT ON COLUMN table_snapshot_metrics.policy_type IS 'policy type snapshot, kept after the policy is deleted';
 COMMENT ON COLUMN table_snapshot_metrics.snapshot_id IS 'Iceberg snapshot id';
 COMMENT ON COLUMN table_snapshot_metrics.metrics_value IS 'metrics value as JSON';
 COMMENT ON COLUMN table_snapshot_metrics.created_at IS 'creation timestamp in milliseconds';
@@ -993,3 +997,21 @@ WHERE a.deleted_at = 0
       WHERE r.metalake_id = a.metalake_id AND r.member_type = 'KNOWLEDGE_BASE_ARTICLE'
         AND r.member_id = a.article_id AND r.deleted_at = 0
   );
+
+-- Snapshot policy type onto maintenance history so metrics stay interpretable after policy deletion.
+ALTER TABLE table_maintenance_action ADD COLUMN IF NOT EXISTS policy_type VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE table_snapshot_metrics ADD COLUMN IF NOT EXISTS policy_type VARCHAR(64) NOT NULL DEFAULT '';
+COMMENT ON COLUMN table_maintenance_action.policy_type IS 'policy type snapshot, kept after the policy is deleted';
+COMMENT ON COLUMN table_snapshot_metrics.policy_type IS 'policy type snapshot, kept after the policy is deleted';
+
+UPDATE table_maintenance_action a
+SET policy_type = p.policy_type
+FROM policy_meta p
+WHERE a.policy_id = p.policy_id
+  AND a.policy_type = '';
+
+UPDATE table_snapshot_metrics m
+SET policy_type = p.policy_type
+FROM policy_meta p
+WHERE m.policy_id = p.policy_id
+  AND m.policy_type = '';

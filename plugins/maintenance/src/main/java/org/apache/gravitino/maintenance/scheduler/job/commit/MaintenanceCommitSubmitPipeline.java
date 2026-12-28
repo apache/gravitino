@@ -148,8 +148,10 @@ public final class MaintenanceCommitSubmitPipeline {
 
     List<Long> policyIds =
         spec.getTasks().stream().map(Task::getPolicyId).collect(Collectors.toList());
+    List<String> policyTypes =
+        spec.getTasks().stream().map(Task::getPolicyType).collect(Collectors.toList());
     Optional<List<OccupancyClaim>> claims =
-        actionMetaService.tryAcquireInFlightBatch(tableId, policyIds, claimTimeoutMs);
+        actionMetaService.tryAcquireInFlightBatch(tableId, policyIds, policyTypes, claimTimeoutMs);
     if (claims.isEmpty()) {
       LOG.info(
           "Skipping commit-job submit for table {} (lost soft-slot race on chain policies {})",

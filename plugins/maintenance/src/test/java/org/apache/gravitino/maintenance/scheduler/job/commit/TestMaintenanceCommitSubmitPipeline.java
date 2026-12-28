@@ -74,7 +74,7 @@ class TestMaintenanceCommitSubmitPipeline {
     pipeline(Set.of(), actions, mgr).submit(instance, null);
     pipeline(Set.of(POLICY_ID), actions, mgr).submit(instance, spec(30_000L));
 
-    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyLong());
+    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyList(), anyLong());
     verify(mgr, never()).submitAndBind(anyString(), anyMap(), anyList());
   }
 
@@ -85,7 +85,10 @@ class TestMaintenanceCommitSubmitPipeline {
     when(mgr.submitAndBind(eq("ml"), anyMap(), eq(claims))).thenReturn(Optional.of(999L));
     TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
     when(actions.tryAcquireInFlightBatch(
-            eq(TABLE_ID), eq(List.of(POLICY_ID, EXPIRE_POLICY_ID)), eq(CLAIM_TIMEOUT_MS)))
+            eq(TABLE_ID),
+            eq(List.of(POLICY_ID, EXPIRE_POLICY_ID)),
+            eq(List.of("system_iceberg_compaction", "system_iceberg_snapshot_expiration")),
+            eq(CLAIM_TIMEOUT_MS)))
         .thenReturn(Optional.of(claims));
 
     Map<String, String> params =
@@ -129,7 +132,7 @@ class TestMaintenanceCommitSubmitPipeline {
     pipeline(Set.of(), Set.of(POLICY_ID), actions, mgr, false, policyId -> DEFAULT_MIN_INTERVAL_MS)
         .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(30_000L));
 
-    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyLong());
+    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyList(), anyLong());
     verify(mgr, never()).submitAndBind(anyString(), anyMap(), anyList());
   }
 
@@ -143,7 +146,11 @@ class TestMaintenanceCommitSubmitPipeline {
         .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(null));
 
     verify(actions)
-        .tryAcquireInFlightBatch(eq(TABLE_ID), eq(List.of(POLICY_ID)), eq(CLAIM_TIMEOUT_MS));
+        .tryAcquireInFlightBatch(
+            eq(TABLE_ID),
+            eq(List.of(POLICY_ID)),
+            eq(List.of("system_iceberg_compaction")),
+            eq(CLAIM_TIMEOUT_MS));
   }
 
   @Test
@@ -154,7 +161,7 @@ class TestMaintenanceCommitSubmitPipeline {
     pipeline(Set.of(), Set.of(), actions, mgr, true, policyId -> DEFAULT_MIN_INTERVAL_MS)
         .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(null));
 
-    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyLong());
+    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyList(), anyLong());
     verify(mgr, never()).submitAndBind(anyString(), anyMap(), anyList());
   }
 
@@ -166,7 +173,7 @@ class TestMaintenanceCommitSubmitPipeline {
     pipeline(Set.of(), Set.of(), actions, mgr, false, policyId -> null)
         .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(null));
 
-    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyLong());
+    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyList(), anyLong());
     verify(mgr, never()).submitAndBind(anyString(), anyMap(), anyList());
   }
 
@@ -177,7 +184,7 @@ class TestMaintenanceCommitSubmitPipeline {
     pipeline(Set.of(), actions, mgr, true)
         .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(30_000L));
 
-    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyLong());
+    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyList(), anyLong());
     verify(mgr, never()).submitAndBind(anyString(), anyMap(), anyList());
   }
 
@@ -188,7 +195,10 @@ class TestMaintenanceCommitSubmitPipeline {
     when(mgr.submitAndBind(eq("ml"), anyMap(), eq(claims))).thenReturn(Optional.of(999L));
     TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
     when(actions.tryAcquireInFlightBatch(
-            eq(TABLE_ID), eq(List.of(POLICY_ID)), eq(CLAIM_TIMEOUT_MS)))
+            eq(TABLE_ID),
+            eq(List.of(POLICY_ID)),
+            eq(List.of("system_iceberg_compaction")),
+            eq(CLAIM_TIMEOUT_MS)))
         .thenReturn(Optional.of(claims));
     pipeline(Set.of(), actions, mgr, false)
         .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(30_000L));
