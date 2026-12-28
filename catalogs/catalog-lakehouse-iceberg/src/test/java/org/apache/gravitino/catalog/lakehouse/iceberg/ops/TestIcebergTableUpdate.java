@@ -118,6 +118,18 @@ public class TestIcebergTableUpdate {
   }
 
   @Test
+  public void testUpdateCommentWithoutACommentRemovesIt() {
+    updateTable(identifier, TableChange.updateComment("old comment"));
+
+    LoadTableResponse cleared = updateTable(identifier, TableChange.updateComment(null));
+    Assertions.assertFalse(cleared.tableMetadata().properties().containsKey("comment"));
+
+    // Clearing a table that has no comment changes nothing.
+    LoadTableResponse clearedAgain = updateTable(identifier, TableChange.updateComment(null));
+    Assertions.assertFalse(clearedAgain.tableMetadata().properties().containsKey("comment"));
+  }
+
+  @Test
   public void testSetAndRemoveProperty() {
     String testPropertyKey = "test_property_key";
     String testPropertyValue = "test_property_value";

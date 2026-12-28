@@ -56,8 +56,10 @@ public class SparkJdbcTypeConverter extends SparkTypeConverter {
 
   @Override
   public DataType toSparkType(Type gravitinoType) {
-    if (gravitinoType instanceof Types.VarCharType) {
-      // Spark's JDBC dialects reject VarcharType, so widen it to StringType.
+    if (gravitinoType instanceof Types.VarCharType
+        || gravitinoType instanceof Types.FixedCharType) {
+      // Match the JDBC reader. CharType adds a padding projection that hides the table
+      // relation from Spark's DELETE capability check.
       return DataTypes.StringType;
     } else if (gravitinoType instanceof Types.TimeType) {
       // Use the JDBC reader's concrete representation when the table schema is available.

@@ -260,6 +260,12 @@ is preserved for inspection, but cannot be submitted as a PostgreSQL write expre
 See [shared JDBC default restrictions](./tables-and-views.md#table-column-default-value) for the
 other affected catalogs and the limits of this validation.
 
+For Gravitino `short`, `integer`, and `long` columns, CREATE TABLE, ADD COLUMN, and SET DEFAULT
+check numeric literals against the column range after rounding to the nearest integer, with ties
+away from zero. PostgreSQL evaluates the original literal. For example, a numeric default of
+`1.5` stores `2` in an integer column. PostgreSQL validates quoted strings and native
+`ExternalType` declarations directly.
+
 ALTER requests normalize explicit NULL default literals in the same way as CREATE requests.
 A string literal containing `NULL` remains a string, and omitting a default when adding a
 column still leaves the default unset.

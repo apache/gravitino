@@ -25,9 +25,11 @@ import com.google.common.collect.Lists;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.Supplier;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Entity;
+import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
@@ -38,19 +40,25 @@ import org.apache.gravitino.catalog.CatalogDispatcher;
 import org.apache.gravitino.catalog.CatalogManager;
 import org.apache.gravitino.catalog.CatalogTestUtils;
 import org.apache.gravitino.catalog.SchemaDispatcher;
-import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.connector.BaseCatalog;
+import org.apache.gravitino.connector.TestCatalogOperations;
 import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
+import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.IllegalNameIdentifierException;
 import org.apache.gravitino.exceptions.IllegalNamespaceException;
+import org.apache.gravitino.lock.LockManager;
+import org.apache.gravitino.lock.LockType;
+import org.apache.gravitino.lock.TreeLock;
 import org.apache.gravitino.meta.AuditInfo;
+import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.RoleEntity;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.utils.ThrowableFunction;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -291,39 +299,44 @@ class TestAuthorizationUtils {
   }
 
   @Test
-  void testGetMetadataObjectLocation() throws IllegalAccessException {
-    CatalogDispatcher catalogDispatcher = Mockito.mock(CatalogDispatcher.class);
-    TableDispatcher tableDispatcher = Mockito.mock(TableDispatcher.class);
-    Catalog catalog = Mockito.mock(Catalog.class);
+  void testGetMetadataObjectLocation() {
+    GravitinoEnv env = Mockito.mock(GravitinoEnv.class);
+    CatalogManager manager = Mockito.mock(CatalogManager.class);
+    BaseCatalog<?> catalog = Mockito.mock(BaseCatalog.class);
+    TestCatalogOperations operations = Mockito.mock(TestCatalogOperations.class);
     Table table = Mockito.mock(Table.class);
-    AccessControlDispatcher accessControlDispatcher = Mockito.mock(AccessControlDispatcher.class);
-
+    Schema schema = Mockito.mock(Schema.class);
     Mockito.when(table.properties()).thenReturn(ImmutableMap.of("location", "gs://bucket/1"));
+    Mockito.when(schema.properties()).thenReturn(ImmutableMap.of("location", "gs://bucket/2"));
     Mockito.when(catalog.provider()).thenReturn("hive");
-    Mockito.when(catalogDispatcher.loadCatalog(Mockito.any())).thenReturn(catalog);
-    Mockito.when(tableDispatcher.loadTable(Mockito.any())).thenReturn(table);
-
-    FieldUtils.writeField(
-        GravitinoEnv.getInstance(), "internalCatalogDispatcher", catalogDispatcher, true);
-    FieldUtils.writeField(
-        GravitinoEnv.getInstance(), "internalTableDispatcher", tableDispatcher, true);
-    FieldUtils.writeField(
-        GravitinoEnv.getInstance(),
-        "internalAccessControlDispatcher",
-        accessControlDispatcher,
-        true);
-
-    List<String> locations =
-        AuthorizationUtils.getMetadataObjectLocation(
-            NameIdentifier.of("catalog", "schema", "table"), Entity.EntityType.TABLE);
-    Assertions.assertEquals(1, locations.size());
-    Assertions.assertEquals("gs://bucket/1", locations.get(0));
-
-    locations =
-        AuthorizationUtils.getMetadataObjectLocation(
-            NameIdentifier.of("catalog", "schema", "fileset"), Entity.EntityType.TABLE);
-    Assertions.assertEquals(1, locations.size());
-    Assertions.assertEquals("gs://bucket/1", locations.get(0));
+    Mockito.when(catalog.type()).thenReturn(Catalog.Type.RELATIONAL);
+    Mockito.when(catalog.capability()).thenReturn(Capability.DEFAULT);
+    Mockito.when(catalog.ops()).thenReturn(operations);
+    Mockito.when(operations.loadTable(Mockito.any())).thenReturn(table);
+    Mockito.when(operations.loadSchema(Mockito.any())).thenReturn(schema);
+    Mockito.when(manager.loadCatalog(Mockito.any())).thenReturn(catalog);
+    CatalogTestUtils.mockDoWithCatalog(manager, catalog);
+    Mockito.when(env.catalogManager()).thenReturn(manager);
+    Mockito.when(env.internalCatalogDispatcher()).thenReturn(manager);
+    Mockito.when(env.internalAccessControlDispatcher())
+        .thenReturn(Mockito.mock(AccessControlDispatcher.class));
+    LockManager locks = Mockito.mock(LockManager.class);
+    Mockito.when(env.lockManager()).thenReturn(locks);
+    Mockito.when(locks.createTreeLock(Mockito.any(NameIdentifier.class)))
+        .thenReturn(Mockito.mock(TreeLock.class));
+    try (MockedStatic<GravitinoEnv> mocked = Mockito.mockStatic(GravitinoEnv.class)) {
+      mocked.when(GravitinoEnv::getInstance).thenReturn(env);
+      Assertions.assertEquals(
+          List.of("gs://bucket/1"),
+          AuthorizationUtils.getMetadataObjectLocation(
+              NameIdentifier.of("ml", "catalog", "schema", "table"), Entity.EntityType.TABLE));
+      Assertions.assertEquals(
+          List.of("gs://bucket/2"),
+          AuthorizationUtils.getMetadataObjectLocation(
+              NameIdentifier.of("ml", "catalog", "schema"), Entity.EntityType.SCHEMA));
+      Mockito.verify(env, Mockito.never()).internalSchemaDispatcher();
+      Mockito.verify(env, Mockito.never()).internalTableDispatcher();
+    }
   }
 
   @Test
@@ -743,6 +756,42 @@ class TestAuthorizationUtils {
     Assertions.assertEquals(MetadataObject.Type.CATALOG, removal.metadataObject().type());
     Assertions.assertEquals("canonical_catalog", removal.metadataObject().fullName());
     Assertions.assertEquals(locations, removal.getLocations());
+  }
+
+  @Test
+  void testHiveCallbackWaitsForWarehouseBarrier() {
+    CatalogManager manager = Mockito.mock(CatalogManager.class);
+    BaseCatalog<?> catalog = Mockito.mock(BaseCatalog.class);
+    CatalogEntity entity = Mockito.mock(CatalogEntity.class);
+    AuthorizationPlugin plugin = Mockito.mock(AuthorizationPlugin.class);
+    Mockito.when(catalog.getAuthorizationPlugin()).thenReturn(plugin);
+    Mockito.when(catalog.entity()).thenReturn(entity);
+    Mockito.when(catalog.provider()).thenReturn("hive");
+    Mockito.when(plugin.requiresCatalogLocation()).thenReturn(true);
+    CatalogTestUtils.mockDoWithCatalog(manager, catalog);
+    EntityStore store = Mockito.mock(EntityStore.class);
+    GravitinoEnv env = Mockito.mock(GravitinoEnv.class);
+    Mockito.when(env.catalogManager()).thenReturn(manager);
+    LockManager locks = Mockito.mock(LockManager.class);
+    TreeLock lock = Mockito.mock(TreeLock.class);
+    Mockito.when(entity.namespace()).thenReturn(Namespace.of(metalake));
+    Mockito.when(env.lockManager()).thenReturn(locks);
+    Mockito.when(locks.createTreeLock(NameIdentifier.of(metalake))).thenReturn(lock);
+    Mockito.when(env.entityStore()).thenReturn(store);
+    List<AuthorizationPlugin> published = Lists.newArrayList();
+    try (MockedStatic<GravitinoEnv> mocked = Mockito.mockStatic(GravitinoEnv.class)) {
+      mocked.when(GravitinoEnv::getInstance).thenReturn(env);
+      AuthorizationUtils.callAuthorizationPluginForMetadataObject(
+          metalake, MetadataObjects.of(null, "peer", MetadataObject.Type.CATALOG), published::add);
+      ArgumentCaptor<Supplier> action = ArgumentCaptor.forClass(Supplier.class);
+      InOrder order = Mockito.inOrder(lock, store);
+      order.verify(lock).lock(LockType.READ);
+      order.verify(store).withWarehouseChange(Mockito.eq(entity), action.capture());
+      order.verify(lock).unlock();
+      Assertions.assertTrue(published.isEmpty());
+      action.getValue().get();
+      Assertions.assertEquals(List.of(plugin), published);
+    }
   }
 
   @Test

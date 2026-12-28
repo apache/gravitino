@@ -33,8 +33,10 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Supplier;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityStore;
+import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
@@ -43,6 +45,7 @@ import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.BaseMetalake;
+import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.GroupEntity;
 import org.apache.gravitino.meta.RoleEntity;
 import org.apache.gravitino.meta.SchemaVersion;
@@ -53,6 +56,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 public class TestFutureGrantManager {
   private static EntityStore entityStore = mock(EntityStore.class);
@@ -76,6 +81,33 @@ public class TestFutureGrantManager {
     catalog = mock(BaseCatalog.class);
     authorizationPlugin = mock(AuthorizationPlugin.class);
     when(catalog.getAuthorizationPlugin()).thenReturn(authorizationPlugin);
+  }
+
+  @Test
+  void testFilesetFutureOwnerWaitsForWarehouseBarrier() throws IOException {
+    EntityStore store = mock(EntityStore.class);
+    OwnerManager owners = mock(OwnerManager.class);
+    Owner owner = mock(Owner.class);
+    BaseCatalog<?> peer = mock(BaseCatalog.class);
+    AuthorizationPlugin plugin = mock(AuthorizationPlugin.class);
+    CatalogEntity entity = mock(CatalogEntity.class);
+    when(peer.entity()).thenReturn(entity);
+    when(peer.provider()).thenReturn("fileset");
+    when(peer.getAuthorizationPlugin()).thenReturn(plugin);
+    when(plugin.requiresCatalogLocation()).thenReturn(true);
+    when(owners.getOwner(any(), any())).thenReturn(Optional.of(owner));
+    when(store.relationOperations()).thenReturn(mock(SupportsRelationOperations.class));
+    when(entity.namespace()).thenReturn(Namespace.of(METALAKE));
+    GravitinoEnv env = mock(GravitinoEnv.class, Mockito.RETURNS_DEEP_STUBS);
+    try (MockedStatic<GravitinoEnv> mocked = Mockito.mockStatic(GravitinoEnv.class)) {
+      mocked.when(GravitinoEnv::getInstance).thenReturn(env);
+      new FutureGrantManager(store, owners).grantNewlyCreatedCatalog(METALAKE, peer);
+    }
+    ArgumentCaptor<Supplier> publish = ArgumentCaptor.forClass(Supplier.class);
+    verify(store).withWarehouseChange(eq(entity), publish.capture());
+    verify(plugin, never()).onOwnerSet(any(), any(), any());
+    publish.getValue().get();
+    verify(plugin).onOwnerSet(any(), any(), eq(owner));
   }
 
   @Test
