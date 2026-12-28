@@ -386,7 +386,38 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
         buildProcedureCall(
             catalogName, tableIdentifier, strategy, sortOrder, whereClause, optionsJson);
     LOG.info("Executing Iceberg rewrite_data_files: {}", sql);
-    return spark.sql(sql).collectAsList();
+    List<Row> results = spark.sql(sql).collectAsList();
+    validateRewriteResults(results);
+    return results;
+  }
+
+  /**
+   * Fails the job when every rewrite commit failed and no data files were rewritten.
+   *
+   * <p>When {@code partial-progress.enabled=true}, Iceberg's {@code rewrite_data_files} procedure
+   * returns normally even if every commit failed, reporting {@code rewritten_data_files_count = 0}
+   * and {@code failed_data_files_count > 0}.
+   *
+   * @param results procedure result rows
+   * @throws IllegalStateException if no data files were rewritten and at least one data file failed
+   */
+  @VisibleForTesting
+  static void validateRewriteResults(List<Row> results) {
+    if (results == null || results.isEmpty()) {
+      return;
+    }
+    Row result = results.get(0);
+    if (result.size() < 4 || result.isNullAt(0) || result.isNullAt(3)) {
+      return;
+    }
+    int rewrittenFiles = result.getInt(0);
+    int failedFiles = result.getInt(3);
+    if (rewrittenFiles == 0 && failedFiles > 0) {
+      throw new IllegalStateException(
+          String.format(
+              "Iceberg rewrite_data_files failed: 0 data files rewritten and %d data files failed",
+              failedFiles));
+    }
   }
 
   @Override
