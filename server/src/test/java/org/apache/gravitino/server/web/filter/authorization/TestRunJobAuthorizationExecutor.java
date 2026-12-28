@@ -141,6 +141,10 @@ public class TestRunJobAuthorizationExecutor {
     AuthorizationRequestContext context = new AuthorizationRequestContext();
     assertFalse(executor.execute(context));
     assertEquals(
+        NameIdentifier.of("ml", "iceberg"), metadataContext.get(Entity.EntityType.CATALOG));
+    assertEquals(
+        NameIdentifier.of("ml", "iceberg", "db"), metadataContext.get(Entity.EntityType.SCHEMA));
+    assertEquals(
         NameIdentifier.of("ml", "iceberg", "db", "sample"),
         metadataContext.get(Entity.EntityType.TABLE));
     assertEquals(
@@ -196,6 +200,8 @@ public class TestRunJobAuthorizationExecutor {
     FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
 
     assertTrue(executor.execute(new AuthorizationRequestContext()));
+    assertEquals(
+        NameIdentifier.of("ml", "iceberg"), metadataContext.get(Entity.EntityType.CATALOG));
     assertEquals(
         NameIdentifier.of("ml", "iceberg", "a:b", "sample"),
         metadataContext.get(Entity.EntityType.TABLE));

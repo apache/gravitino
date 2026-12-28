@@ -129,14 +129,8 @@ public class RunJobAuthorizationExecutor implements AuthorizationExecutor {
 
     NameIdentifier table =
         parseTargetTable(metalake.name(), jobTemplateName, jobRunRequest.getJobConf());
-    metadataContext.put(
-        Entity.EntityType.CATALOG,
-        NameIdentifierUtil.ofCatalog(metalake.name(), table.namespace().level(1)));
-    metadataContext.put(
-        Entity.EntityType.SCHEMA,
-        NameIdentifierUtil.ofSchema(
-            metalake.name(), table.namespace().level(1), table.namespace().level(2)));
-    metadataContext.put(Entity.EntityType.TABLE, table);
+    metadataContext.putAll(
+        NameIdentifierUtil.splitNameIdentifier(metalake.name(), Entity.EntityType.TABLE, table));
     context.setOriginalAuthorizationExpression(
         AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION);
     return modifyTableExpressionEvaluator.evaluate(
