@@ -463,10 +463,12 @@ DeleteOrphanFiles.Result scan = action.execute();
 The job logs each dry-run path and a completion line with the file count and measured bytes.
 Maintenance metrics use that same scan:
 
-| Metric                       | Description                                                          |
-| ---------------------------- | -------------------------------------------------------------------- |
-| `custom-removed-file-number` | Orphan files found (dry-run) or deleted                              |
-| `custom-removed-file-size`   | Sum of FileIO sizes measured on the reported paths before any delete |
+| Metric                       | Description                                                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------- |
+| `custom-removed-file-number` | Orphan files deleted by this run. Dry-run reports `0`.                                      |
+| `custom-removed-file-size`   | Bytes of deleted files, measured with FileIO before delete. Dry-run reports `0`.            |
+| `custom-found-file-number`   | Dry-run only: orphan files found by the scan. Omitted when the run deletes files.           |
+| `custom-found-file-size`     | Dry-run only: bytes of those found files. Omitted when the run deletes files.               |
 
 #### 5.5.4 Security
 

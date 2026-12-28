@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -30,8 +31,12 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import org.apache.gravitino.json.JsonUtils;
+import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
 import org.apache.spark.sql.SparkSession;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -129,6 +134,32 @@ public class TestIcebergRemoveOrphanFilesJobWithSpark {
     assertEquals(1, deleted.filesRemoved());
     assertEquals(payload.length, deleted.bytesReclaimed());
     assertFalse(Files.exists(old));
+  }
+
+  /** Dry-run reports found files separately and records zero removed files. */
+  @Test
+  public void testDryRunAfterMetricsDoNotCountAsRemoved() throws Exception {
+    spark.sql("CREATE TABLE test_catalog.db.dry_metrics (id INT) USING iceberg");
+    Path root = tempDir.resolve("db/dry_metrics");
+    byte[] payload = new byte[] {1, 2, 3};
+    Path old = Files.write(root.resolve("old-orphan.bin"), payload);
+    Files.setLastModifiedTime(old, FileTime.from(Instant.now().minus(5, ChronoUnit.DAYS)));
+
+    Map<String, Object> dry = afterMetrics("dry_metrics", "true");
+    assertTrue(Files.exists(old));
+    assertEquals(1L, metric(dry, IcebergOrphanFileRemovalContent.FOUND_FILE_NUMBER_METRIC));
+    assertEquals(
+        payload.length, metric(dry, IcebergOrphanFileRemovalContent.FOUND_FILE_SIZE_METRIC));
+    assertEquals(0L, metric(dry, IcebergOrphanFileRemovalContent.REMOVED_FILE_NUMBER_METRIC));
+    assertEquals(0L, metric(dry, IcebergOrphanFileRemovalContent.REMOVED_FILE_SIZE_METRIC));
+
+    Map<String, Object> deleted = afterMetrics("dry_metrics", "false");
+    assertFalse(Files.exists(old));
+    assertEquals(1L, metric(deleted, IcebergOrphanFileRemovalContent.REMOVED_FILE_NUMBER_METRIC));
+    assertEquals(
+        payload.length, metric(deleted, IcebergOrphanFileRemovalContent.REMOVED_FILE_SIZE_METRIC));
+    assertFalse(deleted.containsKey(IcebergOrphanFileRemovalContent.FOUND_FILE_NUMBER_METRIC));
+    assertFalse(deleted.containsKey(IcebergOrphanFileRemovalContent.FOUND_FILE_SIZE_METRIC));
   }
 
   /** Verifies older_than under 24 hours still fails when spark.testing is not true. */
@@ -265,5 +296,19 @@ public class TestIcebergRemoveOrphanFilesJobWithSpark {
       String table, String olderThan, String location, boolean dryRun) throws IOException {
     return IcebergRemoveOrphanFilesJob.executeWithMetrics(
         spark, "test_catalog", "db." + table, olderThan, location, dryRun, null);
+  }
+
+  private static Map<String, Object> afterMetrics(String table, String dryRun) throws Exception {
+    Map<String, String> args = new HashMap<>();
+    args.put("dry-run", dryRun);
+    TableSnapshotMetrics after =
+        new IcebergRemoveOrphanFilesJob()
+            .executeAndCollectAfter(spark, "test_catalog", "db." + table, args, null);
+    return JsonUtils.anyFieldMapper()
+        .readValue(after.metricsJson(), new TypeReference<Map<String, Object>>() {});
+  }
+
+  private static long metric(Map<String, Object> metrics, String key) {
+    return ((Number) metrics.get(key)).longValue();
   }
 }

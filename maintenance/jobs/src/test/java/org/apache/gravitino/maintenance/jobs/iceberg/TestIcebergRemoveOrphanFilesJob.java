@@ -157,6 +157,9 @@ public class TestIcebergRemoveOrphanFilesJob {
         "custom-removed-file-number", IcebergOrphanFileRemovalContent.REMOVED_FILE_NUMBER_METRIC);
     assertEquals(
         "custom-removed-file-size", IcebergOrphanFileRemovalContent.REMOVED_FILE_SIZE_METRIC);
+    assertEquals(
+        "custom-found-file-number", IcebergOrphanFileRemovalContent.FOUND_FILE_NUMBER_METRIC);
+    assertEquals("custom-found-file-size", IcebergOrphanFileRemovalContent.FOUND_FILE_SIZE_METRIC);
   }
 
   /** Verifies location boundaries. */

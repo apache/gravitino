@@ -77,14 +77,15 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
     }
 
     /**
-     * @return orphan files found (dry-run) or removed
+     * @return orphan files reported by the scan; dry-run leaves those files in place
      */
     public long filesRemoved() {
       return filesRemoved;
     }
 
     /**
-     * @return sum of file sizes measured before delete; {@code 0} when every size lookup failed
+     * @return sum of scanned file sizes measured before any delete; {@code 0} when every size
+     *     lookup failed
      */
     public long bytesReclaimed() {
       return bytesReclaimed;
@@ -252,6 +253,8 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
       Map<String, String> argsByName,
       @Nullable TableSnapshotMetrics before)
       throws Exception {
+    boolean dryRun =
+        parseDryRun(IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("dry-run")));
     OrphanCleanupResult orphan =
         executeWithMetrics(
             spark,
@@ -259,11 +262,21 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
             tableIdentifier,
             IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("older-than")),
             IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("location")),
-            parseDryRun(IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("dry-run"))),
+            dryRun,
             IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("prefix-listing")));
     Map<String, Object> metrics = new HashMap<>();
-    metrics.put(IcebergOrphanFileRemovalContent.REMOVED_FILE_NUMBER_METRIC, orphan.filesRemoved());
-    metrics.put(IcebergOrphanFileRemovalContent.REMOVED_FILE_SIZE_METRIC, orphan.bytesReclaimed());
+    if (dryRun) {
+      // Dry-run deletes nothing. Keep the scan result off the removed-file metrics.
+      metrics.put(IcebergOrphanFileRemovalContent.FOUND_FILE_NUMBER_METRIC, orphan.filesRemoved());
+      metrics.put(IcebergOrphanFileRemovalContent.FOUND_FILE_SIZE_METRIC, orphan.bytesReclaimed());
+      metrics.put(IcebergOrphanFileRemovalContent.REMOVED_FILE_NUMBER_METRIC, 0L);
+      metrics.put(IcebergOrphanFileRemovalContent.REMOVED_FILE_SIZE_METRIC, 0L);
+    } else {
+      metrics.put(
+          IcebergOrphanFileRemovalContent.REMOVED_FILE_NUMBER_METRIC, orphan.filesRemoved());
+      metrics.put(
+          IcebergOrphanFileRemovalContent.REMOVED_FILE_SIZE_METRIC, orphan.bytesReclaimed());
+    }
     return TableSnapshotMetrics.of(
         IcebergJobUtils.currentSnapshotIdOrEmpty(spark, catalogName, tableIdentifier), metrics);
   }
