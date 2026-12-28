@@ -52,6 +52,11 @@ public class TestIcebergSnapshotExpirationContent {
     assertThrows(
         IllegalArgumentException.class,
         () -> PolicyContents.icebergSnapshotExpiration(1L, 0L, false).validate());
+    IllegalArgumentException tooLargeRetainLast =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> PolicyContents.icebergSnapshotExpiration(1L, 3000000000L, false).validate());
+    assertTrue(tooLargeRetainLast.getMessage().contains("retainLast"));
     IllegalArgumentException tooOld =
         assertThrows(
             IllegalArgumentException.class,
@@ -66,5 +71,6 @@ public class TestIcebergSnapshotExpirationContent {
   public void testValidateAcceptsDefaults() {
     PolicyContents.icebergSnapshotExpiration().validate();
     PolicyContents.icebergSnapshotExpiration(5L, 1L, true).validate();
+    PolicyContents.icebergSnapshotExpiration(5L, (long) Integer.MAX_VALUE, false).validate();
   }
 }

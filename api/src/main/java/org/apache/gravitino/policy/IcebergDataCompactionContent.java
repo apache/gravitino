@@ -175,12 +175,17 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   private static final Pattern OPTION_KEY_PATTERN = Pattern.compile("[A-Za-z0-9._-]+");
   private static final Set<String> REWRITE_JOB_ORDERS =
       ImmutableSet.of("bytes-asc", "bytes-desc", "files-asc", "files-desc", "none");
+  private static final String TARGET_FILE_SIZE_BYTES_OPTION = "target-file-size-bytes";
+  private static final String MIN_FILE_SIZE_BYTES_OPTION = "min-file-size-bytes";
+  private static final String MAX_FILE_SIZE_BYTES_OPTION = "max-file-size-bytes";
+  private static final double MIN_FILE_SIZE_DEFAULT_RATIO = 0.75D;
+  private static final double MAX_FILE_SIZE_DEFAULT_RATIO = 1.80D;
   // Names mirror Iceberg RewriteDataFiles / SizeBasedFileRewriter / SizeBasedDataRewriter.
   private static final Map<String, RewriteOptionValueKind> SUPPORTED_REWRITE_OPTIONS =
       ImmutableMap.<String, RewriteOptionValueKind>builder()
-          .put("target-file-size-bytes", RewriteOptionValueKind.POSITIVE_LONG)
-          .put("min-file-size-bytes", RewriteOptionValueKind.POSITIVE_LONG)
-          .put("max-file-size-bytes", RewriteOptionValueKind.POSITIVE_LONG)
+          .put(TARGET_FILE_SIZE_BYTES_OPTION, RewriteOptionValueKind.POSITIVE_LONG)
+          .put(MIN_FILE_SIZE_BYTES_OPTION, RewriteOptionValueKind.POSITIVE_LONG)
+          .put(MAX_FILE_SIZE_BYTES_OPTION, RewriteOptionValueKind.POSITIVE_LONG)
           .put("max-file-group-size-bytes", RewriteOptionValueKind.POSITIVE_LONG)
           .put("min-input-files", RewriteOptionValueKind.POSITIVE_INT)
           .put("max-concurrent-file-group-rewrites", RewriteOptionValueKind.POSITIVE_INT)
@@ -426,6 +431,7 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
     }
 
     rewriteOptions.forEach(IcebergDataCompactionContent::validateRewriteOption);
+    validateFileSizeOptions(rewriteOptions);
   }
 
   @Override
@@ -545,16 +551,80 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
         try {
           double ratio = Double.parseDouble(value.trim());
           Preconditions.checkArgument(
-              ratio >= 0.0D && ratio <= 1.0D,
-              rewriteOptionMessage(key, "a number between 0 and 1"));
+              ratio > 0.0D && ratio <= 1.0D,
+              "rewrite option '%s' is set to %s but must be > 0 and <= 1",
+              key,
+              ratio);
         } catch (NumberFormatException e) {
-          throw new IllegalArgumentException(
-              rewriteOptionMessage(key, "a number between 0 and 1"), e);
+          throw new IllegalArgumentException(rewriteOptionMessage(key, "a number > 0 and <= 1"), e);
         }
         break;
       default:
         throw new IllegalStateException("Unhandled rewrite option kind: " + kind);
     }
+  }
+
+  private static void validateFileSizeOptions(Map<String, String> options) {
+    Long targetSize = parseOptionalLong(options, TARGET_FILE_SIZE_BYTES_OPTION);
+    Long minSize = parseOptionalLong(options, MIN_FILE_SIZE_BYTES_OPTION);
+    Long maxSize = parseOptionalLong(options, MAX_FILE_SIZE_BYTES_OPTION);
+
+    if (targetSize != null) {
+      long effectiveMin =
+          minSize != null ? minSize : (long) (targetSize * MIN_FILE_SIZE_DEFAULT_RATIO);
+      long effectiveMax =
+          maxSize != null ? maxSize : (long) (targetSize * MAX_FILE_SIZE_DEFAULT_RATIO);
+      Preconditions.checkArgument(
+          targetSize > effectiveMin,
+          "'%s' (%s) must be > '%s' (%s)",
+          TARGET_FILE_SIZE_BYTES_OPTION,
+          targetSize,
+          MIN_FILE_SIZE_BYTES_OPTION,
+          effectiveMin);
+      Preconditions.checkArgument(
+          targetSize < effectiveMax,
+          "'%s' (%s) must be < '%s' (%s)",
+          TARGET_FILE_SIZE_BYTES_OPTION,
+          targetSize,
+          MAX_FILE_SIZE_BYTES_OPTION,
+          effectiveMax);
+      return;
+    }
+
+    if (minSize != null) {
+      Preconditions.checkArgument(
+          minSize < Long.MAX_VALUE,
+          "'%s' (%s) must be < %s so '%s' can be > '%s'",
+          MIN_FILE_SIZE_BYTES_OPTION,
+          minSize,
+          Long.MAX_VALUE,
+          TARGET_FILE_SIZE_BYTES_OPTION,
+          MIN_FILE_SIZE_BYTES_OPTION);
+    }
+    if (maxSize != null) {
+      Preconditions.checkArgument(
+          maxSize > 1,
+          "'%s' (%s) must be > 1 so '%s' can be < '%s'",
+          MAX_FILE_SIZE_BYTES_OPTION,
+          maxSize,
+          TARGET_FILE_SIZE_BYTES_OPTION,
+          MAX_FILE_SIZE_BYTES_OPTION);
+    }
+    if (minSize != null && maxSize != null) {
+      Preconditions.checkArgument(
+          maxSize > minSize && (maxSize - minSize) > 1,
+          "'%s' (%s) must allow a '%s' strictly between it and '%s' (%s)",
+          MIN_FILE_SIZE_BYTES_OPTION,
+          minSize,
+          TARGET_FILE_SIZE_BYTES_OPTION,
+          MAX_FILE_SIZE_BYTES_OPTION,
+          maxSize);
+    }
+  }
+
+  private static Long parseOptionalLong(Map<String, String> options, String key) {
+    String value = options.get(key);
+    return value == null ? null : Long.parseLong(value.trim());
   }
 
   private static void parseRewriteOptionLong(String key, String value, Consumer<Long> check) {

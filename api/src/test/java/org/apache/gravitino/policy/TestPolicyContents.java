@@ -243,6 +243,105 @@ public class TestPolicyContents {
   }
 
   @Test
+  void testIcebergCompactionContentRejectsZeroDeleteRatioThreshold() {
+    IllegalArgumentException zeroRatio =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        1000L, 1L, mapOf("delete-ratio-threshold", "0"))
+                    .validate());
+    Assertions.assertTrue(zeroRatio.getMessage().contains("delete-ratio-threshold"));
+    Assertions.assertTrue(zeroRatio.getMessage().contains("> 0"));
+
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            PolicyContents.icebergDataCompaction(1000L, 1L, mapOf("delete-ratio-threshold", "0.0"))
+                .validate());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            PolicyContents.icebergDataCompaction(1000L, 1L, mapOf("delete-ratio-threshold", "NaN"))
+                .validate());
+    Assertions.assertDoesNotThrow(
+        () ->
+            PolicyContents.icebergDataCompaction(1000L, 1L, mapOf("delete-ratio-threshold", "0.01"))
+                .validate());
+  }
+
+  @Test
+  void testIcebergCompactionContentValidatesFileSizeRelations() {
+    IllegalArgumentException targetOne =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        1000L, 1L, mapOf("target-file-size-bytes", "1"))
+                    .validate());
+    Assertions.assertTrue(targetOne.getMessage().contains("target-file-size-bytes"));
+    Assertions.assertTrue(targetOne.getMessage().contains("max-file-size-bytes"));
+
+    IllegalArgumentException minMaxLong =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        1000L, 1L, mapOf("min-file-size-bytes", String.valueOf(Long.MAX_VALUE)))
+                    .validate());
+    Assertions.assertTrue(minMaxLong.getMessage().contains("min-file-size-bytes"));
+
+    IllegalArgumentException maxOne =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(1000L, 1L, mapOf("max-file-size-bytes", "1"))
+                    .validate());
+    Assertions.assertTrue(maxOne.getMessage().contains("max-file-size-bytes"));
+
+    IllegalArgumentException targetEqualsMin =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        1000L,
+                        1L,
+                        mapOf("target-file-size-bytes", "100", "min-file-size-bytes", "100"))
+                    .validate());
+    Assertions.assertTrue(targetEqualsMin.getMessage().contains("must be >"));
+
+    IllegalArgumentException targetEqualsMax =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        1000L,
+                        1L,
+                        mapOf("target-file-size-bytes", "100", "max-file-size-bytes", "100"))
+                    .validate());
+    Assertions.assertTrue(targetEqualsMax.getMessage().contains("must be <"));
+
+    IllegalArgumentException adjacentMinMax =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        1000L, 1L, mapOf("min-file-size-bytes", "10", "max-file-size-bytes", "11"))
+                    .validate());
+    Assertions.assertTrue(adjacentMinMax.getMessage().contains("min-file-size-bytes"));
+
+    Assertions.assertDoesNotThrow(
+        () ->
+            PolicyContents.icebergDataCompaction(1000L, 1L, mapOf("target-file-size-bytes", "2"))
+                .validate());
+    Assertions.assertDoesNotThrow(
+        () ->
+            PolicyContents.icebergDataCompaction(
+                    1000L, 1L, mapOf("min-file-size-bytes", "10", "max-file-size-bytes", "12"))
+                .validate());
+  }
+
+  @Test
   void testOfRejectsNegativeMinIntervalMsOnExecutableContent() {
     IllegalArgumentException exception =
         Assertions.assertThrows(
