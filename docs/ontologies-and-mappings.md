@@ -22,6 +22,14 @@ and refers to one ontology in the same metalake. Each model can have one mapping
 Gravitino checks references to ontology concepts, identifiers, and relationships, including the number
 of participants in a link mapping. It stores the model expressions as written.
 
+When a relationship name in a mapping contains a dot (`.`), Gravitino splits it at the first dot and
+treats the prefix as a declaring concept name, matching the Ossie validator. To reference a
+relationship whose declared name contains a dot—for example `geo.distance` declared on `Thing`—use
+the qualified form `Thing.geo.distance` in the mapping. If the prefix is not a declared concept, is
+neither the mapped concept nor one of its supertypes, or does not declare or inherit the remaining
+name, validation fails with a specific error (and suggests the qualified form when the mapped
+concept declares or inherits the full dotted name).
+
 Before dropping an ontology, remove its mappings. Dropping a model, its schema, or its catalog
 also removes the model's mappings. Other models can continue to use the ontology.
 
