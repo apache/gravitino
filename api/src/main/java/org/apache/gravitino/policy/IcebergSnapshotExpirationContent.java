@@ -174,11 +174,17 @@ public class IcebergSnapshotExpirationContent extends AbstractExecutablePolicyCo
   /**
    * Validates retain-last before storing a policy or submitting a job.
    *
+   * <p>The expire job parses {@code retain-last} with {@link Integer#parseInt(String)}, so the
+   * value must fit in a positive {@code int}.
+   *
    * @param retainLast number of recent snapshots to keep
-   * @throws IllegalArgumentException if retainLast is not a positive long
+   * @throws IllegalArgumentException if retainLast is outside {@code 1..Integer.MAX_VALUE}
    */
   public static void validateRetainLast(long retainLast) {
-    Preconditions.checkArgument(retainLast >= 1, "retainLast must be a positive long");
+    Preconditions.checkArgument(
+        retainLast >= 1 && retainLast <= Integer.MAX_VALUE,
+        "retainLast must be between 1 and %s",
+        Integer.MAX_VALUE);
   }
 
   @Override

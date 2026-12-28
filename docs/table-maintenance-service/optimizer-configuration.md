@@ -445,7 +445,7 @@ Create a policy through `POST /api/metalakes/{metalake}/policies`:
 ```
 
 Associate the policy with a tag and attach that tag to the target table, schema, or catalog.
-`olderThanDays` defaults to 5 and must be between 1 and 36500. `retainLast` defaults to 1.
+`olderThanDays` defaults to 5 and must be between 1 and 36500. `retainLast` defaults to 1 and must be between 1 and 2147483647.
 `streamResults` defaults to false. When `olderThanDays` is not 5, the adapter subtracts it from the
 current instant and emits `older_than` as an explicit UTC timestamp ending in `Z`. Each optimizer
 invocation may submit expire when the policy is attached; this does not install a periodic

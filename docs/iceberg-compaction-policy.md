@@ -38,6 +38,13 @@ When `rewriteOptions` omits `delete-file-threshold` (including an empty map), Gr
 `delete-file-threshold = 1` so delete-based triggers rewrite data files that have matching delete
 files. Explicit values are kept as provided.
 
+Save rejects rewrite options that Iceberg would refuse on every run. `delete-ratio-threshold` must
+be greater than `0` and at most `1`. When `target-file-size-bytes` is set, omitted
+`min-file-size-bytes` and `max-file-size-bytes` use Iceberg's 75% and 180% defaults of that target,
+and the saved values must satisfy `min < target < max`. When the target is omitted, save rejects
+only size values that no positive target can satisfy, such as `min-file-size-bytes` equal to
+`9223372036854775807` or `max-file-size-bytes` equal to `1`.
+
 `rewriteStrategy` and `sortOrder` are **not** part of `rewriteOptions`. Iceberg treats them as procedure
 parameters separate from the `options` map.
 

@@ -517,6 +517,9 @@ components:
             Rewrite options with nonempty values and keys matching [A-Za-z0-9._-]+, without the
             job.options. prefix. When delete-file-threshold is omitted, Gravitino defaults it to
             "1" so delete-based compaction triggers rewrite data files that have matching deletes.
+            delete-ratio-threshold must be greater than 0 and at most 1. File-size options must
+            satisfy Iceberg's min < target < max relation, using the 75% and 180% defaults when
+            target-file-size-bytes is set and min or max is omitted.
           additionalProperties:
             type: string
             minLength: 1
@@ -686,8 +689,9 @@ components:
           type: integer
           format: int64
           minimum: 1
+          maximum: 2147483647
           default: 1
-          description: Minimum number of recent snapshots to keep regardless of age.
+          description: Minimum number of recent snapshots to keep regardless of age. Must fit in a positive 32-bit integer.
         streamResults:
           type: boolean
           default: false

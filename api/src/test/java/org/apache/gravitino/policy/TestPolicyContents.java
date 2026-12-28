@@ -243,6 +243,60 @@ public class TestPolicyContents {
   }
 
   @Test
+  void testIcebergCompactionContentRejectsRewriteOptionsThatFailEveryRun() {
+    IllegalArgumentException zeroRatio =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        1000L, 1L, mapOf("delete-ratio-threshold", "0"))
+                    .validate());
+    Assertions.assertTrue(zeroRatio.getMessage().contains("delete-ratio-threshold"));
+
+    IllegalArgumentException tinyTarget =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        1000L, 1L, mapOf("target-file-size-bytes", "1"))
+                    .validate());
+    Assertions.assertTrue(tinyTarget.getMessage().contains("max-file-size-bytes"));
+
+    IllegalArgumentException hugeMin =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        1000L, 1L, mapOf("min-file-size-bytes", "9223372036854775807"))
+                    .validate());
+    Assertions.assertTrue(hugeMin.getMessage().contains("min-file-size-bytes"));
+
+    IllegalArgumentException tinyMax =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(1000L, 1L, mapOf("max-file-size-bytes", "1"))
+                    .validate());
+    Assertions.assertTrue(tinyMax.getMessage().contains("max-file-size-bytes"));
+
+    Assertions.assertDoesNotThrow(
+        () ->
+            PolicyContents.icebergDataCompaction(
+                    1000L,
+                    1L,
+                    ImmutableMap.of(
+                        "delete-ratio-threshold",
+                        "0.3",
+                        "target-file-size-bytes",
+                        "1048576",
+                        "min-file-size-bytes",
+                        "786432",
+                        "max-file-size-bytes",
+                        "1887436"))
+                .validate());
+  }
+
+  @Test
   void testOfRejectsNegativeMinIntervalMsOnExecutableContent() {
     IllegalArgumentException exception =
         Assertions.assertThrows(
