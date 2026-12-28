@@ -114,8 +114,9 @@ public final class MaintenanceJobConfBuilder {
       sparkConf.putAll(
           IcebergSparkConfigUtils.parseFlatJsonMap(existingSparkConfJson, "spark_conf"));
     }
-    String catalogWarehouseKey = SPARK_SQL_CATALOG_PREFIX + catalogName + ".warehouse";
-    boolean nestedWarehouse = isNonBlank(sparkConf.get(catalogWarehouseKey));
+    String catalogPrefix = SPARK_SQL_CATALOG_PREFIX + catalogName;
+    String catalogWarehouseKey = catalogPrefix + ".warehouse";
+    boolean nestedWarehouse = StringUtils.isNotBlank(sparkConf.get(catalogWarehouseKey));
 
     for (Map.Entry<String, String> entry : jobOptions.entrySet()) {
       String key = entry.getKey();
@@ -130,12 +131,32 @@ public final class MaintenanceJobConfBuilder {
     }
     // Same priority as update-stats: flat jobOptions win over nested spark_conf.
     IcebergSparkConfigUtils.overlayFlatResourceAndCatalogKeys(sparkConf, jobOptions, catalogName);
-    overlayExplicitSparkCatalogKeys(sparkConf, jobOptions, catalogName);
-    applyRestWarehouseDefault(sparkConf, catalogName, jobOptions, nestedWarehouse);
+    for (Map.Entry<String, String> entry : jobOptions.entrySet()) {
+      String key = entry.getKey();
+      String value = entry.getValue();
+      if (key != null
+          && value != null
+          && (key.equals(catalogPrefix) || key.startsWith(catalogPrefix + "."))) {
+        sparkConf.put(key, value);
+      }
+    }
+    if (isRestCatalogType(sparkConf.get(catalogPrefix + ".type"))
+        && StringUtils.isBlank(jobOptions.get(catalogWarehouseKey))
+        && !(nestedWarehouse
+            && StringUtils.isBlank(jobOptions.get("warehouse"))
+            && StringUtils.isBlank(jobOptions.get("warehouse_location")))) {
+      sparkConf.put(catalogWarehouseKey, catalogName);
+    }
 
     putTypedProcedureParams(parameters, content);
     ensureIcebergCatalogImpl(sparkConf, catalogName);
-    retainCurrentCatalogSparkKeys(sparkConf, catalogName);
+    sparkConf
+        .keySet()
+        .removeIf(
+            key ->
+                key.startsWith(SPARK_SQL_CATALOG_PREFIX)
+                    && !key.equals(catalogPrefix)
+                    && !key.startsWith(catalogPrefix + "."));
     requireIcebergCatalogSettings(sparkConf, catalogName);
 
     if (MaintenanceJobTemplates.isIcebergMaintenance(policy.policyType()) && content != null) {
@@ -170,7 +191,8 @@ public final class MaintenanceJobConfBuilder {
    */
   private void requireIcebergCatalogSettings(Map<String, String> jobConf) {
     Map<String, String> sparkConf =
-        IcebergSparkConfigUtils.parseFlatJsonMap(jobConf.get("spark_conf"), "spark_conf");
+        new LinkedHashMap<>(
+            IcebergSparkConfigUtils.parseFlatJsonMap(jobConf.get("spark_conf"), "spark_conf"));
     String tasksJson = jobConf.get(MaintenanceJobTemplates.TASKS_KEY);
     Preconditions.checkArgument(
         tasksJson != null && !tasksJson.isBlank(),
@@ -188,7 +210,14 @@ public final class MaintenanceJobConfBuilder {
       Preconditions.checkArgument(
           catalogNode != null && catalogNode.isTextual() && !catalogNode.asText().isBlank(),
           "tasks[0].params.catalog_name is required");
-      requireIcebergCatalogSettings(sparkConf, catalogNode.asText());
+      String catalogName = catalogNode.asText();
+      String catalogPrefix = SPARK_SQL_CATALOG_PREFIX + catalogName;
+      if (isRestCatalogType(sparkConf.get(catalogPrefix + ".type"))
+          && StringUtils.isBlank(sparkConf.get(catalogPrefix + ".warehouse"))) {
+        sparkConf.put(catalogPrefix + ".warehouse", catalogName);
+        jobConf.put("spark_conf", writeJson(new TreeMap<>(sparkConf), "spark_conf"));
+      }
+      requireIcebergCatalogSettings(sparkConf, catalogName);
     } catch (IOException e) {
       throw new IllegalArgumentException(
           "Failed to read catalog_name from " + MaintenanceJobTemplates.TASKS_KEY, e);
@@ -200,7 +229,8 @@ public final class MaintenanceJobConfBuilder {
    * be configured. REST {@code warehouse} is filled with the catalog name when no explicit long
    * name is present.
    */
-  private void requireIcebergCatalogSettings(Map<String, String> sparkConf, String catalogName) {
+  private static void requireIcebergCatalogSettings(
+      Map<String, String> sparkConf, String catalogName) {
     Preconditions.checkArgument(
         catalogName != null && !catalogName.trim().isEmpty(), "catalogName is blank");
     String catalogPrefix = SPARK_SQL_CATALOG_PREFIX + catalogName;
@@ -246,7 +276,6 @@ public final class MaintenanceJobConfBuilder {
         resolved.put(key, MaintenanceAuthConfigs.resolveConfigReference(gravitinoConfig, value));
       }
     }
-    applyRestWarehouseDefaultForSubmit(resolved);
     requireIcebergCatalogSettings(resolved);
     return resolved;
   }
@@ -357,7 +386,8 @@ public final class MaintenanceJobConfBuilder {
       return;
     }
     if (key.startsWith(SPARK_SQL_CATALOG_PREFIX)) {
-      if (isCurrentCatalogSparkKey(key, catalogName)) {
+      String catalogPrefix = SPARK_SQL_CATALOG_PREFIX + catalogName;
+      if (key.equals(catalogPrefix) || key.startsWith(catalogPrefix + ".")) {
         sparkConf.put(key, value);
       }
       return;
@@ -369,112 +399,12 @@ public final class MaintenanceJobConfBuilder {
     sparkConf.put(SPARK_SQL_CATALOG_PREFIX + catalogName + "." + key, value);
   }
 
-  /**
-   * For REST catalogs, uses the current catalog name as {@code warehouse} unless an explicit {@code
-   * spark.sql.catalog.<catalog>.warehouse} was supplied.
-   */
-  private void applyRestWarehouseDefault(
-      Map<String, String> sparkConf,
-      String catalogName,
-      Map<String, String> jobOptions,
-      boolean nestedWarehouse) {
-    String catalogPrefix = SPARK_SQL_CATALOG_PREFIX + catalogName;
-    if (!isRestCatalogType(sparkConf.get(catalogPrefix + ".type"))) {
-      return;
-    }
-    if (hasExplicitLongWarehouse(jobOptions, catalogPrefix)
-        || (nestedWarehouse && !hasShortWarehouse(jobOptions))) {
-      return;
-    }
-    sparkConf.put(catalogPrefix + ".warehouse", catalogName);
-  }
-
-  private void applyRestWarehouseDefaultForSubmit(Map<String, String> jobConf) {
-    Map<String, String> sparkConf =
-        IcebergSparkConfigUtils.parseFlatJsonMap(jobConf.get("spark_conf"), "spark_conf");
-    String catalogName = catalogNameFromTasks(jobConf.get(MaintenanceJobTemplates.TASKS_KEY));
-    String catalogPrefix = SPARK_SQL_CATALOG_PREFIX + catalogName;
-    if (isRestCatalogType(sparkConf.get(catalogPrefix + ".type"))
-        && !isNonBlank(sparkConf.get(catalogPrefix + ".warehouse"))) {
-      sparkConf.put(catalogPrefix + ".warehouse", catalogName);
-      jobConf.put("spark_conf", writeJson(new TreeMap<>(sparkConf), "spark_conf"));
-    }
-  }
-
   private boolean isRestCatalogType(@Nullable String typeValue) {
     String resolved = typeValue;
     if (typeValue != null && typeValue.startsWith("gravitino.maintenance.")) {
       resolved = gravitinoConfig.getRawString(typeValue);
     }
     return resolved != null && "rest".equalsIgnoreCase(resolved.trim());
-  }
-
-  private static boolean hasExplicitLongWarehouse(
-      Map<String, String> jobOptions, String catalogPrefix) {
-    return isNonBlank(jobOptions.get(catalogPrefix + ".warehouse"));
-  }
-
-  private static boolean hasShortWarehouse(Map<String, String> jobOptions) {
-    return isNonBlank(jobOptions.get("warehouse"))
-        || isNonBlank(jobOptions.get("warehouse_location"));
-  }
-
-  private static boolean isNonBlank(@Nullable String value) {
-    return value != null && !value.trim().isEmpty();
-  }
-
-  private static String catalogNameFromTasks(@Nullable String tasksJson) {
-    Preconditions.checkArgument(
-        tasksJson != null && !tasksJson.isBlank(),
-        "jobConf.%s is required",
-        MaintenanceJobTemplates.TASKS_KEY);
-    try {
-      JsonNode root = JsonUtils.anyFieldMapper().readTree(tasksJson);
-      Preconditions.checkArgument(
-          root != null && root.isArray() && root.size() > 0,
-          "jobConf.%s must be a non-empty JSON array",
-          MaintenanceJobTemplates.TASKS_KEY);
-      JsonNode params = root.get(0).get(MaintenanceJobTemplates.PARAMS_KEY);
-      JsonNode catalogNode =
-          params == null || !params.isObject() ? null : params.get("catalog_name");
-      Preconditions.checkArgument(
-          catalogNode != null && catalogNode.isTextual() && !catalogNode.asText().isBlank(),
-          "tasks[0].params.catalog_name is required");
-      return catalogNode.asText();
-    } catch (IOException e) {
-      throw new IllegalArgumentException(
-          "Failed to read catalog_name from " + MaintenanceJobTemplates.TASKS_KEY, e);
-    }
-  }
-
-  /**
-   * Re-applies explicit {@code spark.sql.catalog.*} keys after short-name expansion so a matching
-   * long name overrides the expanded short name for the same catalog property.
-   */
-  private static void overlayExplicitSparkCatalogKeys(
-      Map<String, String> sparkConf, Map<String, String> jobOptions, String catalogName) {
-    for (Map.Entry<String, String> entry : jobOptions.entrySet()) {
-      String key = entry.getKey();
-      String value = entry.getValue();
-      if (key != null && value != null && isCurrentCatalogSparkKey(key, catalogName)) {
-        sparkConf.put(key, value);
-      }
-    }
-  }
-
-  private static void retainCurrentCatalogSparkKeys(
-      Map<String, String> sparkConf, String catalogName) {
-    sparkConf
-        .keySet()
-        .removeIf(
-            key ->
-                key.startsWith(SPARK_SQL_CATALOG_PREFIX)
-                    && !isCurrentCatalogSparkKey(key, catalogName));
-  }
-
-  private static boolean isCurrentCatalogSparkKey(String key, String catalogName) {
-    String catalogKey = SPARK_SQL_CATALOG_PREFIX + catalogName;
-    return key.equals(catalogKey) || key.startsWith(catalogKey + ".");
   }
 
   private Map<String, String> ensureUpdaterCallbackOptions(

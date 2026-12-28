@@ -241,8 +241,8 @@ public final class PolicyExpandClient {
   /**
    * Next fire time for a Quartz cron, strictly after now.
    *
-   * <p>The expression must fire at most once a minute. A seconds field that matches more than one
-   * second, such as {@code * * * * * ?}, is rejected.
+   * <p>The expression must fire at most once a minute. Cron such as {@code * * * * * ?} is
+   * rejected.
    *
    * @param timeTrigger six-field Quartz cron expression
    * @return next execution instant in the system default zone
@@ -255,85 +255,14 @@ public final class PolicyExpandClient {
     if (next == null || Schedule.NEVER.equals(next)) {
       throw new IllegalArgumentException("timeTrigger has no next execution: " + timeTrigger);
     }
-    if (secondFieldValueCount(timeTrigger) != 1) {
+    Instant following = schedule.getNextExecutionTime(ExecutionComplete.simulatedSuccess(next));
+    if (following != null
+        && !Schedule.NEVER.equals(following)
+        && following.isBefore(next.plusSeconds(60))) {
       throw new IllegalArgumentException(
           "timeTrigger fires more often than once a minute: " + timeTrigger);
     }
     return next;
-  }
-
-  /**
-   * Counts distinct seconds matched by the Quartz seconds field.
-   *
-   * @param timeTrigger Quartz cron whose first field is seconds
-   * @return number of distinct seconds in {@code 0..59}
-   */
-  static int secondFieldValueCount(String timeTrigger) {
-    String[] fields = timeTrigger.trim().split("\\s+");
-    Preconditions.checkArgument(fields.length >= 6, "timeTrigger must be a Quartz cron");
-    return expandSecondField(fields[0]).size();
-  }
-
-  private static Set<Integer> expandSecondField(String field) {
-    Set<Integer> seconds = new HashSet<>();
-    if ("*".equals(field) || "?".equals(field)) {
-      for (int second = 0; second <= 59; second++) {
-        seconds.add(second);
-      }
-      return seconds;
-    }
-    for (String item : field.split(",", -1)) {
-      addSecondItem(seconds, item);
-    }
-    return seconds;
-  }
-
-  private static void addSecondItem(Set<Integer> seconds, String item) {
-    Preconditions.checkArgument(!item.isEmpty(), "timeTrigger seconds field is blank");
-    int slash = item.indexOf('/');
-    String range = slash < 0 ? item : item.substring(0, slash);
-    int step = slash < 0 ? 1 : parsePositiveStep(item.substring(slash + 1));
-    int start;
-    int end;
-    if ("*".equals(range)) {
-      start = 0;
-      end = 59;
-    } else if (range.indexOf('-') >= 0) {
-      String[] bounds = range.split("-", -1);
-      Preconditions.checkArgument(bounds.length == 2, "Invalid timeTrigger seconds range: " + item);
-      start = parseSecond(bounds[0]);
-      end = parseSecond(bounds[1]);
-    } else {
-      start = parseSecond(range);
-      // Quartz {@code n/step} starts at {@code n} and continues to the end of the field.
-      end = slash < 0 ? start : 59;
-    }
-    Preconditions.checkArgument(start <= end, "Invalid timeTrigger seconds range: " + item);
-    for (int second = start; second <= end; second += step) {
-      seconds.add(second);
-    }
-  }
-
-  private static int parseSecond(String token) {
-    int value = parseNonNegativeInt(token);
-    Preconditions.checkArgument(value <= 59, "timeTrigger seconds must be in 0..59: " + token);
-    return value;
-  }
-
-  private static int parsePositiveStep(String token) {
-    int value = parseNonNegativeInt(token);
-    Preconditions.checkArgument(value >= 1, "timeTrigger seconds step must be >= 1: " + token);
-    return value;
-  }
-
-  private static int parseNonNegativeInt(String token) {
-    try {
-      int value = Integer.parseInt(token);
-      Preconditions.checkArgument(value >= 0, "timeTrigger seconds must be >= 0: " + token);
-      return value;
-    } catch (NumberFormatException e) {
-      throw new IllegalArgumentException("Invalid timeTrigger seconds field: " + token, e);
-    }
   }
 
   private static TaskInstanceId instanceId(long policyId) {
