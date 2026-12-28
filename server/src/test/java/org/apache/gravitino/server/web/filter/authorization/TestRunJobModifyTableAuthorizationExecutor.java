@@ -1,0 +1,181 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+package org.apache.gravitino.server.web.filter.authorization;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import com.google.common.collect.ImmutableMap;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import org.apache.commons.lang3.reflect.FieldUtils;
+import org.apache.gravitino.Entity;
+import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.authorization.AuthorizationRequestContext;
+import org.apache.gravitino.dto.requests.JobRunRequest;
+import org.apache.gravitino.exceptions.BadRequestException;
+import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
+import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
+import org.junit.jupiter.api.Test;
+
+public class TestRunJobModifyTableAuthorizationExecutor {
+
+  @Test
+  public void testBuiltInRewriteRequiresModifyTable() throws Exception {
+    JobRunRequest request =
+        new JobRunRequest(
+            "builtin-iceberg-rewrite-data-files",
+            ImmutableMap.of("catalog_name", "iceberg", "table_identifier", "db.sample"));
+    Map<Entity.EntityType, NameIdentifier> metadataContext = metadataContext();
+    RunJobModifyTableAuthorizationExecutor executor = createExecutor(request, metadataContext);
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    when(modifyTableEvaluator.evaluate(
+            anyMap(), anyMap(), any(AuthorizationRequestContext.class), any()))
+        .thenReturn(false);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    AuthorizationRequestContext context = new AuthorizationRequestContext();
+    assertFalse(executor.execute(context));
+    assertEquals(
+        NameIdentifier.of("ml", "iceberg"), metadataContext.get(Entity.EntityType.CATALOG));
+    assertEquals(
+        NameIdentifier.of("ml", "iceberg", "db"), metadataContext.get(Entity.EntityType.SCHEMA));
+    assertEquals(
+        NameIdentifier.of("ml", "iceberg", "db", "sample"),
+        metadataContext.get(Entity.EntityType.TABLE));
+    assertEquals(
+        AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION,
+        context.getOriginalAuthorizationExpression());
+    verify(modifyTableEvaluator)
+        .evaluate(anyMap(), anyMap(), any(AuthorizationRequestContext.class), any());
+  }
+
+  @Test
+  public void testBuiltInUpdateStatsAllowsWhenModifyTablePasses() throws Exception {
+    JobRunRequest request =
+        new JobRunRequest(
+            "builtin-iceberg-update-stats",
+            ImmutableMap.of("catalog_name", "iceberg", "table_identifier", "db.sample"));
+    RunJobModifyTableAuthorizationExecutor executor = createExecutor(request, metadataContext());
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    when(modifyTableEvaluator.evaluate(
+            anyMap(), anyMap(), any(AuthorizationRequestContext.class), any()))
+        .thenReturn(true);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    assertTrue(executor.execute(new AuthorizationRequestContext()));
+  }
+
+  @Test
+  public void testBuiltInRewriteConvertsNestedSchemaIdentifier() throws Exception {
+    JobRunRequest request =
+        new JobRunRequest(
+            "builtin-iceberg-rewrite-data-files",
+            ImmutableMap.of("catalog_name", "iceberg", "table_identifier", "a.b.sample"));
+    Map<Entity.EntityType, NameIdentifier> metadataContext = metadataContext();
+    RunJobModifyTableAuthorizationExecutor executor = createExecutor(request, metadataContext);
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    when(modifyTableEvaluator.evaluate(
+            anyMap(), anyMap(), any(AuthorizationRequestContext.class), any()))
+        .thenReturn(true);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    assertTrue(executor.execute(new AuthorizationRequestContext()));
+    assertEquals(
+        NameIdentifier.of("ml", "iceberg"), metadataContext.get(Entity.EntityType.CATALOG));
+    assertEquals(
+        NameIdentifier.of("ml", "iceberg", "a:b", "sample"),
+        metadataContext.get(Entity.EntityType.TABLE));
+    assertEquals(
+        NameIdentifier.of("ml", "iceberg", "a:b"), metadataContext.get(Entity.EntityType.SCHEMA));
+  }
+
+  @Test
+  public void testBuiltInRewriteRejectsMissingTableIdentifier() throws Exception {
+    JobRunRequest request =
+        new JobRunRequest(
+            "builtin-iceberg-expire-snapshots", ImmutableMap.of("catalog_name", "iceberg"));
+    RunJobModifyTableAuthorizationExecutor executor = createExecutor(request, metadataContext());
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    BadRequestException thrown =
+        assertThrows(
+            BadRequestException.class, () -> executor.execute(new AuthorizationRequestContext()));
+    assertTrue(thrown.getMessage().contains("table_identifier"));
+    verifyNoInteractions(modifyTableEvaluator);
+  }
+
+  @Test
+  public void testBuiltInRewriteRejectsInvalidTableIdentifier() throws Exception {
+    JobRunRequest request =
+        new JobRunRequest(
+            "builtin-iceberg-expire-snapshots",
+            ImmutableMap.of("catalog_name", "iceberg", "table_identifier", "sample"));
+    RunJobModifyTableAuthorizationExecutor executor = createExecutor(request, metadataContext());
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    BadRequestException thrown =
+        assertThrows(
+            BadRequestException.class, () -> executor.execute(new AuthorizationRequestContext()));
+    assertTrue(thrown.getMessage().contains("schema.table"));
+    verifyNoInteractions(modifyTableEvaluator);
+  }
+
+  @Test
+  public void testMaintenanceTaskDoesNotRequireModifyTable() throws Exception {
+    JobRunRequest request =
+        new JobRunRequest("builtin-iceberg-maintenance-task", ImmutableMap.of("tasks", "[]"));
+    RunJobModifyTableAuthorizationExecutor executor = createExecutor(request, metadataContext());
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    assertTrue(executor.execute(new AuthorizationRequestContext()));
+    verifyNoInteractions(modifyTableEvaluator);
+  }
+
+  private static Map<Entity.EntityType, NameIdentifier> metadataContext() {
+    Map<Entity.EntityType, NameIdentifier> metadataContext = new HashMap<>();
+    metadataContext.put(Entity.EntityType.METALAKE, NameIdentifier.of("ml"));
+    return metadataContext;
+  }
+
+  private static RunJobModifyTableAuthorizationExecutor createExecutor(
+      JobRunRequest request, Map<Entity.EntityType, NameIdentifier> metadataContext) {
+    return new RunJobModifyTableAuthorizationExecutor(
+        request, metadataContext, Collections.emptyMap());
+  }
+}
