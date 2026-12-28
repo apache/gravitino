@@ -339,17 +339,4 @@ code points, whereas H2 counts UTF-16 code units for `VARCHAR` capacity. Names c
 supplementary characters can reach H2's storage limit sooner; this existing backend difference
 is not changed by the expansion.
 
-## Maintenance policy type on existing 2.0 stores
-
-`table_maintenance_action` and `table_snapshot_metrics` store `policy_type` so before/after
-metrics stay interpretable after the policy is deleted. Fresh 2.0 installations and the
-updated 1.3.0-to-2.0.0 upgrade script include this column. The upgrade backfills the type from
-`policy_meta`, including soft-deleted policies. Rows whose policy was already hard-deleted keep
-an empty type.
-
-If the database was initialized with an earlier 2.0 schema that lacks `policy_type`, stop
-Gravitino and back up the entity store, then re-apply the corresponding H2, MySQL or PostgreSQL
-1.3.0-to-2.0.0 upgrade script before starting the new binary. Those scripts add the column only
-when it is missing and fill empty values.
-
 <img src="https://analytics.apache.org/matomo.php?idsite=62&rec=1&bots=1&action_name=HowToUpgrade" alt="" />
