@@ -186,3 +186,32 @@ class TestPartitionDTOs(unittest.TestCase):
 
         self.assertEqual(len(dtos), 2)
         self.assertEqual(dtos[dto], 2)
+
+    def test_partition_dto_hash_ignores_property_order(self):
+        lit = (
+            LiteralDTO.builder()
+            .with_data_type(data_type=Types.IntegerType.get())
+            .with_value(value="1")
+            .build()
+        )
+        props = {"a": "1", "b": "2"}
+        reordered = {"b": "2", "a": "1"}
+        pairs = [
+            (
+                IdentityPartitionDTO("p", [lit], [["dt"]], props),
+                IdentityPartitionDTO("p", [lit], [["dt"]], reordered),
+            ),
+            (
+                ListPartitionDTO("p", [[lit]], props),
+                ListPartitionDTO("p", [[lit]], reordered),
+            ),
+            (
+                RangePartitionDTO("p", props, lit, lit),
+                RangePartitionDTO("p", reordered, lit, lit),
+            ),
+        ]
+        for dto, same in pairs:
+            with self.subTest(type=type(dto).__name__):
+                self.assertEqual(dto, same)
+                self.assertEqual(hash(dto), hash(same))
+                self.assertEqual(len({dto, same}), 1)
