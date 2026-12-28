@@ -61,39 +61,14 @@ public class IcebergSnapshotExpirationContent extends AbstractExecutablePolicyCo
   /** Stream-results option key shared with the job adapter. */
   public static final String STREAM_RESULTS_KEY = "streamResults";
 
-  /**
-   * Snapshot-expiration keys that cannot appear in {@code jobOptions} or {@code updaterOptions}.
-   *
-   * <p>REST content fields use camelCase; Iceberg {@code expire_snapshots} procedure parameters use
-   * snake_case.
-   */
-  public enum OptionKey {
-    /** REST / rule option for snapshot age in days. */
-    OLDER_THAN_DAYS(OLDER_THAN_DAYS_KEY),
-    /** REST / rule option for the minimum number of recent snapshots to keep. */
-    RETAIN_LAST(RETAIN_LAST_KEY),
-    /** REST / rule option for streaming intermediate delete results. */
-    STREAM_RESULTS(STREAM_RESULTS_KEY),
-    /** Iceberg procedure parameter for snapshot age. */
-    OLDER_THAN("older_than"),
-    /** Iceberg procedure parameter for retain-last. */
-    RETAIN_LAST_PROCEDURE("retain_last"),
-    /** Iceberg procedure parameter for stream-results. */
-    STREAM_RESULTS_PROCEDURE("stream_results");
+  /** Iceberg {@code expire_snapshots} procedure parameter for snapshot age. */
+  public static final String OLDER_THAN_PROCEDURE_KEY = "older_than";
 
-    private final String key;
+  /** Iceberg {@code expire_snapshots} procedure parameter for retain-last. */
+  public static final String RETAIN_LAST_PROCEDURE_KEY = "retain_last";
 
-    OptionKey(String key) {
-      this.key = key;
-    }
-
-    /**
-     * @return option key string used in JSON, rules, or procedure parameters
-     */
-    public String key() {
-      return key;
-    }
-  }
+  /** Iceberg {@code expire_snapshots} procedure parameter for stream-results. */
+  public static final String STREAM_RESULTS_PROCEDURE_KEY = "stream_results";
 
   /** Maximum retention, approximately 100 years. */
   public static final long MAX_OLDER_THAN_DAYS = 36500;

@@ -70,9 +70,9 @@ public class GravitinoCompactionJobAdapter implements GravitinoJobAdapter {
         "table_identifier",
         IdentifierUtils.toSparkTableIdentifier(jobContext.nameIdentifier(), schemaSeparator));
     config.put("where_clause", getWhereClause(jobContext, submitterConfigs));
-    config.put(IcebergDataCompactionContent.OptionKey.SORT_ORDER_PROCEDURE.key(), sortOrder);
-    config.put(IcebergDataCompactionContent.OptionKey.STRATEGY.key(), rewriteStrategy);
-    config.put(IcebergDataCompactionContent.OptionKey.OPTIONS.key(), getOptions(jobContext));
+    config.put(IcebergDataCompactionContent.SORT_ORDER_PROCEDURE_KEY, sortOrder);
+    config.put(IcebergDataCompactionContent.STRATEGY_PROCEDURE_KEY, rewriteStrategy);
+    config.put(IcebergDataCompactionContent.OPTIONS_PROCEDURE_KEY, getOptions(jobContext));
     return Map.copyOf(config);
   }
 

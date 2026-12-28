@@ -60,41 +60,14 @@ public class IcebergOrphanFileRemovalContent extends AbstractExecutablePolicyCon
   /** Iceberg {@code prefix_listing} option key shared with the job adapter. */
   public static final String PREFIX_LISTING_KEY = "prefixListing";
 
-  /**
-   * Orphan-cleanup keys that cannot appear in {@code jobOptions} or {@code updaterOptions}.
-   *
-   * <p>REST content fields use camelCase; Iceberg {@code remove_orphan_files} procedure parameters
-   * use snake_case. {@code location} is shared by both.
-   */
-  public enum OptionKey {
-    /** REST / rule option for file age in days. */
-    OLDER_THAN_DAYS(OLDER_THAN_DAYS_KEY),
-    /** REST / rule option and procedure parameter for scan location. */
-    LOCATION(LOCATION_KEY),
-    /** REST / rule option for preview mode. */
-    DRY_RUN(DRY_RUN_KEY),
-    /** REST / rule option for prefix listing. */
-    PREFIX_LISTING(PREFIX_LISTING_KEY),
-    /** Iceberg procedure parameter for file age. */
-    OLDER_THAN("older_than"),
-    /** Iceberg procedure parameter for preview mode. */
-    DRY_RUN_PROCEDURE("dry_run"),
-    /** Iceberg procedure parameter for prefix listing. */
-    PREFIX_LISTING_PROCEDURE("prefix_listing");
+  /** Iceberg {@code remove_orphan_files} procedure parameter for file age. */
+  public static final String OLDER_THAN_PROCEDURE_KEY = "older_than";
 
-    private final String key;
+  /** Iceberg {@code remove_orphan_files} procedure parameter for preview mode. */
+  public static final String DRY_RUN_PROCEDURE_KEY = "dry_run";
 
-    OptionKey(String key) {
-      this.key = key;
-    }
-
-    /**
-     * @return option key string used in JSON, rules, or procedure parameters
-     */
-    public String key() {
-      return key;
-    }
-  }
+  /** Iceberg {@code remove_orphan_files} procedure parameter for prefix listing. */
+  public static final String PREFIX_LISTING_PROCEDURE_KEY = "prefix_listing";
 
   /** Maximum retention, approximately 100 years, to keep cleanup timestamps practical. */
   public static final long MAX_OLDER_THAN_DAYS = 36500;

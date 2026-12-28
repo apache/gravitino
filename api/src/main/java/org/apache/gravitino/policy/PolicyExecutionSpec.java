@@ -53,35 +53,20 @@ public final class PolicyExecutionSpec {
   public static final PolicyExecutionSpec EMPTY =
       new PolicyExecutionSpec(null, null, null, ImmutableMap.of(), ImmutableMap.of());
 
-  /**
-   * Execution peer keys that belong on policy content, not in {@code jobOptions} or {@code
-   * updaterOptions}.
-   */
-  public enum PeerKey {
-    /** Cron trigger peer. */
-    TIME_TRIGGER("timeTrigger"),
-    /** Commit trigger peer. */
-    COMMIT_TRIGGER("commitTrigger"),
-    /** Minimum interval peer. */
-    MIN_INTERVAL_MS("minIntervalMs"),
-    /** Job options bag peer. */
-    JOB_OPTIONS("jobOptions"),
-    /** Updater options bag peer. */
-    UPDATER_OPTIONS("updaterOptions");
+  /** JSON / persistence key for the cron trigger peer. */
+  public static final String TIME_TRIGGER_KEY = "timeTrigger";
 
-    private final String key;
+  /** JSON / persistence key for the commit trigger peer. */
+  public static final String COMMIT_TRIGGER_KEY = "commitTrigger";
 
-    PeerKey(String key) {
-      this.key = key;
-    }
+  /** JSON / persistence key for the minimum interval peer. */
+  public static final String MIN_INTERVAL_MS_KEY = "minIntervalMs";
 
-    /**
-     * @return peer key string used in JSON and option bags
-     */
-    public String key() {
-      return key;
-    }
-  }
+  /** JSON / persistence key for the job options bag. */
+  public static final String JOB_OPTIONS_KEY = "jobOptions";
+
+  /** JSON / persistence key for the updater options bag. */
+  public static final String UPDATER_OPTIONS_KEY = "updaterOptions";
 
   @Nullable private final String timeTrigger;
   @Nullable private final Boolean commitTrigger;

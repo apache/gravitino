@@ -498,32 +498,28 @@ public final class MaintenanceJobConfBuilder {
     if (content instanceof IcebergDataCompactionContent) {
       IcebergDataCompactionContent compaction = (IcebergDataCompactionContent) content;
       parameters.put(
-          IcebergDataCompactionContent.OptionKey.STRATEGY.key(), compaction.rewriteStrategy());
+          IcebergDataCompactionContent.STRATEGY_PROCEDURE_KEY, compaction.rewriteStrategy());
       if (StringUtils.isNotBlank(compaction.sortOrder())) {
         parameters.put(
-            IcebergDataCompactionContent.OptionKey.SORT_ORDER_PROCEDURE.key(),
-            compaction.sortOrder());
+            IcebergDataCompactionContent.SORT_ORDER_PROCEDURE_KEY, compaction.sortOrder());
       }
       if (!compaction.rewriteOptions().isEmpty()) {
         parameters.put(
-            IcebergDataCompactionContent.OptionKey.OPTIONS.key(),
+            IcebergDataCompactionContent.OPTIONS_PROCEDURE_KEY,
             writeJson(
                 new TreeMap<>(compaction.rewriteOptions()),
-                IcebergDataCompactionContent.OptionKey.OPTIONS.key()));
+                IcebergDataCompactionContent.OPTIONS_PROCEDURE_KEY));
       }
       return;
     }
     if (content instanceof IcebergRewriteManifestsContent) {
       IcebergRewriteManifestsContent rewrite = (IcebergRewriteManifestsContent) content;
       if (rewrite.specId() != null) {
-        parameters.put(
-            IcebergRewriteManifestsContent.OptionKey.SPEC_ID_RULE.key(),
-            Integer.toString(rewrite.specId()));
+        parameters.put(IcebergRewriteManifestsContent.SPEC_ID, Integer.toString(rewrite.specId()));
       }
       if (rewrite.useCaching() != null) {
         parameters.put(
-            IcebergRewriteManifestsContent.OptionKey.USE_CACHING_RULE.key(),
-            Boolean.toString(rewrite.useCaching()));
+            IcebergRewriteManifestsContent.USE_CACHING, Boolean.toString(rewrite.useCaching()));
       }
       return;
     }
@@ -531,17 +527,16 @@ public final class MaintenanceJobConfBuilder {
       IcebergOrphanFileRemovalContent orphan = (IcebergOrphanFileRemovalContent) content;
       IcebergOrphanFileRemovalContent.validateOlderThanDays(orphan.olderThanDays());
       parameters.put(
-          IcebergOrphanFileRemovalContent.OptionKey.OLDER_THAN.key(),
+          IcebergOrphanFileRemovalContent.OLDER_THAN_PROCEDURE_KEY,
           Long.toString(orphan.olderThanDays()));
       parameters.put(
-          IcebergOrphanFileRemovalContent.OptionKey.DRY_RUN_PROCEDURE.key(),
-          Boolean.toString(orphan.dryRun()));
+          IcebergOrphanFileRemovalContent.DRY_RUN_PROCEDURE_KEY, Boolean.toString(orphan.dryRun()));
       if (StringUtils.isNotBlank(orphan.location())) {
-        parameters.put(IcebergOrphanFileRemovalContent.OptionKey.LOCATION.key(), orphan.location());
+        parameters.put(IcebergOrphanFileRemovalContent.LOCATION_KEY, orphan.location());
       }
       if (orphan.prefixListing() != null) {
         parameters.put(
-            IcebergOrphanFileRemovalContent.OptionKey.PREFIX_LISTING_PROCEDURE.key(),
+            IcebergOrphanFileRemovalContent.PREFIX_LISTING_PROCEDURE_KEY,
             Boolean.toString(orphan.prefixListing()));
       }
       return;
@@ -551,13 +546,13 @@ public final class MaintenanceJobConfBuilder {
       IcebergSnapshotExpirationContent.validateOlderThanDays(expire.olderThanDays());
       IcebergSnapshotExpirationContent.validateRetainLast(expire.retainLast());
       parameters.put(
-          IcebergSnapshotExpirationContent.OptionKey.OLDER_THAN.key(),
+          IcebergSnapshotExpirationContent.OLDER_THAN_PROCEDURE_KEY,
           Long.toString(expire.olderThanDays()));
       parameters.put(
-          IcebergSnapshotExpirationContent.OptionKey.RETAIN_LAST_PROCEDURE.key(),
+          IcebergSnapshotExpirationContent.RETAIN_LAST_PROCEDURE_KEY,
           Long.toString(expire.retainLast()));
       parameters.put(
-          IcebergSnapshotExpirationContent.OptionKey.STREAM_RESULTS_PROCEDURE.key(),
+          IcebergSnapshotExpirationContent.STREAM_RESULTS_PROCEDURE_KEY,
           Boolean.toString(expire.streamResults()));
     }
   }

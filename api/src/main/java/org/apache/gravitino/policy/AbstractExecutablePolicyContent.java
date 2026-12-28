@@ -163,26 +163,49 @@ public abstract class AbstractExecutablePolicyContent implements ExecutablePolic
   }
 
   private static Set<String> reservedOptionKeys() {
-    ImmutableSet.Builder<String> keys = ImmutableSet.builder();
-    for (PolicyExecutionSpec.PeerKey key : PolicyExecutionSpec.PeerKey.values()) {
-      keys.add(key.key());
-    }
-    for (IcebergSnapshotExpirationContent.OptionKey key :
-        IcebergSnapshotExpirationContent.OptionKey.values()) {
-      keys.add(key.key());
-    }
-    for (IcebergOrphanFileRemovalContent.OptionKey key :
-        IcebergOrphanFileRemovalContent.OptionKey.values()) {
-      keys.add(key.key());
-    }
-    for (IcebergDataCompactionContent.OptionKey key :
-        IcebergDataCompactionContent.OptionKey.values()) {
-      keys.add(key.key());
-    }
-    for (IcebergRewriteManifestsContent.OptionKey key :
-        IcebergRewriteManifestsContent.OptionKey.values()) {
-      keys.add(key.key());
-    }
-    return keys.build();
+    // Snapshot and orphan share olderThanDays / older_than, so duplicates are ignored.
+    return ImmutableSet.<String>builder()
+        .add(
+            PolicyExecutionSpec.TIME_TRIGGER_KEY,
+            PolicyExecutionSpec.COMMIT_TRIGGER_KEY,
+            PolicyExecutionSpec.MIN_INTERVAL_MS_KEY,
+            PolicyExecutionSpec.JOB_OPTIONS_KEY,
+            PolicyExecutionSpec.UPDATER_OPTIONS_KEY)
+        .add(
+            IcebergSnapshotExpirationContent.OLDER_THAN_DAYS_KEY,
+            IcebergSnapshotExpirationContent.RETAIN_LAST_KEY,
+            IcebergSnapshotExpirationContent.STREAM_RESULTS_KEY,
+            IcebergSnapshotExpirationContent.OLDER_THAN_PROCEDURE_KEY,
+            IcebergSnapshotExpirationContent.RETAIN_LAST_PROCEDURE_KEY,
+            IcebergSnapshotExpirationContent.STREAM_RESULTS_PROCEDURE_KEY)
+        .add(
+            IcebergOrphanFileRemovalContent.OLDER_THAN_DAYS_KEY,
+            IcebergOrphanFileRemovalContent.LOCATION_KEY,
+            IcebergOrphanFileRemovalContent.DRY_RUN_KEY,
+            IcebergOrphanFileRemovalContent.PREFIX_LISTING_KEY,
+            IcebergOrphanFileRemovalContent.OLDER_THAN_PROCEDURE_KEY,
+            IcebergOrphanFileRemovalContent.DRY_RUN_PROCEDURE_KEY,
+            IcebergOrphanFileRemovalContent.PREFIX_LISTING_PROCEDURE_KEY)
+        .add(
+            IcebergDataCompactionContent.MIN_DATA_FILE_MSE_KEY,
+            IcebergDataCompactionContent.MIN_DELETE_FILE_NUMBER_KEY,
+            IcebergDataCompactionContent.DATA_FILE_MSE_WEIGHT_KEY,
+            IcebergDataCompactionContent.DELETE_FILE_NUMBER_WEIGHT_KEY,
+            IcebergDataCompactionContent.MAX_PARTITION_NUM_KEY,
+            IcebergDataCompactionContent.MAX_PARTITION_NUM_CONTENT_KEY,
+            IcebergDataCompactionContent.REWRITE_STRATEGY_KEY,
+            IcebergDataCompactionContent.SORT_ORDER_KEY,
+            IcebergDataCompactionContent.REWRITE_OPTIONS_KEY,
+            IcebergDataCompactionContent.STRATEGY_PROCEDURE_KEY,
+            IcebergDataCompactionContent.SORT_ORDER_PROCEDURE_KEY,
+            IcebergDataCompactionContent.OPTIONS_PROCEDURE_KEY)
+        .add(
+            IcebergRewriteManifestsContent.MANIFEST_COUNT_THRESHOLD,
+            IcebergRewriteManifestsContent.SPEC_ID,
+            IcebergRewriteManifestsContent.USE_CACHING,
+            IcebergRewriteManifestsContent.MANIFEST_COUNT_THRESHOLD_KEY,
+            IcebergRewriteManifestsContent.SPEC_ID_KEY,
+            IcebergRewriteManifestsContent.USE_CACHING_KEY)
+        .build();
   }
 }

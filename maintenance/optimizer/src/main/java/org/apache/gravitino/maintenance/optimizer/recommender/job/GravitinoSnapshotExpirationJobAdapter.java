@@ -38,11 +38,11 @@ import org.apache.gravitino.policy.IcebergSnapshotExpirationContent;
 public class GravitinoSnapshotExpirationJobAdapter implements GravitinoJobAdapter {
   private static final String TABLE_IDENTIFIER_KEY = "table_identifier";
   private static final String OLDER_THAN_KEY =
-      IcebergSnapshotExpirationContent.OptionKey.OLDER_THAN.key();
+      IcebergSnapshotExpirationContent.OLDER_THAN_PROCEDURE_KEY;
   private static final String RETAIN_LAST_KEY =
-      IcebergSnapshotExpirationContent.OptionKey.RETAIN_LAST_PROCEDURE.key();
+      IcebergSnapshotExpirationContent.RETAIN_LAST_PROCEDURE_KEY;
   private static final String STREAM_RESULTS_KEY =
-      IcebergSnapshotExpirationContent.OptionKey.STREAM_RESULTS_PROCEDURE.key();
+      IcebergSnapshotExpirationContent.STREAM_RESULTS_PROCEDURE_KEY;
 
   @Override
   public Map<String, String> jobConfig(
