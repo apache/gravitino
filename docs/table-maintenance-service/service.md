@@ -107,7 +107,7 @@ Create that user under every metalake that runs maintenance jobs. Grant the user
 
 ## Time Trigger
 
-`timeTrigger` stores the cron string on the policy. `0 */5 * * * ?` runs at second 0 of every fifth minute. A five-field Unix cron is not accepted.
+`timeTrigger` stores the cron string on the policy. `0 */5 * * * ?` runs at second 0 of every fifth minute. A five-field Unix cron is not accepted. The schedule must fire at most once a minute; `* * * * * ?` is rejected when the policy is saved.
 
 Three objects decide which tables run:
 

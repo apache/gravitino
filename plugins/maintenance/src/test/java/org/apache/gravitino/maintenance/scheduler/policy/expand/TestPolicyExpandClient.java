@@ -86,6 +86,20 @@ class TestPolicyExpandClient extends TestJDBCBackend {
     Assertions.assertTrue(reader.scheduledExecutionTime(100L).isEmpty());
   }
 
+  @TestTemplate
+  void testEverySecondCronIsRejected() {
+    DataSource dataSource = entityStoreDataSource();
+    PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
+    PolicyExpandClient reader = PolicyExpandClient.forReads(dataSource);
+
+    IllegalArgumentException error =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> SessionUtils.doMultipleWithCommit(() -> schedule(writer, 101L, "* * * * * ?")));
+    Assertions.assertTrue(error.getMessage().contains("once a minute"));
+    Assertions.assertTrue(reader.scheduledExecutionTime(101L).isEmpty());
+  }
+
   private static DataSource entityStoreDataSource() {
     return SqlSessionFactoryHelper.getInstance()
         .getSqlSessionFactory()
