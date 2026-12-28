@@ -77,3 +77,33 @@ class TestIndexes(unittest.TestCase):
         )
         self.assertNotEqual(index, dto)
         self.assertNotEqual(dto, index)
+
+    def test_index_equality_and_hash_stable_after_mutation(self):
+        field_names = [["a"], ["b", "c"]]
+        properties = {"k": "v"}
+        index = Indexes.unique("idx", field_names, properties)
+        expected = Indexes.unique("idx", [["a"], ["b", "c"]], {"k": "v"})
+        indexes = {index}
+        original_hash = hash(index)
+
+        field_names[0].append("mutated")
+        field_names.append(["mutated"])
+        properties["k"] = "mutated"
+
+        self.assertIn(index, indexes)
+        self.assertEqual(index, expected)
+        self.assertEqual(hash(index), original_hash)
+        self.assertEqual(index.field_names(), [["a"], ["b", "c"]])
+        self.assertEqual(index.properties(), {"k": "v"})
+
+        returned_field_names = index.field_names()
+        returned_properties = index.properties()
+        returned_field_names[0].append("mutated")
+        returned_field_names.append(["mutated"])
+        returned_properties["k"] = "mutated"
+
+        self.assertIn(index, indexes)
+        self.assertEqual(index, expected)
+        self.assertEqual(hash(index), original_hash)
+        self.assertEqual(index.field_names(), [["a"], ["b", "c"]])
+        self.assertEqual(index.properties(), {"k": "v"})

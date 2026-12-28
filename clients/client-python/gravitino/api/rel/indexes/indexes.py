@@ -16,6 +16,7 @@
 # under the License.
 
 
+from copy import deepcopy
 from functools import reduce
 from typing import ClassVar, List, Optional, final
 
@@ -84,8 +85,8 @@ class Indexes:
         ):
             self._index_type = index_type
             self._name = name
-            self._field_names = field_names
-            self._properties = properties or {}
+            self._field_names = deepcopy(field_names)
+            self._properties = deepcopy(properties) if properties else {}
 
         def type(self) -> Index.IndexType:
             return self._index_type
@@ -94,10 +95,10 @@ class Indexes:
             return self._name
 
         def field_names(self) -> List[List[str]]:
-            return self._field_names
+            return deepcopy(self._field_names)
 
         def properties(self) -> dict[str, str]:
-            return self._properties
+            return deepcopy(self._properties)
 
         def __eq__(self, other) -> bool:
             if not isinstance(other, Indexes.IndexImpl):
