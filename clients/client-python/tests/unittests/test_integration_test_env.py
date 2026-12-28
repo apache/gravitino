@@ -138,6 +138,19 @@ class TestIntegrationTestEnv(unittest.TestCase):
             IntegrationTestEnv.restart_server()
         self.client.assert_not_called()
 
+    def test_failed_admin_client_creation_restores_gravitino_user(self):
+        self.client.side_effect = RuntimeError("client creation failed")
+        with patch.dict(os.environ, {"GRAVITINO_USER": "previous-user"}), patch.object(
+            IntegrationTestEnv, "configure_authorization"
+        ), patch.object(
+            IntegrationTestEnv, "use_external_gravitino", return_value=False
+        ), patch.object(
+            IntegrationTestEnv, "setUpClass"
+        ):
+            with self.assertRaises(RuntimeError):
+                IntegrationTestEnv.set_up_authorization_test_env()
+            self.assertEqual("previous-user", os.environ["GRAVITINO_USER"])
+
     def test_missing_script_preserves_data(self):
         self.script.unlink()
         with self.assertRaises(GravitinoRuntimeException):

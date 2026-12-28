@@ -250,10 +250,10 @@ class IntegrationTestEnv(unittest.TestCase):
                 cls.restart_server()
             else:
                 cls.setUpClass()
+            return GravitinoAdminClient(uri="http://localhost:8090")
         except Exception:
             cls._restore_gravitino_user()
             raise
-        return GravitinoAdminClient(uri="http://localhost:8090")
 
     @classmethod
     def tear_down_authorization_test_env(
