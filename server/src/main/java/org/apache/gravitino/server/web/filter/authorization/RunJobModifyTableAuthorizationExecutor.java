@@ -54,8 +54,9 @@ import org.apache.gravitino.utils.NameIdentifierUtil;
  *
  * <p>{@code catalog_name} is the Spark catalog alias. For Iceberg REST catalogs the Gravitino
  * catalog is the effective warehouse, which {@code spark_conf} may override. An empty REST
- * warehouse selects the Iceberg REST default catalog. Statistics templates also write through
- * {@code catalog_name}, so both catalogs are checked when they differ.
+ * warehouse, or the {@code default_catalog} alias, selects the Iceberg REST default catalog.
+ * Statistics templates also write through {@code catalog_name}, so both catalogs are checked when
+ * they differ.
  */
 public class RunJobModifyTableAuthorizationExecutor implements AuthorizationExecutor {
   private static final String CATALOG_NAME_KEY = "catalog_name";
@@ -190,9 +191,10 @@ public class RunJobModifyTableAuthorizationExecutor implements AuthorizationExec
    * Returns the Gravitino catalog that Spark opens for this job.
    *
    * <p>Iceberg REST catalogs select the Gravitino catalog with the warehouse. An empty REST
-   * warehouse uses the Iceberg REST default catalog. Hadoop and Hive jobs keep using {@code
-   * catalog_name}. A non-blank {@code spark_conf} value overrides the matching {@code jobConf}
-   * catalog setting, the same way the built-in jobs apply {@code spark_conf}.
+   * warehouse, or the {@code default_catalog} alias, uses the Iceberg REST default catalog. Hadoop
+   * and Hive jobs keep using {@code catalog_name}. A non-blank {@code spark_conf} value overrides
+   * the matching {@code jobConf} catalog setting, the same way the built-in jobs apply {@code
+   * spark_conf}.
    */
   private static String resolveIcebergCatalog(
       String jobTemplateName, String sparkCatalogName, Map<String, String> conf) {
@@ -204,18 +206,19 @@ public class RunJobModifyTableAuthorizationExecutor implements AuthorizationExec
         firstNonBlank(
             sparkConf.get(catalogPrefix + ".warehouse"), conf.get(WAREHOUSE_LOCATION_KEY));
     if (CATALOG_TYPE_REST.equals(catalogType.toLowerCase(Locale.ROOT))) {
+      if (StringUtils.isBlank(warehouse) || ICEBERG_REST_DEFAULT_CATALOG.equals(warehouse)) {
+        return icebergRestDefaultCatalog();
+      }
       if (isGravitinoCatalogName(warehouse)) {
         return warehouse;
-      }
-      if (StringUtils.isBlank(warehouse)) {
-        return icebergRestDefaultCatalog();
       }
     }
     return sparkCatalogName;
   }
 
   /**
-   * Returns the Iceberg REST default catalog used when {@code warehouse} is empty.
+   * Returns the Iceberg REST default catalog used when {@code warehouse} is empty or {@code
+   * default_catalog}.
    *
    * <p>Reads {@code gravitino.iceberg-rest.default-catalog-name}, then the deprecated {@code
    * gravitino.auxService.iceberg-rest.default-catalog-name}. The built-in fallback is {@code

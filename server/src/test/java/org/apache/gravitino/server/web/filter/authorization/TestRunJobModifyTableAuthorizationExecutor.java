@@ -231,6 +231,44 @@ public class TestRunJobModifyTableAuthorizationExecutor {
   }
 
   @Test
+  public void testRestRewriteWithDefaultCatalogAliasUsesConfiguredDefaultCatalog()
+      throws Exception {
+    JobRunRequest request =
+        new JobRunRequest(
+            "builtin-iceberg-rewrite-data-files",
+            ImmutableMap.of(
+                "catalog_name",
+                "alias",
+                "catalog_type",
+                "rest",
+                "warehouse_location",
+                "default_catalog",
+                "table_identifier",
+                "db.sample"));
+    Map<Entity.EntityType, NameIdentifier> metadataContext = metadataContext();
+    RunJobModifyTableAuthorizationExecutor executor = createExecutor(request, metadataContext);
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    when(modifyTableEvaluator.evaluate(
+            anyMap(), anyMap(), any(AuthorizationRequestContext.class), any()))
+        .thenReturn(true);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    try (MockedStatic<GravitinoEnv> envMock = mockStatic(GravitinoEnv.class)) {
+      GravitinoEnv env = mock(GravitinoEnv.class);
+      Config config = mock(Config.class);
+      envMock.when(GravitinoEnv::getInstance).thenReturn(env);
+      when(env.config()).thenReturn(config);
+      when(config.getRawString("gravitino.iceberg-rest.default-catalog-name")).thenReturn("prod");
+
+      assertTrue(executor.execute(new AuthorizationRequestContext()));
+    }
+    assertEquals(
+        NameIdentifier.of("ml", "prod", "db", "sample"),
+        metadataContext.get(Entity.EntityType.TABLE));
+  }
+
+  @Test
   public void testHadoopRewriteWithBlankWarehouseKeepsCatalogName() throws Exception {
     JobRunRequest request =
         new JobRunRequest(
