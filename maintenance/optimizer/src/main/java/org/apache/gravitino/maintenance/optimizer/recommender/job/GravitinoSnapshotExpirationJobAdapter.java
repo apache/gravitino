@@ -31,8 +31,9 @@ import org.apache.gravitino.policy.IcebergSnapshotExpirationContent;
 /**
  * Converts snapshot-expiration options to the built-in Spark template configuration.
  *
- * <p>{@code older_than} is emitted as a relative day count (or empty for Iceberg defaults); the
- * Spark job expands it to a timestamp at execute time.
+ * <p>{@code older_than} is emitted as a relative day count, including the policy default of 5, and
+ * {@code retain_last} is emitted including the policy default of 1. The Spark job expands {@code
+ * older_than} to a timestamp at execute time.
  */
 public class GravitinoSnapshotExpirationJobAdapter implements GravitinoJobAdapter {
   private static final String TABLE_IDENTIFIER_KEY = "table_identifier";
@@ -92,18 +93,8 @@ public class GravitinoSnapshotExpirationJobAdapter implements GravitinoJobAdapte
     config.put(
         TABLE_IDENTIFIER_KEY,
         IdentifierUtils.toSparkTableIdentifier(expire.nameIdentifier(), schemaSeparator));
-    // Match template placeholders {{older_than:-}} / {{retain_last:-}}: omit when using the same
-    // defaults as Iceberg's procedure so table history.expire.* properties remain authoritative.
-    if (days == IcebergSnapshotExpirationContent.DEFAULT_OLDER_THAN_DAYS) {
-      config.put(OLDER_THAN_KEY, "");
-    } else {
-      config.put(OLDER_THAN_KEY, Long.toString(days));
-    }
-    if (retainLast == IcebergSnapshotExpirationContent.DEFAULT_RETAIN_LAST) {
-      config.put(RETAIN_LAST_KEY, "");
-    } else {
-      config.put(RETAIN_LAST_KEY, Long.toString(retainLast));
-    }
+    config.put(OLDER_THAN_KEY, Long.toString(days));
+    config.put(RETAIN_LAST_KEY, Long.toString(retainLast));
     config.put(STREAM_RESULTS_KEY, Boolean.toString(Boolean.parseBoolean(streamResults)));
     return Map.copyOf(config);
   }

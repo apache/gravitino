@@ -424,10 +424,11 @@ Register the handler (optional; the Recommender defaults this class when unset):
 gravitino.optimizer.strategyHandler.iceberg-snapshot-expiration.className = org.apache.gravitino.maintenance.optimizer.recommender.handler.snapshot.SnapshotExpirationStrategyHandler
 ```
 
-The built-in job adapter is registered automatically. It supplies `table_identifier` and
-`stream_results`. For `older_than` / `retain_last`, values equal to Iceberg's procedure defaults
-(`olderThanDays=5`, `retainLast=1`) are omitted so template placeholders stay empty and Iceberg
-table `history.expire.*` properties remain authoritative; non-default values are emitted explicitly.
+The built-in job adapter is registered automatically. It supplies `table_identifier`,
+`stream_results`, `older_than`, and `retain_last`. Policy defaults (`olderThanDays=5`,
+`retainLast=1`) are emitted explicitly, so Iceberg applies the policy retention instead of table
+`history.expire.*` properties. Direct template submission can still omit those keys and leave
+Iceberg table properties in effect.
 
 Create a policy through `POST /api/metalakes/{metalake}/policies`:
 
@@ -446,8 +447,8 @@ Create a policy through `POST /api/metalakes/{metalake}/policies`:
 
 Associate the policy with a tag and attach that tag to the target table, schema, or catalog.
 `olderThanDays` defaults to 5 and must be between 1 and 36500. `retainLast` defaults to 1 and must be between 1 and 2147483647.
-`streamResults` defaults to false. When `olderThanDays` is not 5, the adapter subtracts it from the
-current instant and emits `older_than` as an explicit UTC timestamp ending in `Z`. Each optimizer
+`streamResults` defaults to false. The adapter always emits `older_than` as a day count, including
+the default of 5, and the Spark job converts that count to a UTC timestamp. Each optimizer
 invocation may submit expire when the policy is attached; this does not install a periodic
 scheduler. See [Expire Snapshots](./optimizer-cli-reference.md#expire-snapshots).
 

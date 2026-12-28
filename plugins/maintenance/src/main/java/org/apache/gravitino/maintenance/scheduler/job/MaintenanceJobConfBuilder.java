@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import javax.annotation.Nullable;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
@@ -499,7 +500,7 @@ public final class MaintenanceJobConfBuilder {
     if (content instanceof IcebergDataCompactionContent) {
       IcebergDataCompactionContent compaction = (IcebergDataCompactionContent) content;
       parameters.put("strategy", compaction.rewriteStrategy());
-      if (compaction.sortOrder() != null && !compaction.sortOrder().isEmpty()) {
+      if (StringUtils.isNotBlank(compaction.sortOrder())) {
         parameters.put("sort_order", compaction.sortOrder());
       }
       if (!compaction.rewriteOptions().isEmpty()) {
@@ -522,7 +523,7 @@ public final class MaintenanceJobConfBuilder {
       IcebergOrphanFileRemovalContent.validateOlderThanDays(orphan.olderThanDays());
       parameters.put("older_than", Long.toString(orphan.olderThanDays()));
       parameters.put("dry_run", Boolean.toString(orphan.dryRun()));
-      if (orphan.location() != null) {
+      if (StringUtils.isNotBlank(orphan.location())) {
         parameters.put("location", orphan.location());
       }
       if (orphan.prefixListing() != null) {
@@ -534,16 +535,8 @@ public final class MaintenanceJobConfBuilder {
       IcebergSnapshotExpirationContent expire = (IcebergSnapshotExpirationContent) content;
       IcebergSnapshotExpirationContent.validateOlderThanDays(expire.olderThanDays());
       IcebergSnapshotExpirationContent.validateRetainLast(expire.retainLast());
-      if (expire.olderThanDays() == IcebergSnapshotExpirationContent.DEFAULT_OLDER_THAN_DAYS) {
-        parameters.put("older_than", "");
-      } else {
-        parameters.put("older_than", Long.toString(expire.olderThanDays()));
-      }
-      if (expire.retainLast() == IcebergSnapshotExpirationContent.DEFAULT_RETAIN_LAST) {
-        parameters.put("retain_last", "");
-      } else {
-        parameters.put("retain_last", Long.toString(expire.retainLast()));
-      }
+      parameters.put("older_than", Long.toString(expire.olderThanDays()));
+      parameters.put("retain_last", Long.toString(expire.retainLast()));
       parameters.put("stream_results", Boolean.toString(expire.streamResults()));
     }
   }

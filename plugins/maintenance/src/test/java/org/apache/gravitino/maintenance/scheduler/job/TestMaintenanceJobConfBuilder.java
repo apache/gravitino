@@ -257,6 +257,31 @@ class TestMaintenanceJobConfBuilder {
 
     Assertions.assertEquals("false", conf.get("dry_run"));
     Assertions.assertEquals("7", conf.get("older_than"));
+    Assertions.assertFalse(conf.containsKey("location"));
+  }
+
+  @Test
+  void testSnapshotExpirationAlwaysEmitsPolicyRetention() {
+    PolicyEntity defaultPolicy =
+        PolicyEntity.builder()
+            .withId(POLICY_ID)
+            .withName("expire-default")
+            .withNamespace(NamespaceUtil.ofPolicy("ml"))
+            .withPolicyType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
+            .withEnabled(true)
+            .withContent(
+                PolicyContents.icebergSnapshotExpiration(
+                    null, null, null, null, null, null, catalogJobOptions(), Map.of()))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
+            .build();
+
+    Map<String, String> defaultConf =
+        new MaintenanceJobConfBuilder(configWithUri()).build(defaultPolicy, "iceberg").asMap();
+
+    Assertions.assertEquals("5", defaultConf.get("older_than"));
+    Assertions.assertEquals("1", defaultConf.get("retain_last"));
+    Assertions.assertEquals("false", defaultConf.get("stream_results"));
   }
 
   @Test
