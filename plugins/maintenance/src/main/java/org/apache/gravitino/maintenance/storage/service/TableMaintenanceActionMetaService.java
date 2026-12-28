@@ -146,32 +146,29 @@ public class TableMaintenanceActionMetaService {
   }
 
   /**
-   * Tries to acquire unbound soft slots for every entry in {@code policyIds} in one transaction
+   * Tries to acquire unbound soft slots for every entry in {@code policyTypes} in one transaction
    * (commit-chain submit).
    *
    * <p>Expired unbound rows are abandoned ({@code finished_at = now}) first; every policy is then
    * inserted with a single multi-row {@code INSERT} (new {@code action_id}s). Any live slot or
    * unique conflict aborts the transaction so the caller never holds a partial chain.
    *
+   * <p>Claim order follows {@code policyTypes} iteration order. Pass a {@link LinkedHashMap} when
+   * that order must match the commit-chain task order.
+   *
    * @param tableId table entity id
-   * @param policyIds chain member policy ids (duplicates collapsed, order preserved)
-   * @param policyTypes policy type snapshot for each {@code policyIds} entry
+   * @param policyTypes policy id to policy type snapshot
    * @param claimTimeoutMs unbound claim TTL
-   * @return one {@link OccupancyClaim} per distinct policy id, or empty when the chain cannot be
-   *     claimed atomically
+   * @return one {@link OccupancyClaim} per map entry, or empty when the chain cannot be claimed
+   *     atomically
    */
   @Monitored(
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "tryAcquireTableMaintenanceActionBatch")
   public Optional<List<OccupancyClaim>> tryAcquireInFlightBatch(
-      long tableId, List<Long> policyIds, List<String> policyTypes, long claimTimeoutMs) {
+      long tableId, Map<Long, String> policyTypes, long claimTimeoutMs) {
     Preconditions.checkArgument(claimTimeoutMs > 0, "claimTimeoutMs must be positive");
-    Preconditions.checkArgument(
-        policyIds != null && !policyIds.isEmpty(), "policyIds must not be empty");
-    Preconditions.checkArgument(
-        policyTypes != null && policyTypes.size() == policyIds.size(),
-        "policyTypes must match policyIds");
-    Map<Long, String> distinct = distinctPolicyTypes(policyIds, policyTypes);
+    Map<Long, String> normalized = normalizePolicyTypes(policyTypes);
     try {
       return Optional.of(
           retryOnFinishedAtCollision(
@@ -179,7 +176,7 @@ public class TableMaintenanceActionMetaService {
                   SessionUtils.doWithCommitAndFetchResult(
                       TableMaintenanceActionMapper.class,
                       mapper ->
-                          acquireBatchInTransaction(mapper, tableId, distinct, claimTimeoutMs))));
+                          acquireBatchInTransaction(mapper, tableId, normalized, claimTimeoutMs))));
     } catch (SoftSlotBusyException e) {
       return Optional.empty();
     } catch (RuntimeException e) {
@@ -222,18 +219,19 @@ public class TableMaintenanceActionMetaService {
     return claims;
   }
 
-  private static Map<Long, String> distinctPolicyTypes(
-      List<Long> policyIds, List<String> policyTypes) {
-    Map<Long, String> distinct = new LinkedHashMap<>();
-    for (int i = 0; i < policyIds.size(); i++) {
-      Long policyId = policyIds.get(i);
-      String policyType = policyTypes.get(i);
+  private static Map<Long, String> normalizePolicyTypes(Map<Long, String> policyTypes) {
+    Preconditions.checkArgument(
+        policyTypes != null && !policyTypes.isEmpty(), "policyTypes must not be empty");
+    Map<Long, String> normalized = new LinkedHashMap<>();
+    for (Map.Entry<Long, String> entry : policyTypes.entrySet()) {
+      Long policyId = entry.getKey();
+      String policyType = entry.getValue();
       Preconditions.checkArgument(policyId != null, "policyId must not be null");
       Preconditions.checkArgument(
           StringUtils.isNotBlank(policyType), "policyType must not be blank");
-      distinct.putIfAbsent(policyId, policyType.trim());
+      normalized.put(policyId, policyType.trim());
     }
-    return distinct;
+    return normalized;
   }
 
   /**

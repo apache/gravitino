@@ -21,7 +21,9 @@ package org.apache.gravitino.maintenance.storage.service;
 
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.expireClaim;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.apache.gravitino.maintenance.TableMaintenanceConfig;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
@@ -328,12 +330,11 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     long policyB = 42L;
     long timeoutMs = 60_000L;
 
+    Map<Long, String> policyTypes = new LinkedHashMap<>();
+    policyTypes.put(policyA, "system_iceberg_compaction");
+    policyTypes.put(policyB, "system_iceberg_snapshot_expiration");
     Optional<List<OccupancyClaim>> batch =
-        actions.tryAcquireInFlightBatch(
-            tableId,
-            List.of(policyA, policyB),
-            List.of("system_iceberg_compaction", "system_iceberg_snapshot_expiration"),
-            timeoutMs);
+        actions.tryAcquireInFlightBatch(tableId, policyTypes, timeoutMs);
     Assertions.assertTrue(batch.isPresent());
     Assertions.assertEquals(2, batch.get().size());
     Assertions.assertEquals(0L, actions.getById(batch.get().get(0).actionId()).finishedAt());
@@ -346,13 +347,7 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
 
     // Partial hold blocks the whole chain.
     Assertions.assertTrue(
-        actions
-            .tryAcquireInFlightBatch(
-                tableId,
-                List.of(policyA, policyB),
-                List.of("system_iceberg_compaction", "system_iceberg_snapshot_expiration"),
-                timeoutMs)
-            .isEmpty());
+        actions.tryAcquireInFlightBatch(tableId, policyTypes, timeoutMs).isEmpty());
     Assertions.assertTrue(
         actions
             .tryAcquireInFlight(tableId, policyA, "system_iceberg_compaction", timeoutMs)

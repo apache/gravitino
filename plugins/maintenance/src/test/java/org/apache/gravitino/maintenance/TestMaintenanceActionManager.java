@@ -25,7 +25,6 @@ import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTes
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobRunStatus;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.shiftFinishedAt;
 
-import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import java.io.IOException;
@@ -361,8 +360,7 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
         actions
             .tryAcquireInFlightBatch(
                 table.id(),
-                ImmutableList.of(cancelledPolicy, runningPolicy),
-                ImmutableList.of("custom", "custom"),
+                ImmutableMap.of(cancelledPolicy, "custom", runningPolicy, "custom"),
                 claimTimeoutMs)
             .isPresent());
 
@@ -371,8 +369,7 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
         actions
             .tryAcquireInFlightBatch(
                 table.id(),
-                ImmutableList.of(cancelledPolicy, runningPolicy),
-                ImmutableList.of("custom", "custom"),
+                ImmutableMap.of(cancelledPolicy, "custom", runningPolicy, "custom"),
                 claimTimeoutMs)
             .isPresent());
     Assertions.assertTrue(actions.getById(cancelledClaim.actionId()).finishedAt() > 0L);

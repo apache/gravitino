@@ -28,6 +28,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.google.common.collect.ImmutableMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -74,7 +75,7 @@ class TestMaintenanceCommitSubmitPipeline {
     pipeline(Set.of(), actions, mgr).submit(instance, null);
     pipeline(Set.of(POLICY_ID), actions, mgr).submit(instance, spec(30_000L));
 
-    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyList(), anyLong());
+    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyMap(), anyLong());
     verify(mgr, never()).submitAndBind(anyString(), anyMap(), anyList());
   }
 
@@ -86,8 +87,12 @@ class TestMaintenanceCommitSubmitPipeline {
     TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
     when(actions.tryAcquireInFlightBatch(
             eq(TABLE_ID),
-            eq(List.of(POLICY_ID, EXPIRE_POLICY_ID)),
-            eq(List.of("system_iceberg_compaction", "system_iceberg_snapshot_expiration")),
+            eq(
+                ImmutableMap.of(
+                    POLICY_ID,
+                    "system_iceberg_compaction",
+                    EXPIRE_POLICY_ID,
+                    "system_iceberg_snapshot_expiration")),
             eq(CLAIM_TIMEOUT_MS)))
         .thenReturn(Optional.of(claims));
 
@@ -132,7 +137,7 @@ class TestMaintenanceCommitSubmitPipeline {
     pipeline(Set.of(), Set.of(POLICY_ID), actions, mgr, false, policyId -> DEFAULT_MIN_INTERVAL_MS)
         .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(30_000L));
 
-    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyList(), anyLong());
+    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyMap(), anyLong());
     verify(mgr, never()).submitAndBind(anyString(), anyMap(), anyList());
   }
 
@@ -148,8 +153,7 @@ class TestMaintenanceCommitSubmitPipeline {
     verify(actions)
         .tryAcquireInFlightBatch(
             eq(TABLE_ID),
-            eq(List.of(POLICY_ID)),
-            eq(List.of("system_iceberg_compaction")),
+            eq(ImmutableMap.of(POLICY_ID, "system_iceberg_compaction")),
             eq(CLAIM_TIMEOUT_MS));
   }
 
@@ -161,7 +165,7 @@ class TestMaintenanceCommitSubmitPipeline {
     pipeline(Set.of(), Set.of(), actions, mgr, true, policyId -> DEFAULT_MIN_INTERVAL_MS)
         .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(null));
 
-    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyList(), anyLong());
+    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyMap(), anyLong());
     verify(mgr, never()).submitAndBind(anyString(), anyMap(), anyList());
   }
 
@@ -173,7 +177,7 @@ class TestMaintenanceCommitSubmitPipeline {
     pipeline(Set.of(), Set.of(), actions, mgr, false, policyId -> null)
         .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(null));
 
-    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyList(), anyLong());
+    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyMap(), anyLong());
     verify(mgr, never()).submitAndBind(anyString(), anyMap(), anyList());
   }
 
@@ -184,7 +188,7 @@ class TestMaintenanceCommitSubmitPipeline {
     pipeline(Set.of(), actions, mgr, true)
         .submit(MaintenanceTaskIds.forCommitTable(TABLE_ID), spec(30_000L));
 
-    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyList(), anyList(), anyLong());
+    verify(actions, never()).tryAcquireInFlightBatch(anyLong(), anyMap(), anyLong());
     verify(mgr, never()).submitAndBind(anyString(), anyMap(), anyList());
   }
 
@@ -196,8 +200,7 @@ class TestMaintenanceCommitSubmitPipeline {
     TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
     when(actions.tryAcquireInFlightBatch(
             eq(TABLE_ID),
-            eq(List.of(POLICY_ID)),
-            eq(List.of("system_iceberg_compaction")),
+            eq(ImmutableMap.of(POLICY_ID, "system_iceberg_compaction")),
             eq(CLAIM_TIMEOUT_MS)))
         .thenReturn(Optional.of(claims));
     pipeline(Set.of(), actions, mgr, false)
