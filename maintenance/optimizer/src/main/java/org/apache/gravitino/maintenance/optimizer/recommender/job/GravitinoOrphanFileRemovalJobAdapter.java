@@ -37,10 +37,14 @@ import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
  */
 public class GravitinoOrphanFileRemovalJobAdapter implements GravitinoJobAdapter {
   private static final String TABLE_IDENTIFIER_KEY = "table_identifier";
-  private static final String OLDER_THAN_KEY = "older_than";
-  private static final String LOCATION_KEY = "location";
-  private static final String DRY_RUN_KEY = "dry_run";
-  private static final String PREFIX_LISTING_KEY = "prefix_listing";
+  private static final String OLDER_THAN_KEY =
+      IcebergOrphanFileRemovalContent.OptionKey.OLDER_THAN.key();
+  private static final String LOCATION_KEY =
+      IcebergOrphanFileRemovalContent.OptionKey.LOCATION.key();
+  private static final String DRY_RUN_KEY =
+      IcebergOrphanFileRemovalContent.OptionKey.DRY_RUN_PROCEDURE.key();
+  private static final String PREFIX_LISTING_KEY =
+      IcebergOrphanFileRemovalContent.OptionKey.PREFIX_LISTING_PROCEDURE.key();
 
   @Override
   public Map<String, String> jobConfig(

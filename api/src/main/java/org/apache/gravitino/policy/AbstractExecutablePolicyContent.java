@@ -18,7 +18,11 @@
  */
 package org.apache.gravitino.policy;
 
+import com.google.common.base.Preconditions;
+import com.google.common.collect.ImmutableSet;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import javax.annotation.Nullable;
 
 /**
@@ -31,6 +35,12 @@ import javax.annotation.Nullable;
  * flattening the five fields onto this type.
  */
 public abstract class AbstractExecutablePolicyContent implements ExecutablePolicyContent {
+
+  /**
+   * REST content fields, derived rule names, and Iceberg procedure parameters that cannot be placed
+   * in {@code jobOptions} or {@code updaterOptions}.
+   */
+  private static final Set<String> RESERVED_OPTION_KEYS = reservedOptionKeys();
 
   private final PolicyExecutionSpec executionSpec;
 
@@ -47,6 +57,23 @@ public abstract class AbstractExecutablePolicyContent implements ExecutablePolic
   /** Creates content with unset execution peers. */
   protected AbstractExecutablePolicyContent() {
     this(PolicyExecutionSpec.empty());
+  }
+
+  /**
+   * Rejects reserved keys in policy {@code jobOptions} and {@code updaterOptions}.
+   *
+   * <p>Typed policy fields and Iceberg procedure parameters belong on policy content, not in these
+   * option bags. Spark catalog keys such as {@code spark.sql.catalog.<catalog>.type} are Spark
+   * settings and are accepted.
+   *
+   * @param jobOptions policy job options; {@code null} or empty is accepted
+   * @param updaterOptions policy updater options; {@code null} or empty is accepted
+   * @throws IllegalArgumentException if a reserved key is present
+   */
+  public static void validateOptionBags(
+      @Nullable Map<String, String> jobOptions, @Nullable Map<String, String> updaterOptions) {
+    rejectReservedKeys(jobOptions, "jobOptions");
+    rejectReservedKeys(updaterOptions, "updaterOptions");
   }
 
   @Override
@@ -67,7 +94,7 @@ public abstract class AbstractExecutablePolicyContent implements ExecutablePolic
   @Override
   public void validate() throws IllegalArgumentException {
     ExecutablePolicyContent.super.validate();
-    MaintenancePolicyOptionKeys.validateExecutionSpec(executionSpec());
+    validateReservedOptionKeys(executionSpec());
   }
 
   /**
@@ -111,5 +138,51 @@ public abstract class AbstractExecutablePolicyContent implements ExecutablePolic
         .append(spec.jobOptions().keySet())
         .append(", updaterOptionsKeys=")
         .append(spec.updaterOptions().keySet());
+  }
+
+  private static void validateReservedOptionKeys(@Nullable PolicyExecutionSpec spec) {
+    if (spec == null) {
+      return;
+    }
+    validateOptionBags(spec.jobOptions(), spec.updaterOptions());
+  }
+
+  private static void rejectReservedKeys(@Nullable Map<String, String> options, String mapName) {
+    if (options == null || options.isEmpty()) {
+      return;
+    }
+    options
+        .keySet()
+        .forEach(
+            key ->
+                Preconditions.checkArgument(
+                    key == null || !RESERVED_OPTION_KEYS.contains(key),
+                    "%s cannot contain reserved key '%s'",
+                    mapName,
+                    key));
+  }
+
+  private static Set<String> reservedOptionKeys() {
+    ImmutableSet.Builder<String> keys = ImmutableSet.builder();
+    for (PolicyExecutionSpec.PeerKey key : PolicyExecutionSpec.PeerKey.values()) {
+      keys.add(key.key());
+    }
+    for (IcebergSnapshotExpirationContent.OptionKey key :
+        IcebergSnapshotExpirationContent.OptionKey.values()) {
+      keys.add(key.key());
+    }
+    for (IcebergOrphanFileRemovalContent.OptionKey key :
+        IcebergOrphanFileRemovalContent.OptionKey.values()) {
+      keys.add(key.key());
+    }
+    for (IcebergDataCompactionContent.OptionKey key :
+        IcebergDataCompactionContent.OptionKey.values()) {
+      keys.add(key.key());
+    }
+    for (IcebergRewriteManifestsContent.OptionKey key :
+        IcebergRewriteManifestsContent.OptionKey.values()) {
+      keys.add(key.key());
+    }
+    return keys.build();
   }
 }

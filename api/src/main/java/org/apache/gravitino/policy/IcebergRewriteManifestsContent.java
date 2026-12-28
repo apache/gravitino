@@ -83,6 +83,43 @@ public class IcebergRewriteManifestsContent extends AbstractExecutablePolicyCont
   public static final String USE_CACHING = "use_caching";
 
   /**
+   * Manifest-rewrite keys that cannot appear in {@code jobOptions} or {@code updaterOptions}.
+   *
+   * <p>REST content fields use camelCase; persisted rules and Iceberg {@code rewrite_manifests}
+   * procedure parameters use snake_case.
+   */
+  public enum OptionKey {
+    /** REST content field for the inclusive manifest-count trigger. */
+    MANIFEST_COUNT_THRESHOLD("manifestCountThreshold"),
+    /** REST content field for the requested partition spec ID. */
+    SPEC_ID("specId"),
+    /** REST content field for the caching option. */
+    USE_CACHING("useCaching"),
+    /**
+     * Rule key for the inclusive manifest-count trigger. Aligns with Iceberg's {@code
+     * commit.manifest.min-count-to-merge} default.
+     */
+    MANIFEST_COUNT_THRESHOLD_RULE(IcebergRewriteManifestsContent.MANIFEST_COUNT_THRESHOLD),
+    /** Rule and procedure key for the requested partition spec ID. */
+    SPEC_ID_RULE(IcebergRewriteManifestsContent.SPEC_ID),
+    /** Rule and procedure key for the caching option. */
+    USE_CACHING_RULE(IcebergRewriteManifestsContent.USE_CACHING);
+
+    private final String key;
+
+    OptionKey(String key) {
+      this.key = key;
+    }
+
+    /**
+     * @return option key string used in JSON, rules, or procedure parameters
+     */
+    public String key() {
+      return key;
+    }
+  }
+
+  /**
    * Default in-job / enqueue trigger: manifest count at or above Iceberg's {@code
    * commit.manifest.min-count-to-merge} default.
    */

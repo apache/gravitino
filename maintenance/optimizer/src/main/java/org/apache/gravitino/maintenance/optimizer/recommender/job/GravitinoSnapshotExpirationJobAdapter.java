@@ -37,9 +37,12 @@ import org.apache.gravitino.policy.IcebergSnapshotExpirationContent;
  */
 public class GravitinoSnapshotExpirationJobAdapter implements GravitinoJobAdapter {
   private static final String TABLE_IDENTIFIER_KEY = "table_identifier";
-  private static final String OLDER_THAN_KEY = "older_than";
-  private static final String RETAIN_LAST_KEY = "retain_last";
-  private static final String STREAM_RESULTS_KEY = "stream_results";
+  private static final String OLDER_THAN_KEY =
+      IcebergSnapshotExpirationContent.OptionKey.OLDER_THAN.key();
+  private static final String RETAIN_LAST_KEY =
+      IcebergSnapshotExpirationContent.OptionKey.RETAIN_LAST_PROCEDURE.key();
+  private static final String STREAM_RESULTS_KEY =
+      IcebergSnapshotExpirationContent.OptionKey.STREAM_RESULTS_PROCEDURE.key();
 
   @Override
   public Map<String, String> jobConfig(

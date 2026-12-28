@@ -23,8 +23,8 @@ import java.util.Map;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-/** Unit tests for {@link MaintenancePolicyOptionKeys}. */
-public class TestMaintenancePolicyOptionKeys {
+/** Unit tests for reserved maintenance option-bag keys on executable policy content. */
+public class TestAbstractExecutablePolicyContent {
 
   @Test
   void acceptsSparkCatalogShortNamesAndPlaceholders() {
@@ -52,9 +52,8 @@ public class TestMaintenancePolicyOptionKeys {
             "rest");
     PolicyContents.icebergSnapshotExpiration(7L, 3L, false, null, null, null, jobOptions, Map.of())
         .validate();
-    MaintenancePolicyOptionKeys.validateJobOptions(jobOptions);
-    MaintenancePolicyOptionKeys.validateUpdaterOptions(
-        ImmutableMap.of("gravitino_uri", "http://g"));
+    AbstractExecutablePolicyContent.validateOptionBags(
+        jobOptions, ImmutableMap.of("gravitino_uri", "http://g"));
   }
 
   @Test
@@ -63,15 +62,16 @@ public class TestMaintenancePolicyOptionKeys {
         Assertions.assertThrows(
             IllegalArgumentException.class,
             () ->
-                MaintenancePolicyOptionKeys.validateJobOptions(ImmutableMap.of("older_than", "1")));
+                AbstractExecutablePolicyContent.validateOptionBags(
+                    ImmutableMap.of("older_than", "1"), Map.of()));
     Assertions.assertTrue(jobEx.getMessage().contains("older_than"));
 
     IllegalArgumentException updaterEx =
         Assertions.assertThrows(
             IllegalArgumentException.class,
             () ->
-                MaintenancePolicyOptionKeys.validateUpdaterOptions(
-                    ImmutableMap.of("olderThanDays", "7")));
+                AbstractExecutablePolicyContent.validateOptionBags(
+                    Map.of(), ImmutableMap.of("olderThanDays", "7")));
     Assertions.assertTrue(updaterEx.getMessage().contains("olderThanDays"));
   }
 
@@ -79,8 +79,8 @@ public class TestMaintenancePolicyOptionKeys {
   void acceptsSparkSqlCatalogPrefixInJobOptions() {
     Assertions.assertDoesNotThrow(
         () ->
-            MaintenancePolicyOptionKeys.validateJobOptions(
-                ImmutableMap.of("spark.sql.catalog.iceberg.type", "rest")));
+            AbstractExecutablePolicyContent.validateOptionBags(
+                ImmutableMap.of("spark.sql.catalog.iceberg.type", "rest"), Map.of()));
     PolicyContents.icebergSnapshotExpiration(
             7L,
             3L,
@@ -123,5 +123,24 @@ public class TestMaintenancePolicyOptionKeys {
                         ImmutableMap.of("dry_run", "true"))
                     .validate());
     Assertions.assertTrue(ex.getMessage().contains("dry_run"));
+  }
+
+  @Test
+  void reservedKeysComeFromOwningEnums() {
+    Assertions.assertEquals("timeTrigger", PolicyExecutionSpec.PeerKey.TIME_TRIGGER.key());
+    Assertions.assertEquals(
+        "olderThanDays", IcebergSnapshotExpirationContent.OptionKey.OLDER_THAN_DAYS.key());
+    Assertions.assertEquals(
+        "older_than", IcebergSnapshotExpirationContent.OptionKey.OLDER_THAN.key());
+    Assertions.assertEquals(
+        "dry_run", IcebergOrphanFileRemovalContent.OptionKey.DRY_RUN_PROCEDURE.key());
+    Assertions.assertEquals(
+        "max-partition-num", IcebergDataCompactionContent.OptionKey.MAX_PARTITION_NUM_RULE.key());
+    Assertions.assertEquals(
+        "manifest_count_threshold",
+        IcebergRewriteManifestsContent.OptionKey.MANIFEST_COUNT_THRESHOLD_RULE.key());
+    Assertions.assertEquals(
+        IcebergRewriteManifestsContent.MANIFEST_COUNT_THRESHOLD,
+        IcebergRewriteManifestsContent.OptionKey.MANIFEST_COUNT_THRESHOLD_RULE.key());
   }
 }

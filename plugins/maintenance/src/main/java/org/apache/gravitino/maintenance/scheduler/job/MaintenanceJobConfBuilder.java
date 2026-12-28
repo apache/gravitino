@@ -38,12 +38,12 @@ import org.apache.gravitino.maintenance.model.OccupancyClaim;
 import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfigUtils;
 import org.apache.gravitino.maintenance.policy.MaintenanceAuthConfigs;
 import org.apache.gravitino.meta.PolicyEntity;
+import org.apache.gravitino.policy.AbstractExecutablePolicyContent;
 import org.apache.gravitino.policy.ExecutablePolicyContent;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
 import org.apache.gravitino.policy.IcebergRewriteManifestsContent;
 import org.apache.gravitino.policy.IcebergSnapshotExpirationContent;
-import org.apache.gravitino.policy.MaintenancePolicyOptionKeys;
 import org.apache.gravitino.policy.PolicyContent;
 import org.apache.gravitino.policy.PolicyExecutionSpec;
 
@@ -73,8 +73,7 @@ import org.apache.gravitino.policy.PolicyExecutionSpec;
  */
 public final class MaintenanceJobConfBuilder {
 
-  private static final String SPARK_SQL_CATALOG_PREFIX =
-      MaintenancePolicyOptionKeys.SPARK_SQL_CATALOG_PREFIX;
+  private static final String SPARK_SQL_CATALOG_PREFIX = "spark.sql.catalog.";
 
   private final Config gravitinoConfig;
 
@@ -105,8 +104,7 @@ public final class MaintenanceJobConfBuilder {
             MaintenanceAuthConfigs.overlayUpdaterOptions(
                 spec.updaterOptions(),
                 MaintenanceAuthConfigs.loadGravitinoAuthAsConfigKeys(gravitinoConfig)));
-    MaintenancePolicyOptionKeys.validateJobOptions(jobOptions);
-    MaintenancePolicyOptionKeys.validateUpdaterOptions(updaterOptions);
+    AbstractExecutablePolicyContent.validateOptionBags(jobOptions, updaterOptions);
 
     Map<String, String> parameters = new LinkedHashMap<>();
     Map<String, String> sparkConf = new LinkedHashMap<>();
@@ -499,35 +497,52 @@ public final class MaintenanceJobConfBuilder {
       Map<String, String> parameters, @Nullable PolicyContent content) {
     if (content instanceof IcebergDataCompactionContent) {
       IcebergDataCompactionContent compaction = (IcebergDataCompactionContent) content;
-      parameters.put("strategy", compaction.rewriteStrategy());
+      parameters.put(
+          IcebergDataCompactionContent.OptionKey.STRATEGY.key(), compaction.rewriteStrategy());
       if (StringUtils.isNotBlank(compaction.sortOrder())) {
-        parameters.put("sort_order", compaction.sortOrder());
+        parameters.put(
+            IcebergDataCompactionContent.OptionKey.SORT_ORDER_PROCEDURE.key(),
+            compaction.sortOrder());
       }
       if (!compaction.rewriteOptions().isEmpty()) {
-        parameters.put("options", writeJson(new TreeMap<>(compaction.rewriteOptions()), "options"));
+        parameters.put(
+            IcebergDataCompactionContent.OptionKey.OPTIONS.key(),
+            writeJson(
+                new TreeMap<>(compaction.rewriteOptions()),
+                IcebergDataCompactionContent.OptionKey.OPTIONS.key()));
       }
       return;
     }
     if (content instanceof IcebergRewriteManifestsContent) {
       IcebergRewriteManifestsContent rewrite = (IcebergRewriteManifestsContent) content;
       if (rewrite.specId() != null) {
-        parameters.put("spec_id", Integer.toString(rewrite.specId()));
+        parameters.put(
+            IcebergRewriteManifestsContent.OptionKey.SPEC_ID_RULE.key(),
+            Integer.toString(rewrite.specId()));
       }
       if (rewrite.useCaching() != null) {
-        parameters.put("use_caching", Boolean.toString(rewrite.useCaching()));
+        parameters.put(
+            IcebergRewriteManifestsContent.OptionKey.USE_CACHING_RULE.key(),
+            Boolean.toString(rewrite.useCaching()));
       }
       return;
     }
     if (content instanceof IcebergOrphanFileRemovalContent) {
       IcebergOrphanFileRemovalContent orphan = (IcebergOrphanFileRemovalContent) content;
       IcebergOrphanFileRemovalContent.validateOlderThanDays(orphan.olderThanDays());
-      parameters.put("older_than", Long.toString(orphan.olderThanDays()));
-      parameters.put("dry_run", Boolean.toString(orphan.dryRun()));
+      parameters.put(
+          IcebergOrphanFileRemovalContent.OptionKey.OLDER_THAN.key(),
+          Long.toString(orphan.olderThanDays()));
+      parameters.put(
+          IcebergOrphanFileRemovalContent.OptionKey.DRY_RUN_PROCEDURE.key(),
+          Boolean.toString(orphan.dryRun()));
       if (StringUtils.isNotBlank(orphan.location())) {
-        parameters.put("location", orphan.location());
+        parameters.put(IcebergOrphanFileRemovalContent.OptionKey.LOCATION.key(), orphan.location());
       }
       if (orphan.prefixListing() != null) {
-        parameters.put("prefix_listing", Boolean.toString(orphan.prefixListing()));
+        parameters.put(
+            IcebergOrphanFileRemovalContent.OptionKey.PREFIX_LISTING_PROCEDURE.key(),
+            Boolean.toString(orphan.prefixListing()));
       }
       return;
     }
@@ -535,9 +550,15 @@ public final class MaintenanceJobConfBuilder {
       IcebergSnapshotExpirationContent expire = (IcebergSnapshotExpirationContent) content;
       IcebergSnapshotExpirationContent.validateOlderThanDays(expire.olderThanDays());
       IcebergSnapshotExpirationContent.validateRetainLast(expire.retainLast());
-      parameters.put("older_than", Long.toString(expire.olderThanDays()));
-      parameters.put("retain_last", Long.toString(expire.retainLast()));
-      parameters.put("stream_results", Boolean.toString(expire.streamResults()));
+      parameters.put(
+          IcebergSnapshotExpirationContent.OptionKey.OLDER_THAN.key(),
+          Long.toString(expire.olderThanDays()));
+      parameters.put(
+          IcebergSnapshotExpirationContent.OptionKey.RETAIN_LAST_PROCEDURE.key(),
+          Long.toString(expire.retainLast()));
+      parameters.put(
+          IcebergSnapshotExpirationContent.OptionKey.STREAM_RESULTS_PROCEDURE.key(),
+          Boolean.toString(expire.streamResults()));
     }
   }
 

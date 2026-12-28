@@ -86,6 +86,64 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   /** Rule key for max partition number selected for compaction. */
   public static final String MAX_PARTITION_NUM_KEY = "max-partition-num";
 
+  /**
+   * Compaction keys that cannot appear in {@code jobOptions} or {@code updaterOptions}.
+   *
+   * <p>REST content fields use camelCase. Persisted rules mix camelCase thresholds with {@code
+   * max-partition-num}. Iceberg {@code rewrite_data_files} procedure parameters use snake_case.
+   */
+  public enum OptionKey {
+    /** REST / rule option for the minimum data file MSE threshold. */
+    MIN_DATA_FILE_MSE(MIN_DATA_FILE_MSE_KEY),
+    /** REST / rule option for the minimum delete file count threshold. */
+    MIN_DELETE_FILE_NUMBER(MIN_DELETE_FILE_NUMBER_KEY),
+    /** REST / rule option for the data file MSE score weight. */
+    DATA_FILE_MSE_WEIGHT(DATA_FILE_MSE_WEIGHT_KEY),
+    /** REST / rule option for the delete file number score weight. */
+    DELETE_FILE_NUMBER_WEIGHT(DELETE_FILE_NUMBER_WEIGHT_KEY),
+    /** REST content field for max partition number selected for compaction. */
+    MAX_PARTITION_NUM("maxPartitionNum"),
+    /** Rule key for max partition number selected for compaction. */
+    MAX_PARTITION_NUM_RULE(MAX_PARTITION_NUM_KEY),
+    /**
+     * Rule key for Iceberg {@code rewrite_data_files} top-level {@code strategy} argument.
+     *
+     * <p>This is separate from {@link IcebergDataCompactionContent#JOB_OPTIONS_PREFIX} because
+     * Iceberg treats {@code strategy} as a procedure parameter, not an entry in the {@code options}
+     * map.
+     */
+    REWRITE_STRATEGY(REWRITE_STRATEGY_KEY),
+    /**
+     * Rule key for Iceberg {@code rewrite_data_files} top-level {@code sort_order} argument.
+     *
+     * <p>This is separate from {@link IcebergDataCompactionContent#JOB_OPTIONS_PREFIX} because
+     * Iceberg treats {@code sort_order} as a procedure parameter, not an entry in the {@code
+     * options} map.
+     */
+    SORT_ORDER(SORT_ORDER_KEY),
+    /** REST content field for rewrite options forwarded as job.options.*. */
+    REWRITE_OPTIONS("rewriteOptions"),
+    /** Iceberg procedure parameter for rewrite strategy. */
+    STRATEGY("strategy"),
+    /** Iceberg procedure parameter for sort order. */
+    SORT_ORDER_PROCEDURE("sort_order"),
+    /** Iceberg procedure parameter for rewrite options. */
+    OPTIONS("options");
+
+    private final String key;
+
+    OptionKey(String key) {
+      this.key = key;
+    }
+
+    /**
+     * @return option key string used in JSON, rules, or procedure parameters
+     */
+    public String key() {
+      return key;
+    }
+  }
+
   /** Metric name for data file MSE. */
   public static final String DATA_FILE_MSE_METRIC = "custom-data-file-mse";
 
