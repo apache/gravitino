@@ -1482,6 +1482,62 @@ class TestLocalFilesystem(unittest.TestCase):
             "auto_create_location should default to True",
         )
 
+    def test_boolean_options_accept_string_values(self, *mock_methods):
+        # Options are typed Dict[str, str], so config loaded from
+        # properties/JSON/env vars arrives as strings. "false" must
+        # disable the feature, not enable it by being truthy.
+        fs = gvfs.GravitinoVirtualFileSystem(
+            server_uri=self._server_uri,
+            metalake_name=self._metalake_name,
+            options={
+                GVFSConfig.GVFS_FILESYSTEM_AUTO_CREATE_LOCATION: " false ",
+                GVFSConfig.GVFS_FILESYSTEM_ENABLE_FILESET_METADATA_CACHE: "false",
+                GVFSConfig.GVFS_FILESYSTEM_ENABLE_CREDENTIAL_VENDING: "false",
+            },
+            skip_instance_cache=True,
+        )
+        self.assertIs(fs._operations._auto_create_location, False)
+        self.assertIs(fs._operations._enable_fileset_metadata_cache, False)
+        self.assertIs(fs._operations._enable_credential_vending, False)
+        self.assertFalse(hasattr(fs._operations, "_catalog_cache"))
+
+        fs = gvfs.GravitinoVirtualFileSystem(
+            server_uri=self._server_uri,
+            metalake_name=self._metalake_name,
+            options={
+                GVFSConfig.GVFS_FILESYSTEM_AUTO_CREATE_LOCATION: "True",
+                GVFSConfig.GVFS_FILESYSTEM_ENABLE_FILESET_METADATA_CACHE: "true",
+                GVFSConfig.GVFS_FILESYSTEM_ENABLE_CREDENTIAL_VENDING: "TRUE",
+            },
+            skip_instance_cache=True,
+        )
+        self.assertIs(fs._operations._auto_create_location, True)
+        self.assertIs(fs._operations._enable_fileset_metadata_cache, True)
+        self.assertIs(fs._operations._enable_credential_vending, True)
+
+        # Explicit None (e.g. an unset env var) means use the default.
+        fs = gvfs.GravitinoVirtualFileSystem(
+            server_uri=self._server_uri,
+            metalake_name=self._metalake_name,
+            options={
+                GVFSConfig.GVFS_FILESYSTEM_AUTO_CREATE_LOCATION: None,
+                GVFSConfig.GVFS_FILESYSTEM_ENABLE_CREDENTIAL_VENDING: False,
+            },
+            skip_instance_cache=True,
+        )
+        self.assertIs(fs._operations._auto_create_location, True)
+        self.assertIs(fs._operations._enable_credential_vending, False)
+
+        with self.assertRaises(IllegalArgumentException):
+            gvfs.GravitinoVirtualFileSystem(
+                server_uri=self._server_uri,
+                metalake_name=self._metalake_name,
+                options={
+                    GVFSConfig.GVFS_FILESYSTEM_ENABLE_CREDENTIAL_VENDING: "yes",
+                },
+                skip_instance_cache=True,
+            )
+
     def test_oauth2_client_authentication_method(self, *mock_methods):
         for method_value in (
             OAuth2ClientAuthenticationMethod.CLIENT_SECRET_BASIC.value,

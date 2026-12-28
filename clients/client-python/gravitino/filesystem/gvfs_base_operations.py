@@ -43,6 +43,7 @@ from gravitino.client.gravitino_client_config import GravitinoClientConfig
 from gravitino.exceptions.base import (
     GravitinoRuntimeException,
     ForbiddenException,
+    IllegalArgumentException,
     NoSuchCredentialException,
     NoSuchLocationNameException,
     NotFoundException,
@@ -189,6 +190,26 @@ class BaseGVFSOperations(ABC):
     ENABLE_FILESET_METADATA_CACHE_DEFAULT = False
     AUTO_CREATE_LOCATION_DEFAULT = True
 
+    @staticmethod
+    def _parse_boolean_option(options, key, default):
+        # Options are typed Dict[str, str], so values loaded from
+        # properties, JSON or env vars arrive as strings. A raw "false"
+        # is truthy, so parse it instead of trusting truthiness.
+        if options is None or options.get(key) is None:
+            return default
+        value = options[key]
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized == "true":
+                return True
+            if normalized == "false":
+                return False
+        raise IllegalArgumentException(
+            f"Option '{key}' must be a boolean or 'true'/'false', got {value!r}"
+        )
+
     def __init__(
         self,
         server_uri: str = None,
@@ -244,13 +265,10 @@ class BaseGVFSOperations(ABC):
                 GVFSConfig.CACHE_EXPIRED_TIME, GVFSConfig.DEFAULT_CACHE_EXPIRED_TIME
             )
         )
-        self._auto_create_location = (
-            self.AUTO_CREATE_LOCATION_DEFAULT
-            if options is None
-            else options.get(
-                GVFSConfig.GVFS_FILESYSTEM_AUTO_CREATE_LOCATION,
-                self.AUTO_CREATE_LOCATION_DEFAULT,
-            )
+        self._auto_create_location = self._parse_boolean_option(
+            options,
+            GVFSConfig.GVFS_FILESYSTEM_AUTO_CREATE_LOCATION,
+            self.AUTO_CREATE_LOCATION_DEFAULT,
         )
         self._filesystem_cache = TTLCache(maxsize=cache_size, ttl=cache_expired_time)
         self._cache_lock = rwlock.RWLockFair()
@@ -258,13 +276,10 @@ class BaseGVFSOperations(ABC):
         self._credential_cache: LRUCache = LRUCache(maxsize=cache_size)
         self._credential_cache_lock = rwlock.RWLockFair()
 
-        self._enable_fileset_metadata_cache = (
-            self.ENABLE_FILESET_METADATA_CACHE_DEFAULT
-            if options is None
-            else options.get(
-                GVFSConfig.GVFS_FILESYSTEM_ENABLE_FILESET_METADATA_CACHE,
-                self.ENABLE_FILESET_METADATA_CACHE_DEFAULT,
-            )
+        self._enable_fileset_metadata_cache = self._parse_boolean_option(
+            options,
+            GVFSConfig.GVFS_FILESYSTEM_ENABLE_FILESET_METADATA_CACHE,
+            self.ENABLE_FILESET_METADATA_CACHE_DEFAULT,
         )
         if self._enable_fileset_metadata_cache:
             self._catalog_cache = LRUCache(maxsize=100)
@@ -276,13 +291,10 @@ class BaseGVFSOperations(ABC):
             self._schema_cache = LRUCache(maxsize=1000)
             self._schema_cache_lock = rwlock.RWLockFair()
 
-        self._enable_credential_vending = (
-            False
-            if options is None
-            else options.get(
-                GVFSConfig.GVFS_FILESYSTEM_ENABLE_CREDENTIAL_VENDING,
-                self.ENABLE_CREDENTIAL_VENDING_DEFAULT,
-            )
+        self._enable_credential_vending = self._parse_boolean_option(
+            options,
+            GVFSConfig.GVFS_FILESYSTEM_ENABLE_CREDENTIAL_VENDING,
+            self.ENABLE_CREDENTIAL_VENDING_DEFAULT,
         )
         self._current_location_name = self._init_current_location_name()
         self._scope_local = threading.local()
