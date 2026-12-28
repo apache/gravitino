@@ -61,6 +61,7 @@ import io.trino.spi.connector.SaveMode;
 import io.trino.spi.connector.SchemaTableName;
 import io.trino.spi.connector.SortItem;
 import io.trino.spi.connector.SystemTable;
+import io.trino.spi.connector.TableNotFoundException;
 import io.trino.spi.connector.TopNApplicationResult;
 import io.trino.spi.expression.ConnectorExpression;
 import io.trino.spi.expression.Constant;
@@ -201,12 +202,21 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
   public ConnectorTableMetadata getTableMetadata(
       ConnectorSession session, ConnectorTableHandle tableHandle) {
     GravitinoTableHandle gravitinoTableHandle = (GravitinoTableHandle) tableHandle;
+    return getReadableTableMetadata(session, gravitinoTableHandle)
+        .orElseThrow(
+            () ->
+                new TrinoException(
+                    NOT_SUPPORTED,
+                    "No readable JDBC columns in " + gravitinoTableHandle.toSchemaTableName()));
+  }
+
+  private Optional<ConnectorTableMetadata> getReadableTableMetadata(
+      ConnectorSession session, GravitinoTableHandle tableHandle) {
     GravitinoTable table =
-        catalogConnectorMetadata.getTable(
-            gravitinoTableHandle.getSchemaName(), gravitinoTableHandle.getTableName());
+        catalogConnectorMetadata.getTable(tableHandle.getSchemaName(), tableHandle.getTableName());
     ConnectorTableMetadata metadata = metadataAdapter.getTableMetadata(table);
     if (!catalogConnectorMetadata.isJdbcCatalog()) {
-      return metadata;
+      return Optional.of(metadata);
     }
 
     // JDBC may skip an unsupported column or map it to a native type. Advertising a
@@ -219,7 +229,7 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
             .map(column -> column.getName().toLowerCase(Locale.ENGLISH))
             .collect(Collectors.toSet());
     if (external.isEmpty()) {
-      return metadata;
+      return Optional.of(metadata);
     }
 
     // Quoted names can collapse to the same Trino name. Only the reader knows which
@@ -260,18 +270,19 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
       }
     }
     if (columns.isEmpty()) {
-      throw new TrinoException(NOT_SUPPORTED, "No readable JDBC columns in " + metadata.getTable());
+      return Optional.empty();
     }
     Set<String> visibleColumnNames =
         columns.stream().map(ColumnMetadata::getName).collect(Collectors.toSet());
     Map<String, Object> properties =
         filterSkippedIndexProperties(metadata.getProperties(), visibleColumnNames);
-    return new ConnectorTableMetadata(
-        metadata.getTable(),
-        columns,
-        properties,
-        metadata.getComment(),
-        metadata.getCheckConstraints());
+    return Optional.of(
+        new ConnectorTableMetadata(
+            metadata.getTable(),
+            columns,
+            properties,
+            metadata.getComment(),
+            metadata.getCheckConstraints()));
   }
 
   private static Map<String, Object> filterSkippedIndexProperties(
@@ -1378,25 +1389,26 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
       return getView(session, name)
           .map(definition -> RelationColumnsMetadata.forView(name, definition.getColumns()));
     }
+    boolean jdbc = catalogConnectorMetadata.isJdbcCatalog();
     try {
-      List<ColumnMetadata> columns;
-      if (catalogConnectorMetadata.isJdbcCatalog()) {
+      if (jdbc) {
         // JDBC column types and visibility can depend on the native reader.
-        ConnectorTableHandle handle =
+        GravitinoTableHandle handle =
             getTableHandle(session, name, Optional.empty(), Optional.empty());
         if (handle == null) {
           return Optional.empty();
         }
-        columns = getTableMetadata(session, handle).getColumns();
-      } else {
-        GravitinoTable table =
-            catalogConnectorMetadata.getTable(name.getSchemaName(), name.getTableName());
-        columns = metadataAdapter.getColumnMetadataList(table);
+        return getReadableTableMetadata(session, handle)
+            .map(table -> RelationColumnsMetadata.forTable(name, table.getColumns()));
       }
-      return Optional.of(RelationColumnsMetadata.forTable(name, columns));
+      GravitinoTable table =
+          catalogConnectorMetadata.getTable(name.getSchemaName(), name.getTableName());
+      return Optional.of(
+          RelationColumnsMetadata.forTable(name, metadataAdapter.getColumnMetadataList(table)));
     } catch (TrinoException e) {
-      // A table may disappear between listing its schema and loading its columns.
-      if (e.getErrorCode().equals(GRAVITINO_TABLE_NOT_EXISTS.toErrorCode())) {
+      // A listed table can disappear. JDBC readers can also report an unreadable table as missing.
+      if (e.getErrorCode().equals(GRAVITINO_TABLE_NOT_EXISTS.toErrorCode())
+          || (jdbc && e instanceof TableNotFoundException)) {
         return Optional.empty();
       }
       throw e;

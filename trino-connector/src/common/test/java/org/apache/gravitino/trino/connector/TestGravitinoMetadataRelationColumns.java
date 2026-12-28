@@ -18,9 +18,12 @@
  */
 package org.apache.gravitino.trino.connector;
 
+import static io.trino.spi.StandardErrorCode.NOT_SUPPORTED;
 import static io.trino.spi.type.BigintType.BIGINT;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -35,6 +38,7 @@ import io.trino.spi.connector.ConnectorTableHandle;
 import io.trino.spi.connector.ConnectorViewDefinition;
 import io.trino.spi.connector.RelationColumnsMetadata;
 import io.trino.spi.connector.SchemaTableName;
+import io.trino.spi.connector.TableNotFoundException;
 import io.trino.spi.type.VarcharType;
 import java.util.List;
 import java.util.Map;
@@ -134,5 +138,80 @@ class TestGravitinoMetadataRelationColumns {
 
     assertEquals(type, results.next().tableColumns().orElseThrow().get(0).getType());
     assertFalse(results.hasNext());
+  }
+
+  @Test
+  void skipsJdbcTableWithNoReadableColumnsDuringDiscovery() {
+    assertDiscoverySkipsUnreadableTable(false);
+  }
+
+  @Test
+  void skipsJdbcTableMissingFromReaderDuringDiscovery() {
+    assertDiscoverySkipsUnreadableTable(true);
+  }
+
+  private void assertDiscoverySkipsUnreadableTable(boolean readerThrows) {
+    ConnectorMetadata reader = mock(ConnectorMetadata.class);
+    GravitinoMetadata jdbc =
+        new GravitinoMetadata(
+            catalog, new MySQLMetadataAdapter(List.of(), List.of(), List.of()), reader) {};
+    when(catalog.isJdbcCatalog()).thenReturn(true);
+    when(catalog.listTables("sales")).thenReturn(List.of("unreadable", "orders"));
+    SchemaTableName unreadable = new SchemaTableName("sales", "unreadable");
+    ConnectorTableHandle unreadableHandle = mock(ConnectorTableHandle.class);
+    when(catalog.tableExists("sales", "unreadable")).thenReturn(true);
+    when(catalog.getTable("sales", "unreadable"))
+        .thenReturn(
+            new GravitinoTable(
+                "sales",
+                "unreadable",
+                new Column[] {Column.of("data", Types.ExternalType.of("xml"))},
+                "",
+                Map.of()));
+    when(reader.getTableHandle(session, unreadable, Optional.empty(), Optional.empty()))
+        .thenReturn(unreadableHandle);
+    if (readerThrows) {
+      when(reader.getColumnHandles(session, unreadableHandle))
+          .thenThrow(new TableNotFoundException(unreadable));
+    } else {
+      when(reader.getColumnHandles(session, unreadableHandle)).thenReturn(Map.of());
+    }
+    SchemaTableName orders = new SchemaTableName("sales", "orders");
+    when(catalog.tableExists("sales", "orders")).thenReturn(true);
+    when(catalog.getTable("sales", "orders"))
+        .thenReturn(
+            new GravitinoTable(
+                "sales",
+                "orders",
+                new Column[] {Column.of("id", Types.LongType.get())},
+                "",
+                Map.of()));
+    when(reader.getTableHandle(session, orders, Optional.empty(), Optional.empty()))
+        .thenReturn(mock(ConnectorTableHandle.class));
+
+    var results = jdbc.streamRelationColumns(session, Optional.of("sales"), names -> names);
+
+    var result = results.next();
+    assertEquals(orders, result.name());
+    var columns = result.tableColumns().orElseThrow();
+    assertEquals(List.of("id"), columns.stream().map(ColumnMetadata::getName).toList());
+    assertEquals(BIGINT, columns.get(0).getType());
+    assertFalse(results.hasNext());
+  }
+
+  @Test
+  void propagatesUnrelatedJdbcDiscoveryErrors() {
+    when(catalog.isJdbcCatalog()).thenReturn(true);
+    when(catalog.listTables("sales")).thenReturn(List.of("orders"));
+    when(catalog.tableExists("sales", "orders")).thenReturn(true);
+    ConnectorMetadata reader = mock(ConnectorMetadata.class);
+    SchemaTableName orders = new SchemaTableName("sales", "orders");
+    TrinoException failure = new TrinoException(NOT_SUPPORTED, "Unsupported reader operation");
+    when(reader.getTableHandle(session, orders, Optional.empty(), Optional.empty()))
+        .thenThrow(failure);
+    GravitinoMetadata jdbc = new GravitinoMetadata(catalog, adapter, reader) {};
+
+    var results = jdbc.streamRelationColumns(session, Optional.of("sales"), names -> names);
+    assertSame(failure, assertThrows(TrinoException.class, results::hasNext));
   }
 }
