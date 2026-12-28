@@ -88,8 +88,36 @@ APP_BASE_NAME=${0##*/}
 APP_HOME=$( cd "${APP_HOME:-./}" && pwd -P ) || exit
 
 GRADLE_WRAPPER_JAR="$APP_HOME/gradle/wrapper/gradle-wrapper.jar"
-if [ ! -s "$GRADLE_WRAPPER_JAR" ]; then
-    GRADLE_WRAPPER_FILENAME=$(grep 'distributionUrl' "$APP_HOME/gradle/wrapper/gradle-wrapper.properties" | awk -F '/' '{print $NF}')
+GRADLE_WRAPPER_PROPERTIES="$APP_HOME/gradle/wrapper/gradle-wrapper.properties"
+GRADLE_WRAPPER_SHA256=$(grep '^wrapperSha256Sum=' "$GRADLE_WRAPPER_PROPERTIES" | awk -F '=' '{print $2}' | tr -d '[:space:]')
+
+verify_wrapper_jar () {
+    [ -s "$1" ] || return 1
+    if [ -n "$GRADLE_WRAPPER_SHA256" ]; then
+        actual_sha256=""
+        if command -v sha256sum >/dev/null 2>&1; then
+            actual_sha256=$(sha256sum "$1" | awk '{print $1}')
+        elif command -v shasum >/dev/null 2>&1; then
+            actual_sha256=$(shasum -a 256 "$1" | awk '{print $1}')
+        else
+            return 1
+        fi
+        [ "$actual_sha256" = "$GRADLE_WRAPPER_SHA256" ] || return 1
+        return 0
+    fi
+    if [ -n "$JAVA_HOME" ] && [ -x "$JAVA_HOME/bin/jar" ]; then
+        "$JAVA_HOME/bin/jar" tf "$1" 2>/dev/null | grep -qx 'org/gradle/wrapper/GradleWrapperMain\.class'
+    elif command -v jar >/dev/null 2>&1; then
+        jar tf "$1" 2>/dev/null | grep -qx 'org/gradle/wrapper/GradleWrapperMain\.class'
+    elif command -v unzip >/dev/null 2>&1; then
+        unzip -Z1 "$1" 2>/dev/null | grep -qx 'org/gradle/wrapper/GradleWrapperMain\.class'
+    else
+        return 1
+    fi
+}
+
+if ! verify_wrapper_jar "$GRADLE_WRAPPER_JAR"; then
+    GRADLE_WRAPPER_FILENAME=$(grep '^distributionUrl=' "$GRADLE_WRAPPER_PROPERTIES" | awk -F '/' '{print $NF}')
     # the GRADLE_WRAPPER_FILENAME could be either "gradle-X.Y[.Z]-all.zip" or "gradle-X.Y[.Z]-bin.zip"
     GRADLE_VERSION=${GRADLE_WRAPPER_FILENAME#gradle-}
     GRADLE_VERSION=${GRADLE_VERSION%.zip}
@@ -104,26 +132,41 @@ if [ ! -s "$GRADLE_WRAPPER_JAR" ]; then
     GRADLE_WRAPPER_CACHE_DIR="${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper"
     GRADLE_WRAPPER_CACHED_JAR="$GRADLE_WRAPPER_CACHE_DIR/gradle-wrapper-${GRADLE_TAG}.jar"
     TMP_WRAPPER_JAR="${GRADLE_WRAPPER_JAR}.tmp.$$"
-    if [ -s "$GRADLE_WRAPPER_CACHED_JAR" ]; then
+    if verify_wrapper_jar "$GRADLE_WRAPPER_CACHED_JAR"; then
         echo "Using cached $GRADLE_WRAPPER_CACHED_JAR"
-        cp "$GRADLE_WRAPPER_CACHED_JAR" "$TMP_WRAPPER_JAR" && mv "$TMP_WRAPPER_JAR" "$GRADLE_WRAPPER_JAR" || {
+        if ! cp "$GRADLE_WRAPPER_CACHED_JAR" "$TMP_WRAPPER_JAR" || ! mv "$TMP_WRAPPER_JAR" "$GRADLE_WRAPPER_JAR"; then
             rm -f "$TMP_WRAPPER_JAR"
             echo "ERROR: Failed to copy cached $GRADLE_WRAPPER_CACHED_JAR" >&2
             exit 1
-        }
+        fi
     else
+        if [ -e "$GRADLE_WRAPPER_CACHED_JAR" ]; then
+            echo "Cached $GRADLE_WRAPPER_CACHED_JAR failed validation; re-downloading" >&2
+            rm -f "$GRADLE_WRAPPER_CACHED_JAR" 2>/dev/null || true
+        fi
         GRADLE_WRAPPER_URL="https://raw.githubusercontent.com/gradle/gradle/${GRADLE_TAG}/gradle/wrapper/gradle-wrapper.jar"
         echo "Downloading $GRADLE_WRAPPER_URL"
-        if ! curl -fsSL --retry 5 --retry-delay 2 -o "$TMP_WRAPPER_JAR" "$GRADLE_WRAPPER_URL" || [ ! -s "$TMP_WRAPPER_JAR" ]; then
+        if ! curl -fsSL --retry 5 --retry-delay 2 -o "$TMP_WRAPPER_JAR" "$GRADLE_WRAPPER_URL"; then
             rm -f "$TMP_WRAPPER_JAR"
             echo "ERROR: Failed to download $GRADLE_WRAPPER_URL" >&2
             exit 1
         fi
-        mv "$TMP_WRAPPER_JAR" "$GRADLE_WRAPPER_JAR"
+        if ! verify_wrapper_jar "$TMP_WRAPPER_JAR"; then
+            rm -f "$TMP_WRAPPER_JAR"
+            echo "ERROR: Downloaded $GRADLE_WRAPPER_URL failed validation" >&2
+            exit 1
+        fi
+        if ! mv "$TMP_WRAPPER_JAR" "$GRADLE_WRAPPER_JAR"; then
+            rm -f "$TMP_WRAPPER_JAR"
+            echo "ERROR: Failed to install $GRADLE_WRAPPER_JAR" >&2
+            exit 1
+        fi
         if mkdir -p "$GRADLE_WRAPPER_CACHE_DIR" 2>/dev/null; then
             TMP_CACHE_JAR="${GRADLE_WRAPPER_CACHED_JAR}.tmp.$$"
             if cp "$GRADLE_WRAPPER_JAR" "$TMP_CACHE_JAR" 2>/dev/null; then
                 mv "$TMP_CACHE_JAR" "$GRADLE_WRAPPER_CACHED_JAR" 2>/dev/null || rm -f "$TMP_CACHE_JAR"
+            else
+                rm -f "$TMP_CACHE_JAR"
             fi
         fi
     fi
