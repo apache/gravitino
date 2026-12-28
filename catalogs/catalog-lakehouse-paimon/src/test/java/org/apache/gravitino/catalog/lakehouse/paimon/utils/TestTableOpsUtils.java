@@ -319,6 +319,17 @@ public class TestTableOpsUtils {
         .forEach(this::assertIllegalTableChange);
   }
 
+  @Test
+  void testAddColumnWithNullDefaultValue() {
+    assertTableChange(
+        addColumn(getFieldName("col_5"), IntegerType.get(), (Expression) null),
+        AddColumn.class,
+        schemaChange -> {
+          AddColumn addColumn = (AddColumn) schemaChange;
+          assertEquals("col_5", addColumn.fieldNames()[0]);
+        });
+  }
+
   private void assertTableChange(
       TableChange tableChange, Class<?> expected, Consumer<SchemaChange> consumer) {
     SchemaChange schemaChange = buildSchemaChange(tableChange);
