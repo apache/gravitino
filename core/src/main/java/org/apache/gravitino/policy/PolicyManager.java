@@ -28,9 +28,11 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.apache.gravitino.Audit;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
@@ -47,8 +49,11 @@ import org.apache.gravitino.exceptions.PolicyAlreadyExistsException;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
+import org.apache.gravitino.policy.sql.InputReference;
 import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.apache.gravitino.policy.sql.RestrictedSqlExpressionParserFacade;
+import org.apache.gravitino.policy.sql.SqlDefinition;
+import org.apache.gravitino.policy.sql.SqlExpression;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.utils.MetadataObjectUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
@@ -450,10 +455,16 @@ public class PolicyManager implements PolicyDispatcher {
   private void validateReadRestrictionContent(
       Policy.BuiltInType policyType, PolicyContent content) {
     if (policyType == Policy.BuiltInType.ROW_FILTER && content instanceof RowFilterContent) {
-      attributeAllowlists.validate(
+      SqlDefinition definition =
           RestrictedSqlExpressionParserFacade.parseRowFilter(
-                  ((RowFilterContent) content).expression())
-              .body());
+              ((RowFilterContent) content).expression());
+      attributeAllowlists.validate(definition.body());
+      Set<String> referenced = new HashSet<>();
+      collectInputReferences(definition.body(), referenced);
+      for (String parameter : definition.parameters().keySet()) {
+        Preconditions.checkArgument(
+            referenced.contains(parameter), "Unused row-filter parameter: %s", parameter);
+      }
     } else if (policyType == Policy.BuiltInType.COLUMN_MASK
         && content instanceof ColumnMaskContent) {
       attributeAllowlists.validate(
@@ -461,5 +472,12 @@ public class PolicyManager implements PolicyDispatcher {
                   ((ColumnMaskContent) content).expression())
               .body());
     }
+  }
+
+  private static void collectInputReferences(SqlExpression expression, Set<String> referenced) {
+    if (expression instanceof InputReference) {
+      referenced.add(((InputReference) expression).name());
+    }
+    expression.children().forEach(child -> collectInputReferences(child, referenced));
   }
 }

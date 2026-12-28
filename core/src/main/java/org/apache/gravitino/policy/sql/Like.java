@@ -21,11 +21,21 @@ package org.apache.gravitino.policy.sql;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import javax.annotation.Nullable;
 
 /** A case-sensitive fixed-prefix SQL LIKE predicate. */
 public final class Like extends SqlExpression {
+  private final String prefix;
+  @Nullable private final String escape;
+
   Like(SqlExpression operand, Literal pattern) {
+    this(operand, pattern, null, pattern.value().substring(0, pattern.value().length() - 1));
+  }
+
+  Like(SqlExpression operand, Literal pattern, @Nullable String escape, String prefix) {
     super(Arrays.asList(operand, pattern));
+    this.escape = escape;
+    this.prefix = prefix;
   }
 
   /**
@@ -46,6 +56,25 @@ public final class Like extends SqlExpression {
     return (Literal) children().get(1);
   }
 
+  /**
+   * Returns the decoded literal prefix without the trailing wildcard.
+   *
+   * @return the literal prefix
+   */
+  public String prefix() {
+    return prefix;
+  }
+
+  /**
+   * Returns the explicitly specified SQL escape character.
+   *
+   * @return the escape character, or null when none was specified
+   */
+  @Nullable
+  public String escape() {
+    return escape;
+  }
+
   /** {@inheritDoc} */
   @Override
   public boolean equals(Object other) {
@@ -54,6 +83,6 @@ public final class Like extends SqlExpression {
 
   @Override
   List<?> attributes() {
-    return Collections.emptyList();
+    return escape == null ? Collections.emptyList() : Collections.singletonList(escape);
   }
 }

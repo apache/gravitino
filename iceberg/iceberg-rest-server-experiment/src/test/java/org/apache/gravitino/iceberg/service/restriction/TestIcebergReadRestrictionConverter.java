@@ -212,6 +212,10 @@ public class TestIcebergReadRestrictionConverter {
     Assertions.assertTrue(
         eval(filter("region STRING", "region LIKE 'Acme%'"), row(2, "Acme Corp")));
     Assertions.assertFalse(eval(filter("region STRING", "region NOT LIKE 'Acme%'"), row(2, null)));
+    ReadRestrictions escaped = filter("region STRING", "region LIKE 'US!_EAST!%%' ESCAPE '!'");
+    Assertions.assertTrue(eval(escaped, row(2, "US_EAST%1")));
+    Assertions.assertFalse(eval(escaped, row(2, "USXEAST%1")));
+    Assertions.assertFalse(eval(escaped, row(2, "US_EASTx1")));
     Assertions.assertTrue(eval(filter("score FLOAT", "is_nan(score)"), row(8, Float.NaN)));
     Assertions.assertFalse(eval(filter("score FLOAT", "NOT is_nan(score)"), row(8, null)));
     Assertions.assertTrue(eval(filter("score FLOAT", "is_nan(score) = FALSE"), row(8, 0.5F)));

@@ -102,8 +102,10 @@ The expression body supports:
 - `IS NULL` and `IS NOT NULL`; Boolean equality and membership, without ordering.
 - `IN` and `NOT IN` with non-empty literal lists, including NULL members.
 - Inclusive `BETWEEN` and `NOT BETWEEN` ranges.
-- `LIKE` and `NOT LIKE` with a non-empty fixed prefix followed by exactly one `%`.
-  Other `%` positions, `_` wildcards and `ESCAPE` are rejected.
+- `LIKE` and `NOT LIKE` with a non-empty fixed prefix followed by exactly one `%`. An optional
+  single-character `ESCAPE` lets the prefix contain literal `%`, `_`, or the escape character,
+  for example `code LIKE 'US!_EAST%' ESCAPE '!'`.
+  Other `%` positions and unescaped `_` wildcards are rejected.
 - `NOT`, `AND`, `OR`, in that precedence order after predicates; parentheses may nest.
 - Searched `CASE WHEN condition THEN result ... ELSE result END` and simple
   `CASE selector WHEN match THEN result ... ELSE result END`. ELSE is optional.
@@ -159,7 +161,7 @@ predicate   := scalar (compareOp scalar
 | -------------------------------------- |
 | NOT? IN "(" literal ("," literal)* ")" |
 | NOT? BETWEEN scalar AND scalar         |
-| NOT? LIKE string)?                     |
+| NOT? LIKE string (ESCAPE string)?)?    |
 scalar      := identifier | literal | functionCall | caseExpr | "(" expr ")"
 functionCall := identifier "(" (expr ("," expr)*)? ")"
 caseExpr    := CASE expr? (WHEN expr THEN expr)+ (ELSE expr)? END
