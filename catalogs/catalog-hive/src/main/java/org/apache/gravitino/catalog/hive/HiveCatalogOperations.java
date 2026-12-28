@@ -620,6 +620,25 @@ public class HiveCatalogOperations
   }
 
   /**
+   * Refuses bucket columns that are also partition columns. Hive keeps partition columns apart from
+   * the data columns, so engines cannot find such a column when they read the table.
+   */
+  private void validateBucketColumnsForCreate(Transform[] partitioning, Distribution distribution) {
+    Set<String> partitionNames =
+        Arrays.stream(partitioning)
+            .map(p -> ((Transforms.IdentityTransform) p).fieldName()[0])
+            .collect(Collectors.toSet());
+
+    for (Expression bucket : distribution.expressions()) {
+      String name = ((NamedReference.FieldReference) bucket).fieldName()[0];
+      Preconditions.checkArgument(
+          !partitionNames.contains(name),
+          "Hive bucket column %s must not be a partition column",
+          name);
+    }
+  }
+
+  /**
    * Creates a new table in the Hive Metastore.
    *
    * @param tableIdent The identifier of the table to create.
@@ -649,6 +668,7 @@ public class HiveCatalogOperations
 
     validatePartitionForCreate(columns, partitioning);
     validateDistributionAndSort(distribution, sortOrders);
+    validateBucketColumnsForCreate(partitioning, distribution);
 
     TableType tableType =
         (TableType)

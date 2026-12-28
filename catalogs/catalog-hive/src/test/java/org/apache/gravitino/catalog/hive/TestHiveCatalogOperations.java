@@ -85,6 +85,7 @@ import org.apache.gravitino.rel.expressions.distributions.Distributions;
 import org.apache.gravitino.rel.expressions.distributions.Strategy;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
+import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.storage.AzureProperties;
@@ -397,6 +398,50 @@ class TestHiveCatalogOperations {
       }
       verify(client, times(4)).createTable(any());
     }
+  }
+
+  @Test
+  void testRejectPartitionColumnAsBucketColumn() throws Exception {
+    try (HiveCatalogOperations op = new HiveCatalogOperations()) {
+      op.initialize(Maps.newHashMap(), null, HIVE_PROPERTIES_METADATA);
+      CachedClientPool pool = mock(CachedClientPool.class);
+      HiveClient client = mock(HiveClient.class);
+      when(client.getDatabase(anyString(), anyString()))
+          .thenReturn(HiveSchema.builder().withCatalogName("hive").withName("db").build());
+      when(pool.run(any()))
+          .thenAnswer(
+              invocation -> {
+                ClientPool.Action<?, HiveClient, ?> action = invocation.getArgument(0);
+                return action.run(client);
+              });
+      op.clientPool = pool;
+
+      IllegalArgumentException error =
+          Assertions.assertThrows(
+              IllegalArgumentException.class, () -> createTablePartitionedByCountry(op, "country"));
+      Assertions.assertEquals(
+          "Hive bucket column country must not be a partition column", error.getMessage());
+      verifyNoInteractions(pool, client);
+
+      createTablePartitionedByCountry(op, "id");
+      verify(client, times(1)).createTable(any());
+    }
+  }
+
+  private static void createTablePartitionedByCountry(
+      HiveCatalogOperations op, String bucketColumn) {
+    op.createTable(
+        NameIdentifier.of("db", "partitioned_and_bucketed"),
+        new Column[] {
+          Column.of("id", Types.IntegerType.get(), null),
+          Column.of("country", Types.StringType.get(), null)
+        },
+        null,
+        Map.of(),
+        new Transform[] {Transforms.identity("country")},
+        Distributions.fields(Strategy.HASH, 4, new String[] {bucketColumn}),
+        new SortOrder[0],
+        new Index[0]);
   }
 
   @Test

@@ -148,7 +148,7 @@ The Hive catalog supports [bucketed sorted tables](https://cwiki.apache.org/conf
 Although Gravitino supports several distribution strategies, Apache Hive inherently only supports a single distribution strategy (clustered by column). Therefore the Hive catalog only supports `Hash` bucketing. Use `none` (zero buckets and no expressions) for an unbucketed table. Other distribution strategies are rejected rather than silently converted to hash bucketing.
 
 :::caution
-The `fieldName` specified in the `distribution` and `sortOrders` attribute must be the name of a column defined in the table.
+The `fieldName` specified in the `distribution` and `sortOrders` attribute must be the name of a column defined in the table. A `distribution` column cannot be a partition column, because Hive keeps partition columns apart from the data columns.
 :::
 
 ### Table Column Types
