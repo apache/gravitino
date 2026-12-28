@@ -18,7 +18,6 @@
  */
 package org.apache.gravitino.server.web.filter.authorization;
 
-import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableSet;
 import java.util.Arrays;
 import java.util.Collections;
@@ -26,6 +25,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nullable;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
@@ -105,11 +105,11 @@ public class RunJobModifyTableAuthorizationExecutor implements AuthorizationExec
     Map<String, String> conf = jobConf != null ? jobConf : Collections.emptyMap();
     String catalogName = conf.get(CATALOG_NAME_KEY);
     String tableIdentifier = conf.get(TABLE_IDENTIFIER_KEY);
-    if (Strings.isNullOrEmpty(catalogName) || catalogName.trim().isEmpty()) {
+    if (StringUtils.isBlank(catalogName)) {
       throw new BadRequestException(
           "Job template %s requires jobConf key '%s'", jobTemplateName, CATALOG_NAME_KEY);
     }
-    if (Strings.isNullOrEmpty(tableIdentifier) || tableIdentifier.trim().isEmpty()) {
+    if (StringUtils.isBlank(tableIdentifier)) {
       throw new BadRequestException(
           "Job template %s requires jobConf key '%s'", jobTemplateName, TABLE_IDENTIFIER_KEY);
     }
@@ -122,7 +122,7 @@ public class RunJobModifyTableAuthorizationExecutor implements AuthorizationExec
           jobTemplateName, sparkTableIdentifier);
     }
     for (String level : levels) {
-      if (Strings.isNullOrEmpty(level)) {
+      if (StringUtils.isBlank(level)) {
         throw new BadRequestException(
             "Job template %s table_identifier contains an empty level: %s",
             jobTemplateName, sparkTableIdentifier);

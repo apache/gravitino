@@ -43,6 +43,9 @@ import org.apache.gravitino.exceptions.BadRequestException;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class TestRunJobModifyTableAuthorizationExecutor {
 
@@ -119,6 +122,51 @@ public class TestRunJobModifyTableAuthorizationExecutor {
         NameIdentifier.of("ml", "iceberg", "a:b"), metadataContext.get(Entity.EntityType.SCHEMA));
   }
 
+  @ParameterizedTest
+  @NullAndEmptySource
+  @ValueSource(strings = {"  "})
+  public void testBuiltInRewriteRejectsBlankCatalogName(String catalogName) throws Exception {
+    JobRunRequest request =
+        new JobRunRequest(
+            "builtin-iceberg-expire-snapshots",
+            catalogName == null
+                ? ImmutableMap.of("table_identifier", "db.sample")
+                : ImmutableMap.of("catalog_name", catalogName, "table_identifier", "db.sample"));
+    RunJobModifyTableAuthorizationExecutor executor = createExecutor(request, metadataContext());
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    BadRequestException thrown =
+        assertThrows(
+            BadRequestException.class, () -> executor.execute(new AuthorizationRequestContext()));
+    assertTrue(thrown.getMessage().contains("catalog_name"));
+    verifyNoInteractions(modifyTableEvaluator);
+  }
+
+  @ParameterizedTest
+  @NullAndEmptySource
+  @ValueSource(strings = {"  "})
+  public void testBuiltInRewriteRejectsBlankTableIdentifier(String tableIdentifier)
+      throws Exception {
+    JobRunRequest request =
+        new JobRunRequest(
+            "builtin-iceberg-expire-snapshots",
+            tableIdentifier == null
+                ? ImmutableMap.of("catalog_name", "iceberg")
+                : ImmutableMap.of("catalog_name", "iceberg", "table_identifier", tableIdentifier));
+    RunJobModifyTableAuthorizationExecutor executor = createExecutor(request, metadataContext());
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    BadRequestException thrown =
+        assertThrows(
+            BadRequestException.class, () -> executor.execute(new AuthorizationRequestContext()));
+    assertTrue(thrown.getMessage().contains("table_identifier"));
+    verifyNoInteractions(modifyTableEvaluator);
+  }
+
   @Test
   public void testBuiltInRewriteRejectsMissingTableIdentifier() throws Exception {
     JobRunRequest request =
@@ -151,6 +199,24 @@ public class TestRunJobModifyTableAuthorizationExecutor {
         assertThrows(
             BadRequestException.class, () -> executor.execute(new AuthorizationRequestContext()));
     assertTrue(thrown.getMessage().contains("schema.table"));
+    verifyNoInteractions(modifyTableEvaluator);
+  }
+
+  @Test
+  public void testBuiltInRewriteRejectsBlankIdentifierLevel() throws Exception {
+    JobRunRequest request =
+        new JobRunRequest(
+            "builtin-iceberg-expire-snapshots",
+            ImmutableMap.of("catalog_name", "iceberg", "table_identifier", "db. .sample"));
+    RunJobModifyTableAuthorizationExecutor executor = createExecutor(request, metadataContext());
+    AuthorizationExpressionEvaluator modifyTableEvaluator =
+        mock(AuthorizationExpressionEvaluator.class);
+    FieldUtils.writeField(executor, "modifyTableExpressionEvaluator", modifyTableEvaluator, true);
+
+    BadRequestException thrown =
+        assertThrows(
+            BadRequestException.class, () -> executor.execute(new AuthorizationRequestContext()));
+    assertTrue(thrown.getMessage().contains("empty level"));
     verifyNoInteractions(modifyTableEvaluator);
   }
 
