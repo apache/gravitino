@@ -87,22 +87,46 @@ done
 APP_BASE_NAME=${0##*/}
 APP_HOME=$( cd "${APP_HOME:-./}" && pwd -P ) || exit
 
-if [ ! -e $APP_HOME/gradle/wrapper/gradle-wrapper.jar ]; then
-    GRADLE_WRAPPER_FILENAME=$(grep 'distributionUrl' gradle/wrapper/gradle-wrapper.properties | awk -F '/' '{print $NF}')
+GRADLE_WRAPPER_JAR="$APP_HOME/gradle/wrapper/gradle-wrapper.jar"
+if [ ! -s "$GRADLE_WRAPPER_JAR" ]; then
+    GRADLE_WRAPPER_FILENAME=$(grep 'distributionUrl' "$APP_HOME/gradle/wrapper/gradle-wrapper.properties" | awk -F '/' '{print $NF}')
     # the GRADLE_WRAPPER_FILENAME could be either "gradle-X.Y[.Z]-all.zip" or "gradle-X.Y[.Z]-bin.zip"
     GRADLE_VERSION=${GRADLE_WRAPPER_FILENAME#gradle-}
     GRADLE_VERSION=${GRADLE_VERSION%.zip}
     GRADLE_VERSION=${GRADLE_VERSION%-bin}
     GRADLE_VERSION=${GRADLE_VERSION%-all}
     # when GRADLE_VERSION is X.Y, the tag is vX.Y.0
-    if [ $(echo $GRADLE_VERSION | tr -cd '.' | wc -c) -eq 1 ]; then
+    if [ "$(echo "$GRADLE_VERSION" | tr -cd '.' | wc -c)" -eq 1 ]; then
       GRADLE_TAG="v$GRADLE_VERSION.0"
     else
       GRADLE_TAG="v$GRADLE_VERSION"
     fi
-    GRADLE_WRAPPER_URL="https://raw.githubusercontent.com/gradle/gradle/${GRADLE_TAG}/gradle/wrapper/gradle-wrapper.jar"
-    echo "Downloading $GRADLE_WRAPPER_URL"
-    curl -o $APP_HOME/gradle/wrapper/gradle-wrapper.jar "$GRADLE_WRAPPER_URL"
+    GRADLE_WRAPPER_CACHE_DIR="${GRADLE_USER_HOME:-$HOME/.gradle}/wrapper"
+    GRADLE_WRAPPER_CACHED_JAR="$GRADLE_WRAPPER_CACHE_DIR/gradle-wrapper-${GRADLE_TAG}.jar"
+    TMP_WRAPPER_JAR="${GRADLE_WRAPPER_JAR}.tmp.$$"
+    if [ -s "$GRADLE_WRAPPER_CACHED_JAR" ]; then
+        echo "Using cached $GRADLE_WRAPPER_CACHED_JAR"
+        cp "$GRADLE_WRAPPER_CACHED_JAR" "$TMP_WRAPPER_JAR" && mv "$TMP_WRAPPER_JAR" "$GRADLE_WRAPPER_JAR" || {
+            rm -f "$TMP_WRAPPER_JAR"
+            echo "ERROR: Failed to copy cached $GRADLE_WRAPPER_CACHED_JAR" >&2
+            exit 1
+        }
+    else
+        GRADLE_WRAPPER_URL="https://raw.githubusercontent.com/gradle/gradle/${GRADLE_TAG}/gradle/wrapper/gradle-wrapper.jar"
+        echo "Downloading $GRADLE_WRAPPER_URL"
+        if ! curl -fsSL --retry 5 --retry-delay 2 -o "$TMP_WRAPPER_JAR" "$GRADLE_WRAPPER_URL" || [ ! -s "$TMP_WRAPPER_JAR" ]; then
+            rm -f "$TMP_WRAPPER_JAR"
+            echo "ERROR: Failed to download $GRADLE_WRAPPER_URL" >&2
+            exit 1
+        fi
+        mv "$TMP_WRAPPER_JAR" "$GRADLE_WRAPPER_JAR"
+        if mkdir -p "$GRADLE_WRAPPER_CACHE_DIR" 2>/dev/null; then
+            TMP_CACHE_JAR="${GRADLE_WRAPPER_CACHED_JAR}.tmp.$$"
+            if cp "$GRADLE_WRAPPER_JAR" "$TMP_CACHE_JAR" 2>/dev/null; then
+                mv "$TMP_CACHE_JAR" "$GRADLE_WRAPPER_CACHED_JAR" 2>/dev/null || rm -f "$TMP_CACHE_JAR"
+            fi
+        fi
+    fi
 fi
 
 # Use the maximum available, or set MAX_FD != -1 to use that value.
