@@ -100,41 +100,59 @@ public class RunJobAuthorizationExecutor implements AuthorizationExecutor {
 
   @Override
   public boolean execute(AuthorizationRequestContext context) throws Exception {
+    JobRunRequest request = readJobRunRequest();
+    bindJobTemplate(request);
+
+    context.setOriginalAuthorizationExpression(expression);
+    if (!authorizationExpressionEvaluator.evaluate(
+        metadataContext, pathParams, context, entityType)) {
+      return false;
+    }
+    return authorizeModifyTableIfNeeded(request, context);
+  }
+
+  private JobRunRequest readJobRunRequest() {
     Object request = extractFromParameters(parameters, args);
     if (request == null) {
       // Match JobOperations.runJob: a missing body is a client error, not an auth denial.
       throw new BadRequestException("Request body cannot be null");
     }
 
-    context.setOriginalAuthorizationExpression(expression);
     Preconditions.checkArgument(
         request instanceof JobRunRequest,
         "Expected JobRunRequest but found %s",
         request.getClass().getSimpleName());
     JobRunRequest jobRunRequest = (JobRunRequest) request;
     RequestValidation.validate(jobRunRequest::validate);
-    String jobTemplateName = jobRunRequest.getJobTemplateName();
-    NameIdentifier metalake = metadataContext.get(Entity.EntityType.METALAKE);
-    NameIdentifier jobTemplateNameIdentifier =
-        NameIdentifierUtil.ofJobTemplate(metalake.name(), jobTemplateName);
-    metadataContext.put(Entity.EntityType.JOB_TEMPLATE, jobTemplateNameIdentifier);
+    return jobRunRequest;
+  }
 
-    if (!authorizationExpressionEvaluator.evaluate(
-        metadataContext, pathParams, context, entityType)) {
-      return false;
-    }
-    if (!MODIFY_TABLE_TEMPLATES.contains(jobTemplateName)) {
+  private void bindJobTemplate(JobRunRequest request) {
+    NameIdentifier metalake = metadataContext.get(Entity.EntityType.METALAKE);
+    metadataContext.put(
+        Entity.EntityType.JOB_TEMPLATE,
+        NameIdentifierUtil.ofJobTemplate(metalake.name(), request.getJobTemplateName()));
+  }
+
+  private boolean authorizeModifyTableIfNeeded(
+      JobRunRequest request, AuthorizationRequestContext context) {
+    if (!MODIFY_TABLE_TEMPLATES.contains(request.getJobTemplateName())) {
       return true;
     }
 
-    NameIdentifier table =
-        parseTargetTable(metalake.name(), jobTemplateName, jobRunRequest.getJobConf());
-    metadataContext.putAll(
-        NameIdentifierUtil.splitNameIdentifier(metalake.name(), Entity.EntityType.TABLE, table));
+    bindTargetTable(request);
     context.setOriginalAuthorizationExpression(
         AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION);
     return modifyTableExpressionEvaluator.evaluate(
         metadataContext, pathParams, context, Optional.of(Entity.EntityType.TABLE.name()));
+  }
+
+  private void bindTargetTable(JobRunRequest request) {
+    NameIdentifier metalake = metadataContext.get(Entity.EntityType.METALAKE);
+    NameIdentifier table =
+        parseTargetTable(metalake.name(), request.getJobTemplateName(), request.getJobConf());
+    metadataContext.putAll(
+        NameIdentifierUtil.splitNameIdentifier(metalake.name(), Entity.EntityType.TABLE, table));
   }
 
   private static NameIdentifier parseTargetTable(
