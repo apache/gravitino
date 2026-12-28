@@ -262,7 +262,7 @@ public class GravitinoJdbcCatalog extends BaseCatalog {
         JDBCOptions.JDBC_TABLE_NAME(),
         "(SELECT " + projection + " FROM " + table + ") AS gravitino_schema");
     return SparkJdbcTableBase.withReaderSchema(
-        ident, JDBCRDD.resolveTable(new JDBCOptions(toScalaMap(tableOptions))), physical);
+        ident, new JDBCOptions(toScalaMap(tableOptions)), physical);
   }
 
   private static String quotedTable(

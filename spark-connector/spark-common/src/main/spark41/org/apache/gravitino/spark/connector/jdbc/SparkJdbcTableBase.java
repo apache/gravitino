@@ -19,10 +19,17 @@
 
 package org.apache.gravitino.spark.connector.jdbc;
 
+import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.execution.datasources.jdbc.JDBCOptions;
+import org.apache.spark.sql.execution.datasources.jdbc.JDBCRDD;
+import org.apache.spark.sql.execution.datasources.jdbc.JDBCRelation;
+import org.apache.spark.sql.execution.datasources.jdbc.JdbcUtils;
 import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCTable;
+import org.apache.spark.sql.execution.metric.SQLMetric;
+import org.apache.spark.sql.execution.metric.SQLMetrics;
 import org.apache.spark.sql.types.StructType;
+import scala.collection.immutable.HashMap;
 
 /**
  * Carries the {@code JDBCTable} constructor call for {@link SparkJdbcTable}. Spark 4.1 added a
@@ -42,7 +49,22 @@ public abstract class SparkJdbcTableBase extends JDBCTable {
     super(identifier, jdbcTable.schema(), jdbcTable.jdbcOptions(), jdbcTable.additionalMetrics());
   }
 
-  static JDBCTable withReaderSchema(Identifier identifier, StructType schema, JDBCOptions options) {
-    return new JDBCTable(identifier, schema, options, JDBCTable.apply$default$4());
+  static JDBCTable withReaderSchema(
+      Identifier identifier, JDBCOptions schemaOptions, JDBCOptions physicalOptions) {
+    // Match JDBCTableCatalog.loadTable by timing only schema discovery on the open connection.
+    return JdbcUtils.withConnection(
+        physicalOptions,
+        connection -> {
+          SQLMetric fetchTime =
+              JdbcUtils.createSchemaFetchMetric(SparkSession.active().sparkContext());
+          StructType schema =
+              SQLMetrics.withTimingNs(
+                  fetchTime, () -> JDBCRDD.resolveTable(schemaOptions, connection));
+          return new JDBCTable(
+              identifier,
+              schema,
+              physicalOptions,
+              new HashMap<String, SQLMetric>().updated(JDBCRelation.schemaFetchKey(), fetchTime));
+        });
   }
 }
