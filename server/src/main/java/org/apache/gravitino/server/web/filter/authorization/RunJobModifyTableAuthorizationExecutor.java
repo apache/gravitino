@@ -18,19 +18,28 @@
  */
 package org.apache.gravitino.server.web.filter.authorization;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.collect.ImmutableSet;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.Config;
 import org.apache.gravitino.Entity;
+import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.dto.requests.JobRunRequest;
 import org.apache.gravitino.exceptions.BadRequestException;
+import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
 import org.apache.gravitino.utils.HierarchicalSchemaUtil;
@@ -42,10 +51,28 @@ import org.apache.gravitino.utils.NameIdentifierUtil;
  * <p>{@link RunJobAuthorizationExecutor} evaluates {@code RUN_JOB} first, then delegates here.
  * Templates that mutate a table or write table statistics must pass {@code MODIFY_TABLE} on the
  * target table from {@code jobConf}. Other templates skip this check.
+ *
+ * <p>{@code catalog_name} is the Spark catalog alias. For Iceberg REST catalogs the Gravitino
+ * catalog is the effective warehouse, which {@code spark_conf} may override. An empty REST
+ * warehouse selects the Iceberg REST default catalog. Statistics templates also write through
+ * {@code catalog_name}, so both catalogs are checked when they differ.
  */
 public class RunJobModifyTableAuthorizationExecutor implements AuthorizationExecutor {
   private static final String CATALOG_NAME_KEY = "catalog_name";
   private static final String TABLE_IDENTIFIER_KEY = "table_identifier";
+  private static final String CATALOG_TYPE_KEY = "catalog_type";
+  private static final String WAREHOUSE_LOCATION_KEY = "warehouse_location";
+  private static final String SPARK_CONF_KEY = "spark_conf";
+  private static final String SPARK_SQL_CATALOG_PREFIX = "spark.sql.catalog.";
+  private static final String CATALOG_TYPE_REST = "rest";
+  private static final String ICEBERG_REST_DEFAULT_CATALOG = "default_catalog";
+  private static final String ICEBERG_REST_DEFAULT_CATALOG_NAME_KEY =
+      "gravitino.iceberg-rest.default-catalog-name";
+  private static final String DEPRECATED_ICEBERG_REST_DEFAULT_CATALOG_NAME_KEY =
+      "gravitino.auxService.iceberg-rest.default-catalog-name";
+  private static final String UPDATE_STATS_TEMPLATE = "builtin-iceberg-update-stats";
+  private static final String UPDATE_MANIFEST_STATS_TEMPLATE =
+      "builtin-iceberg-update-manifest-stats";
 
   private static final Set<String> MODIFY_TABLE_TEMPLATES =
       ImmutableSet.of(
@@ -53,7 +80,11 @@ public class RunJobModifyTableAuthorizationExecutor implements AuthorizationExec
           "builtin-iceberg-rewrite-manifests",
           "builtin-iceberg-expire-snapshots",
           "builtin-iceberg-remove-orphan-files",
-          "builtin-iceberg-update-stats");
+          UPDATE_STATS_TEMPLATE,
+          UPDATE_MANIFEST_STATS_TEMPLATE);
+
+  private static final Set<String> STATS_TEMPLATES =
+      ImmutableSet.of(UPDATE_STATS_TEMPLATE, UPDATE_MANIFEST_STATS_TEMPLATE);
 
   private final JobRunRequest request;
   private final Map<Entity.EntityType, NameIdentifier> metadataContext;
@@ -85,22 +116,30 @@ public class RunJobModifyTableAuthorizationExecutor implements AuthorizationExec
       return true;
     }
 
-    bindTargetTable();
+    List<NameIdentifier> tables =
+        parseTargetTables(
+            metadataContext.get(Entity.EntityType.METALAKE).name(),
+            request.getJobTemplateName(),
+            request.getJobConf());
     context.setOriginalAuthorizationExpression(
         AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION);
-    return modifyTableExpressionEvaluator.evaluate(
-        metadataContext, pathParams, context, Optional.of(Entity.EntityType.TABLE.name()));
+    for (NameIdentifier table : tables) {
+      bindTargetTable(table);
+      if (!modifyTableExpressionEvaluator.evaluate(
+          metadataContext, pathParams, context, Optional.of(Entity.EntityType.TABLE.name()))) {
+        return false;
+      }
+    }
+    return true;
   }
 
-  private void bindTargetTable() {
+  private void bindTargetTable(NameIdentifier table) {
     NameIdentifier metalake = metadataContext.get(Entity.EntityType.METALAKE);
-    NameIdentifier table =
-        parseTargetTable(metalake.name(), request.getJobTemplateName(), request.getJobConf());
     metadataContext.putAll(
         NameIdentifierUtil.splitNameIdentifier(metalake.name(), Entity.EntityType.TABLE, table));
   }
 
-  private static NameIdentifier parseTargetTable(
+  private static List<NameIdentifier> parseTargetTables(
       String metalake, String jobTemplateName, @Nullable Map<String, String> jobConf) {
     Map<String, String> conf = jobConf != null ? jobConf : Collections.emptyMap();
     String catalogName = conf.get(CATALOG_NAME_KEY);
@@ -114,6 +153,7 @@ public class RunJobModifyTableAuthorizationExecutor implements AuthorizationExec
           "Job template %s requires jobConf key '%s'", jobTemplateName, TABLE_IDENTIFIER_KEY);
     }
 
+    String sparkCatalogName = catalogName.trim();
     String sparkTableIdentifier = tableIdentifier.trim();
     String[] levels = sparkTableIdentifier.split("\\.", -1);
     if (levels.length < 2) {
@@ -133,6 +173,112 @@ public class RunJobModifyTableAuthorizationExecutor implements AuthorizationExec
     String schema =
         String.join(
             HierarchicalSchemaUtil.schemaSeparator(), Arrays.copyOf(levels, levels.length - 1));
-    return NameIdentifierUtil.ofTable(metalake, catalogName.trim(), schema, table);
+    Set<String> catalogs = new LinkedHashSet<>();
+    catalogs.add(resolveIcebergCatalog(jobTemplateName, sparkCatalogName, conf));
+    if (STATS_TEMPLATES.contains(jobTemplateName)) {
+      catalogs.add(sparkCatalogName);
+    }
+
+    List<NameIdentifier> tables = new ArrayList<>(catalogs.size());
+    for (String catalog : catalogs) {
+      tables.add(NameIdentifierUtil.ofTable(metalake, catalog, schema, table));
+    }
+    return tables;
+  }
+
+  /**
+   * Returns the Gravitino catalog that Spark opens for this job.
+   *
+   * <p>Iceberg REST catalogs select the Gravitino catalog with the warehouse. An empty REST
+   * warehouse uses the Iceberg REST default catalog. Hadoop and Hive jobs keep using {@code
+   * catalog_name}. A non-blank {@code spark_conf} value overrides the matching {@code jobConf}
+   * catalog setting, the same way the built-in jobs apply {@code spark_conf}.
+   */
+  private static String resolveIcebergCatalog(
+      String jobTemplateName, String sparkCatalogName, Map<String, String> conf) {
+    Map<String, String> sparkConf = parseSparkConf(jobTemplateName, conf.get(SPARK_CONF_KEY));
+    String catalogPrefix = SPARK_SQL_CATALOG_PREFIX + sparkCatalogName;
+    String catalogType =
+        firstNonBlank(sparkConf.get(catalogPrefix + ".type"), conf.get(CATALOG_TYPE_KEY));
+    String warehouse =
+        firstNonBlank(
+            sparkConf.get(catalogPrefix + ".warehouse"), conf.get(WAREHOUSE_LOCATION_KEY));
+    if (CATALOG_TYPE_REST.equals(catalogType.toLowerCase(Locale.ROOT))) {
+      if (isGravitinoCatalogName(warehouse)) {
+        return warehouse;
+      }
+      if (StringUtils.isBlank(warehouse)) {
+        return icebergRestDefaultCatalog();
+      }
+    }
+    return sparkCatalogName;
+  }
+
+  /**
+   * Returns the Iceberg REST default catalog used when {@code warehouse} is empty.
+   *
+   * <p>Reads {@code gravitino.iceberg-rest.default-catalog-name}, then the deprecated {@code
+   * gravitino.auxService.iceberg-rest.default-catalog-name}. The built-in fallback is {@code
+   * default_catalog}.
+   */
+  private static String icebergRestDefaultCatalog() {
+    Config config = GravitinoEnv.getInstance().config();
+    if (config == null) {
+      return ICEBERG_REST_DEFAULT_CATALOG;
+    }
+    return firstNonBlank(
+        config.getRawString(ICEBERG_REST_DEFAULT_CATALOG_NAME_KEY),
+        firstNonBlank(
+            config.getRawString(DEPRECATED_ICEBERG_REST_DEFAULT_CATALOG_NAME_KEY),
+            ICEBERG_REST_DEFAULT_CATALOG));
+  }
+
+  private static Map<String, String> parseSparkConf(
+      String jobTemplateName, @Nullable String sparkConfJson) {
+    if (StringUtils.isBlank(sparkConfJson)) {
+      return new LinkedHashMap<>();
+    }
+
+    JsonNode root;
+    try {
+      root = JsonUtils.anyFieldMapper().readTree(sparkConfJson);
+    } catch (Exception e) {
+      throw new BadRequestException(
+          e, "Job template %s spark_conf is not valid JSON", jobTemplateName);
+    }
+    if (root == null || !root.isObject()) {
+      throw new BadRequestException(
+          "Job template %s spark_conf must be a flat JSON map", jobTemplateName);
+    }
+
+    Map<String, String> sparkConf = new LinkedHashMap<>();
+    for (Map.Entry<String, JsonNode> entry : root.properties()) {
+      JsonNode value = entry.getValue();
+      if (value != null && (value.isObject() || value.isArray())) {
+        throw new BadRequestException(
+            "Job template %s spark_conf must be a flat JSON map, but key '%s' has a"
+                + " non-scalar value",
+            jobTemplateName, entry.getKey());
+      }
+      sparkConf.put(entry.getKey(), value == null || value.isNull() ? "" : value.asText());
+    }
+    return sparkConf;
+  }
+
+  private static boolean isGravitinoCatalogName(String warehouse) {
+    return StringUtils.isNotBlank(warehouse)
+        && !warehouse.contains("://")
+        && !warehouse.contains("/")
+        && !warehouse.contains("\\");
+  }
+
+  private static String firstNonBlank(@Nullable String first, @Nullable String second) {
+    if (StringUtils.isNotBlank(first)) {
+      return first.trim();
+    }
+    if (StringUtils.isNotBlank(second)) {
+      return second.trim();
+    }
+    return "";
   }
 }
