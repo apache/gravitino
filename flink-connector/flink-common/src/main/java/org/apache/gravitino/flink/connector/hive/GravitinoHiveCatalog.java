@@ -57,8 +57,10 @@ import org.apache.gravitino.flink.connector.PartitionConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
 import org.apache.gravitino.flink.connector.catalog.BaseCatalog;
 import org.apache.gravitino.rel.Column;
+import org.apache.gravitino.rel.Dialects;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.rel.View;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
@@ -222,6 +224,43 @@ public abstract class GravitinoHiveCatalog extends BaseCatalog {
     }
 
     return loadViewOrThrow(tablePath);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  protected CatalogView toFlinkView(ObjectPath tablePath, View view) {
+    CatalogView result = super.toFlinkView(view);
+    if (view.sqlFor(Dialects.FLINK).isPresent() || !view.sqlFor(Dialects.HIVE).isPresent()) {
+      return result;
+    }
+
+    // Flink parses the expanded query. Hive may have qualified and quoted identifiers there
+    // that are reserved words in Flink, while Gravitino exposes only the original Hive SQL.
+    CatalogBaseTable nativeTable;
+    try {
+      nativeTable = realCatalog().getTable(tablePath);
+    } catch (TableNotExistException | CatalogException e) {
+      LOG.debug("Could not load expanded Hive view query for {}", tablePath, e);
+      return result;
+    }
+    if (!(nativeTable instanceof CatalogView)) {
+      return result;
+    }
+
+    CatalogView nativeView = (CatalogView) nativeTable;
+    String expanded = nativeView.getExpandedQuery();
+    // Do not combine definitions if the view changed between the two lookups.
+    if (!result.getOriginalQuery().equals(nativeView.getOriginalQuery())
+        || expanded == null
+        || expanded.trim().isEmpty()) {
+      return result;
+    }
+    return CatalogView.of(
+        result.getUnresolvedSchema(),
+        result.getComment(),
+        result.getOriginalQuery(),
+        expanded,
+        result.getOptions());
   }
 
   @Override

@@ -1123,7 +1123,7 @@ public abstract class BaseCatalog extends AbstractCatalog {
         NameIdentifier.of(tablePath.getDatabaseName(), tablePath.getObjectName());
     try {
       View view = catalog().asViewCatalog().loadView(ident);
-      return toFlinkView(view);
+      return toFlinkView(tablePath, view);
     } catch (NoSuchViewException | NoSuchSchemaException e) {
       throw new TableNotExistException(catalogName(), tablePath, e);
     } catch (UnsupportedOperationException e) {
@@ -1145,6 +1145,18 @@ public abstract class BaseCatalog extends AbstractCatalog {
    */
   protected List<String> viewDialectFallbackOrder() {
     return Arrays.asList(Dialects.FLINK, Dialects.HIVE);
+  }
+
+  /**
+   * Converts a view after Gravitino has authorized the load. Catalogs that need native view
+   * metadata can use the path to look it up.
+   *
+   * @param tablePath the requested view path
+   * @param view the authorized Gravitino view
+   * @return the corresponding Flink view
+   */
+  protected CatalogView toFlinkView(ObjectPath tablePath, View view) {
+    return toFlinkView(view);
   }
 
   /**
