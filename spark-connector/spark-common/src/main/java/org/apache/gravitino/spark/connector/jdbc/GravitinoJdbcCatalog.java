@@ -23,6 +23,8 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.MapMaker;
 import com.google.common.collect.Maps;
+import java.io.Serializable;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Arrays;
@@ -61,6 +63,7 @@ import org.apache.spark.sql.jdbc.NoopDialect$;
 import org.apache.spark.sql.util.CaseInsensitiveStringMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import scala.Function1;
 import scala.Tuple2;
 
 public class GravitinoJdbcCatalog extends BaseCatalog {
@@ -480,6 +483,22 @@ public class GravitinoJdbcCatalog extends BaseCatalog {
     @Override
     public boolean canHandle(String url) {
       return url != null && URLS.contains(url);
+    }
+
+    /** Restores the task-local URL binding before Spark builds the executor's JDBC query. */
+    @Override
+    public Function1<Object, Connection> createConnectionFactory(JDBCOptions options) {
+      Function1<Object, Connection> factory = super.createConnectionFactory(options);
+      String url = options.url();
+      // JDBCRDD serializes this factory and its URL together. The executor receives a new
+      // String shared by both, and opens the connection before looking up the scan dialect.
+      return (Function1<Object, Connection> & Serializable)
+          partitionId -> {
+            if (JdbcDialects.get(url) == NoopDialect$.MODULE$) {
+              URLS.add(url);
+            }
+            return factory.apply(partitionId);
+          };
     }
 
     /** Quotes a single MySQL-compatible OceanBase identifier. */
