@@ -418,6 +418,20 @@ public class TestEffectiveTagResolver {
             Entity.EntityType.COLUMN);
   }
 
+  @Test
+  void testUnsupportedTagObjectTypeIsRejectedWithoutQueryingRelations() {
+    MetadataObject tagObject = MetadataObjects.of(null, "sales", MetadataObject.Type.TAG);
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> resolver.resolveWithSources(METALAKE, tagObject));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> resolver.resolveWithSources(METALAKE, List.of(tagObject)));
+
+    // Authorization request context lookup safely returns empty for non-taggable targets.
+    AuthorizationRequestContext context = new AuthorizationRequestContext();
+    Assertions.assertEquals(0, resolver.resolveWithSources(METALAKE, tagObject, context).length);
+  }
+
   private static Capability caseInsensitiveCapability() {
     return new Capability() {
       @Override

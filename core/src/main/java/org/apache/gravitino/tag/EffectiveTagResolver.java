@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.tag;
 
+import com.google.common.base.Preconditions;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -94,6 +95,7 @@ public class EffectiveTagResolver {
    * @return Effective tags with sources in deterministic nearest-assignment order.
    */
   public ResolvedTag[] resolveWithSources(String metalake, MetadataObject metadataObject) {
+    checkSupportedObjectType(metadataObject);
     MetadataObjectUtil.checkMetadataObject(metalake, metadataObject);
     return resolveWithSources(
         metadataObject, object -> loadTags(metalake, normalizeForLookup(metalake, object), false));
@@ -191,6 +193,7 @@ public class EffectiveTagResolver {
     if (metadataObjects.isEmpty()) {
       return new LinkedHashMap<>();
     }
+    metadataObjects.forEach(EffectiveTagResolver::checkSupportedObjectType);
     MetadataObjectUtil.checkMetadataObjects(metalake, metadataObjects);
     Map<MetadataObject, List<MetadataObject>> resolutionOrders = new LinkedHashMap<>();
     Map<MetadataObject, MetadataObject> normalizedObjects = new LinkedHashMap<>();
@@ -300,6 +303,14 @@ public class EffectiveTagResolver {
   }
 
   private List<TagEntity> loadTags(String metalake, MetadataObject object, boolean allowMissing) {
+    if (object.type() == MetadataObject.Type.TAG || object.type() == MetadataObject.Type.POLICY) {
+      if (allowMissing) {
+        return Collections.emptyList();
+      }
+      throw new IllegalArgumentException(
+          String.format(
+              "Cannot resolve tags for unsupported metadata object type %s", object.type()));
+    }
     NameIdentifier identifier = MetadataObjectUtil.toEntityIdent(metalake, object);
     Entity.EntityType entityType = MetadataObjectUtil.toEntityType(object);
     try {
@@ -317,6 +328,15 @@ public class EffectiveTagResolver {
       LOG.error("Failed to resolve effective tags for metadata object {}", object, e);
       throw new RuntimeException(e);
     }
+  }
+
+  private static void checkSupportedObjectType(MetadataObject metadataObject) {
+    Preconditions.checkArgument(metadataObject != null, "Metadata object cannot be null");
+    Preconditions.checkArgument(
+        metadataObject.type() != MetadataObject.Type.TAG
+            && metadataObject.type() != MetadataObject.Type.POLICY,
+        "Cannot resolve tags for unsupported metadata object type %s",
+        metadataObject.type());
   }
 
   private MetadataObject normalizeForLookup(String metalake, MetadataObject object) {

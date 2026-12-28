@@ -985,6 +985,16 @@ public class TestPolicyManager {
             () -> policyManager.listPoliciesForMetadataObject(METALAKE, nonExistentObject));
     Assertions.assertTrue(
         e.getMessage().contains("non_existent_catalog"), "Actual message: " + e.getMessage());
+
+    // Unsupported object types (e.g. TAG) are rejected with IllegalArgumentException instead of
+    // throwing a ClassCastException from TAG_METADATA_OBJECT_REL.
+    MetadataObject tagObject = MetadataObjects.of(null, "sales_tag", MetadataObject.Type.TAG);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> policyManager.listPolicyInfosForMetadataObject(METALAKE, tagObject));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> policyManager.listPolicyInfosForMetadataObjects(METALAKE, List.of(tagObject)));
   }
 
   @ParameterizedTest

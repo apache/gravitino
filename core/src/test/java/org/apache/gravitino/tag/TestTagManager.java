@@ -1083,18 +1083,34 @@ public class TestTagManager {
     Assertions.assertEquals("Metalake non_existent_metalake does not exist", e.getMessage());
   }
 
-  /** Tag/policy objects cannot reach metadata tag-association writes through the manager. */
+  /**
+   * Tag/policy objects cannot reach metadata tag-association reads or writes through the manager.
+   */
   @Test
   public void testTagAndPolicyAssociationTargetsAreRejected() {
+    Tag existingTag = tagManager.createTag(METALAKE, "existing_tag_target", null, null);
     for (MetadataObject.Type type :
         new MetadataObject.Type[] {MetadataObject.Type.TAG, MetadataObject.Type.POLICY}) {
-      MetadataObject object = MetadataObjects.of(null, "legacy.with.dot", type);
+      MetadataObject object =
+          type == MetadataObject.Type.TAG
+              ? MetadataObjects.of(null, existingTag.name(), type)
+              : MetadataObjects.of(null, "legacy.with.dot", type);
       Assertions.assertThrows(
           IllegalArgumentException.class,
           () ->
               tagManager.associateTagsForMetadataObject(
                   METALAKE, object, new String[] {"tag"}, new String[0]));
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> tagManager.listTagsInfoForMetadataObject(METALAKE, object));
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> tagManager.listTagsForMetadataObject(METALAKE, object));
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> tagManager.getTagForMetadataObject(METALAKE, object, existingTag.name()));
     }
+    tagManager.deleteTag(METALAKE, existingTag.name());
   }
 
   @Test

@@ -22,6 +22,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.google.common.base.Joiner;
 import com.google.common.base.Preconditions;
+import com.google.common.base.Splitter;
 import com.google.common.collect.BiMap;
 import com.google.common.collect.ImmutableBiMap;
 import java.io.IOException;
@@ -57,6 +58,7 @@ import org.apache.gravitino.meta.OntologyEntity;
 public class MetadataObjectUtil {
 
   private static final Joiner DOT = Joiner.on(".");
+  private static final Splitter DOT_SPLITTER = Splitter.on('.');
 
   private static final BiMap<MetadataObject.Type, Entity.EntityType> TYPE_TO_TYPE_MAP =
       ImmutableBiMap.<MetadataObject.Type, Entity.EntityType>builder()
@@ -162,6 +164,20 @@ public class MetadataObjectUtil {
         String domainName = metadataObject.fullName();
         NameValidationUtils.validateName("domain", domainName);
         return NameIdentifierUtil.ofDomain(metalakeName, domainName);
+      case COLUMN:
+        if (StringUtils.isNotBlank(metadataObject.parent())
+            && StringUtils.isNotBlank(metadataObject.name())) {
+          List<String> tableLevels = DOT_SPLITTER.splitToList(metadataObject.parent());
+          if (tableLevels.size() == 3) {
+            return NameIdentifierUtil.ofColumn(
+                metalakeName,
+                tableLevels.get(0),
+                tableLevels.get(1),
+                tableLevels.get(2),
+                metadataObject.name());
+          }
+        }
+        return NameIdentifier.parse(DOT.join(metalakeName, metadataObject.fullName()));
       case VIEW:
       case SEMANTIC_MODEL:
       case CATALOG:
@@ -169,7 +185,6 @@ public class MetadataObjectUtil {
       case TABLE:
       case TOPIC:
       case FILESET:
-      case COLUMN:
       case MODEL:
       case FUNCTION:
         String fullName = DOT.join(metalakeName, metadataObject.fullName());
