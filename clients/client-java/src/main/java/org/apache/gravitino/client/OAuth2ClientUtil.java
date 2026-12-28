@@ -172,7 +172,7 @@ class OAuth2ClientUtil {
   }
 
   /**
-   * If the token is a JWT, extracts the expiration timestamp from the ext claim or null.
+   * If the token is a JWT, extracts the expiration timestamp from the exp claim or null.
    *
    * @param token a token String
    * @return The epoch millisecond the token expires at or null if it's not a valid JWT.
@@ -187,19 +187,16 @@ class OAuth2ClientUtil {
       return null;
     }
 
-    JsonNode node;
     try {
-      node =
+      JsonNode node =
           ObjectMapperProvider.objectMapper().readTree(Base64.getUrlDecoder().decode(parts.get(1)));
-    } catch (IOException e) {
+      return node.hasNonNull("exp")
+          ? TimeUnit.SECONDS.toMillis(JsonUtils.getLong("exp", node))
+          : null;
+    } catch (IOException | IllegalArgumentException e) {
+      // Opaque access tokens may also contain two dots.
       return null;
     }
-
-    String property = "exp";
-    if (!node.has(property) || node.get(property).isNull()) {
-      return null;
-    }
-    return TimeUnit.SECONDS.toMillis(JsonUtils.getLong(property, node));
   }
 
   private static final Joiner SCOPE_JOINER = Joiner.on(" ");
