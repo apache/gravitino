@@ -18,13 +18,17 @@
  */
 package org.apache.gravitino.maintenance.jobs.iceberg;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.job.JobTemplateProvider;
 import org.apache.gravitino.job.SparkJobTemplate;
@@ -605,5 +609,43 @@ public class TestIcebergRewriteDataFilesJob {
         3L,
         ((Number) metrics.get(IcebergDataCompactionContent.SMALL_FILE_NUMBER_METRIC)).longValue());
     assertFalse(metrics.containsKey(IcebergDataCompactionContent.DATA_MSE_RATIO_METRIC));
+  }
+
+  @Test
+  public void testRequireRewriteProgressFailsWhenNothingRewrittenAndFilesFailed() {
+    List<Row> results = Collections.singletonList(rewriteResultRow(0, 0, 0L, 12));
+
+    IllegalStateException error =
+        assertThrows(
+            IllegalStateException.class,
+            () -> IcebergRewriteDataFilesJob.requireRewriteProgress(results));
+    assertTrue(error.getMessage().contains("committed nothing"));
+    assertTrue(error.getMessage().contains("12"));
+  }
+
+  @Test
+  public void testRequireRewriteProgressAllowsPartialProgressAndNoOp() {
+    assertDoesNotThrow(
+        () ->
+            IcebergRewriteDataFilesJob.requireRewriteProgress(
+                Collections.singletonList(rewriteResultRow(8, 4, 1024L, 3))));
+    assertDoesNotThrow(
+        () ->
+            IcebergRewriteDataFilesJob.requireRewriteProgress(
+                Collections.singletonList(rewriteResultRow(0, 0, 0L, 0))));
+    assertDoesNotThrow(
+        () -> IcebergRewriteDataFilesJob.requireRewriteProgress(Collections.emptyList()));
+  }
+
+  private static Row rewriteResultRow(
+      int rewrittenDataFiles, int addedDataFiles, long rewrittenBytes, int failedDataFiles) {
+    StructType schema =
+        new StructType()
+            .add("rewritten_data_files_count", DataTypes.IntegerType)
+            .add("added_data_files_count", DataTypes.IntegerType)
+            .add("rewritten_bytes_count", DataTypes.LongType)
+            .add("failed_data_files_count", DataTypes.IntegerType);
+    return new GenericRowWithSchema(
+        new Object[] {rewrittenDataFiles, addedDataFiles, rewrittenBytes, failedDataFiles}, schema);
   }
 }
