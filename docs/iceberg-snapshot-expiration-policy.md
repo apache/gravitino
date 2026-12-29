@@ -24,11 +24,11 @@ the policy type applies to the object they are processing. See
 
 The typed content for `system_iceberg_snapshot_expiration` supports the following fields:
 
-| Field           | Required | Default | Description                                                                                 |
-| --------------- | -------- | ------- | ------------------------------------------------------------------------------------------- |
-| `olderThanDays` | No       | `5`     | Minimum age of snapshots eligible for expiration, in days. Must be between `1` and `36500`. |
+| Field           | Required | Default | Description                                                                                         |
+| --------------- | -------- | ------- | --------------------------------------------------------------------------------------------------- |
+| `olderThanDays` | No       | `5`     | Minimum age of snapshots eligible for expiration, in days. Must be between `1` and `36500`.         |
 | `retainLast`    | No       | `1`     | Minimum number of recent snapshots to keep regardless of age. Must be between `1` and `2147483647`. |
-| `streamResults` | No       | `false` | Whether the expire job should stream intermediate delete results. JSON boolean only.        |
+| `streamResults` | No       | `false` | Whether the expire job should stream intermediate delete results. JSON boolean only.                |
 
 `olderThanDays`, `retainLast`, and `streamResults` belong on content. Do not put them, or the
 procedure names `older_than`, `retain_last`, and `stream_results`, in `jobOptions` or
