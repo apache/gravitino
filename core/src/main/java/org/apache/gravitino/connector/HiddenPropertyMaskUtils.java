@@ -48,18 +48,16 @@ import org.slf4j.LoggerFactory;
  *       {@code gravitino.identifier}). Users cannot set them and UIs cannot edit them, so a masked
  *       placeholder is useless.
  *   <li><b>Mask</b> other hidden keys (credentials such as {@code jdbc-password}), secret-manager
- *       URN values, and undeclared keys whose names look sensitive (contain {@code secret}, {@code
- *       password}, {@code token}, {@code credential}, {@code access}, or {@code account},
- *       case-insensitive) with {@link #MASKED_VALUE}, so clients can see that the property exists
- *       without reading the plaintext.
+ *       URN values, and sensitive-named keys that are undeclared or declared only by the Lance
+ *       storage prefix. Clients see {@link #MASKED_VALUE} in place of the plaintext.
  *   <li>Return all other properties as-is, including reserved-but-visible ones (for example {@code
  *       in-use}, {@code numFiles}).
  * </ul>
  *
  * <p>Recovery via {@code getSecrets} covers secret-URN values, declared {@code hidden} keys that
  * are not also {@code reserved} (reserved+hidden keys such as {@code gravitino.identifier} stay
- * omitted), and sensitive-named undeclared keys. Credential property keys are recovered via {@code
- * getCredentials()} instead. See {@code org.apache.gravitino.secret.SupportsSecrets}.
+ * omitted), and sensitive-named keys that are undeclared or declared only by the Lance storage
+ * prefix. See {@code org.apache.gravitino.secret.SupportsSecrets}.
  *
  * <p><b>Write (create / alter)</b>: reject any value equal to {@link #MASKED_VALUE} so the
  * placeholder is never persisted. Reserved / immutable rejection remains in {@code

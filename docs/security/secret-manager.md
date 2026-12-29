@@ -192,9 +192,9 @@ curl -X GET "http://localhost:8090/api/metalakes/example/objects/catalog/jdbc_ca
 
 Supported types are `metalake`, `catalog`, `schema`, `fileset`, `table`, `topic`, `view`, and `model`. The full name uses `.` between name parts, for example `jdbc_catalog.sales.orders` for a table.
 
-The map includes every secret URN, resolved through its provider. Inline plaintext uses two separate rules. A declared hidden property that is not reserved is included even when its name matches none of the sensitive keywords. An undeclared property is included only when its name matches that keyword list. Reserved hidden properties, and declared properties that are not hidden, stay out of this map.
+The map includes every secret URN, resolved through its provider. Inline plaintext uses two separate rules. A declared hidden property that is not reserved is included even when its name matches none of the sensitive keywords. Undeclared properties and properties declared only by the Lance storage prefix are included when their names match that keyword list. Reserved hidden properties and other declared non-hidden properties stay out of the map.
 
-With authorization enabled, a caller who can load the object but lacks `USE_SECRETS` receives HTTP 200 and an empty map. Canonical static credential keys also require `INCLUDE_CREDENTIAL_SECRETS`, or metalake ownership. Missing that privilege omits those keys. It does not return HTTP 403. The privilege table is in [Access Control](access-control.md#governance-and-administrative-privileges).
+With authorization enabled, a caller who can load the object but lacks `USE_SECRETS` receives HTTP 200 and an empty map. Canonical static credential keys and sensitive-named `lance.storage.*` options stored in metadata also require `INCLUDE_CREDENTIAL_SECRETS`, or metalake ownership. Missing that privilege omits those keys. It does not return HTTP 403. The privilege table is in [Access Control](access-control.md#governance-and-administrative-privileges).
 
 ## Provider Discovery
 

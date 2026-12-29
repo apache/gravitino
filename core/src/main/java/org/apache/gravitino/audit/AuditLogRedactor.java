@@ -126,11 +126,11 @@ public final class AuditLogRedactor {
   }
 
   /**
-   * Redacts a value when its key is considered sensitive.
+   * Redacts sensitive values identified by the key or by fields in a nested JSON object.
    *
    * @param key the custom information key
    * @param value the original value
-   * @return the redacted value for sensitive keys, otherwise the original value
+   * @return the sanitized value or the original value when no redaction applies
    */
   public static String redactValue(String key, String value) {
     if (isSensitiveKey(key)) {
