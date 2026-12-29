@@ -1151,8 +1151,7 @@ public class LanceRESTServiceIT extends BaseIT {
             });
     assertLanceErrorCode(declareException, ErrorCode.TABLE_ALREADY_EXISTS);
 
-    // Declare a table with non-existent location should succeed
-    // since storage is not touched
+    // The read-only existence check accepts a location with no Lance dataset.
     DeclareTableRequest anotherRequest = new DeclareTableRequest();
     anotherRequest.setId(List.of(CATALOG_NAME, SCHEMA_NAME, "another_declared_table"));
     String anotherLocation = tempDir + "/" + "another_declared_location/";
@@ -1161,7 +1160,7 @@ public class LanceRESTServiceIT extends BaseIT {
     DeclareTableResponse anotherResponse = ns.declareTable(anotherRequest);
     Assertions.assertNotNull(anotherResponse);
     Assertions.assertEquals(anotherLocation, anotherResponse.getLocation());
-    // Will not touch storage, so the path should not be created.
+    // Declaring the table must leave the directory absent.
     Assertions.assertFalse(new File(anotherLocation).exists());
   }
 

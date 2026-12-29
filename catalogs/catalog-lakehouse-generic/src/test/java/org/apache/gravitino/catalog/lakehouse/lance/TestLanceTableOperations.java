@@ -345,6 +345,52 @@ public class TestLanceTableOperations {
   }
 
   @Test
+  void testDeclareOverwriteRejectsOccupiedReplacementLocation() throws Exception {
+    NameIdentifier ident = NameIdentifier.of("schema", "orders");
+    String original = tempDir.resolve("original").toUri().toString();
+    String replacement = tempDir.resolve("replacement").toUri().toString();
+    long originalVersion;
+    long replacementVersion;
+    try (Dataset first =
+            lanceTableOps.createDataset(
+                original, new Column[] {Column.of("id", Types.IntegerType.get())}, Map.of());
+        Dataset second =
+            lanceTableOps.createDataset(
+                replacement,
+                new Column[] {Column.of("other_id", Types.IntegerType.get())},
+                Map.of())) {
+      originalVersion = first.version();
+      replacementVersion = second.version();
+    }
+    TableEntity before =
+        tableEntity(
+            ident,
+            List.of(),
+            Map.of(
+                Table.PROPERTY_TABLE_FORMAT, "lance",
+                Table.PROPERTY_LOCATION, original,
+                Table.PROPERTY_EXTERNAL, "true"));
+    AtomicReference<TableEntity> stored = new AtomicReference<>(before);
+    stubMutableTable(ident, stored);
+
+    Assertions.assertThrows(
+        TableAlreadyExistsException.class, () -> declareTable(replacement, "OVERWRITE"));
+
+    Assertions.assertSame(before, stored.get());
+    verify(store, never())
+        .update(eq(ident), eq(TableEntity.class), eq(Entity.EntityType.TABLE), any());
+    verify(store, never()).delete(any(), any());
+    verify(store, never()).put(any(), anyBoolean());
+    try (Dataset first = Dataset.open().uri(original).build();
+        Dataset second = Dataset.open().uri(replacement).build()) {
+      Assertions.assertEquals(originalVersion, first.version());
+      Assertions.assertEquals(replacementVersion, second.version());
+      Assertions.assertEquals("id", first.getSchema().getFields().get(0).getName());
+      Assertions.assertEquals("other_id", second.getSchema().getFields().get(0).getName());
+    }
+  }
+
+  @Test
   void testDeclareAllowsMissingDataset() throws Exception {
     String location = tempDir.resolve("orders").toUri().toString();
     Table table = declareTable(location);
@@ -3084,6 +3130,10 @@ public class TestLanceTableOperations {
   }
 
   private Table declareTable(String location) throws Exception {
+    return declareTable(location, "CREATE");
+  }
+
+  private Table declareTable(String location, String mode) throws Exception {
     return PrincipalUtils.doAs(
         new UserPrincipal("creator"),
         () ->
@@ -3100,6 +3150,8 @@ public class TestLanceTableOperations {
                     "true",
                     LANCE_TABLE_DECLARED,
                     "true",
+                    LANCE_CREATION_MODE,
+                    mode,
                     StringIdentifier.ID_KEY,
                     StringIdentifier.fromId(1L).toString()),
                 new Transform[0],
