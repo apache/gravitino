@@ -173,6 +173,35 @@ public class TestOssieDocumentConverter {
   }
 
   @Test
+  public void testYamlExportQuotesMergeAndNextLineKeysInAIContext() {
+    String nextLineKey = "line\u0085break";
+    AIContext context =
+        AIContext.of(
+            AIContextObject.builder()
+                .withInstructions("Keep literal keys")
+                .withAdditionalProperties(
+                    Map.of("<<", Map.of("tax", 19), "shipping", 3, nextLineKey, "kept"))
+                .build());
+    SemanticModelDefinition definition =
+        SemanticModelDefinition.builder()
+            .withAIContext(context)
+            .withDatasets(new Dataset[] {dataset()})
+            .build();
+    SemanticModel model = semanticModel(definition, Map.of());
+
+    OssieDocument exported = OssieDocumentConverter.exportDocument(model, OssieFormat.YAML);
+    assertTrue(exported.content().contains("\"<<\":"));
+    assertFalse(exported.content().contains("\u0085"));
+
+    ParsedSemanticModel roundTrip = OssieDocumentConverter.importDocument(exported);
+    Map<String, Object> additional =
+        roundTrip.definition().aiContext().object().additionalProperties();
+    assertEquals(Map.of("tax", BigInteger.valueOf(19)), additional.get("<<"));
+    assertEquals(BigInteger.valueOf(3), additional.get("shipping"));
+    assertEquals("kept", additional.get(nextLineKey));
+  }
+
+  @Test
   public void testQuotedSourceRoundTrip() throws Exception {
     NameIdentifier source = NameIdentifier.of("sales.eu", "ma`rt", "ord.ers");
     Dataset dataset = Dataset.builder().withName("orders").withSource(source).build();

@@ -50,6 +50,7 @@ import org.apache.gravitino.exceptions.IllegalOntologyException;
 import org.apache.gravitino.exceptions.IllegalOntologyMappingException;
 import org.apache.gravitino.semantic.OssieDocument;
 import org.apache.gravitino.semantic.OssieDocumentReader;
+import org.apache.gravitino.semantic.OssieDocumentWriter;
 import org.apache.gravitino.semantic.OssieFormat;
 
 /**
@@ -359,7 +360,7 @@ public final class OssieOntologyDocuments {
         return OssieDocument.json(
             JSON.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n");
       }
-      return OssieDocument.yaml(YAML.writeValueAsString(root));
+      return OssieDocument.yaml(OssieDocumentWriter.writeYaml(root));
     } catch (IOException e) {
       throw invalid(kind, "$: Cannot serialize Ossie document: " + e.getMessage());
     }

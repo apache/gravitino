@@ -120,6 +120,77 @@ class TestOssieOntologyDocuments {
   }
 
   @Test
+  void testYamlExportQuotesMergeAndNextLineKeys() {
+    String nextLineKey = "line\u0085break";
+    OssieDocument mappingInput =
+        OssieDocument.json(
+            """
+            {
+              "version": "0.3.0.dev0",
+              "name": "prices",
+              "ontology_ref": {"name": "Sales"},
+              "semantic_model_ref": {"name": "Shop"},
+              "concept_mappings": [
+                {"concept": "Code", "object_mappings": [{"expression": "orders.code"}]}
+              ],
+              "nonportable_extensions": [
+                {
+                  "vendor_name": "ACME",
+                  "data": {"<<": {"tax": 19}, "shipping": 3, "line\\u0085break": "kept"}
+                }
+              ]
+            }
+            """);
+    OssieOntologyDocuments.ParsedMapping parsedMapping =
+        OssieOntologyDocuments.importMapping(mappingInput, "Shop");
+    OssieDocument exportedMapping =
+        OssieOntologyDocuments.exportMapping(
+            new CurrentMapping(
+                parsedMapping.name(),
+                parsedMapping.comment(),
+                parsedMapping.ontology(),
+                parsedMapping.definition(),
+                parsedMapping.properties()),
+            "Shop",
+            OssieFormat.YAML);
+    Assertions.assertTrue(exportedMapping.content().contains("\"<<\":"));
+    Assertions.assertFalse(exportedMapping.content().contains("\u0085"));
+    OssieOntologyDocuments.ParsedMapping roundTripMapping =
+        OssieOntologyDocuments.importMapping(exportedMapping, "Shop");
+    Assertions.assertEquals(parsedMapping.definition(), roundTripMapping.definition());
+
+    OssieDocument ontologyInput =
+        OssieDocument.json(
+            """
+            {
+              "version": "0.3.0.dev0",
+              "name": "Sales",
+              "annotations": {"<<": {"tax": 19}, "line\\u0085break": "kept"},
+              "ontology": [{"concept": "Code", "type": "ValueType", "extends": ["String"]}]
+            }
+            """);
+    OssieOntologyDocuments.ParsedOntology parsedOntology =
+        OssieOntologyDocuments.importOntology(ontologyInput);
+    OssieDocument exportedOntology =
+        OssieOntologyDocuments.exportOntology(
+            new CurrentOntology(
+                parsedOntology.name(),
+                parsedOntology.comment(),
+                parsedOntology.definition(),
+                parsedOntology.properties()),
+            OssieFormat.YAML);
+    Assertions.assertTrue(exportedOntology.content().contains("\"<<\":"));
+    Assertions.assertFalse(exportedOntology.content().contains("\u0085"));
+    OssieOntologyDocuments.ParsedOntology roundTripOntology =
+        OssieOntologyDocuments.importOntology(exportedOntology);
+    @SuppressWarnings("unchecked")
+    Map<String, Object> annotations =
+        (Map<String, Object>) roundTripOntology.definition().fields().get("annotations");
+    Assertions.assertEquals(Map.of("tax", 19), annotations.get("<<"));
+    Assertions.assertEquals("kept", annotations.get(nextLineKey));
+  }
+
+  @Test
   void testAnyNonBlankVersionIsAccepted() throws IOException {
     // The vendored schemas relax the upstream root version constraint to minLength 1. Re-vendoring
     // the upstream files without re-applying that change makes this test fail.
