@@ -172,6 +172,53 @@ class TestOssieOntologyDocuments {
   }
 
   @Test
+  void testYamlPreservesLiteralAnnotationAndExtensionKeys() {
+    OssieOntologyDocuments.ParsedOntology parsed =
+        OssieOntologyDocuments.importOntology(
+            OssieDocument.json(
+                """
+                {"version":"dev","name":"Sales","ontology":[{"concept":"Party","type":"EntityType"}],
+                 "annotations":{"<<":{"tax":19},"a\\u0085b":"first","a b":"second"}}
+                """));
+    Ontology ontology =
+        new CurrentOntology(
+            parsed.name(), parsed.comment(), parsed.definition(), parsed.properties());
+    OssieDocument yaml = OssieOntologyDocuments.exportOntology(ontology, OssieFormat.YAML);
+    // A plain << would merge the nested properties in YAML readers that support merge keys.
+    Assertions.assertTrue(yaml.content().contains("\"<<\":"));
+    Assertions.assertEquals(
+        parsed.definition(), OssieOntologyDocuments.importOntology(yaml).definition());
+
+    OssieOntologyDocuments.ParsedMapping mapping =
+        OssieOntologyDocuments.importMapping(
+            OssieDocument.yaml(
+                """
+                version: dev
+                name: prices
+                ontology_ref: {name: Sales}
+                semantic_model_ref: {name: shop}
+                concept_mappings: []
+                nonportable_extensions:
+                  - vendor_name: ACME
+                    data: {'<<': {tax: 19}, shipping: 3, 'on': label}
+                """),
+            "shop");
+    OntologyMapping current =
+        new CurrentMapping(
+            mapping.name(),
+            mapping.comment(),
+            mapping.ontology(),
+            mapping.definition(),
+            mapping.properties());
+    OssieDocument exported =
+        OssieOntologyDocuments.exportMapping(current, "shop", OssieFormat.YAML);
+    Assertions.assertTrue(exported.content().contains("\"<<\":"));
+    Assertions.assertTrue(exported.content().contains("\"on\":"));
+    Assertions.assertEquals(
+        mapping.definition(), OssieOntologyDocuments.importMapping(exported, "shop").definition());
+  }
+
+  @Test
   void testRejectsYamlAliasesInOntologyAnnotations() {
     String yaml =
         """

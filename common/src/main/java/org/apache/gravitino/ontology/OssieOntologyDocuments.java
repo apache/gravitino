@@ -50,6 +50,7 @@ import org.apache.gravitino.exceptions.IllegalOntologyException;
 import org.apache.gravitino.exceptions.IllegalOntologyMappingException;
 import org.apache.gravitino.semantic.OssieDocument;
 import org.apache.gravitino.semantic.OssieDocumentReader;
+import org.apache.gravitino.semantic.OssieFieldNameQuoting;
 import org.apache.gravitino.semantic.OssieFormat;
 
 /**
@@ -101,6 +102,7 @@ public final class OssieOntologyDocuments {
       configure(
           new ObjectMapper(
               YAMLFactory.builder()
+                  .stringQuotingChecker(new OssieFieldNameQuoting())
                   .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
                   .disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER)
                   .build()));
