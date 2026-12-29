@@ -12,11 +12,13 @@ inputs:
 runs:
   using: composite
   steps:
+    # GitHub-hosted runners do not preinstall JDK 24, so every job downloads it. Corretto keeps
+    # these jobs independent of the Adoptium API.
     - uses: actions/setup-java@v4
       id: setup-jdk24
       with:
         java-version: 24
-        distribution: temurin
+        distribution: corretto
 
     - uses: ./.github/actions/setup-java-with-cache
       with:

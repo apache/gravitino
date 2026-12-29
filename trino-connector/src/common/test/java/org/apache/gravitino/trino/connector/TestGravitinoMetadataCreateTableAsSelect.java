@@ -56,6 +56,7 @@ import org.apache.gravitino.trino.connector.catalog.CatalogConnectorMetadata;
 import org.apache.gravitino.trino.connector.catalog.CatalogConnectorMetadataAdapter;
 import org.apache.gravitino.trino.connector.catalog.glue.GlueMetadataAdapter;
 import org.apache.gravitino.trino.connector.catalog.hive.HiveMetadataAdapter;
+import org.apache.gravitino.trino.connector.util.GeneralDataTypeTransformer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.stubbing.Answer;
@@ -246,6 +247,7 @@ class TestGravitinoMetadataCreateTableAsSelect {
       CatalogConnectorMetadata catalog, boolean canDrop, Answer<?> beginInsert) {
     CatalogConnectorMetadataAdapter adapter = mock(CatalogConnectorMetadataAdapter.class);
     when(adapter.canDropFailedNewTable(TABLE)).thenReturn(canDrop);
+    when(adapter.getDataTypeTransformer()).thenReturn(new GeneralDataTypeTransformer());
     ConnectorMetadata internal = mock(ConnectorMetadata.class);
     ConnectorTableHandle handle = mock(ConnectorTableHandle.class);
     when(internal.getTableHandle(any(), any(), any(), any())).thenReturn(handle);

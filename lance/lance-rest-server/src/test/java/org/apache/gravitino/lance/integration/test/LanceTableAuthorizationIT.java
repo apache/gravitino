@@ -47,6 +47,7 @@ import org.apache.gravitino.authorization.SecurableObject;
 import org.apache.gravitino.authorization.SecurableObjects;
 import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.client.GravitinoMetalake;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.integration.test.util.BaseIT;
 import org.apache.gravitino.lance.common.utils.ArrowUtils;
 import org.apache.gravitino.lance.common.utils.LanceConstants;
@@ -101,6 +102,7 @@ public class LanceTableAuthorizationIT extends BaseIT {
   private static final String NON_LANCE_TABLE = "j_non_lance_table";
   private static final String EXIST_OK_TABLE = "k_exist_ok_table";
   private static final String EXIST_OK_NEW_TABLE = "l_exist_ok_new_table";
+  private static final String CREATE_OVERWRITE_TABLE = "m_create_overwrite_table";
   private static final String DELIMITER = ".";
 
   @TempDir private static Path tempDir;
@@ -134,6 +136,7 @@ public class LanceTableAuthorizationIT extends BaseIT {
     registerTable(HIDDEN_TABLE);
     createTable(WRITE_SCHEMA, MUTABLE_TABLE);
     createTable(WRITE_SCHEMA, EXIST_OK_TABLE);
+    createTable(WRITE_SCHEMA, CREATE_OVERWRITE_TABLE);
     Catalog catalog = metalake.loadCatalog(CATALOG);
     catalog
         .asTableCatalog()
@@ -183,6 +186,10 @@ public class LanceTableAuthorizationIT extends BaseIT {
             SecurableObjects.ofTable(
                 writeSchemaScope,
                 MUTABLE_TABLE,
+                new ArrayList<>(List.of(Privileges.SelectTable.allow()))),
+            SecurableObjects.ofTable(
+                writeSchemaScope,
+                CREATE_OVERWRITE_TABLE,
                 new ArrayList<>(List.of(Privileges.SelectTable.allow())))));
 
     grant(
@@ -316,6 +323,53 @@ public class LanceTableAuthorizationIT extends BaseIT {
   }
 
   @Test
+  void testRegistrationOverwriteKeepsOwnerAndReaderGrant() throws Exception {
+    assertStatus(403, table(MUTATOR, SCHEMA, VISIBLE_TABLE, "deregister"));
+    assertStatus(
+        200, register(MUTATOR, SCHEMA, VISIBLE_TABLE, "overwrite", location(VISIBLE_TABLE)));
+
+    Owner owner =
+        client
+            .loadMetalake(getLanceRESTServerMetalakeName())
+            .getOwner(
+                MetadataObjects.of(
+                    List.of(CATALOG, SCHEMA, VISIBLE_TABLE), MetadataObject.Type.TABLE))
+            .orElseThrow();
+    Assertions.assertEquals(ADMIN, owner.name());
+    assertStatus(200, table(READER, SCHEMA, VISIBLE_TABLE, "describe"));
+    assertStatus(403, table(MUTATOR, SCHEMA, VISIBLE_TABLE, "deregister"));
+    Assertions.assertTrue(Files.exists(Path.of(location(VISIBLE_TABLE))));
+  }
+
+  @Test
+  void testCreateOverwriteKeepsOwnerAndReaderGrant() throws Exception {
+    String originalLocation = location(CREATE_OVERWRITE_TABLE);
+    String replacementLocation = tempDir.resolve(CREATE_OVERWRITE_TABLE + "_overwritten") + "/";
+    assertStatus(403, table(MUTATOR, WRITE_SCHEMA, CREATE_OVERWRITE_TABLE, "deregister"));
+    assertStatus(403, table(MUTATOR, WRITE_SCHEMA, CREATE_OVERWRITE_TABLE, "drop"));
+    assertStatus(
+        200,
+        createTable(
+            MUTATOR, WRITE_SCHEMA, CREATE_OVERWRITE_TABLE, "overwrite", replacementLocation));
+
+    Owner owner =
+        client
+            .loadMetalake(getLanceRESTServerMetalakeName())
+            .getOwner(
+                MetadataObjects.of(
+                    List.of(CATALOG, WRITE_SCHEMA, CREATE_OVERWRITE_TABLE),
+                    MetadataObject.Type.TABLE))
+            .orElseThrow();
+    Assertions.assertEquals(ADMIN, owner.name());
+    Assertions.assertEquals(
+        replacementLocation, describe(READER, WRITE_SCHEMA, CREATE_OVERWRITE_TABLE).getLocation());
+    assertStatus(403, table(MUTATOR, WRITE_SCHEMA, CREATE_OVERWRITE_TABLE, "deregister"));
+    assertStatus(403, table(MUTATOR, WRITE_SCHEMA, CREATE_OVERWRITE_TABLE, "drop"));
+    Assertions.assertTrue(Files.exists(Path.of(originalLocation)));
+    Assertions.assertTrue(Files.exists(Path.of(replacementLocation)));
+  }
+
+  @Test
   public void testExistOkCreateKeepsTheExistingOwner() throws Exception {
     // The prober may create tables in the write schema but cannot read or remove this one.
     assertStatus(403, table(PROBER, WRITE_SCHEMA, EXIST_OK_TABLE, "describe"));
@@ -351,6 +405,43 @@ public class LanceTableAuthorizationIT extends BaseIT {
             .orElseThrow();
     Assertions.assertEquals(PROBER, owner.name());
     assertStatus(200, table(PROBER, WRITE_SCHEMA, EXIST_OK_NEW_TABLE, "describe"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testNativeOverwriteRequiresModify(boolean register) throws Exception {
+    String name = register ? "native_register_overwrite" : "native_create_overwrite";
+    createTable(WRITE_SCHEMA, name);
+    String replacement = location(name + "_replacement");
+    try (GravitinoAdminClient prober =
+        GravitinoAdminClient.builder(serverUri).withSimpleAuth(PROBER).build()) {
+      Catalog catalog = prober.loadMetalake(getLanceRESTServerMetalakeName()).loadCatalog(CATALOG);
+      Map<String, String> properties =
+          Map.of(
+              Table.PROPERTY_TABLE_FORMAT, "lance",
+              Table.PROPERTY_LOCATION, replacement,
+              Table.PROPERTY_EXTERNAL, "true",
+              LanceConstants.LANCE_TABLE_REGISTER, Boolean.toString(register),
+              LanceConstants.LANCE_CREATION_MODE, "OVERWRITE");
+      Assertions.assertThrows(
+          ForbiddenException.class,
+          () ->
+              catalog
+                  .asTableCatalog()
+                  .createTable(
+                      NameIdentifier.of(WRITE_SCHEMA, name),
+                      new Column[] {Column.of("replacement", Types.IntegerType.get())},
+                      null,
+                      properties));
+    }
+    Assertions.assertEquals(location(name), describe(ADMIN, WRITE_SCHEMA, name).getLocation());
+    Assertions.assertEquals(List.of("id", "value"), describedColumns(name));
+    try (Dataset original = Dataset.open().uri(location(name)).build()) {
+      Assertions.assertEquals(
+          List.of("id", "value"),
+          original.getSchema().getFields().stream().map(Field::getName).toList());
+    }
+    Assertions.assertFalse(Files.exists(Path.of(replacement)));
   }
 
   @Test
@@ -601,6 +692,12 @@ public class LanceTableAuthorizationIT extends BaseIT {
 
   private HttpResponse<String> createTable(
       String user, String schemaName, String tableName, String mode) throws Exception {
+    return createTable(user, schemaName, tableName, mode, location(tableName));
+  }
+
+  private HttpResponse<String> createTable(
+      String user, String schemaName, String tableName, String mode, String tableLocation)
+      throws Exception {
     Schema schema =
         new Schema(
             List.of(
@@ -612,7 +709,7 @@ public class LanceTableAuthorizationIT extends BaseIT {
                 "/v1/table/" + id(CATALOG, schemaName, tableName) + "/create",
                 mode == null ? "" : "&mode=" + mode)
             .setHeader("Content-Type", "application/vnd.apache.arrow.stream")
-            .setHeader(LanceConstants.LANCE_TABLE_LOCATION_HEADER, location(tableName))
+            .setHeader(LanceConstants.LANCE_TABLE_LOCATION_HEADER, tableLocation)
             .POST(HttpRequest.BodyPublishers.ofByteArray(ArrowUtils.generateIpcStream(schema)))
             .build();
     return httpClient.send(request, HttpResponse.BodyHandlers.ofString());

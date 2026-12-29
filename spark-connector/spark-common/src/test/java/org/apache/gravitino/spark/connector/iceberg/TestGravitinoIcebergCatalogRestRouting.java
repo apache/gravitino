@@ -36,6 +36,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /** Tests Iceberg REST endpoint selection for Spark catalogs. */
 public class TestGravitinoIcebergCatalogRestRouting {
@@ -83,6 +85,54 @@ public class TestGravitinoIcebergCatalogRestRouting {
 
     Assertions.assertTrue(
         exception.getMessage().contains(CredentialConstants.CREDENTIAL_PROVIDERS));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "s3, jdbc-user-password, false",
+    "s3a, 'jdbc-user-password, s3-token', true",
+    "s3n, s3-secret-key, true",
+    "s3, aws-irsa, true",
+    "s3, aws-secret-key, false",
+    "s3, gcs-token, false",
+    "s3, GcS-ToKeN, false",
+    "s3, ' , ', false",
+    "gs, gcs-token, true",
+    "gs, s3-token, false",
+    "abfss, adls-token, true",
+    "wasbs, azure-account-key, true",
+    "oss, oss-token, true",
+    "oss, oss-secret-key, true",
+    "oss, dlf-secret-key, false",
+    "s3, custom-storage-provider, true",
+    "file, jdbc-user-password, true"
+  })
+  void testJdbcWarehouseStorageProvider(String scheme, String providers, boolean canRoute) {
+    Map<String, String> properties =
+        ImmutableMap.of(
+            IcebergConstants.CATALOG_BACKEND,
+            "jdbc",
+            IcebergConstants.WAREHOUSE,
+            scheme + "://warehouse/path",
+            CredentialConstants.CREDENTIAL_PROVIDERS,
+            providers);
+    String endpoint = "http://configured/iceberg";
+    Map<String, String> config =
+        ImmutableMap.of(GravitinoSparkConfig.GRAVITINO_ICEBERG_REST_URI, endpoint);
+    if (canRoute) {
+      Assertions.assertEquals(
+          Optional.of(endpoint),
+          GravitinoIcebergCatalog.resolveIcebergRestUri(properties, config::get, Optional::empty));
+    } else {
+      IllegalStateException failure =
+          Assertions.assertThrows(
+              IllegalStateException.class,
+              () ->
+                  GravitinoIcebergCatalog.resolveIcebergRestUri(
+                      properties, config::get, Optional::empty));
+      Assertions.assertTrue(
+          failure.getMessage().contains(CredentialConstants.CREDENTIAL_PROVIDERS));
+    }
   }
 
   @Test

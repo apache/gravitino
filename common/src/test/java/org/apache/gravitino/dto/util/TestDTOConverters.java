@@ -81,6 +81,38 @@ public class TestDTOConverters {
   }
 
   @Test
+  void testGeneratedColumnRoundTrip() throws Exception {
+    ColumnDTO computed =
+        ColumnDTO.builder()
+            .withName("computed")
+            .withDataType(Types.IntegerType.get())
+            .withGenerated(true)
+            .build();
+    String json = JsonUtils.objectMapper().writeValueAsString(DTOConverters.toDTO(computed));
+    Assertions.assertTrue(JsonUtils.objectMapper().readValue(json, ColumnDTO.class).generated());
+    Assertions.assertFalse(json.contains("defaultValue"));
+    Column ordinary = Column.of("ordinary", Types.IntegerType.get());
+    Assertions.assertFalse(
+        JsonUtils.objectMapper()
+            .writeValueAsString(DTOConverters.toDTO(ordinary))
+            .contains("generated"));
+
+    ColumnDTO computedWithDefault =
+        ColumnDTO.builder()
+            .withName("computed_with_default")
+            .withDataType(Types.IntegerType.get())
+            .withGenerated(true)
+            .withDefaultValue(
+                LiteralDTO.builder().withDataType(Types.IntegerType.get()).withValue("1").build())
+            .build();
+    Assertions.assertTrue(DTOConverters.fromDTO(computedWithDefault).generated());
+    IllegalArgumentException error =
+        Assertions.assertThrows(IllegalArgumentException.class, computedWithDefault::validate);
+    Assertions.assertTrue(error.getMessage().contains("computed_with_default"));
+    Assertions.assertTrue(error.getMessage().contains("read-only"));
+  }
+
+  @Test
   void testBinaryOrFixedLiteralKeepsUnprefixedWireValue() {
     LiteralDTO unprefixedBinary =
         LiteralDTO.builder().withDataType(Types.BinaryType.get()).withValue("AB").build();

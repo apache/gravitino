@@ -28,7 +28,9 @@ import io.airlift.log.Logger;
 import io.trino.jdbc.TrinoDriver;
 import io.trino.spi.TrinoException;
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -424,7 +426,7 @@ public class CatalogRegister {
   }
 
   private String generateDropCatalogCommand(String name) {
-    return String.format("DROP CATALOG %s", name);
+    return String.format("DROP CATALOG IF EXISTS %s", name);
   }
 
   /**
@@ -472,6 +474,23 @@ public class CatalogRegister {
       LOG.error("%s%n%s", message, describe(e));
       throw new TrinoException(GravitinoErrorCode.GRAVITINO_RUNTIME_ERROR, message, e);
     }
+  }
+
+  // SHOW CATALOGS is filtered by the caller's access. A failed startup registration can
+  // still occupy the name in Trino's file store even though it has no connector context.
+  boolean isPersistedGravitinoCatalog(String name) throws IOException {
+    Path file = Path.of(catalogStoreDirectory, trinoCatalogName(name) + ".properties");
+    Properties properties = new Properties();
+    try (var input = Files.newInputStream(file)) {
+      properties.load(input);
+    } catch (NoSuchFileException missing) {
+      if (!Files.isDirectory(file.getParent())) {
+        throw missing;
+      }
+      return false;
+    }
+    return "gravitino".equals(properties.getProperty("connector.name"))
+        && Boolean.parseBoolean(properties.getProperty(GRAVITINO_DYNAMIC_CONNECTOR));
   }
 
   private boolean checkCatalogExist(String name) {
@@ -553,10 +572,7 @@ public class CatalogRegister {
    */
   public void unregisterCatalog(String name) {
     try {
-      if (!checkCatalogExist(name)) {
-        LOG.warn("Catalog %s does not exist", name);
-        return;
-      }
+      // SHOW CATALOGS already hides deleted Gravitino catalogs from the JDBC session.
       String dropCatalogCommand = generateDropCatalogCommand(name);
       executeSql(dropCatalogCommand);
       LOG.info("Unregister catalog %s successfully: %s", name, dropCatalogCommand);
