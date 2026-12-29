@@ -171,6 +171,38 @@ class TestPolicyExpandReconciler extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testReconcileRemovesExpandRowForEverySecondCron() {
+    PolicyEntity tooFrequent =
+        PolicyEntity.builder()
+            .withId(8L)
+            .withName("every-second")
+            .withNamespace(NamespaceUtil.ofPolicy("ml"))
+            .withPolicyType(Policy.BuiltInType.ICEBERG_COMPACTION)
+            .withContent(compaction("* * * * * ?"))
+            .withEnabled(true)
+            .withAuditInfo(AuditInfo.EMPTY)
+            .build();
+    BaseMetalake metalake = Mockito.mock(BaseMetalake.class);
+    Mockito.when(metalake.name()).thenReturn("ml");
+
+    MetalakeMetaService metalakes = Mockito.mock(MetalakeMetaService.class);
+    PolicyMetaService policies = Mockito.mock(PolicyMetaService.class);
+    Mockito.when(metalakes.listMetalakes()).thenReturn(List.of(metalake));
+    Mockito.when(policies.listPoliciesByNamespace(NamespaceUtil.ofPolicy("ml")))
+        .thenReturn(List.of(tooFrequent));
+
+    PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
+    SessionUtils.doMultipleWithCommit(
+        () -> writer.scheduleAt(8L, PolicyExpandClient.nextExecution(CRON)));
+    PolicyExpandClient reader = PolicyExpandClient.forReads(entityStoreDataSource());
+    Assertions.assertTrue(reader.scheduledExecutionTime(8L).isPresent());
+
+    Assertions.assertDoesNotThrow(
+        () -> new PolicyExpandReconciler(writer, metalakes, policies).reconcileAll());
+    Assertions.assertTrue(reader.scheduledExecutionTime(8L).isEmpty());
+  }
+
+  @TestTemplate
   void testReconcileRemovesOrphanExpandRow() {
     PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
     SessionUtils.doMultipleWithCommit(
