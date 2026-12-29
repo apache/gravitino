@@ -694,7 +694,7 @@ public class TestOssieDocumentConverter {
             OssieDocument.json(
                 """
         {"version":"0.2.0.dev0","name":"sales",
-         "ai_context":{"values":[1e-8,100.0,1.234567890123456789e-12,100,"1E-8"]},
+         "ai_context":{"values":[1e-8,100.0,1.234567890123456789e-12,100,"1E-8",0.0,1.0,-17.0,1]},
          "datasets":[{"name":"orders","source":"sales.mart.orders"}]}
         """));
     OssieDocument yaml =

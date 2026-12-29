@@ -31,7 +31,7 @@ public final class OssieYaml {
   private OssieYaml() {}
 
   /**
-   * Writes a document with decimal exponents readable by the Ossie Python SDK.
+   * Writes a document preserving decimal values across YAML readers.
    *
    * @param mapper the configured YAML mapper
    * @param document the document to serialize
@@ -51,6 +51,9 @@ public final class OssieYaml {
             if (exponent > 0 && number.indexOf('.') < 0) {
               delegate.writeNumber(
                   number.substring(0, exponent) + ".0" + number.substring(exponent));
+            } else if (value.scale() == 0) {
+              // Jackson normalizes 1.0 to a scale-zero decimal. Keep it distinct from integer 1.
+              delegate.writeNumber(value.setScale(1));
             } else {
               delegate.writeNumber(value);
             }

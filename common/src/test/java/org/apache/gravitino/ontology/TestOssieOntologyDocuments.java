@@ -132,7 +132,7 @@ class TestOssieOntologyDocuments {
             concept_mappings: []
             nonportable_extensions:
               - vendor_name: ACME
-                data: {values: [100.0, 1.0e-8, 1.25e-9, 0.5, 100, "1E+2"]}
+                data: {values: [100.0, 1.0e-8, 1.25e-9, 0.5, 100, "1E+2", 0.0, 1.0, -17.0, 1]}
             """),
             "shop");
     OntologyMapping mapping =
