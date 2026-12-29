@@ -2037,6 +2037,20 @@ public class TestTableOperationDispatcher extends TestOperationDispatcher {
   }
 
   @Test
+  public void testSuccessfulPurgeDeletesTableMetadata() throws IOException {
+    NameIdentifier ident = NameIdentifier.of(metalake, catalog, "schema_purge", "table_purge");
+    Map<String, String> props = ImmutableMap.of("k1", "v1", "k2", "v2");
+    schemaOperationDispatcher.createSchema(
+        NameIdentifier.of(ident.namespace().levels()), "comment", props);
+    Column[] columns = {Column.of("col1", Types.StringType.get(), "comment")};
+    tableOperationDispatcher.createTable(ident, columns, "comment", props, new Transform[0]);
+    Assertions.assertTrue(entityStore.exists(ident, TABLE));
+
+    Assertions.assertTrue(tableOperationDispatcher.purgeTable(ident));
+    Assertions.assertFalse(entityStore.exists(ident, TABLE));
+  }
+
+  @Test
   public void testPurgeTablePropagatesOptimisticLockConflict() throws IOException {
     NameIdentifier tableIdent =
         NameIdentifier.of(metalake, catalog, "schema_purge_occ", "table_purge_occ");

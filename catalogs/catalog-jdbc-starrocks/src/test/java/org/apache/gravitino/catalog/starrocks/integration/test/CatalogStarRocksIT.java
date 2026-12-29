@@ -30,6 +30,7 @@ import com.google.common.collect.Maps;
 import java.io.IOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.LocalDate;
@@ -323,6 +324,32 @@ public class CatalogStarRocksIT extends BaseIT {
         IllegalArgumentException.class,
         () -> schemas.createSchema(invalidInput, comment, properties));
     assertThrows(IllegalArgumentException.class, () -> schemas.dropSchema(invalidInput, false));
+  }
+
+  @Test
+  void testPurgeRejectsExternalTable() throws SQLException {
+    NameIdentifier ident = NameIdentifier.of(schemaName, tableName);
+    try (Connection connection =
+            DriverManager.getConnection(jdbcUrl + schemaName, StarRocksContainer.USER_NAME, "");
+        Statement statement = connection.createStatement()) {
+      statement.execute(
+          "CREATE TABLE purge_source (id int) DISTRIBUTED BY HASH(id) BUCKETS 1 "
+              + "PROPERTIES ('replication_num'='1')");
+      statement.execute(
+          "CREATE EXTERNAL TABLE `"
+              + tableName
+              + "` (id int) ENGINE=MYSQL "
+              + "PROPERTIES ('host'='127.0.0.1','port'='9030','user'='root','password'='',"
+              + "'database'='"
+              + schemaName
+              + "','table'='purge_source')");
+      assertThrows(
+          UnsupportedOperationException.class, () -> catalog.asTableCatalog().purgeTable(ident));
+      try (ResultSet result = statement.executeQuery("SHOW CREATE TABLE `" + tableName + "`")) {
+        assertTrue(result.next());
+        assertTrue(result.getString(2).startsWith("CREATE EXTERNAL TABLE"));
+      }
+    }
   }
 
   @Test

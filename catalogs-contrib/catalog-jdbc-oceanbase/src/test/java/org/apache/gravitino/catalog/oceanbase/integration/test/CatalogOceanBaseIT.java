@@ -27,6 +27,7 @@ import com.google.common.collect.Sets;
 import java.io.IOException;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Arrays;
@@ -1437,6 +1438,29 @@ public class CatalogOceanBaseIT extends BaseIT {
         () -> {
           catalog.asTableCatalog().dropTable(tableIdentifier4);
         });
+  }
+
+  @Test
+  void testPurgeRejectsExternalTable() throws SQLException {
+    NameIdentifier ident = NameIdentifier.of(schemaName, tableName);
+    try (Connection connection =
+            DriverManager.getConnection(
+                OCEANBASE_CONTAINER.getJdbcUrl(schemaName),
+                OCEANBASE_CONTAINER.getUsername(),
+                OCEANBASE_CONTAINER.getPassword());
+        Statement statement = connection.createStatement()) {
+      statement.execute(
+          "CREATE EXTERNAL TABLE `"
+              + tableName
+              + "` (id int) "
+              + "LOCATION='file:///tmp/' FORMAT=(TYPE='csv')");
+      assertThrows(
+          UnsupportedOperationException.class, () -> catalog.asTableCatalog().purgeTable(ident));
+      try (ResultSet result = statement.executeQuery("SHOW CREATE TABLE `" + tableName + "`")) {
+        Assertions.assertTrue(result.next());
+        Assertions.assertTrue(result.getString(2).startsWith("CREATE EXTERNAL TABLE"));
+      }
+    }
   }
 
   @Test

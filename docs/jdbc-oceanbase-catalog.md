@@ -276,6 +276,7 @@ Refer to [Manage Relational Metadata Using Gravitino](./manage-relational-metada
 
 #### Drop and Purge Table
 
+- Purging an external table raises `UnsupportedOperationException` and leaves the table intact.
 - Dropping a table runs `DROP TABLE` in OceanBase. Whether OceanBase keeps the dropped table in its
   recycle bin depends on the OceanBase configuration.
 - Purging a table in MySQL mode bypasses the recycle bin, so `FLASHBACK TABLE` cannot restore it.

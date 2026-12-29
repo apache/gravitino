@@ -347,6 +347,18 @@ public class StarRocksTableOperations extends MysqlCompatibleTableOperations {
   }
 
   @Override
+  protected void purgeTable(String databaseName, String tableName) {
+    try (Connection connection = getConnection(databaseName)) {
+      requireNativeTable(connection, tableName, "StarRocks");
+      try (Statement statement = connection.createStatement()) {
+        statement.executeUpdate(generatePurgeTableSql(tableName));
+      }
+    } catch (SQLException e) {
+      throw exceptionMapper.toGravitinoException(e);
+    }
+  }
+
+  @Override
   protected String generatePurgeTableSql(String tableName) {
     return generateDropTableSql(tableName) + " FORCE";
   }

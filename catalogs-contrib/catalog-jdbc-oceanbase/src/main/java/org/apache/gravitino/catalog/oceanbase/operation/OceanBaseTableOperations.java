@@ -201,6 +201,7 @@ public class OceanBaseTableOperations extends MysqlCompatibleTableOperations {
   protected void purgeTable(String databaseName, String tableName) {
     try (Connection connection = getConnection(databaseName);
         Statement statement = connection.createStatement()) {
+      requireNativeTable(connection, tableName, "InnoDB");
       boolean restore = disableRecycleBin(statement);
       try {
         statement.executeUpdate(generatePurgeTableSql(tableName));
@@ -384,13 +385,16 @@ public class OceanBaseTableOperations extends MysqlCompatibleTableOperations {
     }
   }
 
-  private static void restoreRecycleBin(Connection connection, Statement statement)
-      throws SQLException {
+  private static void restoreRecycleBin(Connection connection, Statement statement) {
     try {
       statement.executeUpdate("SET SESSION recyclebin = ON");
     } catch (SQLException e) {
-      connection.abort(Runnable::run);
-      throw e;
+      try {
+        connection.abort(Runnable::run);
+      } catch (SQLException | RuntimeException abortFailure) {
+        e.addSuppressed(abortFailure);
+      }
+      LOG.warn("Failed to restore OceanBase recyclebin after purge, discarding session", e);
     }
   }
 

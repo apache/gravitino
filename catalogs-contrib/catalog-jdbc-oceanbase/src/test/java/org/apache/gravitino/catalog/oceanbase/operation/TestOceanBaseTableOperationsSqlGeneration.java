@@ -19,6 +19,7 @@
 package org.apache.gravitino.catalog.oceanbase.operation;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -228,8 +229,24 @@ public class TestOceanBaseTableOperationsSqlGeneration {
     Mockito.when(statement.executeUpdate("SET SESSION recyclebin = ON"))
         .thenThrow(new SQLException("restore failed"));
 
-    Assertions.assertThrows(
-        GravitinoRuntimeException.class, () -> ops.purge("database", "test_table"));
+    Assertions.assertTrue(ops.purge("database", "test_table"));
+    Mockito.verify(connection).abort(Mockito.any());
+  }
+
+  @Test
+  void testPurgePreservesDropFailureWhenRestoreFails() throws SQLException {
+    Connection connection = Mockito.mock(Connection.class);
+    Statement statement = Mockito.mock(Statement.class);
+    OceanBaseTableOperations ops = purgeOperations(connection, statement, "1");
+    SQLException dropFailure = new SQLException("drop failed");
+    Mockito.when(statement.executeUpdate("DROP TABLE `test_table`")).thenThrow(dropFailure);
+    Mockito.when(statement.executeUpdate("SET SESSION recyclebin = ON"))
+        .thenThrow(new SQLException("restore failed"));
+
+    GravitinoRuntimeException failure =
+        Assertions.assertThrows(
+            GravitinoRuntimeException.class, () -> ops.purge("database", "test_table"));
+    Assertions.assertSame(dropFailure, failure.getCause());
     Mockito.verify(connection).abort(Mockito.any());
   }
 
@@ -397,6 +414,13 @@ public class TestOceanBaseTableOperationsSqlGeneration {
     ResultSet result = Mockito.mock(ResultSet.class);
     Mockito.when(source.getConnection()).thenReturn(connection);
     Mockito.when(connection.createStatement()).thenReturn(statement);
+    PreparedStatement query = Mockito.mock(PreparedStatement.class);
+    ResultSet table = Mockito.mock(ResultSet.class);
+    Mockito.when(connection.prepareStatement(Mockito.anyString())).thenReturn(query);
+    Mockito.when(query.executeQuery()).thenReturn(table);
+    Mockito.when(table.next()).thenReturn(true, false);
+    Mockito.when(table.getString("TABLE_TYPE")).thenReturn("BASE TABLE");
+    Mockito.when(table.getString("ENGINE")).thenReturn("InnoDB");
     Mockito.when(statement.executeQuery("SELECT @@SESSION.recyclebin")).thenReturn(result);
     Mockito.when(result.next()).thenReturn(true);
     Mockito.when(result.getString(1)).thenReturn(state);
