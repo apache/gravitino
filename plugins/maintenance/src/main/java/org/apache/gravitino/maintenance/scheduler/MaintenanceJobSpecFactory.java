@@ -21,6 +21,7 @@ package org.apache.gravitino.maintenance.scheduler;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.common.base.Preconditions;
+import com.google.common.collect.ImmutableSet;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -54,6 +56,28 @@ public final class MaintenanceJobSpecFactory {
   private static final Pattern RESOURCE_NUMBER = Pattern.compile("^(\\d+)");
   private static final Pattern MEMORY_VALUE =
       Pattern.compile("^(\\d+(?:\\.\\d+)?)\\s*([kmgt]?i?b?)$", Pattern.CASE_INSENSITIVE);
+
+  /**
+   * Spark resource keys and the matching jobOptions placeholders. Only these keys may differ when
+   * sharing a Spark job; merge keeps the larger magnitude.
+   */
+  private static final Set<String> RESOURCE_KEYS =
+      ImmutableSet.of(
+          IcebergSparkConfigUtils.SPARK_EXECUTOR_MEMORY_KEY,
+          IcebergSparkConfigUtils.SPARK_EXECUTOR_CORES_KEY,
+          IcebergSparkConfigUtils.SPARK_EXECUTOR_INSTANCES_KEY,
+          IcebergSparkConfigUtils.SPARK_DRIVER_MEMORY_KEY,
+          IcebergSparkConfigUtils.PLACEHOLDER_SPARK_EXECUTOR_MEMORY,
+          IcebergSparkConfigUtils.PLACEHOLDER_SPARK_EXECUTOR_CORES,
+          IcebergSparkConfigUtils.PLACEHOLDER_SPARK_EXECUTOR_INSTANCES,
+          IcebergSparkConfigUtils.PLACEHOLDER_SPARK_DRIVER_MEMORY);
+
+  private static final Set<String> MEMORY_RESOURCE_KEYS =
+      ImmutableSet.of(
+          IcebergSparkConfigUtils.SPARK_EXECUTOR_MEMORY_KEY,
+          IcebergSparkConfigUtils.SPARK_DRIVER_MEMORY_KEY,
+          IcebergSparkConfigUtils.PLACEHOLDER_SPARK_EXECUTOR_MEMORY,
+          IcebergSparkConfigUtils.PLACEHOLDER_SPARK_DRIVER_MEMORY);
 
   private final Config gravitinoConfig;
   private final MaintenanceJobConfBuilder jobConfBuilder;
@@ -343,7 +367,8 @@ public final class MaintenanceJobSpecFactory {
   /**
    * Returns whether two {@code spark_conf} maps can share one Spark job.
    *
-   * <p>Resource-shaped keys (memory / cores / instances) may differ. Every other key must be
+   * <p>Resource keys {@code spark.executor.memory}, {@code spark.executor.cores}, {@code
+   * spark.executor.instances}, and {@code spark.driver.memory} may differ. Every other key must be
    * present on both sides with the same value. An extra non-resource key on either side, or the
    * same non-resource key with different values, is incompatible.
    *
@@ -385,8 +410,8 @@ public final class MaintenanceJobSpecFactory {
   }
 
   /**
-   * Merges several schedule-time {@code spark_conf} JSON strings. Resource-shaped keys (memory /
-   * cores / instances) take the larger magnitude. Non-resource keys must match on every input.
+   * Merges several schedule-time {@code spark_conf} JSON strings. Resource keys take the larger
+   * magnitude. Non-resource keys must match on every input.
    *
    * @param sparkConfJsons ordered {@code spark_conf} JSON strings
    * @return merged JSON, or null when empty
@@ -533,12 +558,11 @@ public final class MaintenanceJobSpecFactory {
   }
 
   private static boolean isResourceKey(String key) {
-    String lower = key.toLowerCase(Locale.ROOT);
-    return lower.contains("memory") || lower.contains("cores") || lower.contains("instances");
+    return RESOURCE_KEYS.contains(key);
   }
 
   private static Optional<Long> resourceMagnitude(String key, String value) {
-    if (key.toLowerCase(Locale.ROOT).contains("memory")) {
+    if (MEMORY_RESOURCE_KEYS.contains(key)) {
       return parseMemoryBytes(value);
     }
     return leadingLong(value);

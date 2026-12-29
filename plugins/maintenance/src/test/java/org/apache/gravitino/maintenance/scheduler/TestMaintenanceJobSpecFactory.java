@@ -201,6 +201,14 @@ class TestMaintenanceJobSpecFactory {
         MaintenanceJobSpecFactory.compatibleSparkConf(
             "{\"spark.sql.shuffle.partitions\":\"7\"}",
             "{\"spark.sql.shuffle.partitions\":\"7\",\"spark.sql.adaptive.enabled\":\"true\"}"));
+    Assertions.assertFalse(
+        MaintenanceJobSpecFactory.compatibleSparkConf(
+            "{\"spark.memory.fraction\":\"0.6\",\"spark.sql.shuffle.partitions\":\"7\"}",
+            "{\"spark.memory.fraction\":\"0.4\",\"spark.sql.shuffle.partitions\":\"7\"}"));
+    Assertions.assertTrue(
+        MaintenanceJobSpecFactory.compatibleSparkConf(
+            "{\"spark.memory.fraction\":\"0.6\",\"spark.executor.memory\":\"4g\"}",
+            "{\"spark.memory.fraction\":\"0.6\",\"spark.executor.memory\":\"8g\"}"));
   }
 
   @Test
@@ -217,6 +225,11 @@ class TestMaintenanceJobSpecFactory {
             MaintenanceJobSpecFactory.mergeSparkConfJson(
                 "{\"shared\":\"same\"}",
                 "{\"shared\":\"same\",\"spark.sql.adaptive.enabled\":\"true\"}"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            MaintenanceJobSpecFactory.mergeSparkConfJson(
+                "{\"spark.memory.fraction\":\"0.6\"}", "{\"spark.memory.fraction\":\"0.4\"}"));
   }
 
   @Test
@@ -295,6 +308,36 @@ class TestMaintenanceJobSpecFactory {
             List.of(new TableCandidate(101L, "iceberg", "db.t", List.of(compaction, expire))));
     Assertions.assertTrue(spec.getSparkConf().contains("\"spark.executor.memory\":\"8g\""));
     Assertions.assertTrue(spec.getSparkConf().contains("\"spark.sql.shuffle.partitions\":\"7\""));
+  }
+
+  @Test
+  void testForCommitRejectsMismatchedSparkMemoryFraction() {
+    MaintenanceJobSpecFactory factory = new MaintenanceJobSpecFactory(configWithUri());
+    PolicyEntity compaction =
+        compaction(
+            201L,
+            Map.of(
+                "catalog_type",
+                "rest",
+                "catalog_uri",
+                "http://localhost:9001/iceberg",
+                "warehouse_location",
+                "iceberg",
+                "spark.memory.fraction",
+                "0.6"));
+    PolicyEntity expire =
+        expire(
+            303L,
+            Map.of(
+                "catalog_type",
+                "rest",
+                "catalog_uri",
+                "http://localhost:9001/iceberg",
+                "warehouse_location",
+                "iceberg",
+                "spark.memory.fraction",
+                "0.4"));
+    Assertions.assertFalse(factory.hasCompatibleSparkConf(List.of(compaction, expire), "iceberg"));
   }
 
   @Test
