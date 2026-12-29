@@ -31,6 +31,8 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.spark.connector.catalog.SparkCatalogKind;
 import org.apache.spark.sql.SparkSessionExtensions;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import scala.Function1;
 
 /**
@@ -43,6 +45,7 @@ import scala.Function1;
  * own bindings to exercise the registration logic.
  */
 public final class SparkBindings {
+  private static final Logger LOG = LoggerFactory.getLogger(SparkBindings.class);
 
   /**
    * The catalog kinds every connector build must supply. Paimon is optional because it does not
@@ -60,6 +63,17 @@ public final class SparkBindings {
     this.catalogClassNames = ImmutableMap.copyOf(builder.catalogClassNames);
     this.extensionCatalogClassNames = ImmutableMap.copyOf(builder.extensionCatalogClassNames);
     this.authorizationExtension = builder.authorizationExtension;
+  }
+
+  // Loading without initialization also resolves the adapter's optional runtime interfaces.
+  static boolean isPresent(String className) {
+    try {
+      Class.forName(className, false, SparkBindings.class.getClassLoader());
+      return true;
+    } catch (ClassNotFoundException | LinkageError e) {
+      LOG.debug("Optional catalog {} is unavailable.", className, e);
+      return false;
+    }
   }
 
   /**

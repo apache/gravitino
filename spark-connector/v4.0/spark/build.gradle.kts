@@ -86,11 +86,7 @@ sourceSets {
   }
 }
 
-// Paimon publishes no paimon-spark-4.x artifact at the version this repository pins, so the Paimon
-// classes stay out of the Spark 4 builds. They live in spark-common/src/main/spark35 and are not on
-// this module's source path; the shared tests that exercise them are excluded here. The two shared
-// test utilities that mention Paimon reach it by simple class name and provider string, so they need
-// no exclusion.
+// Spark 4.0 does not include the optional Paimon source directory or its tests.
 sourceSets {
   named("test") {
     java {

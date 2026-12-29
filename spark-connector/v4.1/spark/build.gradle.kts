@@ -34,6 +34,7 @@ repositories {
 val scalaVersion: String = "2.13"
 val sparkVersion: String = libs.versions.spark41.get()
 val sparkMajorVersion: String = sparkVersion.substringBeforeLast(".")
+val paimonSpark = "org.apache.paimon:paimon-spark-${sparkMajorVersion}_$scalaVersion:${libs.versions.paimon4spark41.get()}"
 val icebergVersion: String = libs.versions.iceberg4spark41.get()
 val kyuubiVersion: String = libs.versions.kyuubi4spark.get()
 val scalaCollectionCompatVersion: String = libs.versions.scala.collection.compat.get()
@@ -62,6 +63,7 @@ sourceSets {
       setSrcDirs(
         listOf(
           "$sparkCommonDir/src/main/java",
+          "$sparkCommonDir/src/main/paimon",
           "$sparkCommonDir/src/main/spark41",
           "src/main/java"
         )
@@ -82,20 +84,6 @@ sourceSets {
     }
     resources {
       setSrcDirs(listOf("src/test/resources"))
-    }
-  }
-}
-
-// Paimon publishes no paimon-spark-4.1 artifact at the versions released so far, so the Paimon
-// classes stay out of this build. They live in spark-common/src/main/spark35 and are not on this
-// module's source path; the shared tests that exercise them are excluded here. The two shared test
-// utilities that mention Paimon reach it by simple class name and provider string, so they need no
-// exclusion.
-sourceSets {
-  named("test") {
-    java {
-      exclude("org/apache/gravitino/spark/connector/paimon/**")
-      exclude("org/apache/gravitino/spark/connector/integration/test/paimon/**")
     }
   }
 }
@@ -159,6 +147,9 @@ dependencies {
   compileOnly("org.apache.iceberg:iceberg-spark-runtime-${sparkMajorVersion}_$scalaVersion:$icebergVersion")
   compileOnly(libs.lance.namespace.apache.client)
   compileOnly(libs.aws.glue)
+  compileOnly(paimonSpark) {
+    isTransitive = false
+  }
 
   annotationProcessor(libs.lombok)
   compileOnly(libs.lombok)
@@ -257,6 +248,12 @@ dependencies {
     exclude("org.eclipse.jetty.orbit", "javax.servlet")
     exclude("org.slf4j")
   }
+  testImplementation(paimonSpark) {
+    isTransitive = false
+  }
+  testImplementation(project(":catalogs:catalog-lakehouse-paimon")) {
+    isTransitive = false
+  }
   testImplementation(libs.junit.jupiter.api)
   testImplementation(libs.junit.jupiter.params)
   testImplementation(libs.lance.namespace.apache.client)
@@ -289,6 +286,10 @@ dependencies {
   testRuntimeOnly(libs.junit.jupiter.engine)
 }
 
+tasks.named("compileTestJava") {
+  dependsOn(":catalogs:catalog-lakehouse-paimon:runtimeJars")
+}
+
 tasks.test {
   val skipITs = project.hasProperty("skipITs")
   val enableSparkSQLITs = project.hasProperty("enableSparkSQLITs")
@@ -301,6 +302,7 @@ tasks.test {
     dependsOn(tasks.jar)
     dependsOn(":catalogs:catalog-lakehouse-iceberg:jar")
     dependsOn(":catalogs:catalog-hive:jar")
+    dependsOn(":catalogs:catalog-lakehouse-paimon:jar")
     dependsOn(":iceberg:iceberg-rest-server:jar")
     dependsOn(":lance:lance-rest-server:jar")
     dependsOn(":catalogs:catalog-jdbc-mysql:jar")

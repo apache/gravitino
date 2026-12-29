@@ -43,9 +43,7 @@ val scalaCollectionCompatVersion: String = libs.versions.scala.collection.compat
 val artifactName = "${rootProject.name}-spark-${sparkMajorVersion}_$scalaVersion"
 
 // The connector's shared sources are compiled here rather than consumed as a jar, so that every
-// supported Spark version builds them against its own API. `spark35` holds the one thing a Spark 4
-// build cannot compile: the Paimon package, which has no paimon-spark-4.x artifact at the Paimon
-// version this repository pins.
+// supported Spark version builds them against its own API.
 val sparkCommonDir = project(":spark-connector").projectDir.resolve("spark-common")
 
 tasks.withType<ScalaCompile>().configureEach {
@@ -59,6 +57,7 @@ sourceSets {
       setSrcDirs(
         listOf(
           "$sparkCommonDir/src/main/java",
+          "$sparkCommonDir/src/main/paimon",
           "$sparkCommonDir/src/main/spark35",
           "src/main/java"
         )

@@ -256,7 +256,7 @@ public class GravitinoDriverPlugin implements DriverPlugin {
   /**
    * Resolves the Spark catalog class bound to a kind, from the bindings this build supplied.
    * Returns null when the build bound no catalog for it, which is how a kind this build cannot
-   * serve, such as Paimon on Spark 4, is skipped.
+   * serve, such as Paimon on Spark 4.0, is skipped.
    */
   @Nullable
   @VisibleForTesting
