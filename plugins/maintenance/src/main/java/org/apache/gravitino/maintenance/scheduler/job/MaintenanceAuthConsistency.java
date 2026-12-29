@@ -37,7 +37,8 @@ import org.apache.gravitino.policy.PolicyExecutionSpec;
 /**
  * Effective Gravitino / IRC auth agreement after cluster overlay.
  *
- * <p>Commit-chain and cron/snapshot-expiry merge both call {@link #hasSameAuth}. A {@code false}
+ * <p>Commit-chain and cron/snapshot-expiry merge both call {@link MaintenanceJobShareConsistency},
+ * which requires this auth check and matching non-resource {@code spark_conf}. A {@code false}
  * means callers must not co-schedule or merge; they decide whether to skip or log.
  */
 public final class MaintenanceAuthConsistency {

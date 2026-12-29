@@ -38,7 +38,7 @@ import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpecFactory;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceSchedulerPools;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceTaskIds;
-import org.apache.gravitino.maintenance.scheduler.job.MaintenanceAuthConsistency;
+import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobShareConsistency;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobTemplates;
 import org.apache.gravitino.maintenance.scheduler.policy.NearestMaintenancePolicyResolver;
 import org.apache.gravitino.meta.PolicyEntity;
@@ -182,17 +182,12 @@ public class CommitJobPlanner {
         return Optional.empty();
       }
 
-      if (!MaintenanceAuthConsistency.hasSameAuth(gravitinoConfig, readyPolicies)) {
-        LOG.error(
-            "Skipping commit-job schedule for {}: onCommit policies disagree on effective auth",
-            identifier);
-        return Optional.empty();
-      }
       String catalogName = MaintenanceJobSpecFactory.catalogName(identifier);
-      if (!specFactory.hasCompatibleSparkConf(readyPolicies, catalogName)) {
+      if (!MaintenanceJobShareConsistency.canShare(
+          gravitinoConfig, readyPolicies, catalogName, specFactory)) {
         LOG.error(
-            "Skipping commit-job schedule for {}: onCommit policies disagree on non-resource"
-                + " spark_conf",
+            "Skipping commit-job schedule for {}: onCommit policies disagree on effective auth or"
+                + " non-resource spark_conf",
             identifier);
         return Optional.empty();
       }
