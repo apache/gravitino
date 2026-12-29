@@ -98,10 +98,10 @@ public final class SecretPropertyUtils {
    *   <li>declared {@code reserved} and {@code hidden} (for example {@code gravitino.identifier}):
    *       never recover — these are internal system properties omitted from API responses, not user
    *       secrets.
-   *   <li>undeclared: recover only when the key name matches {@link #isSensitivePropertyKey}
-   *       (historical fuzzy recovery).
-   *   <li>declared non-hidden: never recover here (for example {@code credential-providers} stays
-   *       in {@code properties()}).
+   *   <li>undeclared and non-hidden Lance storage prefix entries: recover only when the key name
+   *       matches {@link #isSensitivePropertyKey}.
+   *   <li>Other declared non-hidden entries stay in {@code properties()}, including exact
+   *       declarations such as {@code credential-providers}.
    * </ul>
    *
    * <p>Callers that need historical fuzzy recovery without real metadata should pass an empty
@@ -114,18 +114,15 @@ public final class SecretPropertyUtils {
    */
   public static boolean shouldRecoverSensitiveNamedSecret(
       String key, @Nullable PropertiesMetadata metadata) {
-    if (metadata == null) {
+    if (metadata == null || metadata.isReservedProperty(key)) {
       return false;
     }
-    if (metadata.hasExactProperty(key)) {
-      // Align with HiddenPropertyMaskUtils: reserved+hidden keys are internal (e.g.
-      // gravitino.identifier) and must not appear in getSecrets.
-      return metadata.isHiddenProperty(key) && !metadata.isReservedProperty(key);
+    if (metadata.isHiddenProperty(key)) {
+      return true;
     }
-    if (metadata.isReservedProperty(key)) {
-      return false;
-    }
-    return metadata.isHiddenProperty(key) || isSensitivePropertyKey(key);
+    return (!metadata.containsProperty(key)
+            || (key.startsWith(LANCE_STORAGE_OPTIONS_PREFIX) && !metadata.hasExactProperty(key)))
+        && isSensitivePropertyKey(key);
   }
 
   /**
@@ -165,10 +162,9 @@ public final class SecretPropertyUtils {
    *   <li>Include every entry where {@link #isSecretProperty} is true, resolving the secret URN via
    *       {@link SecretManager#readSecret}.
    *   <li>Include every inline entry when {@link #shouldRecoverSensitiveNamedSecret} is true:
-   *       declared {@code hidden} and not {@code reserved} (no keyword gate), or undeclared with a
-   *       sensitive-looking name. Reserved+hidden keys (for example {@code gravitino.identifier})
-   *       and declared non-hidden keys are excluded. When {@code metadata} is {@code null}, inline
-   *       plaintext is not recovered (URN-only).
+   *       declared {@code hidden} and not {@code reserved}, or a sensitive-looking key that is
+   *       undeclared or covered by the Lance storage prefix. When {@code metadata} is {@code null},
+   *       inline plaintext is not recovered (URN-only).
    * </ol>
    *
    * <p>Normal non-sensitive, non-hidden properties are not included. Clients merge this map over

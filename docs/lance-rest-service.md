@@ -121,7 +121,9 @@ a managed table requires an explicit drop first, which deletes the managed datas
 :::note
 The current `CreateTable` implementation accepts schema-only Arrow streams, including zero-row
 batches. A stream containing rows returns HTTP `406` before any metadata or dataset changes,
-including for `overwrite`. Write records through a Lance client or engine after creation.
+including for `overwrite`. Dictionary-encoded columns in the submitted schema return HTTP `400`
+with the column path before any changes. Send the underlying value type instead. This validation
+applies to the submitted schema. Write records through a Lance client or engine after creation.
 
 The `version` field of `CreateTable` reports the stored Lance dataset version when available.
 `DescribeTable` currently returns the latest metadata even when a historical `version` is requested;
@@ -446,7 +448,9 @@ Authorization governs metadata requests; engines access Lance data files directl
 authorization is enabled, secret-backed properties and static storage credentials in namespace
 descriptions and table `storage_options` are resolved only for callers with `USE_SECRETS` (and
 `INCLUDE_CREDENTIAL_SECRETS` for static credentials); callers without those privileges receive
-masked values (`******`). For authorized callers, these are shared configured credentials, not
+masked values (`******`). In standalone mode, the backend Gravitino server checks those
+privileges for the backend identity. If table-scoped secret resolution fails, masked table values
+remain in the response. For authorized callers, these are shared configured credentials, not
 temporary credentials restricted to the caller's table privileges. Access to data files depends on
 the permissions of those credentials. Per-user, scoped credential vending is not implemented.
 

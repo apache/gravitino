@@ -186,6 +186,13 @@ public class TestAuditLogRedactor {
   }
 
   @Test
+  void testCapturedLancePropertiesHeaderFailsClosed() {
+    Assertions.assertEquals(
+        AuditLogRedactor.REDACTED_VALUE,
+        AuditLogRedactor.redactValue("request.header.x-lance-table-properties", "truncated"));
+  }
+
+  @Test
   public void testNonSensitiveJsonValueWithoutSensitiveKeysKeptAsIs() {
     String raw = "{\"region\":\"us-west-2\",\"endpoint\":\"http://localhost:9000\"}";
     Assertions.assertEquals(raw, AuditLogRedactor.redactValue("storage_options", raw));

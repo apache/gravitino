@@ -21,20 +21,43 @@ package org.apache.gravitino.lance.common.ops.gravitino;
 
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_TABLE_VERSION;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.channels.Channels;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import javax.ws.rs.core.HttpHeaders;
+import javax.ws.rs.core.MultivaluedHashMap;
+import org.apache.arrow.vector.ipc.WriteChannel;
+import org.apache.arrow.vector.ipc.message.MessageSerializer;
+import org.apache.arrow.vector.types.pojo.ArrowType;
+import org.apache.arrow.vector.types.pojo.DictionaryEncoding;
+import org.apache.arrow.vector.types.pojo.Field;
+import org.apache.arrow.vector.types.pojo.FieldType;
+import org.apache.arrow.vector.types.pojo.Schema;
+import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Catalog;
+import org.apache.gravitino.Entity;
+import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.catalog.EntityCombinedTable;
+import org.apache.gravitino.connector.MaskAndOmitKeys;
+import org.apache.gravitino.lance.common.config.LanceConfig;
+import org.apache.gravitino.lance.common.ops.LanceMetadataFilter;
 import org.apache.gravitino.lance.common.ops.gravitino.GravitinoLanceTableAlterHandler.AlterColumnsGravitinoLance;
 import org.apache.gravitino.lance.common.ops.gravitino.GravitinoLanceTableAlterHandler.DropColumns;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.TableCatalog;
 import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.secret.SecretManager;
+import org.apache.gravitino.secret.SecretUrn;
+import org.apache.gravitino.secret.SupportsSecrets;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.lance.namespace.errors.InvalidInputException;
 import org.lance.namespace.model.AlterColumnsEntry;
 import org.lance.namespace.model.AlterTableAlterColumnsRequest;
@@ -160,6 +183,148 @@ class TestGravitinoLanceTableOperations {
 
     // Verify dropTable was never called — the guard must reject before reaching the catalog layer.
     Mockito.verify(tableCatalog, Mockito.never()).dropTable(Mockito.any());
+  }
+
+  @Test
+  void testOverwriteRejectsDictionarySchemaBeforeCallingTheCatalog() throws Exception {
+    var encoding = new DictionaryEncoding(0, false, new ArrowType.Int(32, true));
+    var child =
+        new Field("item", new FieldType(true, ArrowType.Utf8.INSTANCE, encoding), List.of());
+    var field = new Field("items", FieldType.nullable(ArrowType.List.INSTANCE), List.of(child));
+    var bytes = new ByteArrayOutputStream();
+    try (var channel = new WriteChannel(Channels.newChannel(bytes))) {
+      MessageSerializer.serialize(channel, new Schema(List.of(field)));
+    }
+    var wrapper = Mockito.mock(GravitinoLanceNamespaceWrapper.class);
+    var operations = new GravitinoLanceTableOperations(wrapper);
+    Mockito.when(wrapper.asTableOps()).thenReturn(operations);
+    var headers = Mockito.mock(HttpHeaders.class);
+    Mockito.when(headers.getRequestHeaders()).thenReturn(new MultivaluedHashMap<>());
+    var rest = new org.apache.gravitino.lance.service.rest.LanceTableOperations(wrapper);
+
+    try (var response =
+        rest.createTable(
+            "catalog.schema.table", "overwrite", ".", null, null, headers, bytes.toByteArray())) {
+      Assertions.assertEquals(400, response.getStatus());
+      Assertions.assertTrue(response.getEntity().toString().contains("items.item"));
+    }
+    Mockito.verify(wrapper).asTableOps();
+    Mockito.verifyNoMoreInteractions(wrapper);
+  }
+
+  @Test
+  void testCreateAndDeclareResolveOptionsFromTheReturnedTable() {
+    String key = "lance.storage.aws_secret_access_key";
+    var catalog = Mockito.mock(Catalog.class);
+    var table = Mockito.mock(Table.class);
+    var tableCatalog = Mockito.mock(TableCatalog.class);
+    var wrapper = Mockito.mock(GravitinoLanceNamespaceWrapper.class);
+    var ident = NameIdentifier.of("schema", "table");
+    var properties = Map.of(key, "******", "lance.storage.region", "test-region");
+    Mockito.when(catalog.name()).thenReturn("catalog");
+    Mockito.when(table.properties()).thenReturn(properties);
+    Mockito.when(wrapper.loadAndValidateLakehouseCatalog("catalog")).thenReturn(catalog);
+    Mockito.when(wrapper.asTableCatalog(catalog)).thenReturn(tableCatalog);
+    Mockito.when(
+            tableCatalog.createTable(
+                Mockito.eq(ident), Mockito.any(), Mockito.isNull(), Mockito.anyMap()))
+        .thenReturn(table);
+    Mockito.when(wrapper.tableSecrets("catalog", ident, table))
+        .thenReturn(Map.of(key, "fixture-value"), Map.of());
+    var operations = new GravitinoLanceTableOperations(wrapper);
+
+    var create =
+        operations.createTable("catalog.schema.table", "create", ".", "/create", Map.of(), null);
+    var declare = operations.declareTable("catalog.schema.table", ".", "/declare", Map.of());
+    Assertions.assertEquals(
+        Map.of("aws_secret_access_key", "fixture-value", "region", "test-region"),
+        create.getStorageOptions());
+    Assertions.assertEquals(
+        Map.of("aws_secret_access_key", "******", "region", "test-region"),
+        declare.getStorageOptions());
+    Assertions.assertEquals(properties, create.getProperties());
+    Assertions.assertEquals(properties, declare.getProperties());
+    Mockito.verify(tableCatalog, Mockito.never()).loadTable(Mockito.any());
+    Mockito.verify(wrapper, Mockito.never()).propsWithSecrets(Mockito.any());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testAuxTableSecretsUseTheReturnedSnapshot(boolean includeStaticCredentials)
+      throws Exception {
+    String key = "lance.storage.aws_secret_access_key";
+    String regionKey = "lance.storage.region";
+    String regionUrn = "urn:gravitino-secret:memory:table:5:" + regionKey;
+    Table connectorTable = Mockito.mock(Table.class);
+    Mockito.when(connectorTable.properties())
+        .thenReturn(Map.of(key, "fixture-value", regionKey, regionUrn));
+    var snapshot =
+        EntityCombinedTable.of(connectorTable)
+            .withHiddenProperties(MaskAndOmitKeys.of(Set.of(key, regionKey), Set.of()));
+    var config = new LanceConfig(Map.of(LanceConfig.METALAKE_NAME.getKey(), "test_metalake"));
+    var wrapper = new GravitinoLanceNamespaceWrapper(config, true);
+    wrapper.setMetadataFilter(
+        new LanceMetadataFilter() {
+          @Override
+          public boolean canUseSecrets(Entity.EntityType entityType, String... names) {
+            Assertions.assertEquals(Entity.EntityType.TABLE, entityType);
+            Assertions.assertArrayEquals(new String[] {"cat", "schema", "table"}, names);
+            return true;
+          }
+
+          @Override
+          public boolean canIncludeCredentialSecrets(
+              Entity.EntityType entityType, String... names) {
+            return includeStaticCredentials;
+          }
+        });
+    var env = GravitinoEnv.getInstance();
+    Object previous = FieldUtils.readField(env, "secretManager", true);
+    try {
+      var manager = Mockito.mock(SecretManager.class);
+      Mockito.when(manager.readSecret(SecretUrn.parse(regionUrn)))
+          .thenReturn("test-region")
+          .thenThrow(new IllegalStateException("Fixture provider unavailable"));
+      FieldUtils.writeField(env, "secretManager", manager, true);
+      var expected =
+          includeStaticCredentials
+              ? Map.of(key, "fixture-value", regionKey, "test-region")
+              : Map.of(regionKey, "test-region");
+      var identifier = NameIdentifier.of("schema", "table");
+      Assertions.assertEquals(expected, wrapper.tableSecrets("cat", identifier, snapshot));
+      Assertions.assertTrue(wrapper.tableSecrets("cat", identifier, snapshot).isEmpty());
+      Assertions.assertEquals(Map.of(key, "******", regionKey, "******"), snapshot.properties());
+      Mockito.verify(connectorTable, Mockito.never()).supportsSecrets();
+    } finally {
+      FieldUtils.writeField(env, "secretManager", previous, true);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(ints = {0, 1, 2})
+  void testStandaloneReadsTableSecretsUnderTheBackendIdentity(int backendPrivileges) {
+    String staticKey = "lance.storage.aws_secret_access_key";
+    String otherKey = "lance.storage.region";
+    var config = new LanceConfig(Map.of(LanceConfig.METALAKE_NAME.getKey(), "test_metalake"));
+    var wrapper = new GravitinoLanceNamespaceWrapper(config, false);
+    var table = Mockito.mock(Table.class);
+    var supportsSecrets = Mockito.mock(SupportsSecrets.class);
+    Mockito.when(table.supportsSecrets()).thenReturn(supportsSecrets);
+    // The remote getSecrets endpoint applies the backend identity's privileges.
+    var remoteSecrets =
+        switch (backendPrivileges) {
+          case 2 -> Map.of(staticKey, "fixture-value", otherKey, "test-region");
+          case 1 -> Map.of(otherKey, "test-region");
+          default -> Map.<String, String>of();
+        };
+    Mockito.when(supportsSecrets.getSecrets()).thenReturn(remoteSecrets);
+    var identifier = NameIdentifier.of("schema", "table");
+    Assertions.assertEquals(remoteSecrets, wrapper.tableSecrets("cat", identifier, table));
+    Mockito.verify(supportsSecrets).getSecrets();
+
+    wrapper.setMetadataFilter(new LanceMetadataFilter() {});
+    Assertions.assertTrue(wrapper.tableSecrets("cat", identifier, table).isEmpty());
+    Mockito.verifyNoMoreInteractions(supportsSecrets);
   }
 
   @Test

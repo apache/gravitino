@@ -524,7 +524,9 @@ public class TestGravitinoLanceNamespaceWrapper {
     Map<String, String> noSecretSchema = wrapper.schemaPropsWithSecrets(catalog, "test_schema");
     Assertions.assertEquals("******", noSecretSchema.get("schema-pwd"));
     Assertions.assertTrue(
-        wrapper.tableSecrets("test_catalog", NameIdentifier.of("test_schema", "t1")).isEmpty());
+        wrapper
+            .tableSecrets("test_catalog", NameIdentifier.of("test_schema", "t1"), null)
+            .isEmpty());
 
     // Caller with USE_SECRETS but without INCLUDE_CREDENTIAL_SECRETS gets non-static secrets only.
     wrapper.setMetadataFilter(
@@ -544,7 +546,9 @@ public class TestGravitinoLanceNamespaceWrapper {
     Assertions.assertEquals("******", nonCredCatalog.get("lance.storage.aws_secret_access_key"));
     Assertions.assertEquals("v", nonCredCatalog.get("other"));
     Assertions.assertTrue(
-        wrapper.tableSecrets("test_catalog", NameIdentifier.of("test_schema", "t1")).isEmpty());
+        wrapper
+            .tableSecrets("test_catalog", NameIdentifier.of("test_schema", "t1"), null)
+            .isEmpty());
   }
 
   @Test

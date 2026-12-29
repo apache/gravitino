@@ -31,17 +31,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.apache.gravitino.json.JsonUtils;
+import org.apache.gravitino.utils.RequestContext;
 
 /**
  * Utility methods for redacting sensitive values in audit logs.
  *
- * <p>This is the single place redaction happens: {@code customInfo()} entries are captured raw
- * everywhere they originate (dispatcher extras, request query parameters, HTTP headers, etc.) and
- * redacted only here, once, right before a log line is written — by {@link
- * org.apache.gravitino.audit.v2.SimpleAuditLogV2} and {@link JsonAuditFormatter}, the only two
- * renderers that expose {@code customInfo()}. Keeping exactly one redaction pass, applied uniformly
- * to the fully-merged map regardless of which layer contributed which key, avoids the alternative
- * of multiple redaction call sites drifting out of sync with different keyword lists.
+ * <p>The audit formatters apply these rules to the merged {@code customInfo()} map. Request header
+ * capture also applies the same rules before passing values to the logging context. The rules are
+ * safe to apply again when a captured header is included in an audit event.
  */
 public final class AuditLogRedactor {
 
@@ -69,7 +66,11 @@ public final class AuditLogRedactor {
    * If parsing fails on one of these keys, fail closed by redacting the entire value.
    */
   private static final Set<String> NESTED_MAP_BAG_KEYS =
-      ImmutableSet.of("storage_options", "properties", "x-lance-table-properties");
+      ImmutableSet.of(
+          "storage_options",
+          "properties",
+          "x-lance-table-properties",
+          RequestContext.REQUEST_HEADER_PREFIX + "x-lance-table-properties");
 
   /**
    * Case-insensitive substrings of a {@code customInfo} key that mark it as sensitive, checked

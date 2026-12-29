@@ -31,6 +31,7 @@ import static org.mockito.Mockito.when;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -40,6 +41,8 @@ import javax.servlet.DispatcherType;
 import javax.servlet.ServletException;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
+import org.apache.gravitino.audit.JsonAuditFormatter;
+import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.listener.api.event.Event;
 import org.apache.gravitino.listener.api.event.EventSource;
@@ -94,6 +97,34 @@ public class TestRequestHeaderContext {
     assertEquals(String.valueOf(status), event.getValue().customInfo().get("http.status"));
     assertTrue(RequestContext.getRequestHeaders().isEmpty());
     assertNull(MDC.get(KEY));
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testLancePropertiesHeaderIsRedactedInAuditAndMdc(boolean truncated) throws Exception {
+    String name = "x-lance-table-properties";
+    String key = RequestContext.REQUEST_HEADER_PREFIX + name;
+    String region = truncated ? "x".repeat(RequestHeaderCapture.MAX_VALUE_LENGTH) : "test-region";
+    String value = "{\"password\":\"fixture-value\",\"region\":\"" + region + "\"}";
+    String expected = truncated ? "***" : "{\"password\":\"***\",\"region\":\"test-region\"}";
+    EventBus bus = mock(EventBus.class);
+    var capture = new RequestHeaderCapture(List.of(name));
+    var context = new RequestContextFilter(bus, ClientAddressResolver.noTrustedProxies(), capture);
+    var audit = new HttpAuditFilter(bus, EventSource.GRAVITINO_SERVER);
+    var request = request(null);
+    when(request.getHeader(name)).thenReturn(value);
+    context.doFilter(
+        request,
+        mock(HttpServletResponse.class),
+        (req, resp) ->
+            audit.doFilter(
+                req, resp, (innerReq, innerResp) -> assertEquals(expected, MDC.get(key))));
+
+    ArgumentCaptor<Event> event = ArgumentCaptor.forClass(Event.class);
+    verify(bus).dispatchEvent(event.capture());
+    var line = new JsonAuditFormatter().format(event.getValue()).toString();
+    assertEquals(
+        expected, JsonUtils.anyFieldMapper().readTree(line).path("customInfo").path(key).asText());
   }
 
   @Test

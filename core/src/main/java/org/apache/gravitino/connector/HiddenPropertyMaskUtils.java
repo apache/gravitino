@@ -141,9 +141,7 @@ public final class HiddenPropertyMaskUtils {
       } else if (("jdbc-url".equalsIgnoreCase(key) && JdbcUrlUtils.containsCredentials(value))
           || hidden
           || SecretPropertyUtils.isSecretProperty(key, value)
-          || (!metadata.hasExactProperty(key)
-              && !reserved
-              && SecretPropertyUtils.isSensitivePropertyKey(key))) {
+          || SecretPropertyUtils.shouldRecoverSensitiveNamedSecret(key, metadata)) {
         keysToMask.add(key);
       }
     }

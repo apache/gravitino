@@ -38,7 +38,6 @@ import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.Types.MinorType;
 import org.apache.arrow.vector.types.UnionMode;
 import org.apache.arrow.vector.types.pojo.ArrowType;
-import org.apache.arrow.vector.types.pojo.DictionaryEncoding;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.FieldType;
 import org.apache.gravitino.rel.types.Type;
@@ -260,26 +259,6 @@ public class TestLanceDataTypeConverter {
     assertEquals(expectedNullable, arrowField.isNullable());
     assertInstanceOf(ArrowType.FixedSizeList.class, arrowField.getFieldType().getType());
     assertEquals(10, ((ArrowType.FixedSizeList) arrowField.getFieldType().getType()).getListSize());
-  }
-
-  @Test
-  void testDictionaryEncodedArrowFieldIsRejected() {
-    DictionaryEncoding encoding = new DictionaryEncoding(0L, false, new ArrowType.Int(32, true));
-    Field dictField =
-        new Field("c_dict", new FieldType(true, new ArrowType.Int(32, true), encoding), null);
-
-    IllegalArgumentException topLevelEx =
-        assertThrows(IllegalArgumentException.class, () -> CONVERTER.toGravitino(dictField));
-    assertTrue(topLevelEx.getMessage().contains("c_dict"));
-
-    Field nestedList =
-        new Field(
-            "nested",
-            new FieldType(true, ArrowType.List.INSTANCE, null),
-            Collections.singletonList(dictField));
-    IllegalArgumentException nestedEx =
-        assertThrows(IllegalArgumentException.class, () -> CONVERTER.toGravitino(nestedList));
-    assertTrue(nestedEx.getMessage().contains("c_dict"));
   }
 
   @Test

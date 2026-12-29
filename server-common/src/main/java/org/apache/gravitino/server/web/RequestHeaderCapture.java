@@ -83,8 +83,8 @@ public final class RequestHeaderCapture {
 
   /**
    * Captures the first value of each present allowlisted header. Values have control and Unicode
-   * format characters replaced with spaces and are truncated to a fixed limit to keep log entries
-   * bounded.
+   * format characters replaced with spaces, are truncated to a fixed limit, and are redacted before
+   * being copied to logging context.
    *
    * @param request the current HTTP request
    * @return an immutable map with lowercase header names
@@ -117,7 +117,7 @@ public final class RequestHeaderCapture {
         if (value.length() > length) {
           safe.append(TRUNCATED_SUFFIX);
         }
-        captured.put(name, safe.toString());
+        captured.put(name, AuditLogRedactor.redactValue(name, safe.toString()));
       }
     }
     return captured.build();

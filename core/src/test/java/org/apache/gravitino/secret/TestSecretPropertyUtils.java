@@ -430,6 +430,9 @@ public class TestSecretPropertyUtils {
                 "lance.storage.",
                 PropertyEntry.stringOptionalPropertyPrefixEntry(
                     "lance.storage.", "Lance storage options", false, null, false, false),
+                "location-",
+                PropertyEntry.stringOptionalPropertyPrefixEntry(
+                    "location-", "Named fileset locations", false, null, false, false),
                 "credential-providers",
                 PropertyEntry.stringOptionalPropertyEntry(
                     "credential-providers", "Credential providers", false, null, false));
@@ -444,6 +447,8 @@ public class TestSecretPropertyUtils {
         SecretPropertyUtils.shouldRecoverSensitiveNamedSecret("lance.storage.region", metadata));
     Assertions.assertFalse(
         SecretPropertyUtils.shouldRecoverSensitiveNamedSecret("credential-providers", metadata));
+    Assertions.assertFalse(
+        SecretPropertyUtils.shouldRecoverSensitiveNamedSecret("location-accounting", metadata));
 
     try (SecretManager sm = memorySecretManager()) {
       Map<String, String> raw =

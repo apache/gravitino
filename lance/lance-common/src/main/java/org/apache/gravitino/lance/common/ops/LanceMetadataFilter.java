@@ -24,8 +24,19 @@ import org.apache.gravitino.Entity;
 /** Filters Lance metadata before pagination; {@link #NOOP} keeps authorization-disabled lists. */
 public interface LanceMetadataFilter {
 
-  /** A filter that returns every listed name unchanged. */
-  LanceMetadataFilter NOOP = new LanceMetadataFilter() {};
+  /** Returns all listed names and allows secret resolution when authorization is disabled. */
+  LanceMetadataFilter NOOP =
+      new LanceMetadataFilter() {
+        @Override
+        public boolean canUseSecrets(Entity.EntityType entityType, String... names) {
+          return true;
+        }
+
+        @Override
+        public boolean canIncludeCredentialSecrets(Entity.EntityType entityType, String... names) {
+          return true;
+        }
+      };
 
   /**
    * Filters the catalogs listed for the root namespace.
@@ -66,10 +77,11 @@ public interface LanceMetadataFilter {
    *
    * @param entityType the entity type (catalog, schema, or table).
    * @param names the entity name segments below the metalake.
-   * @return true when the caller may resolve secrets; defaults to true when authorization is off.
+   * @return true when the caller may resolve secrets; defaults to false. Filters used for
+   *     authorization must override this method.
    */
   default boolean canUseSecrets(Entity.EntityType entityType, String... names) {
-    return true;
+    return false;
   }
 
   /**
@@ -78,10 +90,10 @@ public interface LanceMetadataFilter {
    *
    * @param entityType the entity type (catalog, schema, or table).
    * @param names the entity name segments below the metalake.
-   * @return true when static credential secrets may be included; defaults to true when
-   *     authorization is off.
+   * @return true when static credential secrets may be included; defaults to false. Filters used
+   *     for authorization must override this method.
    */
   default boolean canIncludeCredentialSecrets(Entity.EntityType entityType, String... names) {
-    return true;
+    return false;
   }
 }

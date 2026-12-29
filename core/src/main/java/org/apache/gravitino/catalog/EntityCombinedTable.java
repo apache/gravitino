@@ -19,6 +19,7 @@
 package org.apache.gravitino.catalog;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
@@ -35,6 +36,9 @@ import org.apache.gravitino.rel.expressions.distributions.Distribution;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.indexes.Index;
+import org.apache.gravitino.secret.SecretManager;
+import org.apache.gravitino.secret.SecretPropertyUtils;
+import org.apache.gravitino.secret.SecretUrn;
 
 /**
  * A Table class to represent a table metadata object that combines the metadata both from {@link
@@ -151,6 +155,38 @@ public final class EntityCombinedTable implements Table {
   @Override
   public Map<String, String> properties() {
     return HiddenPropertyMaskUtils.maskHiddenProperties(table.properties(), keysToMask, keysToOmit);
+  }
+
+  /**
+   * Resolves selected masked properties from this table snapshot without reloading the table. The
+   * caller must authorize secret access before invoking this server-internal method.
+   *
+   * @param secretManager the manager used to resolve secret references
+   * @param prefix property key prefix to resolve
+   * @param includeStaticCredentials whether to include static credential properties
+   * @return the resolved properties matching the prefix
+   */
+  public Map<String, String> resolveMaskedProperties(
+      SecretManager secretManager, String prefix, boolean includeStaticCredentials) {
+    Map<String, String> selected = new HashMap<>();
+    Map<String, String> raw = table.properties();
+    for (String key : keysToMask) {
+      if (key.startsWith(prefix) && !keysToOmit.contains(key) && raw.get(key) != null) {
+        selected.put(key, raw.get(key));
+      }
+    }
+    if (!includeStaticCredentials) {
+      selected = SecretPropertyUtils.omitStaticCredentialSecrets(selected, null, raw);
+    }
+    Map<String, String> resolved = new HashMap<>();
+    selected.forEach(
+        (key, value) ->
+            resolved.put(
+                key,
+                SecretPropertyUtils.isSecretProperty(key, value)
+                    ? secretManager.readSecret(SecretUrn.parse(value))
+                    : value));
+    return resolved;
   }
 
   @Override
