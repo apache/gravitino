@@ -62,4 +62,10 @@ public class IcebergCreateViewEvent extends IcebergViewEvent {
   protected Object requestPayload() {
     return createViewRequest;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object responsePayload() {
+    return loadViewResponse;
+  }
 }

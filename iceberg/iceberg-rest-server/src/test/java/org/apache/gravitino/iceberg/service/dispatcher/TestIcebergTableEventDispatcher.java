@@ -36,7 +36,6 @@ import org.apache.gravitino.listener.api.event.Event;
 import org.apache.gravitino.listener.api.event.IcebergCreateTableEvent;
 import org.apache.gravitino.listener.api.event.IcebergCreateTableFailureEvent;
 import org.apache.gravitino.listener.api.event.IcebergEvent;
-import org.apache.gravitino.listener.api.event.IcebergEventCustomInfo;
 import org.apache.gravitino.listener.api.event.IcebergFailureEvent;
 import org.apache.gravitino.listener.api.event.IcebergLoadTableEvent;
 import org.apache.gravitino.listener.api.event.IcebergLoadTableFailureEvent;
@@ -140,7 +139,8 @@ public class TestIcebergTableEventDispatcher {
     // automatically captured query parameters, so the result is always a freshly built map even
     // when that automatic contribution is empty.
     assertGenericCustomInfo(event, context);
-    Assertions.assertTrue(event.customInfo().containsKey(IcebergEventCustomInfo.REQUEST));
+    Assertions.assertTrue(event.customInfo().containsKey(IcebergEvent.REQUEST));
+    Assertions.assertTrue(event.customInfo().containsKey(IcebergEvent.RESPONSE));
     Assertions.assertFalse(event.customInfo().containsKey(EXTRA_KEY));
   }
 
@@ -261,18 +261,18 @@ public class TestIcebergTableEventDispatcher {
     // automatically captured query parameters, so the result is always a freshly built map even
     // when that automatic contribution is empty.
     assertGenericCustomInfo(second, ((IcebergEvent) second).icebergRequestContext());
-    Assertions.assertTrue(second.customInfo().containsKey(IcebergEventCustomInfo.REQUEST));
+    Assertions.assertTrue(second.customInfo().containsKey(IcebergEvent.REQUEST));
+    Assertions.assertTrue(second.customInfo().containsKey(IcebergEvent.RESPONSE));
   }
 
   private static void assertGenericCustomInfo(Event event, IcebergRequestContext context) {
     context
         .httpHeaders()
         .forEach((key, value) -> Assertions.assertEquals(value, event.customInfo().get(key), key));
-    Assertions.assertEquals(
-        context.catalogName(), event.customInfo().get(IcebergEventCustomInfo.CATALOG));
+    Assertions.assertEquals(context.catalogName(), event.customInfo().get(IcebergEvent.CATALOG));
     Assertions.assertEquals(
         Boolean.toString(context.requestCredentialVending()),
-        event.customInfo().get(IcebergEventCustomInfo.CREDENTIAL_VENDING));
+        event.customInfo().get(IcebergEvent.CREDENTIAL_VENDING));
   }
 
   private static void assertHeadersMergedWithExtras(Event event, String extraValue) {

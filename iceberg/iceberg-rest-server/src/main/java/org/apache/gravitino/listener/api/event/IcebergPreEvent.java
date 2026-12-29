@@ -69,11 +69,11 @@ public abstract class IcebergPreEvent extends PreEvent {
    * {@inheritDoc}
    *
    * <p>Adds the generic Iceberg request-context facts, and the serialized request when {@link
-   * #requestPayload()} is present.
+   * #requestPayload()} is present. Pre events have no response.
    */
   @Override
   public Map<String, String> customInfo() {
-    return IcebergEventCustomInfo.build(
+    return IcebergEvent.buildCustomInfo(
         icebergRequestContext.httpHeaders(), icebergRequestContext, requestPayload());
   }
 }

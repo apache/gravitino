@@ -46,4 +46,10 @@ public class IcebergLoadNamespaceEvent extends IcebergNamespaceEvent {
   public OperationType operationType() {
     return OperationType.LOAD_SCHEMA;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object responsePayload() {
+    return getNamespaceResponse;
+  }
 }

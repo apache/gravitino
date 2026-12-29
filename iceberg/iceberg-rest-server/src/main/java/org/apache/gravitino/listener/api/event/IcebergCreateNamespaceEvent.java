@@ -64,4 +64,10 @@ public class IcebergCreateNamespaceEvent extends IcebergNamespaceEvent {
   protected Object requestPayload() {
     return createNamespaceRequest;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object responsePayload() {
+    return createNamespaceResponse;
+  }
 }

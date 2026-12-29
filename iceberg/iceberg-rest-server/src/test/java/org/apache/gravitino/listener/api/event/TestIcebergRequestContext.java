@@ -142,12 +142,12 @@ class TestIcebergRequestContext {
     // automatically captured query parameters, so the result is always a freshly built map even
     // when that automatic contribution is empty.
     Assertions.assertEquals("req-1", event.customInfo().get("X-Request-Id"));
-    Assertions.assertEquals(
-        context.catalogName(), event.customInfo().get(IcebergEventCustomInfo.CATALOG));
+    Assertions.assertEquals(context.catalogName(), event.customInfo().get(IcebergEvent.CATALOG));
     Assertions.assertEquals(
         Boolean.toString(context.requestCredentialVending()),
-        event.customInfo().get(IcebergEventCustomInfo.CREDENTIAL_VENDING));
-    Assertions.assertFalse(event.customInfo().containsKey(IcebergEventCustomInfo.REQUEST));
+        event.customInfo().get(IcebergEvent.CREDENTIAL_VENDING));
+    Assertions.assertFalse(event.customInfo().containsKey(IcebergEvent.REQUEST));
+    Assertions.assertFalse(event.customInfo().containsKey(IcebergEvent.RESPONSE));
   }
 
   @Test

@@ -34,16 +34,25 @@ import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.SnapshotParser;
 import org.apache.iceberg.TableMetadata;
+import org.apache.iceberg.catalog.Namespace;
+import org.apache.iceberg.rest.ImmutableRemoteSigningConfig;
+import org.apache.iceberg.rest.credentials.ImmutableCredential;
 import org.apache.iceberg.rest.requests.CreateTableRequest;
 import org.apache.iceberg.rest.requests.UpdateTableRequest;
+import org.apache.iceberg.rest.responses.GetNamespaceResponse;
+import org.apache.iceberg.rest.responses.ImmutableLoadViewResponse;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
 import org.apache.iceberg.types.Types;
+import org.apache.iceberg.view.ImmutableSQLViewRepresentation;
+import org.apache.iceberg.view.ImmutableViewVersion;
+import org.apache.iceberg.view.ViewMetadata;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 class TestIcebergEventCustomInfo {
 
   private static final NameIdentifier TABLE = NameIdentifier.of("ml", "cat", "ns", "t");
+  private static final NameIdentifier NAMESPACE = NameIdentifier.of("ml", "cat", "ns");
   private static final Schema SCHEMA =
       new Schema(Types.NestedField.required(1, "id", Types.LongType.get()));
 
@@ -58,9 +67,12 @@ class TestIcebergEventCustomInfo {
     assertGenericContext(success.customInfo(), context);
     assertGenericContext(pre.customInfo(), context);
     assertGenericContext(failure.customInfo(), context);
-    Assertions.assertFalse(success.customInfo().containsKey(IcebergEventCustomInfo.REQUEST));
-    Assertions.assertFalse(pre.customInfo().containsKey(IcebergEventCustomInfo.REQUEST));
-    Assertions.assertFalse(failure.customInfo().containsKey(IcebergEventCustomInfo.REQUEST));
+    Assertions.assertFalse(success.customInfo().containsKey(IcebergEvent.REQUEST));
+    Assertions.assertFalse(pre.customInfo().containsKey(IcebergEvent.REQUEST));
+    Assertions.assertFalse(failure.customInfo().containsKey(IcebergEvent.REQUEST));
+    Assertions.assertTrue(success.customInfo().containsKey(IcebergEvent.RESPONSE));
+    Assertions.assertFalse(pre.customInfo().containsKey(IcebergEvent.RESPONSE));
+    Assertions.assertFalse(failure.customInfo().containsKey(IcebergEvent.RESPONSE));
   }
 
   @Test
@@ -74,10 +86,10 @@ class TestIcebergEventCustomInfo {
 
     assertGenericContext(success.customInfo(), context);
     assertGenericContext(pre.customInfo(), context);
-    Assertions.assertTrue(
-        success.customInfo().get(IcebergEventCustomInfo.REQUEST).contains("\"name\""));
-    Assertions.assertTrue(
-        pre.customInfo().get(IcebergEventCustomInfo.REQUEST).contains("\"name\""));
+    Assertions.assertTrue(success.customInfo().get(IcebergEvent.REQUEST).contains("\"name\""));
+    Assertions.assertTrue(pre.customInfo().get(IcebergEvent.REQUEST).contains("\"name\""));
+    Assertions.assertTrue(success.customInfo().containsKey(IcebergEvent.RESPONSE));
+    Assertions.assertFalse(pre.customInfo().containsKey(IcebergEvent.RESPONSE));
   }
 
   @Test
@@ -95,21 +107,86 @@ class TestIcebergEventCustomInfo {
         new IcebergUpdateTableEvent(context, TABLE, request, loadTableResponse());
 
     assertGenericContext(event.customInfo(), context);
-    String requestJson = event.customInfo().get(IcebergEventCustomInfo.REQUEST);
+    String requestJson = event.customInfo().get(IcebergEvent.REQUEST);
     Assertions.assertNotNull(requestJson);
     Assertions.assertTrue(
         requestJson.contains("\"action\":\"add-snapshot\"")
             || requestJson.contains("\"action\": \"add-snapshot\""));
     Assertions.assertTrue(requestJson.contains("added-data-files"));
+    Assertions.assertTrue(event.customInfo().containsKey(IcebergEvent.RESPONSE));
+  }
+
+  @Test
+  void testLoadTableResponseOmitsCredentialFields() {
+    IcebergRequestContext context = requestContext();
+    LoadTableResponse response =
+        LoadTableResponse.builder()
+            .withTableMetadata(tableMetadata())
+            .addConfig("s3.secret-access-key", "super-secret")
+            .addCredential(
+                ImmutableCredential.builder()
+                    .prefix("s3://bucket")
+                    .putConfig("s3.session-token", "token-value")
+                    .build())
+            .withRemoteSigningConfig(
+                ImmutableRemoteSigningConfig.builder()
+                    .putProperties("s3.access-key-id", "signing-key")
+                    .build())
+            .build();
+    IcebergLoadTableEvent event = new IcebergLoadTableEvent(context, TABLE, response);
+
+    String responseJson = event.customInfo().get(IcebergEvent.RESPONSE);
+    Assertions.assertNotNull(responseJson);
+    Assertions.assertTrue(responseJson.contains("metadata"));
+    Assertions.assertFalse(responseJson.contains("super-secret"));
+    Assertions.assertFalse(responseJson.contains("token-value"));
+    Assertions.assertFalse(responseJson.contains("signing-key"));
+    Assertions.assertFalse(responseJson.contains("\"config\""));
+    Assertions.assertFalse(responseJson.contains("credentials"));
+    Assertions.assertFalse(responseJson.contains("storage-credentials"));
+    Assertions.assertFalse(responseJson.contains("remote-signing-config"));
+  }
+
+  @Test
+  void testLoadViewResponseOmitsConfig() {
+    IcebergRequestContext context = requestContext();
+    IcebergLoadViewEvent event =
+        new IcebergLoadViewEvent(
+            context,
+            TABLE,
+            ImmutableLoadViewResponse.builder()
+                .metadata(viewMetadata())
+                .metadataLocation("file:///tmp/view/metadata/v1.metadata.json")
+                .putConfig("s3.secret-access-key", "view-secret")
+                .build());
+
+    String responseJson = event.customInfo().get(IcebergEvent.RESPONSE);
+    Assertions.assertNotNull(responseJson);
+    Assertions.assertTrue(responseJson.contains("metadata"));
+    Assertions.assertFalse(responseJson.contains("view-secret"));
+    Assertions.assertFalse(responseJson.contains("\"config\""));
+  }
+
+  @Test
+  void testLoadNamespaceEventSerializesTheResponse() {
+    IcebergRequestContext context = requestContext();
+    IcebergLoadNamespaceEvent event =
+        new IcebergLoadNamespaceEvent(
+            context,
+            NAMESPACE,
+            GetNamespaceResponse.builder().withNamespace(Namespace.of("ns")).build());
+
+    Assertions.assertFalse(event.customInfo().containsKey(IcebergEvent.REQUEST));
+    Assertions.assertTrue(event.customInfo().get(IcebergEvent.RESPONSE).contains("ns"));
   }
 
   private static void assertGenericContext(
       Map<String, String> customInfo, IcebergRequestContext context) {
     Assertions.assertEquals("req-1", customInfo.get("X-Request-Id"));
-    Assertions.assertEquals(context.catalogName(), customInfo.get(IcebergEventCustomInfo.CATALOG));
+    Assertions.assertEquals(context.catalogName(), customInfo.get(IcebergEvent.CATALOG));
     Assertions.assertEquals(
         Boolean.toString(context.requestCredentialVending()),
-        customInfo.get(IcebergEventCustomInfo.CREDENTIAL_VENDING));
+        customInfo.get(IcebergEvent.CREDENTIAL_VENDING));
   }
 
   private static IcebergRequestContext requestContext() {
@@ -117,13 +194,35 @@ class TestIcebergEventCustomInfo {
   }
 
   private static LoadTableResponse loadTableResponse() {
-    TableMetadata metadata =
-        TableMetadata.newTableMetadata(
-            SCHEMA,
-            PartitionSpec.unpartitioned(),
-            "file:///tmp/iceberg-custom-info",
-            ImmutableMap.of());
-    return LoadTableResponse.builder().withTableMetadata(metadata).build();
+    return LoadTableResponse.builder().withTableMetadata(tableMetadata()).build();
+  }
+
+  private static TableMetadata tableMetadata() {
+    return TableMetadata.newTableMetadata(
+        SCHEMA,
+        PartitionSpec.unpartitioned(),
+        "file:///tmp/iceberg-custom-info",
+        ImmutableMap.of());
+  }
+
+  private static ViewMetadata viewMetadata() {
+    return ViewMetadata.builder()
+        .setLocation("file:///tmp/view")
+        .addSchema(SCHEMA)
+        .setCurrentVersion(
+            ImmutableViewVersion.builder()
+                .versionId(1)
+                .timestampMillis(1L)
+                .schemaId(SCHEMA.schemaId())
+                .defaultNamespace(Namespace.of("ns"))
+                .addRepresentations(
+                    ImmutableSQLViewRepresentation.builder()
+                        .sql("select 1")
+                        .dialect("spark")
+                        .build())
+                .build(),
+            SCHEMA)
+        .build();
   }
 
   private static HttpServletRequest requestWithHeader(String name, String value) {

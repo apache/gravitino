@@ -62,4 +62,10 @@ public class IcebergReplaceViewEvent extends IcebergViewEvent {
   protected Object requestPayload() {
     return replaceViewRequest;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object responsePayload() {
+    return loadViewResponse;
+  }
 }

@@ -70,11 +70,11 @@ public abstract class IcebergFailureEvent extends FailureEvent {
    *
    * <p>Adds the generic Iceberg request-context facts, and the serialized request when {@link
    * #requestPayload()} is present, so listeners can read them from {@link #customInfo()} without
-   * loading Iceberg REST classes.
+   * loading Iceberg REST classes. Failure events have no successful response.
    */
   @Override
   protected Map<String, String> ownCustomInfo() {
-    return IcebergEventCustomInfo.build(
+    return IcebergEvent.buildCustomInfo(
         icebergRequestContext.customInfo(), icebergRequestContext, requestPayload());
   }
 }

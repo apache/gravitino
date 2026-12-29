@@ -58,6 +58,12 @@ public class IcebergUpdateTableEvent extends IcebergTableEvent {
     return updateTableRequest;
   }
 
+  /** {@inheritDoc} */
+  @Override
+  protected Object responsePayload() {
+    return loadTableResponse;
+  }
+
   @Override
   public OperationType operationType() {
     return OperationType.ALTER_TABLE;
