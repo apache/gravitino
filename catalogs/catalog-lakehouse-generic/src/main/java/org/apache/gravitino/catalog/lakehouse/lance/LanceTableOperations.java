@@ -619,7 +619,9 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
         LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, table.properties());
     Column[] columns;
     long datasetVersion;
+    boolean opened = false;
     try (Dataset dataset = openDataset(location, storageOptions)) {
+      opened = true;
       datasetVersion = dataset.version();
       if (refreshMode == SchemaRefreshMode.VERSION_CHECK
           && !declaredOnly
@@ -629,6 +631,12 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
       }
       columns = extractColumns(dataset.getSchema());
     } catch (Exception e) {
+      // Lance reports a missing or invalid dataset as IllegalArgumentException on open.
+      // Storage failures and errors reading an opened dataset are still server errors.
+      if (forAlter && declaredOnly && !opened && e instanceof IllegalArgumentException) {
+        throw new IllegalArgumentException(
+            "Cannot alter declared Lance table " + ident + " before writing a valid dataset", e);
+      }
       if (forAlter) {
         throw new IllegalStateException(
             ExceptionMessages.withCause(

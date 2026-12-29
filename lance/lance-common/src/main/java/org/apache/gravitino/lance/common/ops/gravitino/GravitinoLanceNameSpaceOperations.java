@@ -239,8 +239,7 @@ public class GravitinoLanceNameSpaceOperations implements LanceNamespaceOperatio
 
   private void validateSchemaExists(Catalog catalog, String schemaName) {
     if (!namespaceWrapper.schemaExists(catalog, schemaName)) {
-      throw new NamespaceNotFoundException(
-          "Schema not found: " + schemaName, CommonUtil.formatCurrentStackTrace(), schemaName);
+      throw new NamespaceNotFoundException("Schema not found: " + schemaName, "", schemaName);
     }
   }
 
@@ -268,9 +267,7 @@ public class GravitinoLanceNameSpaceOperations implements LanceNamespaceOperatio
     // Catalog exists, validate type
     if (!namespaceWrapper.isLakehouseCatalog(catalog)) {
       throw new NamespaceAlreadyExistsException(
-          "Catalog already exists but is not a lakehouse catalog: " + catalogName,
-          CommonUtil.formatCurrentStackTrace(),
-          catalogName);
+          "Catalog already exists but is not a lakehouse catalog: " + catalogName, "", catalogName);
     }
 
     // Catalog exists, handle based on mode
@@ -281,9 +278,7 @@ public class GravitinoLanceNameSpaceOperations implements LanceNamespaceOperatio
         return response;
       case CREATE:
         throw new NamespaceAlreadyExistsException(
-            "Catalog already exists: " + catalogName,
-            CommonUtil.formatCurrentStackTrace(),
-            catalogName);
+            "Catalog already exists: " + catalogName, "", catalogName);
       case OVERWRITE:
         CatalogChange[] changes =
             buildChanges(
@@ -340,9 +335,7 @@ public class GravitinoLanceNameSpaceOperations implements LanceNamespaceOperatio
         return response;
       case CREATE:
         throw new NamespaceAlreadyExistsException(
-            "Schema already exists: " + schemaName,
-            CommonUtil.formatCurrentStackTrace(),
-            schemaName);
+            "Schema already exists: " + schemaName, "", schemaName);
       case OVERWRITE:
         SchemaChange[] changes =
             buildChanges(
@@ -380,26 +373,19 @@ public class GravitinoLanceNameSpaceOperations implements LanceNamespaceOperatio
       return catalogNotFound(catalogName, mode);
     } catch (NonEmptyCatalogException e) {
       throw new InvalidInputException(
-          String.format("Catalog %s is not empty", catalogName),
-          CommonUtil.formatCurrentStackTrace(),
-          catalogName);
+          String.format("Catalog %s is not empty", catalogName), "", catalogName);
     } catch (NonEmptyEntityException e) {
       throw new InvalidInputException(
-          String.format("Catalog %s is not empty", catalogName),
-          CommonUtil.formatCurrentStackTrace(),
-          catalogName);
+          String.format("Catalog %s is not empty", catalogName), "", catalogName);
     } catch (CatalogInUseException e) {
       throw new InvalidInputException(
-          String.format("Catalog %s is in use", catalogName),
-          CommonUtil.formatCurrentStackTrace(),
-          catalogName);
+          String.format("Catalog %s is in use", catalogName), "", catalogName);
     }
   }
 
   private DropNamespaceResponse catalogNotFound(String catalogName, DropMode mode) {
     if (mode == DropMode.FAIL) {
-      throw new NamespaceNotFoundException(
-          "Catalog not found: " + catalogName, CommonUtil.formatCurrentStackTrace(), catalogName);
+      throw new NamespaceNotFoundException("Catalog not found: " + catalogName, "", catalogName);
     }
     return new DropNamespaceResponse(); // SKIP mode
   }
@@ -417,19 +403,15 @@ public class GravitinoLanceNameSpaceOperations implements LanceNamespaceOperatio
       } else {
         // Schema did not exist
         if (mode == DropMode.FAIL) {
-          throw new NamespaceNotFoundException(
-              "Schema not found: " + schemaName, CommonUtil.formatCurrentStackTrace(), schemaName);
+          throw new NamespaceNotFoundException("Schema not found: " + schemaName, "", schemaName);
         }
         return new DropNamespaceResponse(); // SKIP mode
       }
     } catch (NoSuchCatalogException e) {
-      throw new NamespaceNotFoundException(
-          "Catalog not found: " + catalogName, CommonUtil.formatCurrentStackTrace(), catalogName);
+      throw new NamespaceNotFoundException("Catalog not found: " + catalogName, "", catalogName);
     } catch (NonEmptySchemaException e) {
       throw new InvalidInputException(
-          String.format("Schema %s is not empty.", schemaName),
-          CommonUtil.formatCurrentStackTrace(),
-          schemaName);
+          String.format("Schema %s is not empty.", schemaName), "", schemaName);
     }
   }
 

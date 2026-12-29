@@ -1690,6 +1690,36 @@ public class TestLanceTableOperations {
   }
 
   @Test
+  void testAlterTableDistinguishesMissingDeclaredDatasetFromStorageFailure() throws Exception {
+    NameIdentifier ident = NameIdentifier.of("schema", "table");
+    String location = tempDir.resolve("unwritten").toString();
+    AtomicReference<TableEntity> storedTable =
+        new AtomicReference<>(
+            tableEntity(
+                ident,
+                List.of(),
+                Map.of(Table.PROPERTY_LOCATION, location, LANCE_TABLE_DECLARED, "true")));
+    stubMutableTable(ident, storedTable);
+    Mockito.doThrow(new IllegalArgumentException("dataset missing"))
+        .doThrow(new RuntimeException("storage unavailable"))
+        .when(lanceTableOps)
+        .openDataset(location, Map.of());
+
+    TableChange change = TableChange.deleteColumn(new String[] {"id"}, false);
+    IllegalArgumentException missing =
+        Assertions.assertThrows(
+            IllegalArgumentException.class, () -> lanceTableOps.alterTable(ident, change));
+    Assertions.assertTrue(missing.getMessage().contains(ident.toString()));
+    Assertions.assertEquals("dataset missing", missing.getCause().getMessage());
+    IllegalStateException unavailable =
+        Assertions.assertThrows(
+            IllegalStateException.class, () -> lanceTableOps.alterTable(ident, change));
+    Assertions.assertEquals("storage unavailable", unavailable.getCause().getMessage());
+    verify(store, never())
+        .update(eq(ident), eq(TableEntity.class), eq(Entity.EntityType.TABLE), any());
+  }
+
+  @Test
   public void testAlterTableStopsWhenRegisteredSchemaCannotBeHydrated() throws Exception {
     NameIdentifier ident = NameIdentifier.of("schema", "table");
     String location = tempDir.resolve("unavailable-registered-table").toString();

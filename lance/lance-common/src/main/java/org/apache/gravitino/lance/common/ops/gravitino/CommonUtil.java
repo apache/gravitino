@@ -18,7 +18,6 @@
  */
 package org.apache.gravitino.lance.common.ops.gravitino;
 
-import com.google.common.base.Throwables;
 import java.util.Locale;
 import org.lance.namespace.errors.InvalidInputException;
 
@@ -26,10 +25,6 @@ import org.lance.namespace.errors.InvalidInputException;
 public class CommonUtil {
 
   private CommonUtil() {}
-
-  static String formatCurrentStackTrace() {
-    return Throwables.getStackTraceAsString(new RuntimeException("Captured stacktrace"));
-  }
 
   /**
    * Normalizes a request token the way every mode and behavior parameter is read, so that callers
@@ -66,8 +61,7 @@ public class CommonUtil {
     try {
       return Enum.valueOf(enumClass, normalizeToken(value));
     } catch (IllegalArgumentException e) {
-      throw new InvalidInputException(
-          errorMessagePrefix + value, formatCurrentStackTrace(), instance);
+      throw new InvalidInputException(errorMessagePrefix + value, "", instance);
     }
   }
 }
