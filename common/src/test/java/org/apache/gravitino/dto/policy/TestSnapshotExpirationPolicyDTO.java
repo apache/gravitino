@@ -164,6 +164,16 @@ class TestSnapshotExpirationPolicyDTO {
         Assertions.assertThrows(IllegalArgumentException.class, reservedRequest::validate);
     Assertions.assertTrue(reservedEx.getMessage().contains("older_than"));
 
+    String sparkConf =
+        "{\"name\":\"expire\",\"policyType\":\"system_iceberg_snapshot_expiration\","
+            + "\"enabled\":true,\"content\":{\"jobOptions\":"
+            + "{\"spark_conf\":\"{\\\"spark.executor.memory\\\":\\\"1g\\\"}\"}}}";
+    PolicyCreateRequest sparkConfRequest =
+        JsonUtils.objectMapper().readValue(sparkConf, PolicyCreateRequest.class);
+    IllegalArgumentException sparkConfEx =
+        Assertions.assertThrows(IllegalArgumentException.class, sparkConfRequest::validate);
+    Assertions.assertTrue(sparkConfEx.getMessage().contains("spark_conf"));
+
     String prefixed =
         "{\"name\":\"expire\",\"policyType\":\"system_iceberg_snapshot_expiration\","
             + "\"enabled\":true,\"content\":{\"jobOptions\":"

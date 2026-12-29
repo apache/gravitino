@@ -37,10 +37,16 @@ import javax.annotation.Nullable;
 public abstract class AbstractExecutablePolicyContent implements ExecutablePolicyContent {
 
   /**
-   * REST content fields, derived rule names, and Iceberg procedure parameters that cannot be placed
-   * in {@code jobOptions} or {@code updaterOptions}.
+   * REST content fields, derived rule names, Iceberg procedure parameters, and the assembled job
+   * {@code spark_conf} bag that cannot be placed in {@code jobOptions} or {@code updaterOptions}.
    */
   private static final Set<String> RESERVED_OPTION_KEYS = reservedOptionKeys();
+
+  /**
+   * Assembled Spark job configuration JSON. TMS writes this onto the job, not into policy option
+   * bags.
+   */
+  private static final String SPARK_CONF_OPTION_KEY = "spark_conf";
 
   private final PolicyExecutionSpec executionSpec;
 
@@ -62,9 +68,9 @@ public abstract class AbstractExecutablePolicyContent implements ExecutablePolic
   /**
    * Rejects reserved keys in policy {@code jobOptions} and {@code updaterOptions}.
    *
-   * <p>Typed policy fields and Iceberg procedure parameters belong on policy content, not in these
-   * option bags. Spark catalog keys such as {@code spark.sql.catalog.<catalog>.type} are Spark
-   * settings and are accepted.
+   * <p>Typed policy fields, Iceberg procedure parameters, and nested {@code spark_conf} JSON belong
+   * on policy content or the assembled job, not in these option bags. Spark catalog keys such as
+   * {@code spark.sql.catalog.<catalog>.type} are Spark settings and are accepted.
    *
    * @param jobOptions policy job options; {@code null} or empty is accepted
    * @param updaterOptions policy updater options; {@code null} or empty is accepted
@@ -198,7 +204,8 @@ public abstract class AbstractExecutablePolicyContent implements ExecutablePolic
             IcebergDataCompactionContent.REWRITE_OPTIONS_KEY,
             IcebergDataCompactionContent.STRATEGY_PROCEDURE_KEY,
             IcebergDataCompactionContent.SORT_ORDER_PROCEDURE_KEY,
-            IcebergDataCompactionContent.OPTIONS_PROCEDURE_KEY)
+            IcebergDataCompactionContent.OPTIONS_PROCEDURE_KEY,
+            IcebergDataCompactionContent.WHERE_CLAUSE_PROCEDURE_KEY)
         .add(
             IcebergRewriteManifestsContent.MANIFEST_COUNT_THRESHOLD,
             IcebergRewriteManifestsContent.SPEC_ID,
@@ -206,6 +213,7 @@ public abstract class AbstractExecutablePolicyContent implements ExecutablePolic
             IcebergRewriteManifestsContent.MANIFEST_COUNT_THRESHOLD_KEY,
             IcebergRewriteManifestsContent.SPEC_ID_KEY,
             IcebergRewriteManifestsContent.USE_CACHING_KEY)
+        .add(SPARK_CONF_OPTION_KEY)
         .build();
   }
 }

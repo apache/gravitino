@@ -65,10 +65,10 @@ import org.apache.gravitino.policy.PolicyExecutionSpec;
  * soft-slot {@code action_id} onto {@code tasks[]} right before submit.
  *
  * <p>Spark catalog {@code type} and {@code uri} are required. For {@code type=rest}, {@code
- * warehouse} defaults to the current catalog name unless {@code jobOptions} or nested {@code
- * spark_conf} set {@code spark.sql.catalog.<catalog>.warehouse}. Short names {@code warehouse} and
- * {@code warehouse_location} are overridden by that default. Missing {@code type} or {@code uri}
- * fail closed when a cron-job or commit-job spec is built, and again after conf-key resolution at
+ * warehouse} defaults to the current catalog name unless {@code jobOptions} sets {@code
+ * spark.sql.catalog.<catalog>.warehouse}. Short names {@code warehouse} and {@code
+ * warehouse_location} are overridden by that default. Missing {@code type} or {@code uri} fail
+ * closed when a cron-job or commit-job spec is built, and again after conf-key resolution at
  * submit.
  */
 public final class MaintenanceJobConfBuilder {

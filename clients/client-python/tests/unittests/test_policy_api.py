@@ -99,6 +99,21 @@ class TestPolicyExecutionSpec(unittest.TestCase):
             content.validate()
         self.assertIn("older_than", str(ctx.exception))
 
+    def test_content_validate_rejects_spark_conf_and_where_clause(self) -> None:
+        spark_conf = PolicyContents.iceberg_data_compaction(
+            job_options={"spark_conf": '{"spark.executor.memory":"1g"}'}
+        )
+        with self.assertRaises(IllegalArgumentException) as spark_ctx:
+            spark_conf.validate()
+        self.assertIn("spark_conf", str(spark_ctx.exception))
+
+        where_clause = PolicyContents.iceberg_data_compaction(
+            job_options={"where_clause": "id > 1"}
+        )
+        with self.assertRaises(IllegalArgumentException) as where_ctx:
+            where_clause.validate()
+        self.assertIn("where_clause", str(where_ctx.exception))
+
     def test_content_validate_accepts_spark_sql_catalog_job_options(self) -> None:
         content = PolicyContents.iceberg_snapshot_expiration(
             job_options={"spark.sql.catalog.iceberg.type": "rest"}

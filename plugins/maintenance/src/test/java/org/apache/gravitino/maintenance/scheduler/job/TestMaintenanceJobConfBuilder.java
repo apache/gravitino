@@ -499,15 +499,14 @@ class TestMaintenanceJobConfBuilder {
   }
 
   @Test
-  void testFlatResourceKeysWinOverNestedSparkConf() {
-    Map<String, String> jobOptions = new HashMap<>();
-    jobOptions.put("spark_conf", "{\"spark.executor.memory\":\"4g\"}");
-    jobOptions.put("spark_executor_memory", "7g");
-    jobOptions.putAll(catalogJobOptions());
-    PolicyEntity policy =
+  void testStoredSparkConfAndWhereClauseFailAtAssemble() {
+    Map<String, String> sparkConfOptions = new HashMap<>();
+    sparkConfOptions.putAll(catalogJobOptions());
+    sparkConfOptions.put("spark_conf", "{\"spark.executor.memory\":\"4g\"}");
+    PolicyEntity sparkConfPolicy =
         PolicyEntity.builder()
             .withId(POLICY_ID)
-            .withName("c")
+            .withName("c-spark-conf")
             .withNamespace(NamespaceUtil.ofPolicy("ml"))
             .withPolicyType(Policy.BuiltInType.ICEBERG_COMPACTION)
             .withEnabled(true)
@@ -524,15 +523,50 @@ class TestMaintenanceJobConfBuilder {
                     null,
                     null,
                     null,
-                    jobOptions,
+                    sparkConfOptions,
                     Map.of()))
             .withAuditInfo(
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
-            .build();
-    Map<String, String> conf =
-        new MaintenanceJobConfBuilder(configWithUri()).build(policy, "iceberg").asMap();
-    Assertions.assertTrue(conf.get("spark_conf").contains("\"spark.executor.memory\":\"7g\""));
-    Assertions.assertFalse(conf.get("spark_conf").contains("\"spark.executor.memory\":\"4g\""));
+            .buildSkippingContentValidation();
+    IllegalArgumentException sparkConfThrown =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> new MaintenanceJobConfBuilder(configWithUri()).build(sparkConfPolicy, "iceberg"));
+    Assertions.assertTrue(sparkConfThrown.getMessage().contains("spark_conf"));
+
+    Map<String, String> whereOptions = new HashMap<>();
+    whereOptions.putAll(catalogJobOptions());
+    whereOptions.put("where_clause", "id > 1");
+    PolicyEntity wherePolicy =
+        PolicyEntity.builder()
+            .withId(POLICY_ID)
+            .withName("c-where")
+            .withNamespace(NamespaceUtil.ofPolicy("ml"))
+            .withPolicyType(Policy.BuiltInType.ICEBERG_COMPACTION)
+            .withEnabled(true)
+            .withContent(
+                PolicyContents.icebergDataCompaction(
+                    IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                    IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
+                    IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
+                    IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
+                    IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM,
+                    IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
+                    IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
+                    null,
+                    null,
+                    null,
+                    null,
+                    whereOptions,
+                    Map.of()))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
+            .buildSkippingContentValidation();
+    IllegalArgumentException whereThrown =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> new MaintenanceJobConfBuilder(configWithUri()).build(wherePolicy, "iceberg"));
+    Assertions.assertTrue(whereThrown.getMessage().contains("where_clause"));
   }
 
   @Test

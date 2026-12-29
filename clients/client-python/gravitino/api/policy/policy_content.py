@@ -58,6 +58,8 @@ _RESERVED_OPTION_KEYS = frozenset(
         "strategy",
         "sort_order",
         "options",
+        "where_clause",
+        "spark_conf",
         "max-partition-num",
         "manifestCountThreshold",
         "specId",

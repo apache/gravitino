@@ -101,6 +101,9 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   /** Iceberg {@code rewrite_data_files} procedure parameter for rewrite options. */
   public static final String OPTIONS_PROCEDURE_KEY = "options";
 
+  /** Iceberg {@code rewrite_data_files} procedure parameter for the filter predicate. */
+  public static final String WHERE_CLAUSE_PROCEDURE_KEY = "where_clause";
+
   /** Metric name for data file MSE. */
   public static final String DATA_FILE_MSE_METRIC = "custom-data-file-mse";
 
