@@ -67,6 +67,9 @@ class TestGcsClasspath {
         "/upload/storage/v1/b/bucket/o",
         exchange -> {
           try (exchange) {
+            // The server closes a connection whose request body is unread, and the client may then
+            // lose the upload it sends on that connection.
+            exchange.getRequestBody().readAllBytes();
             exchange.getResponseHeaders().set("Location", endpoint + "/upload-session");
             exchange.sendResponseHeaders(200, -1);
           }
