@@ -20,6 +20,8 @@
 package org.apache.gravitino.spark.connector.jdbc;
 
 import org.apache.spark.sql.connector.catalog.Identifier;
+import org.apache.spark.sql.execution.datasources.jdbc.JDBCOptions;
+import org.apache.spark.sql.execution.datasources.jdbc.JDBCRDD;
 import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCTable;
 
 /**
@@ -37,5 +39,10 @@ public abstract class SparkJdbcTableBase extends JDBCTable {
    */
   protected SparkJdbcTableBase(Identifier identifier, JDBCTable jdbcTable) {
     super(identifier, jdbcTable.schema(), jdbcTable.jdbcOptions());
+  }
+
+  static JDBCTable withReaderSchema(
+      Identifier identifier, JDBCOptions schemaOptions, JDBCOptions physicalOptions) {
+    return new JDBCTable(identifier, JDBCRDD.resolveTable(schemaOptions), physicalOptions);
   }
 }
