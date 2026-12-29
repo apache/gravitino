@@ -114,6 +114,13 @@ class TestPolicyExecutionSpec(unittest.TestCase):
             where_clause.validate()
         self.assertIn("where_clause", str(where_ctx.exception))
 
+        action_ids = PolicyContents.iceberg_data_compaction(
+            job_options={"action_ids": "1"}
+        )
+        with self.assertRaises(IllegalArgumentException) as action_ctx:
+            action_ids.validate()
+        self.assertIn("action_ids", str(action_ctx.exception))
+
     def test_content_validate_accepts_spark_sql_catalog_job_options(self) -> None:
         content = PolicyContents.iceberg_snapshot_expiration(
             job_options={"spark.sql.catalog.iceberg.type": "rest"}
@@ -309,6 +316,12 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
                 "delete-ratio-threshold": "0.5",
             }
         ).validate()
+        PolicyContents.iceberg_data_compaction(
+            rewrite_options={
+                "min-file-size-bytes": "100",
+                "max-file-size-bytes": "102",
+            }
+        ).validate()
 
     def test_invalid_rewrite_options(self) -> None:
         invalid_options = [
@@ -320,7 +333,12 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
             {"rewrite-all": "yes"},
             {"rewrite-job-order": "random"},
             {"delete-ratio-threshold": "1.5"},
+            {"delete-ratio-threshold": "0"},
             {"delete-ratio-threshold": "abc"},
+            {"target-file-size-bytes": "1"},
+            {"min-file-size-bytes": "9223372036854775807"},
+            {"max-file-size-bytes": "1"},
+            {"min-file-size-bytes": "100", "max-file-size-bytes": "101"},
             {"unknown-option": "1"},
             {"job.options.target-file-size-bytes": "1"},
             {"bad key!": "1"},
@@ -415,6 +433,10 @@ class TestIcebergSnapshotExpirationContent(unittest.TestCase):
             PolicyContents.iceberg_snapshot_expiration(older_than_days=0).validate()
         with self.assertRaises(IllegalArgumentException):
             PolicyContents.iceberg_snapshot_expiration(retain_last=0).validate()
+        with self.assertRaises(IllegalArgumentException):
+            PolicyContents.iceberg_snapshot_expiration(
+                retain_last=2147483648
+            ).validate()
 
 
 class TestCustomContent(unittest.TestCase):

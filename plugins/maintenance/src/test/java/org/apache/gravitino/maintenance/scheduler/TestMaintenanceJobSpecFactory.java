@@ -230,6 +230,16 @@ class TestMaintenanceJobSpecFactory {
         () ->
             MaintenanceJobSpecFactory.mergeSparkConfJson(
                 "{\"spark.memory.fraction\":\"0.6\"}", "{\"spark.memory.fraction\":\"0.4\"}"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            MaintenanceJobSpecFactory.mergeSparkConfJson(
+                "{}", "{\"spark.sql.shuffle.partitions\":\"7\"}"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            MaintenanceJobSpecFactory.mergeSparkConfJson(
+                "{\"spark.sql.shuffle.partitions\":\"7\"}", "{}"));
   }
 
   @Test

@@ -155,37 +155,45 @@ public class CronJobPlanner {
     List<TableCandidate> remaining = new ArrayList<>(tables);
     int newRows = 0;
     while (!remaining.isEmpty()) {
-      Optional<QueuedExpireJob> incompleteBatch =
-          findIncompleteExpireBatch(client, batchCapacity, catalogName);
-      if (incompleteBatch.isPresent()) {
-        QueuedExpireJob target = incompleteBatch.get();
+      boolean attached = false;
+      for (QueuedExpireJob target :
+          listIncompleteExpireBatches(client, batchCapacity, catalogName)) {
         int remainingCapacity = batchCapacity - target.spec.tableIds().size();
         int takeCount = Math.min(remainingCapacity, remaining.size());
         List<TableCandidate> scheduleTables = new ArrayList<>(remaining.subList(0, takeCount));
         Optional<MaintenanceJobSpec> scheduleSpec = buildSpec(scheduleTables);
-        if (scheduleSpec.isPresent()) {
-          Set<Long> excludeTableIds = new HashSet<>(target.spec.tableIds());
-          for (TableCandidate table : scheduleTables) {
-            excludeTableIds.add(table.tableId());
-          }
-          List<QueuedExpireJob> mergeCandidates =
-              selectMergeCandidates(
-                  client,
-                  catalogName,
-                  remainingCapacity - scheduleTables.size(),
-                  batchCapacity,
-                  Set.of(target.instanceId.getId()),
-                  excludeTableIds);
-          if (mergeInto(
-              target,
-              scheduleSpec.get().getTasks(),
-              scheduleSpec.get(),
-              mergeCandidates,
-              batchCapacity)) {
-            remaining.subList(0, takeCount).clear();
-            continue;
-          }
+        if (scheduleSpec.isEmpty()) {
+          continue;
         }
+        if (!canMergeExpireSpecs(target.spec, scheduleSpec.get())) {
+          continue;
+        }
+        Set<Long> excludeTableIds = new HashSet<>(target.spec.tableIds());
+        for (TableCandidate table : scheduleTables) {
+          excludeTableIds.add(table.tableId());
+        }
+        List<QueuedExpireJob> mergeCandidates =
+            selectMergeCandidates(
+                client,
+                catalogName,
+                remainingCapacity - scheduleTables.size(),
+                batchCapacity,
+                Set.of(target.instanceId.getId()),
+                excludeTableIds,
+                target.spec);
+        if (mergeInto(
+            target,
+            scheduleSpec.get().getTasks(),
+            scheduleSpec.get(),
+            mergeCandidates,
+            batchCapacity)) {
+          remaining.subList(0, takeCount).clear();
+          attached = true;
+          break;
+        }
+      }
+      if (attached) {
+        continue;
       }
       int takeCount = Math.min(batchCapacity, remaining.size());
       List<TableCandidate> scheduleTables = new ArrayList<>(remaining.subList(0, takeCount));
@@ -201,7 +209,8 @@ public class CronJobPlanner {
                   batchCapacity - batchJob.get().spec.tableIds().size(),
                   batchCapacity,
                   Set.of(batchJob.get().instanceId.getId()),
-                  new HashSet<>(batchJob.get().spec.tableIds()));
+                  new HashSet<>(batchJob.get().spec.tableIds()),
+                  batchJob.get().spec);
           if (!mergeCandidates.isEmpty()) {
             mergeInto(batchJob.get(), List.of(), null, mergeCandidates, batchCapacity);
           }
@@ -237,7 +246,8 @@ public class CronJobPlanner {
               remainingCapacity,
               batchCapacity,
               Set.of(mergeTarget.instanceId.getId()),
-              new HashSet<>(mergeTarget.spec.tableIds()));
+              new HashSet<>(mergeTarget.spec.tableIds()),
+              mergeTarget.spec);
       if (mergeCandidates.isEmpty()) {
         saturatedInstanceIds.add(mergeTarget.instanceId.getId());
         continue;
@@ -440,13 +450,14 @@ public class CronJobPlanner {
    * Selects whole unpicked expire cron rows that fit in {@code remainingCapacity} without exceeding
    * {@code batchCapacity}. Skips rows already at capacity. All-or-nothing per row.
    */
-  private static List<QueuedExpireJob> selectMergeCandidates(
+  private List<QueuedExpireJob> selectMergeCandidates(
       SchedulerClient client,
       String catalogName,
       int remainingCapacity,
       int batchCapacity,
       Set<String> excludeInstanceIds,
-      Set<Long> excludeTableIds) {
+      Set<Long> excludeTableIds,
+      MaintenanceJobSpec targetSpec) {
     if (remainingCapacity <= 0) {
       return List.of();
     }
@@ -457,6 +468,7 @@ public class CronJobPlanner {
             .filter(job -> !excludeInstanceIds.contains(job.instanceId.getId()))
             .filter(job -> job.spec.tableIds().size() < batchCapacity)
             .filter(job -> job.spec.tableIds().stream().noneMatch(excludeTableIds::contains))
+            .filter(job -> canMergeExpireSpecs(targetSpec, job.spec))
             .sorted(
                 Comparator.comparingInt((QueuedExpireJob job) -> job.spec.tableIds().size())
                     .thenComparing(job -> job.instanceId.getId()))
@@ -590,12 +602,19 @@ public class CronJobPlanner {
     }
   }
 
-  private static Optional<QueuedExpireJob> findIncompleteExpireBatch(
+  private static List<QueuedExpireJob> listIncompleteExpireBatches(
       SchedulerClient client, int batchCapacity, String catalogName) {
     return listQueuedExpireJobs(client).stream()
         .filter(j -> j.isBatch && !j.picked && j.spec.tableIds().size() < batchCapacity)
         .filter(j -> catalogName.equals(j.catalog))
-        .min(Comparator.comparingLong(j -> j.batchId));
+        .sorted(Comparator.comparingLong(j -> j.batchId))
+        .toList();
+  }
+
+  private boolean canMergeExpireSpecs(MaintenanceJobSpec target, MaintenanceJobSpec candidate) {
+    return MaintenanceAuthConsistency.hasSameAuth(gravitinoConfig, target, candidate)
+        && MaintenanceJobSpecFactory.compatibleSparkConf(
+            target.getSparkConf(), candidate.getSparkConf());
   }
 
   private static List<QueuedExpireJob> listQueuedExpireJobs(SchedulerClient client) {

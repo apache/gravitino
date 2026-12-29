@@ -382,24 +382,19 @@ public final class MaintenanceJobSpecFactory {
   }
 
   /**
-   * Merges nested {@code spark_conf} JSON into {@code into}: max resource-shaped values.
-   * Non-resource keys must already match; otherwise this method throws. Used by commit-chain build
-   * and cron snapshot-expiry merge.
+   * Merges nested {@code spark_conf} JSON into an already initialized {@code into}: max
+   * resource-shaped values. Non-resource keys must already match, including when {@code into} is
+   * empty; otherwise this method throws. Used by commit-chain build and cron snapshot-expiry merge.
    *
-   * @param into mutable flat spark conf map
+   * @param into mutable flat spark conf map that already holds the baseline
    * @param fromJson candidate {@code spark_conf} JSON, or null/blank
    * @throws IllegalArgumentException if non-resource keys or values differ
    */
   public static void mergeSparkConfMaps(Map<String, String> into, @Nullable String fromJson) {
     Map<String, String> later = parseSparkConf(fromJson);
-    if (later.isEmpty() && into.isEmpty()) {
-      return;
-    }
-    if (!into.isEmpty()) {
-      Preconditions.checkArgument(
-          nonResourceSparkConf(into).equals(nonResourceSparkConf(later)),
-          "spark_conf non-resource keys must match to merge");
-    }
+    Preconditions.checkArgument(
+        nonResourceSparkConf(into).equals(nonResourceSparkConf(later)),
+        "spark_conf non-resource keys must match to merge");
     if (later.isEmpty()) {
       return;
     }
@@ -420,8 +415,14 @@ public final class MaintenanceJobSpecFactory {
   @Nullable
   public static String mergeSparkConfJson(String... sparkConfJsons) {
     Map<String, String> merged = new LinkedHashMap<>();
+    boolean initialized = false;
     if (sparkConfJsons != null) {
       for (String sparkConfJson : sparkConfJsons) {
+        if (!initialized) {
+          merged.putAll(parseSparkConf(sparkConfJson));
+          initialized = true;
+          continue;
+        }
         mergeSparkConfMaps(merged, sparkConfJson);
       }
     }

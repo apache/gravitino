@@ -110,9 +110,16 @@ class TestCommitJobSpecFactory {
     Assertions.assertEquals("2g", into.get("spark.driver.memory"));
 
     Map<String, String> empty = new HashMap<>();
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            MaintenanceJobSpecFactory.mergeSparkConfMaps(
+                empty, JsonUtils.anyFieldMapper().writeValueAsString(Map.of("k", "v"))));
+    Map<String, String> initialized = new HashMap<>();
+    initialized.put("k", "v");
     MaintenanceJobSpecFactory.mergeSparkConfMaps(
-        empty, JsonUtils.anyFieldMapper().writeValueAsString(Map.of("k", "v")));
-    Assertions.assertEquals("v", empty.get("k"));
+        initialized, JsonUtils.anyFieldMapper().writeValueAsString(Map.of("k", "v")));
+    Assertions.assertEquals("v", initialized.get("k"));
 
     Map<String, String> mismatched = new HashMap<>();
     mismatched.put("shared", "first");

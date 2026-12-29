@@ -280,6 +280,23 @@ public class TestPolicyContents {
                     .validate());
     Assertions.assertTrue(tinyMax.getMessage().contains("max-file-size-bytes"));
 
+    IllegalArgumentException adjacentSizes =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        1000L,
+                        1L,
+                        mapOf("min-file-size-bytes", "100", "max-file-size-bytes", "101"))
+                    .validate());
+    Assertions.assertTrue(adjacentSizes.getMessage().contains("min-file-size-bytes"));
+
+    Assertions.assertDoesNotThrow(
+        () ->
+            PolicyContents.icebergDataCompaction(
+                    1000L, 1L, mapOf("min-file-size-bytes", "100", "max-file-size-bytes", "102"))
+                .validate());
+
     Assertions.assertDoesNotThrow(
         () ->
             PolicyContents.icebergDataCompaction(
@@ -596,6 +613,27 @@ public class TestPolicyContents {
                         Map.of())
                     .validate());
     Assertions.assertTrue(sparkConfEx.getMessage().contains("spark_conf"));
+
+    IllegalArgumentException actionIdsEx =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                        IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
+                        IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
+                        IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
+                        IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM,
+                        IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
+                        IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
+                        null,
+                        null,
+                        null,
+                        null,
+                        ImmutableMap.of("action_ids", "1"),
+                        Map.of())
+                    .validate());
+    Assertions.assertTrue(actionIdsEx.getMessage().contains("action_ids"));
 
     IllegalArgumentException whereEx =
         Assertions.assertThrows(

@@ -42,8 +42,9 @@ Save rejects rewrite options that Iceberg would refuse on every run. `delete-rat
 be greater than `0` and at most `1`. When `target-file-size-bytes` is set, omitted
 `min-file-size-bytes` and `max-file-size-bytes` use Iceberg's 75% and 180% defaults of that target,
 and the saved values must satisfy `min < target < max`. When the target is omitted, save rejects
-only size values that no positive target can satisfy, such as `min-file-size-bytes` equal to
-`9223372036854775807` or `max-file-size-bytes` equal to `1`.
+size values that no positive integer target can satisfy, such as `min-file-size-bytes` equal to
+`9223372036854775807`, `max-file-size-bytes` equal to `1`, or `min-file-size-bytes` and
+`max-file-size-bytes` that leave no integer strictly between them.
 
 `rewriteStrategy` and `sortOrder` are **not** part of `rewriteOptions`. Iceberg treats them as procedure
 parameters separate from the `options` map.

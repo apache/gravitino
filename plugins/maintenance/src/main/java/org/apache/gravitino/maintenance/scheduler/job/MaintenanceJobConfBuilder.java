@@ -108,28 +108,17 @@ public final class MaintenanceJobConfBuilder {
 
     Map<String, String> parameters = new LinkedHashMap<>();
     Map<String, String> sparkConf = new LinkedHashMap<>();
-
-    String existingSparkConfJson = jobOptions.get("spark_conf");
-    if (existingSparkConfJson != null && !existingSparkConfJson.trim().isEmpty()) {
-      sparkConf.putAll(
-          IcebergSparkConfigUtils.parseFlatJsonMap(existingSparkConfJson, "spark_conf"));
-    }
     String catalogPrefix = SPARK_SQL_CATALOG_PREFIX + catalogName;
     String catalogWarehouseKey = catalogPrefix + ".warehouse";
-    boolean nestedWarehouse = StringUtils.isNotBlank(sparkConf.get(catalogWarehouseKey));
 
     for (Map.Entry<String, String> entry : jobOptions.entrySet()) {
       String key = entry.getKey();
       String value = entry.getValue();
-      if (key == null
-          || value == null
-          || "spark_conf".equals(key)
-          || "updater_options".equals(key)) {
+      if (key == null || value == null || "updater_options".equals(key)) {
         continue;
       }
       routeJobOption(sparkConf, catalogName, key, value);
     }
-    // Same priority as update-stats: flat jobOptions win over nested spark_conf.
     IcebergSparkConfigUtils.overlayFlatResourceAndCatalogKeys(sparkConf, jobOptions, catalogName);
     for (Map.Entry<String, String> entry : jobOptions.entrySet()) {
       String key = entry.getKey();
@@ -141,10 +130,7 @@ public final class MaintenanceJobConfBuilder {
       }
     }
     if (isRestCatalogType(sparkConf.get(catalogPrefix + ".type"))
-        && StringUtils.isBlank(jobOptions.get(catalogWarehouseKey))
-        && !(nestedWarehouse
-            && StringUtils.isBlank(jobOptions.get("warehouse"))
-            && StringUtils.isBlank(jobOptions.get("warehouse_location")))) {
+        && StringUtils.isBlank(jobOptions.get(catalogWarehouseKey))) {
       sparkConf.put(catalogWarehouseKey, catalogName);
     }
 

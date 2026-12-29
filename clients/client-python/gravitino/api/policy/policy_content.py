@@ -67,6 +67,7 @@ _RESERVED_OPTION_KEYS = frozenset(
         "manifest_count_threshold",
         "spec_id",
         "use_caching",
+        "action_ids",
     }
 )
 
@@ -774,6 +775,7 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
             )
         for key, value in self._rewrite_options.items():
             self._validate_rewrite_option(key, value)
+        self._validate_rewrite_file_size_relation()
 
     @staticmethod
     def _validate_rewrite_option(key: str, value: str) -> None:
@@ -852,10 +854,48 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
             raise IllegalArgumentException(
                 f"rewrite option '{key}' must be a number between 0 and 1"
             ) from None
-        if not 0.0 <= ratio <= 1.0:
+        if not 0.0 < ratio <= 1.0:
             raise IllegalArgumentException(
-                f"rewrite option '{key}' must be a number between 0 and 1"
+                f"rewrite option '{key}' must be a number greater than 0 and at most 1"
             )
+
+    def _validate_rewrite_file_size_relation(self) -> None:
+        target = self._rewrite_option_long("target-file-size-bytes")
+        min_size = self._rewrite_option_long("min-file-size-bytes")
+        max_size = self._rewrite_option_long("max-file-size-bytes")
+        if target is not None:
+            effective_min = min_size if min_size is not None else int(target * 0.75)
+            effective_max = max_size if max_size is not None else int(target * 1.8)
+            if target <= effective_min:
+                raise IllegalArgumentException(
+                    f"'target-file-size-bytes' ({target}) must be > "
+                    f"'min-file-size-bytes' ({effective_min})"
+                )
+            if target >= effective_max:
+                raise IllegalArgumentException(
+                    f"'target-file-size-bytes' ({target}) must be < "
+                    f"'max-file-size-bytes' ({effective_max})"
+                )
+            return
+        if min_size is not None and min_size >= 9223372036854775807:
+            raise IllegalArgumentException(
+                f"'min-file-size-bytes' ({min_size}) must be < "
+                "'target-file-size-bytes'"
+            )
+        if max_size is not None and max_size <= 1:
+            raise IllegalArgumentException(
+                f"'max-file-size-bytes' ({max_size}) must be > "
+                "'target-file-size-bytes'"
+            )
+        if min_size is not None and max_size is not None and min_size >= max_size - 1:
+            raise IllegalArgumentException(
+                f"'min-file-size-bytes' ({min_size}) must be < "
+                f"'max-file-size-bytes' ({max_size}) - 1"
+            )
+
+    def _rewrite_option_long(self, key: str) -> int | None:
+        value = self._rewrite_options.get(key)
+        return None if value is None else int(value.strip())
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, IcebergDataCompactionContent):
@@ -963,7 +1003,9 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
         if self._location is not None:
             rules[self.JOB_OPTIONS_PREFIX + self.LOCATION_KEY] = self._location
         if self._prefix_listing is not None:
-            rules[self.JOB_OPTIONS_PREFIX + self.PREFIX_LISTING_KEY] = self._prefix_listing
+            rules[self.JOB_OPTIONS_PREFIX + self.PREFIX_LISTING_KEY] = (
+                self._prefix_listing
+            )
         return rules
 
     @staticmethod
@@ -1215,8 +1257,10 @@ class IcebergSnapshotExpirationContent(AbstractExecutablePolicyContent):
 
     @staticmethod
     def validate_retain_last(retain_last: int) -> None:
-        if retain_last < 1:
-            raise IllegalArgumentException("retainLast must be a positive long")
+        if not 1 <= retain_last <= 2147483647:
+            raise IllegalArgumentException(
+                "retainLast must be between 1 and 2147483647"
+            )
 
     def validate(self) -> None:
         super().validate()

@@ -214,6 +214,7 @@ public abstract class AbstractExecutablePolicyContent implements ExecutablePolic
             IcebergRewriteManifestsContent.SPEC_ID_KEY,
             IcebergRewriteManifestsContent.USE_CACHING_KEY)
         .add(SPARK_CONF_OPTION_KEY)
+        .add("action_ids")
         .build();
   }
 }

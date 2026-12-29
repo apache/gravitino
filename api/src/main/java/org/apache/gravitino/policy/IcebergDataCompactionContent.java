@@ -628,9 +628,10 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
           max > 1L, "'%s' (%s) must be > '%s'", MAX_FILE_SIZE_BYTES, max, TARGET_FILE_SIZE_BYTES);
     }
     if (min != null && max != null) {
+      // Iceberg requires integer min < target < max, so max must be at least min + 2.
       Preconditions.checkArgument(
-          min < max,
-          "'%s' (%s) must be < '%s' (%s)",
+          min < max - 1,
+          "'%s' (%s) must be < '%s' (%s) - 1",
           MIN_FILE_SIZE_BYTES,
           min,
           MAX_FILE_SIZE_BYTES,
