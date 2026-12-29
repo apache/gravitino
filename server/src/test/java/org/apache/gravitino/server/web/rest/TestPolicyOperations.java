@@ -336,6 +336,109 @@ public class TestPolicyOperations extends BaseOperationsTest {
   }
 
   @Test
+  public void testLegacyPolicyContentPreservedOnReadListAndRename() {
+    PolicyContent legacyCompactionContent =
+        PolicyContents.icebergDataCompaction(
+            1000L, 1L, ImmutableMap.of("delete-ratio-threshold", "0"));
+    PolicyContent legacyExpirationContent =
+        PolicyContents.icebergSnapshotExpiration(1L, 3000000000L, false);
+    PolicyContent validContent = PolicyContents.icebergDataCompaction();
+
+    PolicyEntity legacyCompactionPolicy =
+        PolicyEntity.builder()
+            .withId(1L)
+            .withName("legacy_compaction")
+            .withPolicyType(Policy.BuiltInType.ICEBERG_COMPACTION)
+            .withEnabled(true)
+            .withContent(legacyCompactionContent)
+            .withAuditInfo(testAuditInfo1)
+            .buildSkippingContentValidation();
+    PolicyEntity legacyExpirationPolicy =
+        PolicyEntity.builder()
+            .withId(2L)
+            .withName("legacy_expiration")
+            .withPolicyType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
+            .withEnabled(true)
+            .withContent(legacyExpirationContent)
+            .withAuditInfo(testAuditInfo1)
+            .buildSkippingContentValidation();
+    PolicyEntity validPolicy =
+        PolicyEntity.builder()
+            .withId(3L)
+            .withName("valid_compaction")
+            .withPolicyType(Policy.BuiltInType.ICEBERG_COMPACTION)
+            .withEnabled(true)
+            .withContent(validContent)
+            .withAuditInfo(testAuditInfo1)
+            .build();
+    PolicyEntity renamedLegacyPolicy =
+        PolicyEntity.builder()
+            .withId(1L)
+            .withName("renamed_legacy_compaction")
+            .withPolicyType(Policy.BuiltInType.ICEBERG_COMPACTION)
+            .withEnabled(true)
+            .withContent(legacyCompactionContent)
+            .withAuditInfo(testAuditInfo1)
+            .buildSkippingContentValidation();
+
+    when(policyManager.getPolicy(metalake, "legacy_compaction")).thenReturn(legacyCompactionPolicy);
+    when(policyManager.listPolicyInfos(metalake))
+        .thenReturn(
+            new PolicyEntity[] {legacyCompactionPolicy, legacyExpirationPolicy, validPolicy});
+    when(policyManager.alterPolicy(
+            metalake,
+            "legacy_compaction",
+            new PolicyChange[] {PolicyChange.rename("renamed_legacy_compaction")}))
+        .thenReturn(renamedLegacyPolicy);
+
+    // GET legacy policy succeeds without re-validating stored content.
+    try (Response getResp =
+        target(policyPath(metalake))
+            .path("legacy_compaction")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .get()) {
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), getResp.getStatus());
+      PolicyResponse policyResp = getResp.readEntity(PolicyResponse.class);
+      Assertions.assertDoesNotThrow(policyResp::validate);
+      Assertions.assertEquals("legacy_compaction", policyResp.getPolicy().name());
+    }
+
+    // Detailed list succeeds alongside a valid policy and PolicyListResponse.validate() passes.
+    try (Response listResp =
+        target(policyPath(metalake))
+            .queryParam("details", true)
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .get()) {
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), listResp.getStatus());
+      PolicyListResponse policyListResp = listResp.readEntity(PolicyListResponse.class);
+      Assertions.assertDoesNotThrow(policyListResp::validate);
+      Assertions.assertEquals(3, policyListResp.getPolicies().length);
+      Assertions.assertEquals("legacy_compaction", policyListResp.getPolicies()[0].name());
+      Assertions.assertEquals("legacy_expiration", policyListResp.getPolicies()[1].name());
+      Assertions.assertEquals("valid_compaction", policyListResp.getPolicies()[2].name());
+    }
+
+    // Renaming a legacy policy returns 200 instead of failing response construction.
+    PolicyUpdatesRequest renameRequest =
+        new PolicyUpdatesRequest(
+            Collections.singletonList(
+                new PolicyUpdateRequest.RenamePolicyRequest("renamed_legacy_compaction")));
+    try (Response renameResp =
+        target(policyPath(metalake))
+            .path("legacy_compaction")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .put(Entity.entity(renameRequest, MediaType.APPLICATION_JSON_TYPE))) {
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), renameResp.getStatus());
+      PolicyResponse renamedResp = renameResp.readEntity(PolicyResponse.class);
+      Assertions.assertDoesNotThrow(renamedResp::validate);
+      Assertions.assertEquals("renamed_legacy_compaction", renamedResp.getPolicy().name());
+    }
+  }
+
+  @Test
   public void testCreatePolicyWithNullRequest() {
     Response resp =
         target(policyPath(metalake))

@@ -66,7 +66,6 @@ public class PolicyListResponse extends BaseResponse {
             t -> {
               Preconditions.checkArgument(t != null, "policy must not be null");
               Preconditions.checkArgument(t.content() != null, "policy content must not be null");
-              t.content().validate();
             });
   }
 }

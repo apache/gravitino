@@ -272,16 +272,38 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
                 "delete-ratio-threshold": "0.5",
             }
         ).validate()
+        PolicyContents.iceberg_data_compaction(
+            rewrite_options={"delete-ratio-threshold": "0.01"}
+        ).validate()
+        PolicyContents.iceberg_data_compaction(
+            rewrite_options={"target-file-size-bytes": "2"}
+        ).validate()
+        PolicyContents.iceberg_data_compaction(
+            rewrite_options={
+                "min-file-size-bytes": "10",
+                "max-file-size-bytes": "12",
+            }
+        ).validate()
 
     def test_invalid_rewrite_options(self) -> None:
         invalid_options = [
             {"target-file-size-bytes": "-1"},
             {"target-file-size-bytes": "0"},
+            {"target-file-size-bytes": "1"},
             {"target-file-size-bytes": "1.5"},
+            {"min-file-size-bytes": str((1 << 63) - 1)},
+            {"min-file-size-bytes": str((1 << 63) - 2)},
+            {"max-file-size-bytes": "1"},
+            {"target-file-size-bytes": "100", "min-file-size-bytes": "100"},
+            {"target-file-size-bytes": "100", "max-file-size-bytes": "100"},
+            {"min-file-size-bytes": "10", "max-file-size-bytes": "11"},
             {"min-input-files": "0"},
             {"partial-progress.max-failed-commits": "-1"},
             {"rewrite-all": "yes"},
             {"rewrite-job-order": "random"},
+            {"delete-ratio-threshold": "0"},
+            {"delete-ratio-threshold": "0.0"},
+            {"delete-ratio-threshold": "NaN"},
             {"delete-ratio-threshold": "1.5"},
             {"delete-ratio-threshold": "abc"},
             {"unknown-option": "1"},
@@ -378,6 +400,13 @@ class TestIcebergSnapshotExpirationContent(unittest.TestCase):
             PolicyContents.iceberg_snapshot_expiration(older_than_days=0).validate()
         with self.assertRaises(IllegalArgumentException):
             PolicyContents.iceberg_snapshot_expiration(retain_last=0).validate()
+        with self.assertRaises(IllegalArgumentException):
+            PolicyContents.iceberg_snapshot_expiration(
+                retain_last=3000000000
+            ).validate()
+        PolicyContents.iceberg_snapshot_expiration(
+            retain_last=2147483647
+        ).validate()
 
 
 class TestCustomContent(unittest.TestCase):

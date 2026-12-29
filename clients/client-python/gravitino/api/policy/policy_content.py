@@ -503,10 +503,16 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     }
     # Names and value kinds mirror Iceberg RewriteDataFiles /
     # SizeBasedFileRewriter, as in the Java content's supported-option map.
+    _TARGET_FILE_SIZE_BYTES_OPTION: ClassVar[str] = "target-file-size-bytes"
+    _MIN_FILE_SIZE_BYTES_OPTION: ClassVar[str] = "min-file-size-bytes"
+    _MAX_FILE_SIZE_BYTES_OPTION: ClassVar[str] = "max-file-size-bytes"
+    _MIN_FILE_SIZE_DEFAULT_RATIO: ClassVar[float] = 0.75
+    _MAX_FILE_SIZE_DEFAULT_RATIO: ClassVar[float] = 1.80
+    _LONG_MAX_VALUE: ClassVar[int] = (1 << 63) - 1
     _SUPPORTED_REWRITE_OPTIONS: ClassVar[dict] = {
-        "target-file-size-bytes": "positive_long",
-        "min-file-size-bytes": "positive_long",
-        "max-file-size-bytes": "positive_long",
+        _TARGET_FILE_SIZE_BYTES_OPTION: "positive_long",
+        _MIN_FILE_SIZE_BYTES_OPTION: "positive_long",
+        _MAX_FILE_SIZE_BYTES_OPTION: "positive_long",
         "max-file-group-size-bytes": "positive_long",
         "min-input-files": "positive_int",
         "max-concurrent-file-group-rewrites": "positive_int",
@@ -706,6 +712,7 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
             )
         for key, value in self._rewrite_options.items():
             self._validate_rewrite_option(key, value)
+        self._validate_file_size_options(self._rewrite_options)
 
     @staticmethod
     def _validate_rewrite_option(key: str, value: str) -> None:
@@ -782,12 +789,62 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
             ratio = float(value.strip())
         except ValueError:
             raise IllegalArgumentException(
-                f"rewrite option '{key}' must be a number between 0 and 1"
+                f"rewrite option '{key}' must be a number > 0 and <= 1"
             ) from None
-        if not 0.0 <= ratio <= 1.0:
+        if not 0.0 < ratio <= 1.0:
             raise IllegalArgumentException(
-                f"rewrite option '{key}' must be a number between 0 and 1"
+                f"rewrite option '{key}' is set to {ratio} but must be > 0 and <= 1"
             )
+
+    @classmethod
+    def _validate_file_size_options(cls, options: dict[str, str]) -> None:
+        target_key = cls._TARGET_FILE_SIZE_BYTES_OPTION
+        min_key = cls._MIN_FILE_SIZE_BYTES_OPTION
+        max_key = cls._MAX_FILE_SIZE_BYTES_OPTION
+        target_size = int(options[target_key].strip()) if target_key in options else None
+        min_size = int(options[min_key].strip()) if min_key in options else None
+        max_size = int(options[max_key].strip()) if max_key in options else None
+
+        if target_size is not None:
+            effective_min = (
+                min_size
+                if min_size is not None
+                else int(target_size * cls._MIN_FILE_SIZE_DEFAULT_RATIO)
+            )
+            effective_max = (
+                max_size
+                if max_size is not None
+                else min(
+                    cls._LONG_MAX_VALUE,
+                    int(target_size * cls._MAX_FILE_SIZE_DEFAULT_RATIO),
+                )
+            )
+            if target_size <= effective_min:
+                raise IllegalArgumentException(
+                    f"'{target_key}' ({target_size}) must be > '{min_key}' ({effective_min})"
+                )
+            if target_size >= effective_max:
+                raise IllegalArgumentException(
+                    f"'{target_key}' ({target_size}) must be < '{max_key}' ({effective_max})"
+                )
+            return
+
+        if min_size is not None and min_size >= cls._LONG_MAX_VALUE - 1:
+            raise IllegalArgumentException(
+                f"'{min_key}' ({min_size}) must be < {cls._LONG_MAX_VALUE - 1} "
+                f"so '{target_key}' and '{max_key}' can satisfy min < target < max"
+            )
+        if max_size is not None and max_size <= 1:
+            raise IllegalArgumentException(
+                f"'{max_key}' ({max_size}) must be > 1 "
+                f"so '{target_key}' can be < '{max_key}'"
+            )
+        if min_size is not None and max_size is not None:
+            if max_size <= min_size or (max_size - min_size) <= 1:
+                raise IllegalArgumentException(
+                    f"'{min_key}' ({min_size}) must allow a '{target_key}' "
+                    f"strictly between it and '{max_key}' ({max_size})"
+                )
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, IcebergDataCompactionContent):
@@ -1147,8 +1204,10 @@ class IcebergSnapshotExpirationContent(AbstractExecutablePolicyContent):
 
     @staticmethod
     def validate_retain_last(retain_last: int) -> None:
-        if retain_last < 1:
-            raise IllegalArgumentException("retainLast must be a positive long")
+        if not 1 <= retain_last <= 2147483647:
+            raise IllegalArgumentException(
+                "retainLast must be a positive integer between 1 and 2147483647"
+            )
 
     def validate(self) -> None:
         super().validate()

@@ -593,13 +593,13 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
 
     if (minSize != null) {
       Preconditions.checkArgument(
-          minSize < Long.MAX_VALUE,
-          "'%s' (%s) must be < %s so '%s' can be > '%s'",
+          minSize < Long.MAX_VALUE - 1,
+          "'%s' (%s) must be < %s so '%s' and '%s' can satisfy min < target < max",
           MIN_FILE_SIZE_BYTES_OPTION,
           minSize,
-          Long.MAX_VALUE,
+          Long.MAX_VALUE - 1,
           TARGET_FILE_SIZE_BYTES_OPTION,
-          MIN_FILE_SIZE_BYTES_OPTION);
+          MAX_FILE_SIZE_BYTES_OPTION);
     }
     if (maxSize != null) {
       Preconditions.checkArgument(

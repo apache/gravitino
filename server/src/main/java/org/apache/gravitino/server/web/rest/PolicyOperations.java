@@ -404,7 +404,7 @@ public class PolicyOperations {
             .withInherited(inherited)
             .withAudit(DTOConverters.toDTO(policy.auditInfo()));
 
-    return builder.build();
+    return builder.buildWithoutContentValidation();
   }
 
   static PolicyAssociationSelectorDTO toSelectorDTO(RelationalEntity<?> association) {

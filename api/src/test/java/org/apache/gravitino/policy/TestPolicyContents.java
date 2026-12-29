@@ -291,6 +291,15 @@ public class TestPolicyContents {
                     .validate());
     Assertions.assertTrue(minMaxLong.getMessage().contains("min-file-size-bytes"));
 
+    IllegalArgumentException minMaxLongMinusOne =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        1000L, 1L, mapOf("min-file-size-bytes", String.valueOf(Long.MAX_VALUE - 1)))
+                    .validate());
+    Assertions.assertTrue(minMaxLongMinusOne.getMessage().contains("min-file-size-bytes"));
+
     IllegalArgumentException maxOne =
         Assertions.assertThrows(
             IllegalArgumentException.class,

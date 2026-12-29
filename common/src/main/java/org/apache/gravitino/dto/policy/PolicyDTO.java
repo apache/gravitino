@@ -235,13 +235,28 @@ public class PolicyDTO implements Policy {
      * @return The constructed Policy DTO.
      */
     public PolicyDTO build() {
+      validateMetadata();
+      policyDTO.content.validate();
+      return policyDTO;
+    }
+
+    /**
+     * Builds a PolicyDTO without re-validating its content so legacy stored policies can still be
+     * returned in responses.
+     *
+     * @return The constructed Policy DTO.
+     */
+    public PolicyDTO buildWithoutContentValidation() {
+      validateMetadata();
+      return policyDTO;
+    }
+
+    private void validateMetadata() {
       Preconditions.checkArgument(
           StringUtils.isNotBlank(policyDTO.name), "policy name cannot be empty");
       Preconditions.checkArgument(
           StringUtils.isNotBlank(policyDTO.policyType), "policy type cannot be empty");
       Preconditions.checkArgument(policyDTO.content != null, "policy content cannot be null");
-      policyDTO.content.validate();
-      return policyDTO;
     }
   }
 }
