@@ -32,7 +32,8 @@ import org.apache.spark.sql.jdbc.JdbcDialects;
 import org.apache.spark.sql.types.DataTypes;
 import org.apache.spark.sql.types.StructType;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import scala.collection.immutable.HashMap;
 
 public class TestSparkJdbcScanBuilderJoinPushDown {
@@ -41,10 +42,11 @@ public class TestSparkJdbcScanBuilderJoinPushDown {
   private static final StructType SCHEMA =
       new StructType().add("id", DataTypes.IntegerType).add("s", DataTypes.StringType);
 
-  @Test
-  void testJoinsOfGravitinoTablesStayInSpark() {
-    JDBCScanBuilder left = jdbcScanBuilder("a");
-    JDBCScanBuilder right = jdbcScanBuilder("b");
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testJoinsWithGravitinoOnEitherSideStayInSpark(boolean explicitPushDown) {
+    JDBCScanBuilder left = jdbcScanBuilder("a", explicitPushDown);
+    JDBCScanBuilder right = jdbcScanBuilder("b", explicitPushDown);
     // Spark's own builders accept each other as join sides: both read the same PostgreSQL source.
     Assertions.assertTrue(left.isOtherSideCompatibleForJoin(right));
 
@@ -58,18 +60,23 @@ public class TestSparkJdbcScanBuilderJoinPushDown {
             JdbcDialects.get(URL),
             URL);
     SparkJdbcScanBuilder gravitinoLeft = new SparkJdbcScanBuilder(left, policy);
-    Assertions.assertFalse(
-        gravitinoLeft.isOtherSideCompatibleForJoin(new SparkJdbcScanBuilder(right, policy)));
+    SparkJdbcScanBuilder gravitinoRight = new SparkJdbcScanBuilder(right, policy);
+    Assertions.assertFalse(gravitinoLeft.isOtherSideCompatibleForJoin(gravitinoRight));
     Assertions.assertFalse(gravitinoLeft.isOtherSideCompatibleForJoin(right));
+    Assertions.assertFalse(left.isOtherSideCompatibleForJoin(gravitinoRight));
+    Assertions.assertTrue(left.isOtherSideCompatibleForJoin(right));
   }
 
-  private static JDBCScanBuilder jdbcScanBuilder(String table) {
-    JDBCOptions options =
-        new JDBCOptions(
-            new HashMap<String, String>()
-                .updated("url", URL)
-                .updated("dbtable", table)
-                .updated("driver", "org.postgresql.Driver"));
+  private static JDBCScanBuilder jdbcScanBuilder(String table, boolean explicitPushDown) {
+    HashMap<String, String> parameters =
+        new HashMap<String, String>()
+            .updated("url", URL)
+            .updated("dbtable", table)
+            .updated("driver", "org.postgresql.Driver");
+    if (explicitPushDown) {
+      parameters = parameters.updated("pushDownJoin", "true");
+    }
+    JDBCOptions options = new JDBCOptions(parameters);
     return new JDBCScanBuilder(
         mock(SparkSession.class, RETURNS_DEEP_STUBS),
         SCHEMA,
