@@ -26,6 +26,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
+import java.math.RoundingMode;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -36,7 +37,6 @@ import java.util.concurrent.TimeUnit;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.dto.responses.OAuth2TokenResponse;
-import org.apache.gravitino.json.JsonUtils;
 
 // Referred from Apache Iceberg's OAuth2Util implementation
 // core/src/main/java/org/apache/iceberg/rest/OAuth2Util.java
@@ -190,10 +190,16 @@ class OAuth2ClientUtil {
     try {
       JsonNode node =
           ObjectMapperProvider.objectMapper().readTree(Base64.getUrlDecoder().decode(parts.get(1)));
-      return node.hasNonNull("exp")
-          ? TimeUnit.SECONDS.toMillis(JsonUtils.getLong("exp", node))
-          : null;
-    } catch (IOException | IllegalArgumentException e) {
+      JsonNode exp = node.path("exp");
+      if (!exp.isNumber() || !exp.canConvertToLong()) {
+        return null;
+      }
+      if (exp.isIntegralNumber()) {
+        return TimeUnit.SECONDS.toMillis(exp.longValue());
+      }
+      // RFC 7519 permits fractional seconds. Never round the expiration up.
+      return exp.decimalValue().movePointRight(3).setScale(0, RoundingMode.FLOOR).longValueExact();
+    } catch (IOException | IllegalArgumentException | ArithmeticException e) {
       // Opaque access tokens may also contain two dots.
       return null;
     }

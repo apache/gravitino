@@ -68,6 +68,23 @@ class TestOAuth2TokenRenewal extends TestBase {
   }
 
   @Test
+  void refreshesBeforeFractionalJwtExpiryWhenExpiresInIsLonger() throws Exception {
+    Clock clock = mock(Clock.class);
+    when(clock.millis()).thenReturn(1_000_000L);
+    String first = jwt(1100.5);
+    issueToken(first, 3600);
+    issueToken("replacement", 3600);
+
+    try (DefaultOAuth2TokenProvider tokens = provider().withClock(clock).build()) {
+      // Refresh 10% before the end of the 100,500 ms JWT lifetime.
+      when(clock.millis()).thenReturn(1_090_449L);
+      assertEquals(first, tokens.getAccessToken());
+      when(clock.millis()).thenReturn(1_090_450L);
+      assertEquals("replacement", tokens.getAccessToken());
+    }
+  }
+
+  @Test
   void retriesAfterFailedRefreshOfOpaqueToken() throws Exception {
     Clock clock = mock(Clock.class);
     when(clock.millis()).thenReturn(0L);
@@ -169,7 +186,7 @@ class TestOAuth2TokenRenewal extends TestBase {
         200);
   }
 
-  private static String jwt(long exp) {
+  private static String jwt(Number exp) {
     String payload = "{\"exp\":" + exp + "}";
     return "header."
         + Base64.getUrlEncoder()
