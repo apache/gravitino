@@ -431,30 +431,32 @@ class DefaultGVFSOperations(BaseGVFSOperations):
                 # not), so stream like fsspec's own get_file does.
                 blocksize = getattr(actual_fs, "blocksize", None) or 2**22
                 with actual_fs.open(stripped_path, "rb", **kwargs) as source:
-                    if callback is not None:
-                        callback.set_size(getattr(source, "size", None))
-                    while True:
-                        data = source.read(blocksize)
-                        if not data:
-                            break
-                        view = memoryview(data)
-                        while view:
-                            # Pass bytes first; only a short write needs
-                            # a memoryview for the remainder.
-                            written = outfile.write(
-                                data if len(view) == len(data) else view
-                            )
-                            if written is None:
-                                written = len(view)
-                            if written == 0:
-                                raise IOError(
-                                    "outfile.write() accepted no bytes "
-                                    "while downloading a gvfs file."
-                                )
-                            if callback is not None:
-                                callback.relative_update(written)
-                            view = view[written:]
+                    self._write_to_outfile(source, outfile, callback, blocksize)
             elif callback is not None:
                 actual_fs.get_file(stripped_path, lpath, callback=callback, **kwargs)
             else:
                 actual_fs.get_file(stripped_path, lpath, **kwargs)
+
+    @staticmethod
+    def _write_to_outfile(source, outfile, callback, blocksize):
+        if callback is not None:
+            callback.set_size(getattr(source, "size", None))
+        while True:
+            data = source.read(blocksize)
+            if not data:
+                break
+            view = memoryview(data)
+            while view:
+                # Pass bytes first; only a short write needs
+                # a memoryview for the remainder.
+                written = outfile.write(data if len(view) == len(data) else view)
+                if written is None:
+                    written = len(view)
+                if written == 0:
+                    raise IOError(
+                        "outfile.write() accepted no bytes "
+                        "while downloading a gvfs file."
+                    )
+                if callback is not None:
+                    callback.relative_update(written)
+                view = view[written:]

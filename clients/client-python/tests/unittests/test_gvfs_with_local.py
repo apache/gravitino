@@ -1053,6 +1053,40 @@ class TestLocalFilesystem(unittest.TestCase):
             with self.assertRaises(IsADirectoryError):
                 fs.cat_file(dir_virtual_path)
 
+    def _check_get_file_outfile(self, fs, file_virtual_path, local_fs):
+        # test get file into outfile instead of the local path
+        outfile = io.BytesIO()
+        outfile_local_path = self._fileset_dir + "/outfile_local_file.par"
+        fs.get_file(file_virtual_path, outfile_local_path, outfile=outfile)
+        self.assertEqual(b"test_get_file", outfile.getvalue())
+        self.assertFalse(local_fs.exists(outfile_local_path))
+
+        # test get file into outfile with no local path
+        outfile = io.BytesIO()
+        fs.get_file(file_virtual_path, None, outfile=outfile)
+        self.assertEqual(b"test_get_file", outfile.getvalue())
+        self.assertFalse(outfile.closed)
+
+        # test get file with a file-like local path and a callback
+        outfile = io.BytesIO()
+        callback = mock.MagicMock()
+        fs.get_file(file_virtual_path, outfile, callback=callback)
+        self.assertEqual(b"test_get_file", outfile.getvalue())
+        callback.set_size.assert_called_once_with(len(b"test_get_file"))
+        self.assertEqual(
+            len(b"test_get_file"),
+            sum(call.args[0] for call in callback.relative_update.call_args_list),
+        )
+
+        # test get file into an outfile that accepts partial writes
+        class PartialWriter(io.BytesIO):
+            def write(self, data):
+                return super().write(bytes(data[:3]))
+
+        outfile = PartialWriter()
+        fs.get_file(file_virtual_path, None, outfile=outfile)
+        self.assertEqual(b"test_get_file", outfile.getvalue())
+
     def test_get_file(self, *mock_methods):
         fileset_storage_location = f"{self._fileset_dir}/test_get_file"
         fileset_virtual_location = "fileset/fileset_catalog/tmp/test_get_file"
@@ -1102,38 +1136,7 @@ class TestLocalFilesystem(unittest.TestCase):
             fs.get_file(file_virtual_path, local_path)
             self.assertEqual(b"test_get_file", local_fs.cat_file(local_path))
 
-            # test get file into outfile instead of the local path
-            outfile = io.BytesIO()
-            outfile_local_path = self._fileset_dir + "/outfile_local_file.par"
-            fs.get_file(file_virtual_path, outfile_local_path, outfile=outfile)
-            self.assertEqual(b"test_get_file", outfile.getvalue())
-            self.assertFalse(local_fs.exists(outfile_local_path))
-
-            # test get file into outfile with no local path
-            outfile = io.BytesIO()
-            fs.get_file(file_virtual_path, None, outfile=outfile)
-            self.assertEqual(b"test_get_file", outfile.getvalue())
-            self.assertFalse(outfile.closed)
-
-            # test get file with a file-like local path and a callback
-            outfile = io.BytesIO()
-            callback = mock.MagicMock()
-            fs.get_file(file_virtual_path, outfile, callback=callback)
-            self.assertEqual(b"test_get_file", outfile.getvalue())
-            callback.set_size.assert_called_once_with(len(b"test_get_file"))
-            self.assertEqual(
-                len(b"test_get_file"),
-                sum(call.args[0] for call in callback.relative_update.call_args_list),
-            )
-
-            # test get file into an outfile that accepts partial writes
-            class PartialWriter(io.BytesIO):
-                def write(self, data):
-                    return super().write(bytes(data[:3]))
-
-            outfile = PartialWriter()
-            fs.get_file(file_virtual_path, None, outfile=outfile)
-            self.assertEqual(b"test_get_file", outfile.getvalue())
+            self._check_get_file_outfile(fs, file_virtual_path, local_fs)
 
         # test get a dir
         dir_virtual_path = fileset_virtual_location + "/sub_dir"
