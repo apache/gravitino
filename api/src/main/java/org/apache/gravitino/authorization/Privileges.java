@@ -158,6 +158,8 @@ public class Privileges {
         return SelectTable.allow();
       case PROBE_TABLE_LIKE:
         return ProbeTableLike.allow();
+      case BROWSE:
+        return Browse.allow();
 
       // Fileset
       case CREATE_FILESET:
@@ -318,6 +320,8 @@ public class Privileges {
         return SelectTable.deny();
       case PROBE_TABLE_LIKE:
         return ProbeTableLike.deny();
+      case BROWSE:
+        return Browse.deny();
 
       // Fileset
       case CREATE_FILESET:
@@ -731,6 +735,38 @@ public class Privileges {
     @Override
     public boolean canBindTo(MetadataObject.Type type) {
       return TABLE_LIKE_SUPPORTED_TYPES.contains(type);
+    }
+  }
+
+  /**
+   * The opt-in privilege to discover a limited approved table summary without granting table load,
+   * data read, or credential access.
+   */
+  public static class Browse extends GenericPrivilege<Browse> {
+    private static final Browse ALLOW_INSTANCE = new Browse(Condition.ALLOW, Name.BROWSE);
+    private static final Browse DENY_INSTANCE = new Browse(Condition.DENY, Name.BROWSE);
+
+    private Browse(Condition condition, Name name) {
+      super(condition, name);
+    }
+
+    /**
+     * @return The instance with allow condition of the privilege.
+     */
+    public static Browse allow() {
+      return ALLOW_INSTANCE;
+    }
+
+    /**
+     * @return The instance with deny condition of the privilege.
+     */
+    public static Browse deny() {
+      return DENY_INSTANCE;
+    }
+
+    @Override
+    public boolean canBindTo(MetadataObject.Type type) {
+      return TABLE_SUPPORTED_TYPES.contains(type);
     }
   }
 

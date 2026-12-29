@@ -30,6 +30,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.meta.SemanticModelDatasetListing;
 import org.apache.gravitino.metrics.Monitored;
+import org.apache.gravitino.semantic.SemanticModelSource;
 import org.apache.gravitino.storage.relational.mapper.SemanticModelSourceMapper;
 import org.apache.gravitino.storage.relational.po.SemanticModelSourceListingPO;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
@@ -96,5 +97,21 @@ public final class SemanticModelSourceService {
                       .toList()));
         });
     return result;
+  }
+
+  /**
+   * Lists the saved source associations active for a published Semantic Model.
+   *
+   * @param modelIdent The full Semantic Model identifier.
+   * @return The saved source associations for the model's active revision.
+   * @throws NoSuchEntityException If the model or one of its parents does not exist.
+   */
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "listSemanticModelSourcesForModel")
+  public List<SemanticModelSource> listForPublishedModel(NameIdentifier modelIdent) {
+    long modelId = EntityIdService.getEntityId(modelIdent, Entity.EntityType.SEMANTIC_MODEL);
+    return SessionUtils.getWithoutCommit(
+        SemanticModelSourceMapper.class, mapper -> mapper.listForPublishedModel(modelId));
   }
 }

@@ -198,7 +198,12 @@ public interface Privilege {
     /** The privilege to create glossary definitions and maintain owned definitions. */
     CREATE_DEFINITION(0L, 1L << 48),
     /** The privilege to manage all glossary definitions. */
-    MANAGE_DEFINITIONS(0L, 1L << 49);
+    MANAGE_DEFINITIONS(0L, 1L << 49),
+    /**
+     * The opt-in privilege to discover a limited approved table summary without granting table
+     * load, data read, or credential access.
+     */
+    BROWSE(0L, 1L << 50);
 
     private final long highBits;
     private final long lowBits;
