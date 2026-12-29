@@ -572,12 +572,6 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
   }
 
   @Override
-  public <R> R executeWithMetalakeLock(String metalake, Executable<R, IOException> work)
-      throws IOException {
-    return MetalakeMetaService.getInstance().executeWithMetalakeLock(metalake, work);
-  }
-
-  @Override
   public Optional<SchemaEntity> deleteSchemaAndGet(
       NameIdentifier ident, boolean cascadeFunctions, Consumer<SchemaEntity> postDeleteAction)
       throws IOException {

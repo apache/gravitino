@@ -46,7 +46,6 @@ import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
-import org.apache.gravitino.utils.Executable;
 import org.apache.gravitino.utils.StorageLocationPath;
 
 /** Interface defining the operations for a Relation Backend. */
@@ -462,20 +461,5 @@ public interface RelationalBackend
    */
   default long getMaxFilesetLocationRowId() throws IOException {
     throw new UnsupportedOperationException("This backend cannot list fileset locations");
-  }
-
-  /**
-   * Runs work in one transaction that holds the write lock of a metalake, see {@link
-   * EntityStore#executeWithMetalakeLock}.
-   *
-   * @param <R> the type of the result
-   * @param metalake the name of the metalake
-   * @param work the work to run
-   * @return the result of the work
-   * @throws IOException if the work or the transaction fails
-   */
-  default <R> R executeWithMetalakeLock(String metalake, Executable<R, IOException> work)
-      throws IOException {
-    throw new UnsupportedOperationException("This backend cannot lock a metalake");
   }
 }

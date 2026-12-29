@@ -155,10 +155,13 @@ These checks do not make it safe to share storage between unrelated data:
   would be safe is refused. To drop such a managed fileset, convert it to `EXTERNAL`, drop it, and
   remove its files by hand.
 - A drop does not block new filesets. A fileset registered after the drop's last check and before
-  its files are deleted is not protected if its creation is not checked: in the default mode, or in
-  a catalog with `disable-filesystem-ops=true`. In a cascading drop, this also applies to a fileset
-  whose registration was already in progress when the cascade started. The latter relies on the
-  database assigning increasing IDs, which a database with several writable nodes may not do.
+  its files are deleted is not protected if its creation is not checked (in the default mode, or in
+  a catalog with `disable-filesystem-ops=true`), or if it was checked before the dropped fileset was
+  registered or converted to `MANAGED`. In a cascading drop, this also applies to a fileset whose
+  registration was already in progress when the cascade started. The latter relies on the database
+  assigning increasing IDs, which a database with several writable nodes may not do.
+- Even when rejection is enabled, overlapping filesets that are created or converted at the same time
+  may both be accepted. Drops protect their data once both are registered.
 - Two overlapping managed filesets that are dropped at the same time can both be refused. Retry one
   of them.
 - Filesets removed by the same cascading drop do not protect each other. If the drop fails partway,

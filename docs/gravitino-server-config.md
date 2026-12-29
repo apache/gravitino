@@ -489,9 +489,7 @@ vended credentials; the mechanism it opts out of is described in
 | `gravitino.fileset.rejectOverlappingStorageLocations` | Whether to reject creating a fileset, or converting an `EXTERNAL` fileset to `MANAGED`, if its storage location overlaps the location of another fileset of the metalake and either of the two is `MANAGED`. If `false`, the request is accepted and a warning is logged. See [Overlapping Storage Locations](./filesets.md#overlapping-storage-locations). | `false`       |
 
 Drops that would delete data of another fileset are refused whatever the value. If several servers
-share a database, give all of them the same value. When the setting is `true`, the creates and the
-`EXTERNAL`-to-`MANAGED` conversions of the filesets of one metalake run one at a time while they are
-stored, and wait for other changes that lock the metalake.
+share a database, give all of them the same value.
 
 ### Sensitive property key matching
 

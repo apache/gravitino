@@ -38,7 +38,6 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.file.Fileset;
 import org.apache.gravitino.meta.FilesetEntity;
 import org.apache.gravitino.meta.FilesetLocation;
-import org.apache.gravitino.utils.Executable;
 import org.apache.gravitino.utils.StorageLocationPath;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -207,8 +206,9 @@ public class FilesetLocationOverlapChecker {
    * Checks that a fileset may use the locations. Two filesets may not overlap if either of them is
    * MANAGED; EXTERNAL filesets may overlap each other.
    *
-   * <p>Alone this does not keep concurrent writers from registering overlapping filesets, see
-   * {@link EntityStore#executeWithMetalakeLock}.
+   * <p>The check and the write that follows it are not atomic, so two overlapping filesets that are
+   * written at the same time can both pass. Once both are stored, a drop that would delete the data
+   * of one of them is still refused by {@link #checkDrop}.
    *
    * @param ident the identifier of the fileset
    * @param filesetId the ID of the fileset
@@ -229,36 +229,6 @@ public class FilesetLocationOverlapChecker {
           overlaps);
       throw new FilesetLocationOverlapException(overlaps);
     }
-  }
-
-  /**
-   * Stores a fileset if {@link #checkNewLocations} passes, without letting another caller of this
-   * method or of {@link EntityStore#executeWithMetalakeLock} register a fileset of the metalake
-   * between the check and the write.
-   *
-   * @param <R> the type of the result of the write
-   * @param ident the identifier of the fileset
-   * @param filesetId the ID of the fileset
-   * @param type the type of the fileset
-   * @param locations the storage locations of the fileset
-   * @param write stores the fileset
-   * @return the result of the write
-   * @throws FilesetLocationOverlapException if another fileset overlaps one of the locations
-   * @throws IOException if the check or the write fails
-   */
-  public <R> R writeIfNotOverlapping(
-      NameIdentifier ident,
-      long filesetId,
-      Fileset.Type type,
-      Collection<String> locations,
-      Executable<R, IOException> write)
-      throws IOException {
-    return store.executeWithMetalakeLock(
-        ident.namespace().level(0),
-        () -> {
-          checkNewLocations(ident, filesetId, type, locations);
-          return write.execute();
-        });
   }
 
   private Set<NameIdentifier> findOverlaps(

@@ -23,12 +23,12 @@ import static org.apache.gravitino.file.Fileset.PROPERTY_DEFAULT_LOCATION_NAME;
 import com.google.common.collect.ImmutableMap;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutionException;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -44,6 +44,7 @@ import org.apache.gravitino.EntityStoreFactory;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.catalog.CatalogManager;
+import org.apache.gravitino.catalog.FilesetLocationInUseException;
 import org.apache.gravitino.catalog.FilesetLocationOverlapChecker;
 import org.apache.gravitino.catalog.FilesetLocationOverlapException;
 import org.apache.gravitino.catalog.FilesetOperationDispatcher;
@@ -125,7 +126,7 @@ public class TestFilesetCreateOverlap {
 
     store = Mockito.spy(EntityStoreFactory.createEntityStore(config));
     store.initialize(config);
-    secretManager = new SecretManager(config);
+    secretManager = Mockito.spy(new SecretManager(config));
     FieldUtils.writeField(GravitinoEnv.getInstance(), "entityStore", store, true);
     FieldUtils.writeField(GravitinoEnv.getInstance(), "secretManager", secretManager, true);
     FieldUtils.writeField(GravitinoEnv.getInstance(), "lockManager", new LockManager(config), true);
@@ -272,6 +273,7 @@ public class TestFilesetCreateOverlap {
     createCatalogs(true);
     NameIdentifier other = external("s1", "other", otherLocation(relation));
     NameIdentifier converted = external("s2", "converted", newLocation(relation));
+    Mockito.clearInvocations(secretManager);
 
     FilesetLocationOverlapException rejection =
         Assertions.assertThrows(
@@ -280,9 +282,22 @@ public class TestFilesetCreateOverlap {
                 filesets.alterFileset(
                     converted,
                     FilesetChange.updateComment("changed"),
+                    FilesetChange.setProperty("key", "value"),
                     FilesetChange.updateType(Fileset.Type.MANAGED)));
 
     Assertions.assertEquals(List.of(other), rejection.overlappingFilesets());
+    // The request is rejected before anything of it reaches the secrets.
+    Mockito.verify(secretManager, Mockito.never())
+        .alterSetProperty(
+            Mockito.any(),
+            Mockito.any(),
+            Mockito.any(),
+            Mockito.any(),
+            Mockito.any(),
+            Mockito.any());
+    Mockito.verify(secretManager, Mockito.never())
+        .stageSecrets(
+            Mockito.any(), Mockito.any(), Mockito.any(), Mockito.anyLong(), Mockito.any());
     assertType(converted, Fileset.Type.EXTERNAL);
     Assertions.assertEquals("comment", filesets.loadFileset(converted).comment());
     // The last type change of a request is the one that counts.
@@ -292,8 +307,13 @@ public class TestFilesetCreateOverlap {
         FilesetChange.updateType(Fileset.Type.EXTERNAL));
 
     filesets.dropFileset(other);
+    Mockito.clearInvocations(secretManager);
     filesets.alterFileset(converted, FilesetChange.updateType(Fileset.Type.MANAGED));
     assertType(converted, Fileset.Type.MANAGED);
+    // An accepted conversion does reach them, so the check above is meaningful.
+    Mockito.verify(secretManager)
+        .stageSecrets(
+            Mockito.any(), Mockito.any(), Mockito.eq("fileset"), Mockito.anyLong(), Mockito.any());
   }
 
   @Test
@@ -345,45 +365,45 @@ public class TestFilesetCreateOverlap {
   }
 
   @Test
-  void testRejectingModeWithConcurrentCreates() throws Exception {
+  void testRejectingModeCanAcceptBothOfTwoConcurrentCreatesButKeepsTheData() throws Exception {
     createCatalogs(true);
-    int writers = 4;
-    for (int i = 0; i < writers; i++) {
-      createSchema("c1", "concurrent" + i);
-    }
-    ExecutorService executor = Executors.newFixedThreadPool(writers);
+    // Each create is held after its check until the other one is checked too, so neither sees the
+    // other one.
+    CyclicBarrier bothChecked = new CyclicBarrier(2);
+    Mockito.doAnswer(
+            invocation -> {
+              Object locations = invocation.callRealMethod();
+              bothChecked.await(30, TimeUnit.SECONDS);
+              return locations;
+            })
+        .when(store)
+        .listFilesetLocationsByPath(Mockito.anyString(), Mockito.anyList());
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    NameIdentifier outer;
+    NameIdentifier inner;
     try {
-      for (int round = 0; round < 10; round++) {
-        String root = location("round" + round);
-        String name = "f" + round;
-        CountDownLatch start = new CountDownLatch(1);
-        List<Future<?>> creates = new ArrayList<>();
-        for (int i = 0; i < writers; i++) {
-          String schema = "concurrent" + i;
-          creates.add(
-              executor.submit(
-                  () -> {
-                    start.await();
-                    managed(schema, name, root);
-                    return null;
-                  }));
-        }
-        start.countDown();
-
-        int succeeded = 0;
-        for (Future<?> create : creates) {
-          try {
-            create.get(30, TimeUnit.SECONDS);
-            succeeded++;
-          } catch (ExecutionException e) {
-            Assertions.assertInstanceOf(FilesetLocationOverlapException.class, e.getCause());
-          }
-        }
-        Assertions.assertEquals(1, succeeded, "round " + round);
-      }
+      Future<NameIdentifier> outerCreate =
+          executor.submit(() -> managed("s1", "outer", location("data")));
+      Future<NameIdentifier> innerCreate =
+          executor.submit(() -> managed("s2", "inner", location("data/inner")));
+      outer = outerCreate.get(30, TimeUnit.SECONDS);
+      inner = innerCreate.get(30, TimeUnit.SECONDS);
     } finally {
       executor.shutdownNow();
     }
+    // The drop check reads the locations too.
+    Mockito.reset(store);
+    File data = new File(location("data/inner/data.txt"));
+    FileUtils.writeStringToFile(data, "data", StandardCharsets.UTF_8);
+
+    for (NameIdentifier fileset : List.of(outer, inner)) {
+      Assertions.assertThrows(
+          FilesetLocationInUseException.class, () -> filesets.dropFileset(fileset));
+    }
+
+    Assertions.assertTrue(data.exists());
+    assertType(outer, Fileset.Type.MANAGED);
+    assertType(inner, Fileset.Type.MANAGED);
   }
 
   private void createCatalogs(boolean reject) {

@@ -254,29 +254,6 @@ public interface EntityStore extends Closeable {
   }
 
   /**
-   * Runs work in one transaction that holds the write lock of a metalake. Calls of this method for
-   * the same metalake run one after another, so a check and the write that depends on it can not
-   * interleave with another pair. Store calls made by the work on the same thread join the
-   * transaction, which is rolled back if the work fails.
-   *
-   * <p>While the work runs, other writes that lock the metalake wait, so the work should be short.
-   * Avoid calls to external systems in it. A caller that can not, for example because an update in
-   * the work also writes secrets, makes the other writers wait for those calls too.
-   *
-   * @param <R> the type of the result
-   * @param metalake the name of the metalake
-   * @param work the work to run
-   * @return the result of the work
-   * @throws NoSuchEntityException if the metalake does not exist
-   * @throws IOException if the work or the transaction fails
-   * @throws UnsupportedOperationException if this store cannot lock a metalake
-   */
-  default <R> R executeWithMetalakeLock(String metalake, Executable<R, IOException> work)
-      throws IOException {
-    throw new UnsupportedOperationException("This store cannot lock a metalake");
-  }
-
-  /**
    * Store the entity into the underlying storage. If the entity already exists, it will overwrite
    * the existing entity.
    *

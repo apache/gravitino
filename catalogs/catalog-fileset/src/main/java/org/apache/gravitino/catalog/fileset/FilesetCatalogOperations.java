@@ -143,7 +143,6 @@ import org.apache.gravitino.secret.SecretManager;
 import org.apache.gravitino.secret.SecretVersionChanges;
 import org.apache.gravitino.secret.SecretVersionChangesHolder;
 import org.apache.gravitino.utils.ExceptionMessages;
-import org.apache.gravitino.utils.Executable;
 import org.apache.gravitino.utils.FilesetUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
@@ -756,7 +755,6 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
         Collection<String> requestedLocations =
             Collections2.transform(filesetPathsBuilder.build().values(), Path::toString);
         if (rejectOverlappingLocations) {
-          // Checked again when the fileset is stored, where no other writer can get in between.
           overlapChecker.checkNewLocations(ident, stringId.id(), type, requestedLocations);
         } else {
           overlapChecker.warnIfOverlapping(ident, stringId.id(), type, requestedLocations);
@@ -822,20 +820,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
 
     try {
       // The existence check is advisory; the strict insert decides concurrent creates.
-      if (rejectOverlappingLocations && !disableFSOps) {
-        new FilesetLocationOverlapChecker(store)
-            .writeIfNotOverlapping(
-                ident,
-                stringId.id(),
-                type,
-                formattedStorageLocations.values(),
-                () -> {
-                  store.put(filesetEntity, false /* overwrite */);
-                  return null;
-                });
-      } else {
-        store.put(filesetEntity, false /* overwrite */);
-      }
+      store.put(filesetEntity, false /* overwrite */);
     } catch (EntityAlreadyExistsException exception) {
       throw new FilesetAlreadyExistsException(exception, "Fileset %s already exists", ident);
     } catch (NoSuchEntityException exception) {
@@ -936,34 +921,28 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     SecretVersionChangesHolder stagedSecrets = new SecretVersionChangesHolder();
     boolean alterCommitted = false;
     try {
-      Executable<FilesetEntity, IOException> update =
-          () ->
-              store.update(
-                  ident,
-                  FilesetEntity.class,
-                  Entity.EntityType.FILESET,
-                  existing -> {
-                    convertsToManaged.set(
-                        requestsManaged && existing.filesetType() == Fileset.Type.EXTERNAL);
-                    if (rejectOverlap && convertsToManaged.get()) {
-                      // Before any secret is staged.
-                      checkConversion(ident, existing);
-                    }
-                    Map<String, String> currentProperties =
-                        existing.properties() == null
-                            ? new HashMap<>()
-                            : new HashMap<>(existing.properties());
-                    Pair<FilesetChange[], SecretVersionChanges> secretResult =
-                        SecretAlterChanges.prepareFilesetChanges(
-                            secretManager, currentProperties, existing.id(), changes);
-                    stagedSecrets.set(secretResult.getRight());
-                    return updateFilesetEntity(ident, existing, secretResult.getLeft());
-                  });
-      // The lock is held from the check in the updater until the conversion is committed.
       FilesetEntity updatedFilesetEntity =
-          rejectOverlap
-              ? store.executeWithMetalakeLock(ident.namespace().level(0), update)
-              : update.execute();
+          store.update(
+              ident,
+              FilesetEntity.class,
+              Entity.EntityType.FILESET,
+              existing -> {
+                convertsToManaged.set(
+                    requestsManaged && existing.filesetType() == Fileset.Type.EXTERNAL);
+                if (rejectOverlap && convertsToManaged.get()) {
+                  // Before any secret is staged.
+                  checkConversion(ident, existing);
+                }
+                Map<String, String> currentProperties =
+                    existing.properties() == null
+                        ? new HashMap<>()
+                        : new HashMap<>(existing.properties());
+                Pair<FilesetChange[], SecretVersionChanges> secretResult =
+                    SecretAlterChanges.prepareFilesetChanges(
+                        secretManager, currentProperties, existing.id(), changes);
+                stagedSecrets.set(secretResult.getRight());
+                return updateFilesetEntity(ident, existing, secretResult.getLeft());
+              });
       alterCommitted = true;
       secretManager.commitSecrets(stagedSecrets.get());
       if (convertsToManaged.get() && !rejectOverlap) {
