@@ -100,7 +100,7 @@ public final class PolicyExecutionSpec {
    * @throws IllegalArgumentException if both a non-blank {@code timeTrigger} and {@code
    *     commitTrigger=true} are set, if {@code minIntervalMs} is set without {@code
    *     commitTrigger=true}, if {@code minIntervalMs} is negative, or if an option map has a blank
-   *     key or value
+   *     or {@code null} key or value
    */
   public static PolicyExecutionSpec of(
       @Nullable String timeTrigger,
@@ -109,6 +109,9 @@ public final class PolicyExecutionSpec {
       @Nullable Map<String, String> jobOptions,
       @Nullable Map<String, String> updaterOptions) {
     String normalizedTimeTrigger = StringUtils.isBlank(timeTrigger) ? null : timeTrigger;
+    // Validate before ImmutableMap.copyOf: a null entry would otherwise throw NullPointerException.
+    validateOptionMap(jobOptions, "jobOptions");
+    validateOptionMap(updaterOptions, "updaterOptions");
     Map<String, String> normalizedJobOptions = copyOptions(jobOptions);
     Map<String, String> normalizedUpdaterOptions = copyOptions(updaterOptions);
     boolean commitTriggered = Boolean.TRUE.equals(commitTrigger);
@@ -120,8 +123,6 @@ public final class PolicyExecutionSpec {
       Preconditions.checkArgument(
           commitTriggered, "minIntervalMs is only allowed when commitTrigger is true");
     }
-    validateOptionMap(normalizedJobOptions, "jobOptions");
-    validateOptionMap(normalizedUpdaterOptions, "updaterOptions");
     if (!hasAny(
         normalizedTimeTrigger,
         commitTrigger,
@@ -256,8 +257,8 @@ public final class PolicyExecutionSpec {
     return ImmutableMap.copyOf(options);
   }
 
-  private static void validateOptionMap(Map<String, String> options, String mapName) {
-    if (options.isEmpty()) {
+  private static void validateOptionMap(@Nullable Map<String, String> options, String mapName) {
+    if (options == null || options.isEmpty()) {
       return;
     }
     options.forEach(

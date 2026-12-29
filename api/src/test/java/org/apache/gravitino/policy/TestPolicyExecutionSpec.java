@@ -20,6 +20,8 @@ package org.apache.gravitino.policy;
 
 import com.google.common.collect.ImmutableMap;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -157,5 +159,29 @@ public class TestPolicyExecutionSpec {
             IllegalArgumentException.class,
             () -> PolicyExecutionSpec.of(null, null, null, ImmutableMap.of("uri", " "), null));
     Assertions.assertTrue(ex.getMessage().contains("jobOptions"));
+  }
+
+  @Test
+  void ofRejectsNullJobOptionsValue() {
+    Map<String, String> jobOptions = new HashMap<>();
+    jobOptions.put("spark.executor.memory", null);
+    IllegalArgumentException ex =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> PolicyExecutionSpec.of(null, null, null, jobOptions, null));
+    Assertions.assertTrue(ex.getMessage().contains("jobOptions"));
+    Assertions.assertTrue(ex.getMessage().contains("spark.executor.memory"));
+  }
+
+  @Test
+  void ofRejectsNullUpdaterOptionsValue() {
+    Map<String, String> updaterOptions = new HashMap<>();
+    updaterOptions.put("metalake", null);
+    IllegalArgumentException ex =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> PolicyExecutionSpec.of(null, null, null, null, updaterOptions));
+    Assertions.assertTrue(ex.getMessage().contains("updaterOptions"));
+    Assertions.assertTrue(ex.getMessage().contains("metalake"));
   }
 }
