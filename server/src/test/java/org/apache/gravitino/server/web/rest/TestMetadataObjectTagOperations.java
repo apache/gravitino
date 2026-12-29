@@ -49,7 +49,6 @@ import org.apache.gravitino.dto.responses.NameListResponse;
 import org.apache.gravitino.dto.responses.TagListResponse;
 import org.apache.gravitino.dto.responses.TagNameListResponse;
 import org.apache.gravitino.dto.responses.TagResponse;
-import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.TagAlreadyAssociatedException;
 import org.apache.gravitino.meta.AuditInfo;
@@ -143,37 +142,29 @@ public class TestMetadataObjectTagOperations extends BaseOperationsTest {
   }
 
   /**
-   * Hidden tag path objects return the same error as missing tags in both response formats.
+   * Rejects unsupported lookup targets before checking tag visibility in either response format.
    *
    * @param verbose Whether to request detailed tag metadata.
    */
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  public void testTagPathObjectVisibility(boolean verbose) {
-    MetadataObject hidden = MetadataObjects.parse("gravitino_hidden_123", MetadataObject.Type.TAG);
-    MetadataObject missing = MetadataObjects.parse("missing_tag", MetadataObject.Type.TAG);
-    when(tagManager.listTagsInfoForMetadataObject(metalake, hidden)).thenReturn(new Tag[0]);
-    when(tagManager.listTagsInfoForMetadataObject(metalake, missing))
-        .thenThrow(new NoSuchMetadataObjectException("Tag does not exist"));
-
-    for (MetadataObject object : new MetadataObject[] {hidden, missing}) {
+  public void testUnsupportedLookupTargets(boolean verbose) {
+    for (String path : new String[] {"tag/GRAVITINO_HIDDEN_123", "tag/missing_tag", "policy/foo"}) {
       try (Response response =
           target(basePath(metalake))
-              .path("tag")
-              .path(object.fullName())
+              .path(path)
               .path("tags")
               .queryParam("details", verbose)
               .request(MediaType.APPLICATION_JSON_TYPE)
               .accept("application/vnd.gravitino.v1+json")
               .get()) {
-        Assertions.assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
+        Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
         ErrorResponse error = response.readEntity(ErrorResponse.class);
-        Assertions.assertEquals(ErrorConstants.NOT_FOUND_CODE, error.getCode());
-        Assertions.assertEquals(
-            NoSuchMetadataObjectException.class.getSimpleName(), error.getType());
+        Assertions.assertEquals(ErrorConstants.ILLEGAL_ARGUMENTS_CODE, error.getCode());
+        Assertions.assertEquals(IllegalArgumentException.class.getSimpleName(), error.getType());
       }
     }
-    Mockito.verify(tagManager, Mockito.never()).listTagsInfoForMetadataObject(metalake, hidden);
+    Mockito.verifyNoInteractions(tagManager);
   }
 
   @Test
