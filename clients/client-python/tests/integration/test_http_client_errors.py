@@ -125,6 +125,12 @@ class TestHTTPClientErrors(unittest.TestCase):
         self.origin = f"http://127.0.0.1:{self.server.server_port}"
         self.client = HTTPClient(self.origin)
 
+    def _retry_client(self, attempts=3, **settings):
+        config = {"gravitino_client_max_attempts": attempts, **settings}
+        client = HTTPClient(self.origin, client_config=config)
+        self.addCleanup(client.close)
+        return client
+
     def test_attempt_limit_includes_initial_version_read(self):
         busy = (
             503,
@@ -182,40 +188,26 @@ class TestHTTPClientErrors(unittest.TestCase):
         )
 
     def test_lost_job_response_is_not_replayed(self):
-        client = HTTPClient(
-            self.origin, client_config={"gravitino_client_max_attempts": 3}
+        lake = GravitinoMetalake(
+            MetalakeDTO("lake", None, {}, None), self._retry_client()
         )
-        lake = GravitinoMetalake(MetalakeDTO("lake", None, {}, None), client)
         with self.assertRaises(RemoteDisconnected):
             lake.run_job("job", {})
-        self.assertEqual(
-            [
-                (
-                    "/api/metalakes/lake/jobs/runs",
-                    {"jobTemplateName": "job", "jobConf": {}},
-                )
-            ],
-            self.server.jobs,
-        )
+        payload = {"jobTemplateName": "job", "jobConf": {}}
+        self.assertEqual([("/api/metalakes/lake/jobs/runs", payload)], self.server.jobs)
 
     def test_fileset_rename_get_is_not_replayed(self):
-        client = HTTPClient(
-            self.origin, client_config={"gravitino_client_max_attempts": 3}
-        )
         catalog = FilesetCatalog(
             Namespace.of("lake"),
             name="files",
             catalog_type=Catalog.Type.FILESET,
             provider="hadoop",
             audit=AuditDTO(),
-            rest_client=client,
+            rest_client=self._retry_client(),
         )
+        header = FilesetAuditConstants.HTTP_HEADER_FILESET_DATA_OPERATION
         operation = FilesetDataOperation.RENAME.name
-        CallerContextHolder.set(
-            CallerContext(
-                {FilesetAuditConstants.HTTP_HEADER_FILESET_DATA_OPERATION: operation}
-            )
-        )
+        CallerContextHolder.set(CallerContext({header: operation}))
         self.server.replies = [(503, b"")]
         with self.assertRaises(HTTPResponseException):
             catalog.get_file_location(NameIdentifier.of("schema", "fileset"), "/file")
@@ -224,13 +216,7 @@ class TestHTTPClientErrors(unittest.TestCase):
         self.assertIsNone(CallerContextHolder.get())
 
     def test_progressing_body_can_finish_after_budget(self):
-        client = HTTPClient(
-            self.origin,
-            client_config={
-                "gravitino_client_max_attempts": 2,
-                "gravitino_client_retry_timeout": 0.25,
-            },
-        )
+        client = self._retry_client(attempts=2, gravitino_client_retry_timeout=0.25)
         start = time.monotonic()
         response = client.get("slow", retry_safe=True)
         self.assertGreater(time.monotonic() - start, 0.25)

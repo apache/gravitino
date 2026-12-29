@@ -66,6 +66,12 @@ class TestHTTPClientRetries(unittest.TestCase):
     def _advance(self, seconds):
         self.now += seconds
 
+    def _timed(self, events):
+        """Advance the clock before each mock call returns or raises."""
+        for seconds, outcome in events:
+            self._advance(seconds)
+            yield outcome
+
     @staticmethod
     def _client(attempts=2, auth=None, **settings):
         return HTTPClient(
@@ -80,6 +86,17 @@ class TestHTTPClientRetries(unittest.TestCase):
             "metadata", retry_safe=True, error_handler=REST_ERROR_HANDLER, **kwargs
         )
 
+    def _assert_no_retry(self, failure, expected):
+        self.open.reset_mock()
+        self.sleep.reset_mock()
+        self.open.side_effect = [failure, AssertionError("Unexpected retry")]
+        with self.assertRaises(expected) as raised:
+            self._read(self._client())
+        self.open.assert_called_once()
+        self.sleep.assert_not_called()
+        self.assertIs(type(raised.exception), expected)
+        return raised.exception
+
     def test_only_service_unavailable_pair_retries_structured_errors(self):
         for status, code, exception in (
             (502, 1007, ConnectionFailedException),
@@ -90,24 +107,16 @@ class TestHTTPClientRetries(unittest.TestCase):
             (504, 1013, ServiceUnavailableException),
         ):
             with self.subTest(status=status, code=code):
-                self.open.side_effect = [_error(status, code, "1")]
-                with self.assertRaises(exception) as raised:
-                    self._read(self._client())
-                self.assertIs(type(raised.exception), exception)
-        self.sleep.assert_not_called()
+                self._assert_no_retry(_error(status, code, "1"), exception)
 
     def test_terminal_status_and_oauth_error_ignore_hints(self):
         for status in (401, 403, 404, 500, 302):
             with self.subTest(status=status):
-                self.open.side_effect = [_error(status, hint="1")]
-                with self.assertRaises(HTTPResponseException) as raised:
-                    self._read(self._client())
-                self.assertEqual(status, raised.exception.status_code)
-        self.open.side_effect = [_error(503, body=b'{"error":"invalid_client"}')]
-        with self.assertRaises(RESTException) as raised:
-            self._read(self._client())
-        self.assertNotIsInstance(raised.exception, HTTPResponseException)
-        self.sleep.assert_not_called()
+                error = _error(status, hint="1")
+                failure = self._assert_no_retry(error, HTTPResponseException)
+                self.assertEqual(status, failure.status_code)
+        oauth = _error(503, hint="1", body=b'{"error":"invalid_client"}')
+        self._assert_no_retry(oauth, RESTException)
 
     def test_only_final_error_reaches_handler(self):
         handler = Mock(spec=ErrorHandler, wraps=REST_ERROR_HANDLER)
@@ -134,11 +143,8 @@ class TestHTTPClientRetries(unittest.TestCase):
             IncompleteRead(b"partial"),
         ):
             with self.subTest(failure=failure):
-                self.open.side_effect = [failure]
-                with self.assertRaises(type(failure)) as raised:
-                    self._read(self._client())
-                self.assertIs(failure, raised.exception)
-        self.sleep.assert_not_called()
+                raised = self._assert_no_retry(failure, type(failure))
+                self.assertIs(raised, failure)
         last = URLError(TimeoutError())
         self.open.side_effect = [URLError(ConnectionRefusedError()), last]
         with self.assertRaises(URLError) as raised:
@@ -197,34 +203,20 @@ class TestHTTPClientRetries(unittest.TestCase):
         self.open.assert_not_called()
 
     def test_default_budget_follows_effective_timeout(self):
-        def slow_failure(request, timeout):
-            self._advance(timeout)
-            raise TimeoutError()
-
-        self.open.side_effect = slow_failure
+        self.open.side_effect = self._timed([(2, TimeoutError())])
         with self.assertRaises(TimeoutError):
             self._read(self._client(), timeout=2)
-        self.assertEqual(2, self.now)
+        self.assertEqual(2, self.open.call_args.kwargs["timeout"])
         self.sleep.assert_not_called()
 
     def test_budget_charges_auth_requests_and_backoff(self):
-        timeouts = []
-
-        def send(request, timeout):
-            timeouts.append(timeout)
-            if len(timeouts) < 3:
-                self._advance(10)
-                raise _error(503, hint="1")
-            return Mock()
-
-        def get_token():
-            self._advance(0.5)
-            return b"token"
-
         auth = Mock()
-        auth.get_token_data.side_effect = get_token
-        self.open.side_effect = send
+        auth.get_token_data.side_effect = self._timed([(0.5, b"token")] * 3)
+        self.open.side_effect = self._timed(
+            [(10, _error(503, hint="1")), (10, _error(503, hint="1")), (0, Mock())]
+        )
         self._read(self._client("3", auth, gravitino_client_retry_timeout="25"))
+        timeouts = [call.kwargs["timeout"] for call in self.open.call_args_list]
         self.assertEqual([10, 10, 1.5], timeouts)
 
     def test_retry_after_seconds_dates_and_invalid_values(self):
@@ -264,10 +256,9 @@ class TestHTTPClientRetries(unittest.TestCase):
     def test_no_wait_if_delay_exhausts_budget(self):
         for hint in ("10", "11", "9" * 5000):
             with self.subTest(hint=hint):
-                self.open.side_effect = [_error(503, 1013, hint)]
-                with self.assertRaises(ServiceUnavailableException):
-                    self._read(self._client())
-        self.sleep.assert_not_called()
+                self._assert_no_retry(
+                    _error(503, 1013, hint), ServiceUnavailableException
+                )
 
     def test_oversleep_keeps_failure_without_new_authentication(self):
         auth = Mock()
@@ -290,26 +281,23 @@ class TestHTTPClientRetries(unittest.TestCase):
         self.open.assert_called_once()
 
     def test_budget_expires_during_authentication(self):
-        def delayed_token():
-            self._advance(10)
-            return b"token"
-
-        auth = Mock()
-        auth.get_token_data.side_effect = delayed_token
-        with self.assertRaises(TimeoutError):
-            self._read(self._client(auth=auth))
-        self.open.assert_not_called()
-
-        def fail_then_expire(request, timeout):
-            auth.get_token_data.side_effect = delayed_token
-            raise _error(503, 1013)
-
-        auth.get_token_data.side_effect = None
-        auth.get_token_data.return_value = b"first"
-        self.open.side_effect = fail_then_expire
-        with self.assertRaises(ServiceUnavailableException):
-            self._read(self._client(auth=auth))
-        self.open.assert_called_once()
+        for tokens, expected, sends in (
+            ([(10, b"first")], TimeoutError, 0),
+            ([(0, b"first"), (10, b"second")], ServiceUnavailableException, 1),
+        ):
+            with self.subTest(expired_on_attempt=len(tokens)):
+                auth = Mock()
+                auth.get_token_data.side_effect = self._timed(tokens)
+                self.open.reset_mock()
+                replies = [_error(503, 1013)] if sends else []
+                self.open.side_effect = [
+                    *replies,
+                    AssertionError("Request after expiry"),
+                ]
+                with self.assertRaises(expected):
+                    self._read(self._client(auth=auth))
+                self.assertEqual(len(tokens), auth.get_token_data.call_count)
+                self.assertEqual(sends, self.open.call_count)
 
     def test_response_read_timeout_refreshes_auth_and_preserves_target(self):
         auth = Mock()
@@ -328,20 +316,12 @@ class TestHTTPClientRetries(unittest.TestCase):
             self.assertEqual("x", request.get_header("X"))
 
     def test_late_completion_returns_success(self):
-        def read_body():
-            self._advance(11)
-            return b"late"
-
-        self.open.return_value.read.side_effect = read_body
+        self.open.return_value.read.side_effect = self._timed([(11, b"late")])
         self.assertEqual(b"late", self._read(self._client()).body)
         self.open.assert_called_once()
 
     def test_late_failure_keeps_domain_error(self):
-        def exchange(request, timeout):
-            self._advance(11)
-            raise _error(503, 1013)
-
-        self.open.side_effect = exchange
+        self.open.side_effect = self._timed([(11, _error(503, 1013))])
         with self.assertRaises(ServiceUnavailableException):
             self._read(self._client())
         self.open.assert_called_once()
