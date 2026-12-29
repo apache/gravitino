@@ -49,11 +49,7 @@ import org.apache.gravitino.exceptions.PolicyAlreadyExistsException;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
-<<<<<<< HEAD
-=======
 import org.apache.gravitino.policy.sql.InputReference;
-import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
->>>>>>> d42367e88 ([#16150] fix: validate metadata targets and read restrictions (#16151))
 import org.apache.gravitino.policy.sql.RestrictedSqlExpressionParserFacade;
 import org.apache.gravitino.policy.sql.SqlDefinition;
 import org.apache.gravitino.policy.sql.SqlExpression;
@@ -438,21 +434,15 @@ public class PolicyManager implements PolicyDispatcher {
   private static void validateReadRestrictionContent(
       Policy.BuiltInType policyType, PolicyContent content) {
     if (policyType == Policy.BuiltInType.ROW_FILTER && content instanceof RowFilterContent) {
-<<<<<<< HEAD
-      RestrictedSqlExpressionParserFacade.validateRowFilter(
-          ((RowFilterContent) content).expression());
-=======
       SqlDefinition definition =
           RestrictedSqlExpressionParserFacade.parseRowFilter(
               ((RowFilterContent) content).expression());
-      attributeAllowlists.validate(definition.body());
       Set<String> referenced = new HashSet<>();
       collectInputReferences(definition.body(), referenced);
       for (String parameter : definition.parameters().keySet()) {
         Preconditions.checkArgument(
             referenced.contains(parameter), "Unused row-filter parameter: %s", parameter);
       }
->>>>>>> d42367e88 ([#16150] fix: validate metadata targets and read restrictions (#16151))
     } else if (policyType == Policy.BuiltInType.COLUMN_MASK
         && content instanceof ColumnMaskContent) {
       RestrictedSqlExpressionParserFacade.validateColumnMask(
