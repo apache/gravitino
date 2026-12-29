@@ -1156,9 +1156,9 @@ public abstract class BaseCatalog extends AbstractCatalog {
   protected CatalogView toFlinkView(View view) {
     org.apache.flink.table.api.Schema.Builder builder = buildSchemaFromColumns(view.columns());
     List<String> dialects = viewDialectFallbackOrder();
-    String sql =
+    SQLRepresentation representation =
         dialects.stream()
-            .map(d -> view.sqlFor(d).map(SQLRepresentation::sql))
+            .map(view::sqlFor)
             .filter(Optional::isPresent)
             .map(Optional::get)
             .findFirst()
@@ -1170,7 +1170,18 @@ public abstract class BaseCatalog extends AbstractCatalog {
                             view.name(), catalogName(), dialects)));
 
     Map<String, String> properties = viewPropertiesWithSecrets(view);
-    return CatalogView.of(builder.build(), view.comment(), sql, sql, properties);
+    String sql = representation.sql();
+    String expanded = representation.expandedSql();
+    return CatalogView.of(
+        builder.build(),
+        view.comment(),
+        sql,
+        Dialects.HIVE.equalsIgnoreCase(representation.dialect())
+                && expanded != null
+                && !expanded.trim().isEmpty()
+            ? expanded
+            : sql,
+        properties);
   }
 
   private static Map<String, String> viewPropertiesWithSecrets(View view) {

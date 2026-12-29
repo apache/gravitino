@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.tag;
 
+import com.google.common.base.Preconditions;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -94,6 +95,7 @@ public class EffectiveTagResolver {
    * @return Effective tags with sources in deterministic nearest-assignment order.
    */
   public ResolvedTag[] resolveWithSources(String metalake, MetadataObject metadataObject) {
+    MetadataObjectUtil.checkTagLookupTarget(metadataObject);
     MetadataObjectUtil.checkMetadataObject(metalake, metadataObject);
     return resolveWithSources(
         metadataObject, object -> loadTags(metalake, normalizeForLookup(metalake, object), false));
@@ -188,9 +190,11 @@ public class EffectiveTagResolver {
    */
   public Map<MetadataObject, ResolvedTag[]> resolveWithSources(
       String metalake, List<MetadataObject> metadataObjects) {
+    Preconditions.checkArgument(metadataObjects != null, "Metadata objects cannot be null");
     if (metadataObjects.isEmpty()) {
       return new LinkedHashMap<>();
     }
+    metadataObjects.forEach(MetadataObjectUtil::checkTagLookupTarget);
     MetadataObjectUtil.checkMetadataObjects(metalake, metadataObjects);
     Map<MetadataObject, List<MetadataObject>> resolutionOrders = new LinkedHashMap<>();
     Map<MetadataObject, MetadataObject> normalizedObjects = new LinkedHashMap<>();
@@ -300,6 +304,14 @@ public class EffectiveTagResolver {
   }
 
   private List<TagEntity> loadTags(String metalake, MetadataObject object, boolean allowMissing) {
+    if (object.type() == MetadataObject.Type.TAG || object.type() == MetadataObject.Type.POLICY) {
+      if (allowMissing) {
+        return Collections.emptyList();
+      }
+      throw new IllegalArgumentException(
+          String.format(
+              "Cannot resolve tags for unsupported metadata object type %s", object.type()));
+    }
     NameIdentifier identifier = MetadataObjectUtil.toEntityIdent(metalake, object);
     Entity.EntityType entityType = MetadataObjectUtil.toEntityType(object);
     try {
