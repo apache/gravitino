@@ -246,6 +246,8 @@ class TableUpdateRequest:
 
         def __post_init__(self) -> None:
             self._type = "addColumn"
+            if self._position is None:
+                self._position = TableChange.ColumnPosition.default_pos()
 
         def validate(self) -> None:
             """
