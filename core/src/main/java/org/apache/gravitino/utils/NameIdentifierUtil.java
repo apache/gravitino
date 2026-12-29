@@ -39,6 +39,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.apache.gravitino.Entity;
@@ -56,6 +57,8 @@ import org.apache.gravitino.exceptions.IllegalNameIdentifierException;
  * schema.
  */
 public class NameIdentifierUtil {
+
+  private static final Pattern DOTTED_TOPIC_NAME = Pattern.compile("[a-zA-Z0-9._-]{1,249}");
 
   private NameIdentifierUtil() {}
 
@@ -677,6 +680,14 @@ public class NameIdentifierUtil {
     Preconditions.checkArgument(
         ident != null && entityType != null, "The identifier and entity type must not be null");
 
+    if (entityType == Entity.EntityType.TOPIC && ident.name().contains(".")) {
+      checkTopic(ident);
+      if (DOTTED_TOPIC_NAME.matcher(ident.name()).matches()
+          && !ident.name().equals(".")
+          && !ident.name().equals("..")) {
+        return;
+      }
+    }
     if (entityType != GLOSSARY_TERM && ident.name().contains(".")) {
       throw new IllegalNameIdentifierException(
           "The %s name '%s' is unsupported because '.' is reserved as the qualified-name "

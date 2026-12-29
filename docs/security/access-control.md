@@ -78,15 +78,18 @@ both type and name, since the same name can exist at more than one type.
 
 ##### Local names containing one or more dots {#names-containing-dots}
 
+For [Kafka topics](../kafka-catalog.md#topic-naming-rules), only the first two dots separate
+the catalog, schema and topic. Later dots belong to the topic name.
+
 ::::caution
-When authorization is enabled, Gravitino cannot authorize a federated object whose local name
+Except for existing Kafka topics, Gravitino cannot authorize a federated object whose local name
 contains one or more dots (`.`), because dots separate the components of a qualified metadata object name.
 Loading such an object returns `400 Bad Request`. If a connector returns one of these objects in a
 list, Gravitino rejects the entire list request with `400 Bad Request` and identifies the unsupported
 name instead of returning a partial result. Consequently, one object with a dotted name can prevent
 all sibling objects from appearing in list APIs.
 
-Rename or recreate the object in the source system with a name that does not contain dots before
+For affected objects, rename or recreate the object in the source system with a name that does not contain dots before
 using it with authorization. When authorization is disabled, existing source objects whose names
 are supported by the connector can still be listed and loaded.
 ::::

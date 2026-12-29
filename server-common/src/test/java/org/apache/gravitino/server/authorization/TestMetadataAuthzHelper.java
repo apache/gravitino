@@ -128,7 +128,7 @@ public class TestMetadataAuthzHelper {
   @ParameterizedTest
   @EnumSource(
       value = Entity.EntityType.class,
-      names = {"TABLE", "TOPIC"})
+      names = {"TABLE", "VIEW"})
   public void testFilterRejectsDottedExternalObjectName(Entity.EntityType entityType) {
     NameIdentifier[] identifiers = {
       NameIdentifier.of("testMetalake", "testCatalog", "testSchema", "object.with.dot")
@@ -817,9 +817,14 @@ public class TestMetadataAuthzHelper {
         .thenAnswer(
             invocation -> {
               MetadataObject object = invocation.getArgument(2);
-              return object.type() == MetadataObject.Type.TOPIC && "t1".equals(object.name());
+              return object.type() == MetadataObject.Type.TOPIC
+                  && "orders.created".equals(object.name());
             });
-    NameIdentifier[] identifiers = topics(3);
+    NameIdentifier[] identifiers = {
+      NameIdentifierUtil.ofTopic("testMetalake", "testCatalog", "s1", "orders"),
+      NameIdentifierUtil.ofTopic("testMetalake", "testCatalog", "s1", "orders.created"),
+      NameIdentifierUtil.ofTopic("testMetalake", "testCatalog", "s1", "orders.created.v1")
+    };
     withAuthorizer(
         authorizer,
         () -> {
