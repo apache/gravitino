@@ -277,6 +277,18 @@ public abstract class GravitinoPaimonCatalog extends BaseCatalog {
     };
   }
 
+  /**
+   * Drops a Paimon table entry by delegating to Gravitino's {@code purgeTable} instead of {@code
+   * dropTable}.
+   *
+   * <p>Paimon's {@code dropTable} removes both table metadata and data while skipping the trash,
+   * which matches Gravitino's {@code purgeTable} semantics. Consequently, Gravitino's Paimon
+   * catalog rejects {@code dropTable} with {@link UnsupportedOperationException} and requires
+   * {@code purgeTable} to remove a table.
+   *
+   * @param ident the Gravitino name identifier of the table to drop
+   * @return {@code true} if the table existed and was purged, {@code false} otherwise
+   */
   @Override
   protected boolean dropTableEntry(NameIdentifier ident) {
     return catalog().asTableCatalog().purgeTable(ident);

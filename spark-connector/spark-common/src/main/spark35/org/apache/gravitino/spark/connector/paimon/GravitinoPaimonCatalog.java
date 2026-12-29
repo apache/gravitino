@@ -236,6 +236,18 @@ public class GravitinoPaimonCatalog extends BaseCatalog
     return new SparkTransformConverter(true);
   }
 
+  /**
+   * Drops a Paimon table by delegating to Gravitino's {@code purgeTable} instead of {@code
+   * dropTable}.
+   *
+   * <p>Paimon's {@code dropTable} removes both table metadata and data while skipping the trash,
+   * which matches Gravitino's {@code purgeTable} semantics. Consequently, Gravitino's Paimon
+   * catalog rejects {@code dropTable} with {@link UnsupportedOperationException} and requires
+   * {@code purgeTable} to remove a table.
+   *
+   * @param ident the Spark table identifier
+   * @return {@code true} if the table existed and was purged, {@code false} otherwise
+   */
   @Override
   public boolean dropTable(Identifier ident) {
     sparkCatalog.invalidateTable(ident);
