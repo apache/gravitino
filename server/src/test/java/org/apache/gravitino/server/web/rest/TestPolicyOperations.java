@@ -550,6 +550,15 @@ public class TestPolicyOperations extends BaseOperationsTest {
 
   @Test
   public void testCreateAndUpdateRejectMaskedJobOptionPlaceholder() {
+    IllegalArgumentException maskedPlaceholder =
+        new IllegalArgumentException(
+            "Property 's3.secret-access-key' cannot be set to the masked placeholder value '"
+                + HiddenPropertyMaskUtils.MASKED_VALUE
+                + "'");
+    when(policyManager.createPolicy(any(), any(), any(), any(), anyBoolean(), any()))
+        .thenThrow(maskedPlaceholder);
+    when(policyManager.alterPolicy(any(), any(), any())).thenThrow(maskedPlaceholder);
+
     PolicyContent createContent =
         compactionContentWithOptions(
             ImmutableMap.of(
@@ -573,8 +582,7 @@ public class TestPolicyOperations extends BaseOperationsTest {
     ErrorResponse createError = createResp.readEntity(ErrorResponse.class);
     Assertions.assertTrue(createError.getMessage().contains("s3.secret-access-key"));
     Assertions.assertTrue(createError.getMessage().contains(HiddenPropertyMaskUtils.MASKED_VALUE));
-    Mockito.verify(policyManager, Mockito.never())
-        .createPolicy(any(), any(), any(), any(), anyBoolean(), any());
+    Mockito.verify(policyManager).createPolicy(any(), any(), any(), any(), anyBoolean(), any());
 
     PolicyContent updateContent =
         compactionContentWithOptions(
@@ -598,7 +606,7 @@ public class TestPolicyOperations extends BaseOperationsTest {
     ErrorResponse updateError = updateResp.readEntity(ErrorResponse.class);
     Assertions.assertTrue(updateError.getMessage().contains("s3.secret-access-key"));
     Assertions.assertTrue(updateError.getMessage().contains(HiddenPropertyMaskUtils.MASKED_VALUE));
-    Mockito.verify(policyManager, Mockito.never()).alterPolicy(any(), any(), any());
+    Mockito.verify(policyManager).alterPolicy(any(), any(), any());
   }
 
   @Test

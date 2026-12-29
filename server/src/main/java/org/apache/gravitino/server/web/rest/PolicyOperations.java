@@ -23,7 +23,11 @@ import static org.apache.gravitino.dto.util.DTOConverters.fromDTO;
 import com.codahale.metrics.annotation.ResponseMetered;
 import com.codahale.metrics.annotation.Timed;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
+import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.servlet.http.HttpServletRequest;
 import javax.ws.rs.DELETE;
@@ -40,7 +44,9 @@ import javax.ws.rs.core.Context;
 import javax.ws.rs.core.Response;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.RelationalEntity;
+import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
 import org.apache.gravitino.dto.policy.PolicyAssociationSelectorDTO;
+import org.apache.gravitino.dto.policy.PolicyContentDTO;
 import org.apache.gravitino.dto.policy.PolicyDTO;
 import org.apache.gravitino.dto.requests.PolicyCreateRequest;
 import org.apache.gravitino.dto.requests.PolicySetRequest;
@@ -63,6 +69,7 @@ import org.apache.gravitino.policy.HiddenPolicyTag;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyChange;
 import org.apache.gravitino.policy.PolicyDispatcher;
+import org.apache.gravitino.secret.SecretPropertyUtils;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationMetadata;
@@ -165,7 +172,6 @@ public class PolicyOperations {
           httpRequest,
           () -> {
             request.validate();
-            PolicyContentMask.rejectMaskedPlaceholders(request.getPolicyContent());
             NameIdentifierUtil.checkMetadataObjectName(
                 NameIdentifierUtil.ofPolicy(metalake, request.getName()), Entity.EntityType.POLICY);
             PolicyEntity policy =
@@ -237,11 +243,6 @@ public class PolicyOperations {
           httpRequest,
           () -> {
             request.validate();
-            request.getUpdates().stream()
-                .filter(update -> update instanceof PolicyUpdateRequest.UpdatePolicyContentRequest)
-                .map(update -> (PolicyUpdateRequest.UpdatePolicyContentRequest) update)
-                .forEach(
-                    update -> PolicyContentMask.rejectMaskedPlaceholders(update.getNewContent()));
             PolicyChange[] changes =
                 request.getUpdates().stream()
                     .map(PolicyUpdateRequest::policyChange)
@@ -406,7 +407,7 @@ public class PolicyOperations {
             .withComment(policy.comment())
             .withPolicyType(policyType)
             .withEnabled(policy.enabled())
-            .withContent(PolicyContentMask.maskForResponse(DTOConverters.toDTO(policy.content())))
+            .withContent(maskPolicyContent(DTOConverters.toDTO(policy.content())))
             .withInherited(inherited)
             .withAudit(DTOConverters.toDTO(policy.auditInfo()));
 
@@ -419,5 +420,109 @@ public class PolicyOperations {
             .relationValue()
             .map(PolicyAssociationSelectorSerde::deserialize)
             .orElseGet(AllValuesSelector::get));
+  }
+
+  @Nullable
+  private static PolicyContentDTO maskPolicyContent(@Nullable PolicyContentDTO content) {
+    if (!(content instanceof PolicyContentDTO.ExecutionPeersDTO)) {
+      return content;
+    }
+    PolicyContentDTO.ExecutionPeersDTO peers = (PolicyContentDTO.ExecutionPeersDTO) content;
+    Map<String, String> jobOptions = maskOptionMap(peers.jobOptions());
+    Map<String, String> updaterOptions = maskOptionMap(peers.updaterOptions());
+    if (jobOptions.equals(peers.jobOptions()) && updaterOptions.equals(peers.updaterOptions())) {
+      return content;
+    }
+    Map<String, String> maskedJobOptions = emptyToNull(jobOptions);
+    Map<String, String> maskedUpdaterOptions = emptyToNull(updaterOptions);
+    if (content instanceof PolicyContentDTO.IcebergCompactionContentDTO) {
+      PolicyContentDTO.IcebergCompactionContentDTO compaction =
+          (PolicyContentDTO.IcebergCompactionContentDTO) content;
+      return PolicyContentDTO.IcebergCompactionContentDTO.builder()
+          .withMinDataFileMse(compaction.minDataFileMse())
+          .withMinDeleteFileNumber(compaction.minDeleteFileNumber())
+          .withDataFileMseWeight(compaction.dataFileMseWeight())
+          .withDeleteFileNumberWeight(compaction.deleteFileNumberWeight())
+          .withMaxPartitionNum(compaction.maxPartitionNum())
+          .withRewriteStrategy(compaction.rewriteStrategy())
+          .withSortOrder(compaction.sortOrder())
+          .withRewriteOptions(compaction.rewriteOptions())
+          .withTimeTrigger(compaction.timeTrigger())
+          .withCommitTrigger(compaction.commitTrigger())
+          .withMinIntervalMs(compaction.minIntervalMs())
+          .withJobOptions(maskedJobOptions)
+          .withUpdaterOptions(maskedUpdaterOptions)
+          .build();
+    }
+    if (content instanceof PolicyContentDTO.IcebergOrphanFileRemovalContentDTO) {
+      PolicyContentDTO.IcebergOrphanFileRemovalContentDTO orphan =
+          (PolicyContentDTO.IcebergOrphanFileRemovalContentDTO) content;
+      return PolicyContentDTO.IcebergOrphanFileRemovalContentDTO.builder()
+          .withOlderThanDays(orphan.olderThanDays())
+          .withLocation(orphan.location())
+          .withDryRun(orphan.dryRun())
+          .withPrefixListing(orphan.prefixListing())
+          .withTimeTrigger(orphan.timeTrigger())
+          .withCommitTrigger(orphan.commitTrigger())
+          .withMinIntervalMs(orphan.minIntervalMs())
+          .withJobOptions(maskedJobOptions)
+          .withUpdaterOptions(maskedUpdaterOptions)
+          .build();
+    }
+    if (content instanceof PolicyContentDTO.IcebergSnapshotExpirationContentDTO) {
+      PolicyContentDTO.IcebergSnapshotExpirationContentDTO expiration =
+          (PolicyContentDTO.IcebergSnapshotExpirationContentDTO) content;
+      return PolicyContentDTO.IcebergSnapshotExpirationContentDTO.builder()
+          .withOlderThanDays(expiration.olderThanDays())
+          .withRetainLast(expiration.retainLast())
+          .withStreamResults(expiration.streamResults())
+          .withTimeTrigger(expiration.timeTrigger())
+          .withCommitTrigger(expiration.commitTrigger())
+          .withMinIntervalMs(expiration.minIntervalMs())
+          .withJobOptions(maskedJobOptions)
+          .withUpdaterOptions(maskedUpdaterOptions)
+          .build();
+    }
+    if (content instanceof PolicyContentDTO.IcebergRewriteManifestsContentDTO) {
+      PolicyContentDTO.IcebergRewriteManifestsContentDTO rewrite =
+          (PolicyContentDTO.IcebergRewriteManifestsContentDTO) content;
+      return PolicyContentDTO.IcebergRewriteManifestsContentDTO.builder()
+          .withManifestCountThreshold(rewrite.manifestCountThreshold())
+          .withSpecId(rewrite.specId())
+          .withUseCaching(rewrite.useCaching())
+          .withTimeTrigger(rewrite.timeTrigger())
+          .withCommitTrigger(rewrite.commitTrigger())
+          .withMinIntervalMs(rewrite.minIntervalMs())
+          .withJobOptions(maskedJobOptions)
+          .withUpdaterOptions(maskedUpdaterOptions)
+          .build();
+    }
+    throw new IllegalStateException(
+        "Unsupported executable policy content type: " + content.getClass().getName());
+  }
+
+  private static Map<String, String> maskOptionMap(Map<String, String> options) {
+    if (options == null || options.isEmpty()) {
+      return options == null ? Collections.emptyMap() : options;
+    }
+    Map<String, String> masked = new LinkedHashMap<>();
+    boolean changed = false;
+    for (Map.Entry<String, String> entry : options.entrySet()) {
+      String key = entry.getKey();
+      String value = entry.getValue();
+      if (SecretPropertyUtils.isSensitivePropertyKey(key)
+          || SecretPropertyUtils.isSecretProperty(key, value)) {
+        masked.put(key, HiddenPropertyMaskUtils.MASKED_VALUE);
+        changed = true;
+      } else {
+        masked.put(key, value);
+      }
+    }
+    return changed ? Collections.unmodifiableMap(masked) : options;
+  }
+
+  @Nullable
+  private static Map<String, String> emptyToNull(Map<String, String> options) {
+    return options == null || options.isEmpty() ? null : options;
   }
 }
