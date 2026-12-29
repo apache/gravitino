@@ -19,6 +19,13 @@
 
 package org.apache.gravitino.spark.connector.plugin;
 
+import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
+import org.apache.gravitino.spark.connector.catalog.SparkCatalogKind;
+import org.apache.gravitino.spark.connector.paimon.GravitinoPaimonCatalogSpark40;
+import org.apache.spark.api.plugin.DriverPlugin;
+import org.apache.spark.api.plugin.SparkPlugin;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -32,5 +39,53 @@ public class TestGravitinoSparkPlugin {
   @Test
   void testTheBindingsThisModuleDeclaresAreComplete() {
     Assertions.assertNotNull(new GravitinoSparkPlugin().driverPlugin());
+  }
+
+  @Test
+  void testPaimonCatalogBinding() {
+    GravitinoDriverPlugin driver =
+        (GravitinoDriverPlugin) new GravitinoSparkPlugin().driverPlugin();
+    Assertions.assertEquals(
+        GravitinoPaimonCatalogSpark40.class.getName(),
+        driver.catalogClassName(SparkCatalogKind.LAKEHOUSE_PAIMON));
+  }
+
+  @Test
+  void testDriverPluginStartsWithoutPaimon() throws Exception {
+    URL classes = GravitinoSparkPlugin.class.getProtectionDomain().getCodeSource().getLocation();
+    try (URLClassLoader loader =
+        new URLClassLoader(new URL[] {classes}, GravitinoSparkPlugin.class.getClassLoader()) {
+          @Override
+          protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+            if (name.startsWith("org.apache.paimon.")) {
+              throw new ClassNotFoundException(name);
+            }
+            if (name.startsWith("org.apache.gravitino.spark.connector.")) {
+              synchronized (getClassLoadingLock(name)) {
+                Class<?> loaded = findLoadedClass(name);
+                if (loaded == null) {
+                  loaded = findClass(name);
+                }
+                if (resolve) {
+                  resolveClass(loaded);
+                }
+                return loaded;
+              }
+            }
+            return super.loadClass(name, resolve);
+          }
+        }) {
+      Assertions.assertThrows(
+          NoClassDefFoundError.class,
+          () -> loader.loadClass(GravitinoPaimonCatalogSpark40.class.getName()));
+      SparkPlugin plugin =
+          (SparkPlugin)
+              loader.loadClass(GravitinoSparkPlugin.class.getName()).getConstructor().newInstance();
+      Class<?> kind = loader.loadClass(SparkCatalogKind.class.getName());
+      DriverPlugin driver = plugin.driverPlugin();
+      Method lookup = driver.getClass().getDeclaredMethod("catalogClassName", kind);
+      lookup.setAccessible(true);
+      Assertions.assertNull(lookup.invoke(driver, kind.getField("LAKEHOUSE_PAIMON").get(null)));
+    }
   }
 }

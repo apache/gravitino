@@ -33,15 +33,12 @@ import org.apache.spark.api.plugin.SparkPlugin;
 /**
  * The entrypoint for Apache Gravitino Spark connector on Spark 4.0.
  *
- * <p>Every supported Spark version has a class of this name in this package, which is what users
- * name in {@code spark.plugins}. Each one binds the classes its own Spark version needs, as
- * compile-time class references, so a renamed or missing class fails the build rather than the
- * session, and a jar can only bind classes it actually contains.
- *
- * <p>No Paimon catalog is bound: Paimon publishes no {@code paimon-spark-4.x} artifact at the
- * Paimon version this repository pins, so the Spark 4 build has no Paimon catalog to name.
+ * <p>Bind Paimon only when the optional runtime is present on the Spark classpath.
  */
 public class GravitinoSparkPlugin implements SparkPlugin {
+
+  private static final String PAIMON_CATALOG =
+      "org.apache.gravitino.spark.connector.paimon.GravitinoPaimonCatalogSpark40";
 
   @Override
   public DriverPlugin driverPlugin() {
@@ -54,13 +51,17 @@ public class GravitinoSparkPlugin implements SparkPlugin {
   }
 
   private static SparkBindings bindings() {
-    return SparkBindings.builder()
-        .authorizationExtension(GravitinoAuthorizationSparkSessionExtensions.class)
-        .catalog(SparkCatalogKind.HIVE, GravitinoHiveCatalogSpark40.class)
-        .catalog(SparkCatalogKind.LAKEHOUSE_ICEBERG, GravitinoIcebergCatalogSpark40.class)
-        .catalog(SparkCatalogKind.GLUE, GravitinoGlueCatalogSpark40.class)
-        .catalog(SparkCatalogKind.JDBC, GravitinoJdbcCatalogSpark40.class)
-        .catalog(SparkCatalogKind.JDBC_POSTGRESQL, GravitinoPostgreSqlCatalogSpark40.class)
-        .build();
+    SparkBindings.Builder builder =
+        SparkBindings.builder()
+            .authorizationExtension(GravitinoAuthorizationSparkSessionExtensions.class)
+            .catalog(SparkCatalogKind.HIVE, GravitinoHiveCatalogSpark40.class)
+            .catalog(SparkCatalogKind.LAKEHOUSE_ICEBERG, GravitinoIcebergCatalogSpark40.class)
+            .catalog(SparkCatalogKind.GLUE, GravitinoGlueCatalogSpark40.class)
+            .catalog(SparkCatalogKind.JDBC, GravitinoJdbcCatalogSpark40.class)
+            .catalog(SparkCatalogKind.JDBC_POSTGRESQL, GravitinoPostgreSqlCatalogSpark40.class);
+    if (SparkBindings.isPresent(PAIMON_CATALOG)) {
+      builder.catalog(SparkCatalogKind.LAKEHOUSE_PAIMON, PAIMON_CATALOG);
+    }
+    return builder.build();
   }
 }

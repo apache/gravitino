@@ -12,14 +12,15 @@ The Apache Gravitino Spark connector offers the capability to read and write Pai
 ## Preparation
 
 1. Set `spark.sql.gravitino.enablePaimonSupport` to `true` in Spark configuration.
-2. Download Paimon Spark runtime jar to Spark classpath.
+2. Add the matching Paimon Spark runtime JAR to the Spark classpath.
 
-:::info
-The Paimon catalog is available on Spark 3.5 only. Paimon first published `paimon-spark-4.0` in
-Paimon 1.3.0, above the version Gravitino currently depends on, and has published no
-`paimon-spark-4.1` in any release so far, so the Spark 4 connectors build without the Paimon
-classes.
-:::
+| Spark | Scala | Paimon runtime tested with the connector |
+| --- | --- | --- |
+| 3.5 | 2.12 | `org.apache.paimon:paimon-spark-3.5:1.2.0` |
+| 4.0 | 2.13 | `org.apache.paimon:paimon-spark-4.0_2.13:2.1.1` |
+
+Spark 4.1 and the Scala 2.13 build of Spark 3.5 do not include the Paimon catalog.
+The Paimon runtime is optional for applications that do not use this catalog.
 
 ## Capabilities
 
