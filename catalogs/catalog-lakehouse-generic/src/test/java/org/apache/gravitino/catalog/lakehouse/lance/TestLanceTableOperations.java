@@ -330,6 +330,39 @@ public class TestLanceTableOperations {
   }
 
   @Test
+  void testDeclareRejectsDatasetLeftAfterDeregistration() throws Exception {
+    String location = tempDir.resolve("orders").toUri().toString();
+    Column[] columns = {Column.of("id", Types.IntegerType.get())};
+    try (Dataset ignored = lanceTableOps.createDataset(location, columns, Map.of())) {
+      // Deregistration leaves the external dataset without a catalog entry.
+    }
+
+    Assertions.assertThrows(TableAlreadyExistsException.class, () -> declareTable(location));
+    verify(store, never()).put(any(), anyBoolean());
+    try (Dataset dataset = Dataset.open().uri(location).build()) {
+      Assertions.assertEquals("id", dataset.getSchema().getFields().get(0).getName());
+    }
+  }
+
+  @Test
+  void testDeclareAllowsMissingDataset() throws Exception {
+    String location = tempDir.resolve("orders").toUri().toString();
+    Table table = declareTable(location);
+    Assertions.assertEquals("true", table.properties().get(LANCE_TABLE_DECLARED));
+    verify(store).put(any(), eq(false));
+  }
+
+  @Test
+  void testDeclareRejectsInvalidLocation() throws Exception {
+    String location = tempDir.resolve("orders").toString();
+    Mockito.doThrow(new IllegalArgumentException("Invalid dataset location"))
+        .when(lanceTableOps)
+        .openDataset(location, Map.of());
+    Assertions.assertThrows(IllegalArgumentException.class, () -> declareTable(location));
+    verify(store, never()).put(any(), anyBoolean());
+  }
+
+  @Test
   void testCreatePreservesExistingDatasetOnNativeConflict() throws IOException {
     String location = tempDir.resolve("occupied").toString();
     Column[] columns = {Column.of("id", Types.IntegerType.get())};
@@ -3048,6 +3081,31 @@ public class TestLanceTableOperations {
     Assertions.assertTrue(failure.getMessage().contains(ident.toString()));
     verify(lanceTableOps, never()).openDataset(anyString(), anyMap());
     verify(store, never()).put(any(), anyBoolean());
+  }
+
+  private Table declareTable(String location) throws Exception {
+    return PrincipalUtils.doAs(
+        new UserPrincipal("creator"),
+        () ->
+            lanceTableOps.createTable(
+                NameIdentifier.of("schema", "orders"),
+                new Column[0],
+                null,
+                Map.of(
+                    Table.PROPERTY_TABLE_FORMAT,
+                    "lance",
+                    Table.PROPERTY_LOCATION,
+                    location,
+                    Table.PROPERTY_EXTERNAL,
+                    "true",
+                    LANCE_TABLE_DECLARED,
+                    "true",
+                    StringIdentifier.ID_KEY,
+                    StringIdentifier.fromId(1L).toString()),
+                new Transform[0],
+                null,
+                new SortOrder[0],
+                new Index[0]));
   }
 
   private void createManagedTable(String location, Column... columns) {
