@@ -168,8 +168,11 @@ public final class EntityCombinedTable implements Table {
    */
   public Map<String, String> resolveMaskedProperties(
       SecretManager secretManager, String prefix, boolean includeStaticCredentials) {
-    Map<String, String> selected = new HashMap<>();
     Map<String, String> raw = table.properties();
+    if (raw == null || raw.isEmpty()) {
+      return Map.of();
+    }
+    Map<String, String> selected = new HashMap<>();
     for (String key : keysToMask) {
       if (key.startsWith(prefix) && !keysToOmit.contains(key) && raw.get(key) != null) {
         selected.put(key, raw.get(key));

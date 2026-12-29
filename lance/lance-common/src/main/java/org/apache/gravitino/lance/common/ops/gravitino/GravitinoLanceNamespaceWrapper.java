@@ -136,14 +136,14 @@ public class GravitinoLanceNamespaceWrapper extends NamespaceWrapper {
 
   Map<String, String> propsWithSecrets(Catalog catalog) {
     Map<String, String> props = copyProps(catalog.properties());
-    props.putAll(catalogSecrets(catalog.name()));
+    props.putAll(catalogSecrets(catalog));
     return props;
   }
 
   Map<String, String> schemaPropsWithSecrets(Catalog catalog, String schemaName) {
     Schema schema = loadSchema(catalog, schemaName);
     Map<String, String> props = copyProps(schema.properties());
-    props.putAll(schemaSecrets(catalog.name(), schemaName));
+    props.putAll(schemaSecrets(catalog, schema));
     return props;
   }
 
@@ -152,7 +152,8 @@ public class GravitinoLanceNamespaceWrapper extends NamespaceWrapper {
    * USE_SECRETS} (and {@code INCLUDE_CREDENTIAL_SECRETS} for static credentials). When
    * authorization is disabled, {@link LanceMetadataFilter#NOOP} allows full resolution.
    */
-  private Map<String, String> catalogSecrets(String catalogName) {
+  private Map<String, String> catalogSecrets(Catalog catalog) {
+    String catalogName = catalog.name();
     if (!metadataFilter().canUseSecrets(Entity.EntityType.CATALOG, catalogName)) {
       return Map.of();
     }
@@ -165,7 +166,6 @@ public class GravitinoLanceNamespaceWrapper extends NamespaceWrapper {
           Entity.EntityType.CATALOG,
           includeStaticCredentials);
     }
-    Catalog catalog = loadCatalog(catalogName);
     Map<String, String> secrets = catalog.supportsSecrets().getSecrets();
     return includeStaticCredentials
         ? secrets
@@ -176,7 +176,9 @@ public class GravitinoLanceNamespaceWrapper extends NamespaceWrapper {
    * Loads schema secrets for Lance REST responses when the current caller is authorized via {@code
    * USE_SECRETS} (and {@code INCLUDE_CREDENTIAL_SECRETS} for static credentials).
    */
-  private Map<String, String> schemaSecrets(String catalogName, String schemaName) {
+  private Map<String, String> schemaSecrets(Catalog catalog, Schema schema) {
+    String catalogName = catalog.name();
+    String schemaName = schema.name();
     if (!metadataFilter().canUseSecrets(Entity.EntityType.SCHEMA, catalogName, schemaName)) {
       return Map.of();
     }
@@ -188,7 +190,6 @@ public class GravitinoLanceNamespaceWrapper extends NamespaceWrapper {
       return dispatcher.getSecrets(
           schemaIdent(catalogName, schemaName), Entity.EntityType.SCHEMA, includeStaticCredentials);
     }
-    Schema schema = loadSchema(loadCatalog(catalogName), schemaName);
     Map<String, String> secrets = schema.supportsSecrets().getSecrets();
     return includeStaticCredentials
         ? secrets
@@ -229,11 +230,20 @@ public class GravitinoLanceNamespaceWrapper extends NamespaceWrapper {
           schemaName,
           tableName,
           e.getClass().getSimpleName());
+      LOG.debug(
+          "Failed to resolve Lance storage secrets for {}.{}.{}",
+          catalogName,
+          schemaName,
+          tableName,
+          e);
       return Map.of();
     }
   }
 
   private SecretPropertyOperationDispatcher secretDispatcher() {
+    if (!isAuxMode()) {
+      return null;
+    }
     try {
       return GravitinoEnv.getInstance().secretPropertyOperationDispatcher();
     } catch (Exception e) {

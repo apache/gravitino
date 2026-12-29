@@ -244,6 +244,7 @@ public class LanceDataTypeConverter implements DataTypeConverter<ArrowType, Fiel
     }
 
     FieldType fieldType = arrowField.getFieldType();
+
     switch (fieldType.getType().getTypeID()) {
       case Map:
         Field structField = arrowField.getChildren().get(0);

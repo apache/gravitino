@@ -141,19 +141,17 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     Map<String, String> properties = table.properties();
     response.setMetadata(properties);
     response.setProperties(properties);
-    response.setLocation(table.properties().get(LANCE_LOCATION));
+    response.setLocation(properties.get(LANCE_LOCATION));
     if (loadDetailedMetadata) {
       response.setSchema(toJsonArrowSchema(table.columns()));
     }
     response.setVersion(
-        Optional.ofNullable(table.properties().get(LANCE_TABLE_VERSION))
-            .map(Long::valueOf)
-            .orElse(null));
+        Optional.ofNullable(properties.get(LANCE_TABLE_VERSION)).map(Long::valueOf).orElse(null));
     response.setStorageOptions(storageOptions(catalog, tableIdentifier, table, properties));
     response.setManagedVersioning(false);
     if (checkDeclared) {
       response.setIsOnlyDeclared(
-          Boolean.parseBoolean(table.properties().getOrDefault(LANCE_TABLE_DECLARED, "false")));
+          Boolean.parseBoolean(properties.getOrDefault(LANCE_TABLE_DECLARED, "false")));
     }
     return response;
   }
@@ -457,8 +455,7 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
       Map<String, String> properties) {
     Map<String, String> options = LancePropertiesUtils.getLanceStorageOptions(properties);
     if (options.isEmpty()) {
-      return LancePropertiesUtils.getLanceStorageOptions(
-          namespaceWrapper.propsWithSecrets(catalog));
+      return LancePropertiesUtils.getLanceStorageOptions(catalogPropsForStorageOptions(catalog));
     }
     if (options.containsValue(MASKED_VALUE)) {
       Map<String, String> secrets =
@@ -470,6 +467,20 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
                   : value);
     }
     return options;
+  }
+
+  private Map<String, String> catalogPropsForStorageOptions(Catalog catalog) {
+    try {
+      return namespaceWrapper.propsWithSecrets(catalog);
+    } catch (RuntimeException e) {
+      // Table creation may already be committed. Preserve the response with masked options.
+      LOG.warn(
+          "Could not resolve catalog Lance storage secrets for {} ({})",
+          catalog.name(),
+          e.getClass().getSimpleName());
+      LOG.debug("Failed to resolve catalog Lance storage secrets for {}", catalog.name(), e);
+      return catalog.properties();
+    }
   }
 
   private static String normalizeRegisterMode(String mode, String tableId) {

@@ -248,6 +248,35 @@ class TestGravitinoLanceTableOperations {
     Mockito.verify(wrapper, Mockito.never()).propsWithSecrets(Mockito.any());
   }
 
+  @Test
+  void testCatalogStorageOptionsFallbackToMaskedPropertiesOnSecretError() {
+    String key = "lance.storage.aws_secret_access_key";
+    var catalog = Mockito.mock(Catalog.class);
+    var table = Mockito.mock(Table.class);
+    var tableCatalog = Mockito.mock(TableCatalog.class);
+    var wrapper = Mockito.mock(GravitinoLanceNamespaceWrapper.class);
+    var ident = NameIdentifier.of("schema", "table");
+    Mockito.when(catalog.name()).thenReturn("catalog");
+    Mockito.when(catalog.properties())
+        .thenReturn(Map.of(key, "******", "lance.storage.region", "catalog-region"));
+    Mockito.when(table.properties()).thenReturn(Map.of("format", "lance"));
+    Mockito.when(wrapper.loadAndValidateLakehouseCatalog("catalog")).thenReturn(catalog);
+    Mockito.when(wrapper.asTableCatalog(catalog)).thenReturn(tableCatalog);
+    Mockito.when(
+            tableCatalog.createTable(
+                Mockito.eq(ident), Mockito.any(), Mockito.isNull(), Mockito.anyMap()))
+        .thenReturn(table);
+    Mockito.when(wrapper.propsWithSecrets(catalog))
+        .thenThrow(new IllegalStateException("Secret provider unavailable"));
+
+    var operations = new GravitinoLanceTableOperations(wrapper);
+    var create =
+        operations.createTable("catalog.schema.table", "create", ".", "/create", Map.of(), null);
+    Assertions.assertEquals(
+        Map.of("aws_secret_access_key", "******", "region", "catalog-region"),
+        create.getStorageOptions());
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void testAuxTableSecretsUseTheReturnedSnapshot(boolean includeStaticCredentials)

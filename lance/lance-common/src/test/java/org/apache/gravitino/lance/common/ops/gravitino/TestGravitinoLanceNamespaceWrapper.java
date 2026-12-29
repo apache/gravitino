@@ -552,6 +552,54 @@ public class TestGravitinoLanceNamespaceWrapper {
   }
 
   @Test
+  public void testStandaloneModeIgnoresInProcessSecretDispatcherAndReusesLoadedObjects()
+      throws Exception {
+    Catalog catalog =
+        createCatalogProxy(
+            Catalog.Type.RELATIONAL,
+            "lakehouse-generic",
+            Map.of("lance.storage.aws_secret_access_key", "******"),
+            Map.of("lance.storage.aws_secret_access_key", "from-client-catalog"));
+    Schema schema =
+        createSchemaProxy(
+            Map.of("schema-pwd", "******"), Map.of("schema-pwd", "from-client-schema"));
+
+    SecretPropertyOperationDispatcher inProcessDispatcher =
+        new SecretPropertyOperationDispatcher(null, null, null, null) {
+          @Override
+          public Map<String, String> getSecrets(
+              NameIdentifier identifier,
+              Entity.EntityType entityType,
+              boolean includeStaticCredentials) {
+            throw new AssertionError("Standalone mode must not call in-process secret dispatcher");
+          }
+        };
+    FieldUtils.writeField(
+        GravitinoEnv.getInstance(), "secretPropertyOperationDispatcher", inProcessDispatcher, true);
+
+    LanceConfig lanceConfig =
+        new LanceConfig(ImmutableMap.of(LanceConfig.METALAKE_NAME.getKey(), "test_metalake"));
+    GravitinoLanceNamespaceWrapper wrapper =
+        new GravitinoLanceNamespaceWrapper(lanceConfig, false) {
+          @Override
+          Catalog loadCatalog(String catalogName) {
+            throw new AssertionError("Catalog secret resolution must not reload catalog");
+          }
+
+          @Override
+          Schema loadSchema(Catalog c, String schemaName) {
+            return schema;
+          }
+        };
+
+    Map<String, String> catalogMerged = wrapper.propsWithSecrets(catalog);
+    Assertions.assertEquals(
+        "from-client-catalog", catalogMerged.get("lance.storage.aws_secret_access_key"));
+    Map<String, String> schemaMerged = wrapper.schemaPropsWithSecrets(catalog, "test_schema");
+    Assertions.assertEquals("from-client-schema", schemaMerged.get("schema-pwd"));
+  }
+
+  @Test
   public void testLoadSchemaUsesSchemaDispatcherInAuxMode() throws Exception {
     Schema expectedSchema = createSchemaProxy();
     AtomicReference<NameIdentifier> loadedSchemaIdent = new AtomicReference<>();

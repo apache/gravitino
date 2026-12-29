@@ -151,6 +151,84 @@ public class LanceNamespaceAuthorizationIT extends BaseIT {
     assertStatus(200, post(ADMIN, HIDDEN_CATALOG, "describe"));
   }
 
+  @Test
+  public void testDescribeNamespaceEnforcesSecretPrivileges() throws Exception {
+    String metalakeName = getLanceRESTServerMetalakeName();
+    GravitinoMetalake metalake = client.loadMetalake(metalakeName);
+    String secretCatalog = "lance_authz_secret_catalog";
+    String secretUser = "lance_authz_secret_user";
+    String baseRole = "lance_authz_secret_base_role";
+    String useSecretsRole = "lance_authz_use_secrets_role";
+    String includeCredsRole = "lance_authz_include_creds_role";
+    String staticKey = "lance.storage.aws_secret_access_key";
+    String customSecretKey = "custom-secret";
+    String regionKey = "lance.storage.region";
+
+    metalake.addUser(secretUser);
+    try {
+      assertStatus(
+          200,
+          create(
+              ADMIN,
+              secretCatalog,
+              "create",
+              Map.of(
+                  staticKey, "ns-secret-val",
+                  customSecretKey, "custom-secret-val",
+                  regionKey, "us-west-2")));
+
+      metalake.createRole(
+          baseRole,
+          new HashMap<>(),
+          List.of(
+              SecurableObjects.ofCatalog(
+                  secretCatalog, new ArrayList<>(List.of(Privileges.UseCatalog.allow())))));
+      metalake.grantRolesToUser(List.of(baseRole), secretUser);
+
+      // Without USE_SECRETS: sensitive keys stay masked, non-sensitive keys are visible.
+      Map<String, String> withoutSecrets = properties(secretUser, secretCatalog);
+      Assertions.assertEquals("******", withoutSecrets.get(staticKey));
+      Assertions.assertEquals("******", withoutSecrets.get(customSecretKey));
+      Assertions.assertEquals("us-west-2", withoutSecrets.get(regionKey));
+
+      // With USE_SECRETS only: non-static custom secret resolves, static storage credential stays
+      // masked.
+      metalake.createRole(
+          useSecretsRole,
+          new HashMap<>(),
+          List.of(
+              SecurableObjects.ofCatalog(
+                  secretCatalog, new ArrayList<>(List.of(Privileges.UseSecrets.allow())))));
+      metalake.grantRolesToUser(List.of(useSecretsRole), secretUser);
+
+      Map<String, String> withUseSecrets = properties(secretUser, secretCatalog);
+      Assertions.assertEquals("******", withUseSecrets.get(staticKey));
+      Assertions.assertEquals("custom-secret-val", withUseSecrets.get(customSecretKey));
+      Assertions.assertEquals("us-west-2", withUseSecrets.get(regionKey));
+
+      // With USE_SECRETS + INCLUDE_CREDENTIAL_SECRETS: static storage credential also resolves.
+      metalake.createRole(
+          includeCredsRole,
+          new HashMap<>(),
+          List.of(
+              SecurableObjects.ofCatalog(
+                  secretCatalog,
+                  new ArrayList<>(List.of(Privileges.IncludeCredentialSecrets.allow())))));
+      metalake.grantRolesToUser(List.of(includeCredsRole), secretUser);
+
+      Map<String, String> withIncludeCreds = properties(secretUser, secretCatalog);
+      Assertions.assertEquals("ns-secret-val", withIncludeCreds.get(staticKey));
+      Assertions.assertEquals("custom-secret-val", withIncludeCreds.get(customSecretKey));
+      Assertions.assertEquals("us-west-2", withIncludeCreds.get(regionKey));
+    } finally {
+      metalake.dropCatalog(secretCatalog, true);
+      metalake.deleteRole(includeCredsRole);
+      metalake.deleteRole(useSecretsRole);
+      metalake.deleteRole(baseRole);
+      metalake.removeUser(secretUser);
+    }
+  }
+
   /** Tests root delimiter listing with visibility filtering and user validation. */
   @Test
   public void testRootDelimiterListingPreservesAuthorization() throws Exception {
