@@ -19,8 +19,13 @@
 package org.apache.gravitino.client;
 
 import com.google.common.base.Preconditions;
+import java.time.Clock;
 import java.util.Collections;
+import java.util.concurrent.TimeUnit;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.auth.AuthConstants;
+import org.apache.gravitino.dto.responses.OAuth2TokenResponse;
+import org.apache.gravitino.exceptions.TokenExpiredException;
 
 /** This class is the default implement of OAuth2TokenProvider. */
 public class DefaultOAuth2TokenProvider extends OAuth2TokenProvider {
@@ -29,22 +34,47 @@ public class DefaultOAuth2TokenProvider extends OAuth2TokenProvider {
   private String scope;
   private String path;
   private String token;
+  private long refreshAtMillis;
+  private long expiresAtMillis;
+  private Clock clock;
   private OAuth2ClientAuthenticationMethod authenticationMethod;
 
   private DefaultOAuth2TokenProvider() {}
 
   @Override
-  protected String getAccessToken() {
-    synchronized (this) {
-      Long expires = OAuth2ClientUtil.expiresAtMillis(token);
-      if (expires == null || expires <= System.currentTimeMillis()) {
-        token =
-            OAuth2ClientUtil.fetchToken(
-                    client, Collections.emptyMap(), credential, scope, path, authenticationMethod)
-                .getAccessToken();
+  protected synchronized String getAccessToken() {
+    if (clock.millis() >= refreshAtMillis) {
+      fetchToken();
+      if (clock.millis() >= expiresAtMillis) {
+        throw new TokenExpiredException("OAuth2 token endpoint returned an expired access token");
       }
-      return token;
     }
+    return token;
+  }
+
+  synchronized void invalidateToken(String authorization) {
+    // A delayed response for an older token must not invalidate its replacement.
+    if ((AuthConstants.AUTHORIZATION_BEARER_HEADER + token).equals(authorization)) {
+      refreshAtMillis = 0;
+    }
+  }
+
+  private void fetchToken() {
+    long started = clock.millis();
+    OAuth2TokenResponse response =
+        OAuth2ClientUtil.fetchToken(
+            client, Collections.emptyMap(), credential, scope, path, authenticationMethod);
+    Long expiresAt = OAuth2ClientUtil.expiresAtMillis(response.getAccessToken());
+    if (response.getExpiresIn() != null) {
+      long deadline = started + TimeUnit.SECONDS.toMillis(response.getExpiresIn());
+      expiresAt = expiresAt == null ? deadline : Math.min(deadline, expiresAt);
+    }
+
+    // Leave room for clock skew and request latency, including for short-lived tokens.
+    long lifetime = expiresAt == null ? 0 : Math.max(0, expiresAt - started);
+    refreshAtMillis = started + lifetime - Math.min(TimeUnit.MINUTES.toMillis(1), lifetime / 10);
+    expiresAtMillis = expiresAt == null ? Long.MAX_VALUE : expiresAt;
+    token = response.getAccessToken();
   }
 
   /**
@@ -60,6 +90,7 @@ public class DefaultOAuth2TokenProvider extends OAuth2TokenProvider {
   public static class Builder
       extends OAuth2TokenProviderBuilder<Builder, DefaultOAuth2TokenProvider> {
 
+    private Clock clock = Clock.systemUTC();
     private String credential;
     private String scope;
     private String path;
@@ -112,6 +143,11 @@ public class DefaultOAuth2TokenProvider extends OAuth2TokenProvider {
       return this;
     }
 
+    Builder withClock(Clock clock) {
+      this.clock = clock;
+      return this;
+    }
+
     @Override
     protected DefaultOAuth2TokenProvider internalBuild() {
       Preconditions.checkArgument(
@@ -129,10 +165,8 @@ public class DefaultOAuth2TokenProvider extends OAuth2TokenProvider {
       provider.scope = scope;
       provider.path = path;
       provider.authenticationMethod = authenticationMethod;
-      provider.token =
-          OAuth2ClientUtil.fetchToken(
-                  client, Collections.emptyMap(), credential, scope, path, authenticationMethod)
-              .getAccessToken();
+      provider.clock = clock;
+      provider.fetchToken();
       return provider;
     }
   }

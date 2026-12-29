@@ -704,13 +704,63 @@ public class TestMetalakeManager {
     Assertions.assertFalse(testProps.containsKey(StringIdentifier.ID_KEY));
   }
 
+  @Test
+  void testForceDropKeepsPublishersUntilHiveConsumersAreGone() throws Exception {
+    try (InMemoryEntityStore store = Mockito.spy(new InMemoryEntityStore())) {
+      store.initialize(config);
+      NameIdentifier parent = NameIdentifier.of("publisher_order");
+      Namespace ns = Namespace.of(parent.name());
+      CatalogManager catalogs = Mockito.mock(CatalogManager.class);
+      MetalakeManager manager = new MetalakeManager(store, new RandomIdGenerator(), catalogs);
+      manager.createMetalake(parent, "comment", Map.of());
+      Map<String, String> hdfs =
+          Map.of(
+              Catalog.AUTHORIZATION_PROVIDER,
+              "ranger",
+              "authorization.ranger.service.type",
+              "HDFS");
+      CatalogEntity files =
+          childCatalog(NameIdentifier.of(parent.name(), "files"), 107L, "hadoop", hdfs);
+      CatalogEntity publisher =
+          childCatalog(NameIdentifier.of(parent.name(), "publisher"), 108L, "hive", hdfs);
+      CatalogEntity consumer =
+          childCatalog(NameIdentifier.of(parent.name(), "consumer"), 109L, "hive", Map.of());
+      CatalogEntity sql =
+          childCatalog(
+              NameIdentifier.of(parent.name(), "sql"),
+              110L,
+              "hive",
+              Map.of(
+                  Catalog.AUTHORIZATION_PROVIDER,
+                  "ranger",
+                  "authorization.ranger.service.type",
+                  "HadoopSQL"));
+      Mockito.doReturn(List.of(files, publisher, consumer, sql))
+          .doReturn(List.of())
+          .when(store)
+          .list(ns, CatalogEntity.class, EntityType.CATALOG);
+      Assertions.assertTrue(manager.dropMetalake(parent, true));
+      InOrder order = Mockito.inOrder(catalogs);
+      order.verify(catalogs).dropCatalog(consumer.nameIdentifier(), true);
+      order.verify(catalogs).dropCatalog(sql.nameIdentifier(), true);
+      order.verify(catalogs).dropCatalog(publisher.nameIdentifier(), true);
+      order.verify(catalogs).dropCatalog(files.nameIdentifier(), true);
+    }
+  }
+
   private static CatalogEntity childCatalog(NameIdentifier ident, long id) {
+    return childCatalog(ident, id, "test", Map.of());
+  }
+
+  private static CatalogEntity childCatalog(
+      NameIdentifier ident, long id, String provider, Map<String, String> properties) {
     return CatalogEntity.builder()
         .withId(id)
         .withName(ident.name())
         .withNamespace(ident.namespace())
         .withType(Catalog.Type.RELATIONAL)
-        .withProvider("test")
+        .withProvider(provider)
+        .withProperties(properties)
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
         .build();
