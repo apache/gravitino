@@ -444,7 +444,12 @@ the target exists, without returning its stored metadata or location. An authori
 distinguish an existing object from a missing one (`404`). Concealment therefore does not mean that every
 inaccessible object returns `404`.
 
-Authorization governs metadata requests; engines access Lance data files directly. When
+Keep `gravitino.catalog.credential.backfillToProperties=false` (the default). Enabling this
+legacy compatibility setting exposes catalog credentials through ordinary catalog properties
+to anyone with access to them, including Lance callers. In standalone mode, use a Gravitino
+backend that masks sensitive Lance storage options and enforces the secrets permissions.
+
+Authorization governs metadata requests. Engines access Lance data files directly. When
 authorization is enabled, secret-backed properties and static storage credentials in namespace
 descriptions and table `storage_options` are resolved only for callers with `USE_SECRETS` (and
 `INCLUDE_CREDENTIAL_SECRETS` for static credentials); callers without those privileges receive

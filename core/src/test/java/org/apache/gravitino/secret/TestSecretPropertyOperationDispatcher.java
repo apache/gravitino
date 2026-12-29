@@ -130,6 +130,15 @@ public class TestSecretPropertyOperationDispatcher extends TestOperationDispatch
             .build();
     catalogManager.createCatalog(catalogIdent, Catalog.Type.RELATIONAL, "test", "comment", props);
     try {
+      // Provider inference resolves all catalog URNs, including omitted credentials.
+      // The secrets endpoint should classify keys directly from the stored properties.
+      SecretManager providerResolver = mock(SecretManager.class);
+      catalogManager.doWithCatalog(
+          catalogIdent,
+          c -> {
+            c.withSecretManager(providerResolver);
+            return null;
+          });
       Map<String, String> withInclude =
           secretDispatcher.getSecrets(catalogIdent, Entity.EntityType.CATALOG, true);
       Assertions.assertEquals("AKIA", withInclude.get(S3Properties.GRAVITINO_S3_ACCESS_KEY_ID));
@@ -143,6 +152,7 @@ public class TestSecretPropertyOperationDispatcher extends TestOperationDispatch
       Assertions.assertFalse(
           withoutInclude.containsKey(S3Properties.GRAVITINO_S3_SECRET_ACCESS_KEY));
       Assertions.assertEquals("keep-me", withoutInclude.get("custom-token"));
+      verifyNoInteractions(providerResolver);
     } finally {
       catalogManager.dropCatalog(catalogIdent, true);
     }

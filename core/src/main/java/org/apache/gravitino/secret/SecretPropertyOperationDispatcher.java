@@ -82,8 +82,7 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
    *
    * <p>When {@code includeStaticCredentials} is {@code false}, static credential keys that apply to
    * this object and sensitive-named Lance storage options are omitted before resolving secret
-   * references. See {@link SecretPropertyUtils#omitStaticCredentialSecrets} for the selection
-   * rules.
+   * references.
    *
    * @param identifier The entity name identifier.
    * @param entityType The entity type.
@@ -98,8 +97,8 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
     Map<String, String> allowed =
         includeStaticCredentials
             ? loaded.rawProperties
-            : SecretPropertyUtils.omitStaticCredentialSecrets(
-                loaded.rawProperties, loaded.metadata, loaded.propertiesForStaticCredentialOmit);
+            : StaticCredentialSecretKeys.omit(
+                loaded.rawProperties, StaticCredentialSecretKeys.allKeys());
     return SecretPropertyUtils.buildSecrets(secretManager, allowed, loaded.metadata);
   }
 
@@ -122,15 +121,13 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
             identifier,
             wrapper -> {
               wrapper.catalog().checkMetalakeInUse();
-              // buildSecrets uses entity raw properties (URNs intact). Omit uses the effective
-              // provider list so inferred static providers (e.g. s3-secret-key when
-              // credential-providers is absent) are covered even if PropertiesMetadata omits
-              // those keys.
+              // Every key a provider can contribute to the omit set is already a canonical
+              // static key. Only keys present in this raw map can be returned. Inferring
+              // providers here would resolve even the URNs we are about to exclude.
               return new RawPropertiesAndMetadata(
                   wrapper.catalog().entity().getProperties(),
                   resolvePropertiesMetadata(
-                      wrapper, HasPropertyMetadata::catalogPropertiesMetadata),
-                  wrapper.catalog().propertiesWithCredentialProviders());
+                      wrapper, HasPropertyMetadata::catalogPropertiesMetadata));
             },
             NoSuchCatalogException.class);
       case SCHEMA:
@@ -295,26 +292,10 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
     private final Map<String, String> rawProperties;
     private final PropertiesMetadata metadata;
 
-    /**
-     * Properties used to resolve static credential keys to omit (effective providers for catalogs).
-     */
-    private final Map<String, String> propertiesForStaticCredentialOmit;
-
     private RawPropertiesAndMetadata(
         @Nullable Map<String, String> rawProperties, PropertiesMetadata metadata) {
-      this(rawProperties, metadata, rawProperties);
-    }
-
-    private RawPropertiesAndMetadata(
-        @Nullable Map<String, String> rawProperties,
-        PropertiesMetadata metadata,
-        @Nullable Map<String, String> propertiesForStaticCredentialOmit) {
       this.rawProperties = rawProperties == null ? Map.of() : rawProperties;
       this.metadata = metadata;
-      this.propertiesForStaticCredentialOmit =
-          propertiesForStaticCredentialOmit == null
-              ? this.rawProperties
-              : propertiesForStaticCredentialOmit;
     }
   }
 }

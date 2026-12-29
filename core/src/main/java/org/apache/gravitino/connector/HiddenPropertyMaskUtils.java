@@ -65,6 +65,8 @@ public final class HiddenPropertyMaskUtils {
   /** Placeholder returned instead of editable hidden / credential / secret property values. */
   public static final String MASKED_VALUE = "******";
 
+  private HiddenPropertyMaskUtils() {}
+
   /** Returns true when {@code value} is the read-path masked placeholder. */
   public static boolean isMaskedPlaceholder(@Nullable String value) {
     return MASKED_VALUE.equals(value);
