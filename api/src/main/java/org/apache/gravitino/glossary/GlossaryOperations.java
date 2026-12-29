@@ -80,9 +80,7 @@ public interface GlossaryOperations {
   /**
    * Lists the visible direct neighbors of a term in the requested direction.
    *
-   * <p>The default implementation throws {@link UnsupportedOperationException}. Until the Java
-   * client implements this method, use {@code GET /metalakes/{metalake}/terms/{term}/relations}
-   * with the {@code direction} query parameter and optional {@code status}.
+   * <p>The default implementation throws {@link UnsupportedOperationException}.
    *
    * @param name The root term name.
    * @param direction The direction relative to the root.

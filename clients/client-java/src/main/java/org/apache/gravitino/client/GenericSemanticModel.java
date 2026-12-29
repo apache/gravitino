@@ -31,6 +31,8 @@ import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.domain.SupportsDomains;
+import org.apache.gravitino.glossary.SupportsMetricTerms;
+import org.apache.gravitino.glossary.SupportsTerms;
 import org.apache.gravitino.ontology.SupportsOntologyMappings;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyList;
@@ -58,6 +60,8 @@ class GenericSemanticModel
   private final SupportsOntologyMappings mappingOperations;
 
   private final MetadataObjectTagOperations objectTagOperations;
+  private final MetadataObjectTermOperations objectTermOperations;
+  private final MetadataObjectMetricTermOperations objectMetricTermOperations;
   private final MetadataObjectPolicyOperations objectPolicyOperations;
 
   @Nullable private final String comment;
@@ -85,6 +89,12 @@ class GenericSemanticModel
             MetadataObject.Type.SEMANTIC_MODEL);
     this.objectTagOperations =
         new MetadataObjectTagOperations(
+            semanticModelNamespace.level(0), metadataObject, restClient);
+    this.objectTermOperations =
+        new MetadataObjectTermOperations(
+            semanticModelNamespace.level(0), metadataObject, restClient);
+    this.objectMetricTermOperations =
+        new MetadataObjectMetricTermOperations(
             semanticModelNamespace.level(0), metadataObject, restClient);
     this.objectDomainOperations =
         new MetadataObjectDomainOperations(
@@ -175,6 +185,18 @@ class GenericSemanticModel
   @Override
   public SupportsTags supportsTags() {
     return this;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public SupportsTerms supportsTerms() {
+    return objectTermOperations;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public SupportsMetricTerms supportsMetricTerms() {
+    return objectMetricTermOperations;
   }
 
   /** {@inheritDoc} */

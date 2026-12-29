@@ -34,6 +34,7 @@ import org.apache.gravitino.domain.SupportsDomains;
 import org.apache.gravitino.dto.file.FilesetDTO;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.file.Fileset;
+import org.apache.gravitino.glossary.SupportsTerms;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyList;
 import org.apache.gravitino.policy.SupportsPolicies;
@@ -58,6 +59,7 @@ class GenericFileset
   private final MetadataObjectDomainOperations objectDomainOperations;
 
   private final MetadataObjectTagOperations objectTagOperations;
+  private final MetadataObjectTermOperations objectTermOperations;
   private final MetadataObjectRoleOperations objectRoleOperations;
   private final MetadataObjectCredentialOperations objectCredentialOperations;
   private final MetadataObjectSecretOperations objectSecretOperations;
@@ -70,6 +72,8 @@ class GenericFileset
     MetadataObject filesetObject = MetadataObjects.of(filesetFullName, MetadataObject.Type.FILESET);
     this.objectTagOperations =
         new MetadataObjectTagOperations(filesetNs.level(0), filesetObject, restClient);
+    this.objectTermOperations =
+        new MetadataObjectTermOperations(filesetNs.level(0), filesetObject, restClient);
     this.objectDomainOperations =
         new MetadataObjectDomainOperations(filesetNs.level(0), filesetObject, restClient);
     this.objectRoleOperations =
@@ -134,6 +138,12 @@ class GenericFileset
   @Override
   public SupportsTags supportsTags() {
     return this;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public SupportsTerms supportsTerms() {
+    return objectTermOperations;
   }
 
   @Override

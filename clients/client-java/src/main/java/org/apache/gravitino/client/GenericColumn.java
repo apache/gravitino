@@ -24,6 +24,7 @@ import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.TagAlreadyAssociatedException;
+import org.apache.gravitino.glossary.SupportsTerms;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.types.Type;
@@ -38,6 +39,7 @@ public class GenericColumn implements Column, SupportsTags {
   private final Column internalColumn;
 
   private final MetadataObjectTagOperations objectTagOperations;
+  private final MetadataObjectTermOperations objectTermOperations;
 
   GenericColumn(
       Column column,
@@ -52,11 +54,19 @@ public class GenericColumn implements Column, SupportsTags {
             Lists.newArrayList(catalog, schema, table, internalColumn.name()),
             MetadataObject.Type.COLUMN);
     this.objectTagOperations = new MetadataObjectTagOperations(metalake, columnObject, restClient);
+    this.objectTermOperations =
+        new MetadataObjectTermOperations(metalake, columnObject, restClient);
   }
 
   @Override
   public SupportsTags supportsTags() {
     return this;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public SupportsTerms supportsTerms() {
+    return objectTermOperations;
   }
 
   @Override

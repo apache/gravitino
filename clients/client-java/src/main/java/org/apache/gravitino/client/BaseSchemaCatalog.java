@@ -53,6 +53,7 @@ import org.apache.gravitino.function.FunctionCatalog;
 import org.apache.gravitino.function.FunctionChange;
 import org.apache.gravitino.function.FunctionDefinition;
 import org.apache.gravitino.function.FunctionType;
+import org.apache.gravitino.glossary.SupportsTerms;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyList;
 import org.apache.gravitino.policy.SupportsPolicies;
@@ -84,6 +85,7 @@ abstract class BaseSchemaCatalog extends CatalogDTO
   private final Namespace catalogNamespace;
 
   private final MetadataObjectTagOperations objectTagOperations;
+  private final MetadataObjectTermOperations objectTermOperations;
   private final MetadataObjectPolicyOperations objectPolicyOperations;
   private final MetadataObjectRoleOperations objectRoleOperations;
   protected final MetadataObjectCredentialOperations objectCredentialOperations;
@@ -112,6 +114,8 @@ abstract class BaseSchemaCatalog extends CatalogDTO
         MetadataObjects.of(null, this.name(), MetadataObject.Type.CATALOG);
     this.objectTagOperations =
         new MetadataObjectTagOperations(catalogNamespace.level(0), metadataObject, restClient);
+    this.objectTermOperations =
+        new MetadataObjectTermOperations(catalogNamespace.level(0), metadataObject, restClient);
     this.objectPolicyOperations =
         new MetadataObjectPolicyOperations(catalogNamespace.level(0), metadataObject, restClient);
     this.objectRoleOperations =
@@ -133,6 +137,12 @@ abstract class BaseSchemaCatalog extends CatalogDTO
   @Override
   public SupportsTags supportsTags() throws UnsupportedOperationException {
     return this;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public SupportsTerms supportsTerms() throws UnsupportedOperationException {
+    return objectTermOperations;
   }
 
   @Override

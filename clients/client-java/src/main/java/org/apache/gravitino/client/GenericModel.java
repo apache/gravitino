@@ -31,6 +31,7 @@ import org.apache.gravitino.domain.SupportsDomains;
 import org.apache.gravitino.dto.model.ModelDTO;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.TagAlreadyAssociatedException;
+import org.apache.gravitino.glossary.SupportsTerms;
 import org.apache.gravitino.model.Model;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyList;
@@ -50,6 +51,7 @@ class GenericModel
   private final MetadataObjectDomainOperations objectDomainOperations;
 
   private final MetadataObjectTagOperations objectTagOperations;
+  private final MetadataObjectTermOperations objectTermOperations;
   private final MetadataObjectPolicyOperations objectPolicyOperations;
   private final MetadataObjectSecretOperations objectSecretOperations;
 
@@ -60,6 +62,8 @@ class GenericModel
     MetadataObject modelObject = MetadataObjects.of(modelFullName, MetadataObject.Type.MODEL);
     this.objectTagOperations =
         new MetadataObjectTagOperations(modelNs.level(0), modelObject, restClient);
+    this.objectTermOperations =
+        new MetadataObjectTermOperations(modelNs.level(0), modelObject, restClient);
     this.objectDomainOperations =
         new MetadataObjectDomainOperations(modelNs.level(0), modelObject, restClient);
     this.objectPolicyOperations =
@@ -114,6 +118,12 @@ class GenericModel
   @Override
   public SupportsTags supportsTags() {
     return this;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public SupportsTerms supportsTerms() {
+    return objectTermOperations;
   }
 
   @Override
