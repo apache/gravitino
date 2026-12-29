@@ -33,6 +33,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
@@ -48,6 +49,7 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.RelationEdgeTarget;
 import org.apache.gravitino.RelationQuery;
 import org.apache.gravitino.RelationUpdate;
+import org.apache.gravitino.RelationUpdateResult;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.UnsupportedEntityTypeException;
@@ -118,6 +120,7 @@ import org.apache.gravitino.storage.relational.service.ViewMetaService;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.tag.TagValue;
+import org.apache.gravitino.utils.Executable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -314,7 +317,10 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     boolean committed = false;
     try {
       E updatedEntity = updateEntity(ident, entityType, updater);
-      EntityChangeLogWriter.append(ident, entityType, OperateType.ALTER);
+      // PolicyMetaService appends its own ALTER only when the policy actually changes.
+      if (entityType != Entity.EntityType.POLICY) {
+        EntityChangeLogWriter.append(ident, entityType, OperateType.ALTER);
+      }
       if (transactionOwner) {
         SessionUtils.commitTransaction();
       }
@@ -499,27 +505,17 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
     if (!shouldRecordEntityDrop(entityType)) {
       return deleteEntity(ident, entityType, cascade);
     }
+    return deleteWithChangeLog(ident, entityType, () -> deleteEntity(ident, entityType, cascade));
+  }
 
-    boolean transactionOwner = !SessionUtils.isInTransaction();
-    if (transactionOwner) {
-      SessionUtils.beginTransaction();
-    }
-    boolean committed = false;
-    try {
-      boolean deleted = deleteEntity(ident, entityType, cascade);
-      if (deleted) {
-        EntityChangeLogWriter.append(ident, entityType, OperateType.DROP);
-      }
-      if (transactionOwner) {
-        SessionUtils.commitTransaction();
-      }
-      committed = true;
-      return deleted;
-    } finally {
-      if (transactionOwner && !committed) {
-        SessionUtils.rollbackTransaction();
-      }
-    }
+  /** {@inheritDoc} */
+  @Override
+  public boolean deleteTableIfMatches(NameIdentifier ident, Predicate<TableEntity> matches)
+      throws IOException {
+    return deleteWithChangeLog(
+        ident,
+        Entity.EntityType.TABLE,
+        () -> TableMetaService.getInstance().deleteTable(ident, matches));
   }
 
   @Override
@@ -663,7 +659,7 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
             .collect(legacyTimeline, GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
       case AUDIT:
         return 0;
-        // TODO: Implement hard delete logic for these entity types.
+      // TODO: Implement hard delete logic for these entity types.
 
       default:
         throw new IllegalArgumentException(
@@ -1126,6 +1122,48 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
             update.sourceEntityType(),
             toNameIdentifiers(update.targetsToAdd()),
             toNameIdentifiers(update.targetsToRemove()));
+    }
+  }
+
+  @Override
+  public <E extends Entity & HasIdentifier> RelationUpdateResult<E> updateEntityRelationsWithResult(
+      RelationUpdate update)
+      throws IOException, NoSuchEntityException, EntityAlreadyExistsException {
+    if (update.relationType() == SupportsRelationOperations.Type.TAG_METADATA_OBJECT_REL) {
+      return (RelationUpdateResult<E>)
+          TagMetaService.getInstance()
+              .associateTagValuesWithMetadataObjectWithResult(
+                  update.sourceIdentifier(),
+                  update.sourceEntityType(),
+                  toTagValues(update.targetsToAdd()),
+                  toTagValues(update.targetsToRemove()),
+                  update.auditInfo().orElse(null));
+    }
+    return RelationUpdateResult.withoutChanges(this.<E>updateEntityRelations(update));
+  }
+
+  private boolean deleteWithChangeLog(
+      NameIdentifier ident, Entity.EntityType entityType, Executable<Boolean, IOException> delete)
+      throws IOException {
+    boolean transactionOwner = !SessionUtils.isInTransaction();
+    if (transactionOwner) {
+      SessionUtils.beginTransaction();
+    }
+    boolean committed = false;
+    try {
+      boolean deleted = delete.execute();
+      if (deleted) {
+        EntityChangeLogWriter.append(ident, entityType, OperateType.DROP);
+      }
+      if (transactionOwner) {
+        SessionUtils.commitTransaction();
+      }
+      committed = true;
+      return deleted;
+    } finally {
+      if (transactionOwner && !committed) {
+        SessionUtils.rollbackTransaction();
+      }
     }
   }
 

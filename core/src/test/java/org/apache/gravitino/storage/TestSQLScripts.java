@@ -720,6 +720,77 @@ public class TestSQLScripts extends TestJDBCBackend {
     }
   }
 
+  /**
+   * Verifies existing 2.0 maintenance history keeps a policy type snapshot after the policy is
+   * deleted, including when the type is backfilled from a soft-deleted {@code policy_meta} row.
+   */
+  @TestTemplate
+  public void testUpgradeToTwoZeroBackfillsMaintenancePolicyType()
+      throws SQLException, IOException {
+    Path scriptDir = upgradeScriptDirectory();
+    String suffix = "-" + backendType.toLowerCase() + ".sql";
+    File upgrade = scriptDir.resolve("upgrade-1.3.0-to-2.0.0" + suffix).toFile();
+    dropAllTables();
+    executeScript(scriptDir.resolve("schema-2.0.0" + suffix).toFile());
+    executeStatements(
+        List.of(
+            "ALTER TABLE table_maintenance_action DROP COLUMN policy_type",
+            "ALTER TABLE table_snapshot_metrics DROP COLUMN policy_type",
+            "INSERT INTO policy_meta (policy_id, policy_name, policy_type, metalake_id, audit_info,"
+                + " current_version, last_version, occ_version, deleted_at) VALUES"
+                + " (10, 'compaction', 'system_iceberg_compaction', 1, '{}', 1, 1, 1, 42),"
+                + " (11, 'expire', 'system_iceberg_snapshot_expiration', 1, '{}', 1, 1, 1, 0)",
+            "INSERT INTO table_maintenance_action (table_id, policy_id, created_at, finished_at)"
+                + " VALUES (1, 10, 1, 0), (1, 11, 2, 3), (1, 99, 4, 5)",
+            "INSERT INTO table_snapshot_metrics (table_id, policy_id, snapshot_id, metrics_value,"
+                + " created_at) VALUES (1, 10, 99, '{\"mse\":1}', 1),"
+                + " (1, 11, 100, '{\"snapshot_count\":2}', 2), (1, 99, 101, '{}', 3)"),
+        "simulate earlier 2.0 maintenance tables");
+    executeScript(upgrade);
+    executeScript(upgrade);
+    assertMaintenancePolicyType(10L, "system_iceberg_compaction");
+    assertMaintenancePolicyType(11L, "system_iceberg_snapshot_expiration");
+    assertMaintenancePolicyType(99L, "");
+    Map<String, Set<String>> upgradedColumns = readSchemaColumns();
+    Assertions.assertTrue(
+        hasColumn(upgradedColumns, "table_maintenance_action", "policy_type"),
+        "table_maintenance_action.policy_type");
+    Assertions.assertTrue(
+        hasColumn(upgradedColumns, "table_snapshot_metrics", "policy_type"),
+        "table_snapshot_metrics.policy_type");
+  }
+
+  private static boolean hasColumn(Map<String, Set<String>> columns, String table, String column) {
+    return columns.entrySet().stream()
+        .filter(entry -> entry.getKey().equalsIgnoreCase(table))
+        .flatMap(entry -> entry.getValue().stream())
+        .anyMatch(name -> name.equalsIgnoreCase(column));
+  }
+
+  private void assertMaintenancePolicyType(long policyId, String expected) throws SQLException {
+    try (SqlSession sqlSession =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        Connection connection = sqlSession.getConnection();
+        PreparedStatement action =
+            connection.prepareStatement(
+                "SELECT policy_type FROM table_maintenance_action WHERE policy_id = ?");
+        PreparedStatement metrics =
+            connection.prepareStatement(
+                "SELECT policy_type FROM table_snapshot_metrics WHERE policy_id = ?")) {
+      action.setLong(1, policyId);
+      metrics.setLong(1, policyId);
+      try (ResultSet actionRows = action.executeQuery();
+          ResultSet metricRows = metrics.executeQuery()) {
+        Assertions.assertTrue(actionRows.next(), "missing action row for policy " + policyId);
+        Assertions.assertEquals(expected, actionRows.getString(1));
+        Assertions.assertFalse(actionRows.next());
+        Assertions.assertTrue(metricRows.next(), "missing metrics row for policy " + policyId);
+        Assertions.assertEquals(expected, metricRows.getString(1));
+        Assertions.assertFalse(metricRows.next());
+      }
+    }
+  }
+
   /** Verifies a completed upgrade can be repeated without resetting migrated data. */
   @TestTemplate
   public void testUpgradeToTwoZeroIsIdempotent() throws SQLException, IOException {
@@ -940,7 +1011,9 @@ public class TestSQLScripts extends TestJDBCBackend {
       }
     }
     Assertions.assertEquals(
-        Set.of("metalake_id", "term_id", "target_type", "target_id", "deleted_at"), columns);
+        Set.of(
+            "metalake_id", "term_id", "target_type", "target_id", "view_column_name", "deleted_at"),
+        columns);
   }
 
   private void seedExternalGovernance(int generation) throws SQLException {

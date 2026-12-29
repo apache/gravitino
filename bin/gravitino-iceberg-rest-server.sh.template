@@ -70,32 +70,16 @@ function found_iceberg_rest_server_pid() {
 }
 
 function wait_for_iceberg_rest_server_to_die() {
-  timeout=10
-  timeoutTime=$(date "+%s")
-  let "timeoutTime+=$timeout"
-  currentTime=$(date "+%s")
-  forceKill=1
-
-  while [[ $currentTime -lt $timeoutTime ]]; do
-    local pid=$(found_iceberg_rest_server_pid)
-    if [[ -z "${pid}" ]]; then
-      forceKill=0
-      break
+  # Stop only the given PIDs, found once by the caller, so that a server started meanwhile is not
+  # signalled. All of them get SIGTERM at once and share one timeout.
+  local pids=()
+  local pid
+  for pid in $1; do
+    if [[ "${pid}" =~ ^[0-9]+$ ]]; then
+      pids+=("${pid}")
     fi
-
-    kill ${pid} > /dev/null 2> /dev/null
-    if kill -0 ${pid} > /dev/null 2>&1; then
-      sleep 3
-    else
-      forceKill=0
-      break
-    fi
-    currentTime=$(date "+%s")
   done
-
-  if [[ $forceKill -ne 0 ]]; then
-    kill -9 ${pid} > /dev/null 2> /dev/null
-  fi
+  stop_processes_and_wait 10 "${pids[@]}"
 }
 
 function start() {
@@ -132,15 +116,19 @@ function run() {
 }
 
 function stop() {
-  local pid
+  local pids
 
-  pid=$(found_iceberg_rest_server_pid)
+  pids=$(found_iceberg_rest_server_pid)
 
-  if [[ -z "${pid}" ]]; then
+  if [[ -z "${pids}" ]]; then
     echo "GravitinoIcebergRESTServer is not running"
   else
-    wait_for_iceberg_rest_server_to_die
-    echo "GravitinoIcebergRESTServer stop"
+    if wait_for_iceberg_rest_server_to_die "${pids}"; then
+      echo "GravitinoIcebergRESTServer stop"
+    else
+      echo "GravitinoIcebergRESTServer did not stop"
+      return 1
+    fi
   fi
 }
 
@@ -200,8 +188,7 @@ case "${1}" in
     stop
     ;;
   restart)
-    stop
-    start
+    stop && start
     ;;
   status)
     check_process_status

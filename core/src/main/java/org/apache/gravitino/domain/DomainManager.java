@@ -140,8 +140,11 @@ public class DomainManager implements DomainDispatcher {
       @Nullable Map<String, String> properties,
       TagValue backingTag,
       boolean createBackingTag)
-      throws DomainAlreadyExistsException, NoSuchTagException, TagAlreadyExistsException,
-          BackingTagAlreadyBoundException, IllegalArgumentException {
+      throws DomainAlreadyExistsException,
+          NoSuchTagException,
+          TagAlreadyExistsException,
+          BackingTagAlreadyBoundException,
+          IllegalArgumentException {
     return insertDomain(metalake, null, name, comment, properties, backingTag, createBackingTag);
   }
 
@@ -154,8 +157,12 @@ public class DomainManager implements DomainDispatcher {
       @Nullable Map<String, String> properties,
       TagValue backingTag,
       boolean createBackingTag)
-      throws NoSuchDomainException, DomainAlreadyExistsException, NoSuchTagException,
-          TagAlreadyExistsException, BackingTagAlreadyBoundException, IllegalArgumentException {
+      throws NoSuchDomainException,
+          DomainAlreadyExistsException,
+          NoSuchTagException,
+          TagAlreadyExistsException,
+          BackingTagAlreadyBoundException,
+          IllegalArgumentException {
     checkParentName(name, parent);
     return insertDomain(metalake, parent, name, comment, properties, backingTag, createBackingTag);
   }
@@ -244,7 +251,9 @@ public class DomainManager implements DomainDispatcher {
 
   @Override
   public DomainEntity updateBackingTag(String metalake, String name, @Nullable TagValue backingTag)
-      throws NoSuchDomainException, NoSuchTagException, BackingTagAlreadyBoundException,
+      throws NoSuchDomainException,
+          NoSuchTagException,
+          BackingTagAlreadyBoundException,
           IllegalArgumentException {
     checkMetalake(NameIdentifierUtil.ofMetalake(metalake), entityStore);
     try {
@@ -367,16 +376,23 @@ public class DomainManager implements DomainDispatcher {
 
   /**
    * Checks a new domain against the locked state: the parent of a new sub-domain must be top-level,
-   * so that a sub-domain has no sub-domains, and the backing tag must allow the value and not
-   * conflict with the bindings of other domains. A new domain has no sub-domains of its own and is
-   * a draft, so the other rules of an attach hold for it.
+   * so that a sub-domain has no sub-domains, and must not be the built-in General domain, which has
+   * no sub-domains. The backing tag must allow the value and not conflict with the bindings of
+   * other domains. A new domain has no sub-domains of its own and is a draft, so the other rules of
+   * an attach hold for it.
    *
    * @param state The locked state of the insert.
    */
   @VisibleForTesting
   static void checkNewDomain(LockedDomainState state) {
     DomainEntity domain = state.domain();
-    state.parent().ifPresent(parent -> checkParentIsTopLevel(domain, parent));
+    state
+        .parent()
+        .ifPresent(
+            parent -> {
+              checkParentIsNotGeneral(domain, parent);
+              checkParentIsTopLevel(domain, parent);
+            });
     checkBinding(domain, Optional.ofNullable(domain.backingTagValue()), state);
   }
 
@@ -402,8 +418,9 @@ public class DomainManager implements DomainDispatcher {
   }
 
   /**
-   * Checks an attach or a move against the locked domains. Attaching a domain to its current parent
-   * changes nothing and is not checked.
+   * Checks an attach or a move against the locked domains. The built-in General domain cannot be
+   * attached, and no domain can be attached to it. Attaching a domain to its current parent changes
+   * nothing and is not checked further.
    *
    * @param state The locked state of the attach.
    */
@@ -422,6 +439,7 @@ public class DomainManager implements DomainDispatcher {
     Preconditions.checkArgument(
         !Domain.GENERAL.equals(domain.name()),
         "The built-in General domain cannot be attached to another domain");
+    checkParentIsNotGeneral(domain, parent);
     if (domain.parent().filter(parent.name()::equals).isPresent()) {
       return;
     }
@@ -444,13 +462,17 @@ public class DomainManager implements DomainDispatcher {
   }
 
   /**
-   * Checks a delete against the locked domain: only a draft domain can be deleted. The check runs
-   * before the sub-domain check, so a published domain with sub-domains fails here.
+   * Checks a delete against the locked domain: the built-in General domain cannot be deleted, and
+   * only a draft domain can be deleted. The check runs before the sub-domain check, so a published
+   * domain with sub-domains fails here.
    *
    * @param state The locked state of the delete.
    */
   @VisibleForTesting
   static void checkDelete(LockedDomainState state) {
+    Preconditions.checkArgument(
+        !Domain.GENERAL.equals(state.domain().name()),
+        "The built-in General domain cannot be deleted");
     Preconditions.checkArgument(
         state.domain().status() == Domain.Status.DRAFT,
         "Domain %s cannot be deleted while it is published, unpublish it first",
@@ -479,12 +501,16 @@ public class DomainManager implements DomainDispatcher {
   }
 
   /**
-   * Checks an unpublish against the locked domains: no sub-domain may be published.
+   * Checks an unpublish against the locked domains: the built-in General domain is always
+   * published, and no sub-domain may be published.
    *
    * @param state The locked state of the status change.
    */
   @VisibleForTesting
   static void checkUnpublish(LockedDomainState state) {
+    Preconditions.checkArgument(
+        !Domain.GENERAL.equals(state.domain().name()),
+        "The built-in General domain cannot be unpublished");
     if (state.domain().status() == Domain.Status.DRAFT) {
       return;
     }
@@ -564,6 +590,15 @@ public class DomainManager implements DomainDispatcher {
     } catch (EntityAlreadyExistsException e) {
       throw new DomainAlreadyExistsException(
           e, "Domain %s under metalake %s already exists", name, metalake);
+    } catch (TagAlreadyExistsException e) {
+      // The tag may already back another domain, for example one created at the same time with the
+      // same new tag. Name that domain, as binding an existing tag does.
+      checkBindingConflict(
+          domain,
+          backingTag.name(),
+          Optional.empty(),
+          listDomainsBackedBy(metalake, backingTag.name()));
+      throw e;
     } catch (NoSuchEntityException e) {
       if (parent == null) {
         throw new NoSuchMetalakeException(e, "Metalake %s does not exist", metalake);
@@ -579,6 +614,22 @@ public class DomainManager implements DomainDispatcher {
     } catch (IOException ioe) {
       LOG.error("Failed to create domain {} under metalake {}", name, metalake, ioe);
       throw new RuntimeException(ioe);
+    }
+  }
+
+  // Lists the domains backed by a tag, to explain a failure. Returns no domains if they cannot be
+  // read, so that the caller reports the original failure.
+  private List<DomainEntity> listDomainsBackedBy(String metalake, String tagName) {
+    try {
+      TagEntity tag =
+          entityStore.get(
+              NameIdentifierUtil.ofTag(metalake, tagName), Entity.EntityType.TAG, TagEntity.class);
+      return domainOperations()
+          .listDomainsByBackingTagIds(metalake, Collections.singletonList(tag.id()));
+    } catch (IOException | RuntimeException e) {
+      LOG.warn(
+          "Failed to list the domains backed by tag {} under metalake {}", tagName, metalake, e);
+      return Collections.emptyList();
     }
   }
 
@@ -688,9 +739,8 @@ public class DomainManager implements DomainDispatcher {
   }
 
   // Checks that the locked backing tag allows the value, and that no other domain has a binding of
-  // the tag that conflicts with it: a tag has either one binding without a value, or bindings with
-  // values where each value backs at most one domain. A binding without a value matches only
-  // assignments without a value, so the tag must accept an assignment without a value.
+  // the tag that conflicts with it. A binding without a value matches only assignments without a
+  // value, so the tag must accept an assignment without a value.
   private static void checkBinding(
       DomainEntity domain, Optional<String> value, LockedDomainState state) {
     TagEntity tag = lockedBackingTag(state);
@@ -705,25 +755,33 @@ public class DomainManager implements DomainDispatcher {
           String.format("%s, so it cannot back domain %s", e.getMessage(), domain.name()), e);
     }
 
-    for (DomainEntity bound : state.backingTagBindings()) {
+    checkBindingConflict(domain, tag.name(), value, state.backingTagBindings());
+  }
+
+  // Checks that no other domain has a binding of the tag that conflicts with the new one: a tag has
+  // either one binding without a value, or bindings with values where each value backs at most one
+  // domain.
+  private static void checkBindingConflict(
+      DomainEntity domain, String tagName, Optional<String> value, List<DomainEntity> bindings) {
+    for (DomainEntity bound : bindings) {
       if (Objects.equals(bound.id(), domain.id())) {
         continue;
       }
       if (bound.backingTagValue() == null) {
         throw new BackingTagAlreadyBoundException(
             "Tag %s already backs domain %s without a value, so it cannot back domain %s",
-            tag.name(), bound.name(), domain.name());
+            tagName, bound.name(), domain.name());
       }
       if (!value.isPresent()) {
         throw new BackingTagAlreadyBoundException(
             "Tag %s already backs domain %s with value %s, so it cannot back domain %s without a"
                 + " value",
-            tag.name(), bound.name(), bound.backingTagValue(), domain.name());
+            tagName, bound.name(), bound.backingTagValue(), domain.name());
       }
       if (value.get().equals(bound.backingTagValue())) {
         throw new BackingTagAlreadyBoundException(
             "Tag %s with value %s already backs domain %s, so it cannot back domain %s",
-            tag.name(), value.get(), bound.name(), domain.name());
+            tagName, value.get(), bound.name(), domain.name());
       }
     }
   }
@@ -732,6 +790,13 @@ public class DomainManager implements DomainDispatcher {
     return state
         .backingTag()
         .orElseThrow(() -> new IllegalStateException("A backing tag binding needs a tag"));
+  }
+
+  private static void checkParentIsNotGeneral(DomainEntity domain, DomainEntity parent) {
+    Preconditions.checkArgument(
+        !Domain.GENERAL.equals(parent.name()),
+        "Domain %s cannot be a sub-domain of the built-in General domain, which has no sub-domains",
+        domain.name());
   }
 
   private static void checkParentIsTopLevel(DomainEntity domain, DomainEntity parent) {

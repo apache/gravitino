@@ -392,6 +392,7 @@ public class UserMetaBaseSQLProvider {
 
     return "<script>" + userBranch + userRoleBranch + groupBranch + groupRoleBranch + "</script>";
   }
+
   /**
    * Returns a single-statement principal and membership snapshot.
    *

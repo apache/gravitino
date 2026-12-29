@@ -155,6 +155,7 @@ public class TableMetaSQLProviderFactory {
       @Param("schemaId") Long schemaId, @Param("tableNames") List<String> tableNames) {
     return getProvider().batchSelectTableByIdentifier(schemaId, tableNames);
   }
+
   /**
    * Returns the single-statement table snapshot SQL for a schema ID and name.
    *

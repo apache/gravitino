@@ -19,17 +19,24 @@
 
 package org.apache.gravitino.hive.client;
 
-import com.google.common.collect.ImmutableMap;
 import org.apache.gravitino.integration.test.container.HiveContainer;
+import org.apache.gravitino.integration.test.util.ContainerGroup;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.TestInstance;
 
 /**
- * Kerberos-enabled Hive3 HMS tests. Reuses Kerberos setup from {@link TestHive2HMSWithKerberos} but
- * starts the Hive3 container and uses the default Hive3 catalog name "hive".
+ * Kerberos-enabled HMS tests with the Hive 3 catalog name "hive". Reuses the Kerberos setup from
+ * {@link TestHive2HMSWithKerberos}.
+ *
+ * <p>The Kerberos Hive image only ships Hive 2.3.9 (see {@code
+ * dev/docker/kerberos-hive/hive-dependency.sh}) and ignores {@code HIVE_RUNTIME_VERSION}, so this
+ * class runs against the same Kerberos Hive 2 container as the other Kerberos classes. It covers
+ * the client with the Hive 3 catalog name over Kerberos, not a Hive 3 server; that needs a Kerberos
+ * Hive 3 image.
  */
 @Tag("gravitino-docker-test")
+@ContainerGroup(3)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class TestHive3HMSWithKerberos extends TestHive2HMSWithKerberos {
 
@@ -39,8 +46,7 @@ public class TestHive3HMSWithKerberos extends TestHive2HMSWithKerberos {
     testPrefix = "hive3_kerberos";
     catalogName = "hive"; // Hive3 default catalog
 
-    containerSuite.startKerberosHiveContainer(
-        ImmutableMap.of(HiveContainer.HIVE_RUNTIME_VERSION, HiveContainer.HIVE3));
+    containerSuite.startKerberosHiveContainer();
     hiveContainer = containerSuite.getKerberosHiveContainer();
 
     metastoreUri =
@@ -55,6 +61,6 @@ public class TestHive3HMSWithKerberos extends TestHive2HMSWithKerberos {
     // Prepare Kerberos config (keytab/krb5) for client connections.
     prepareKerberosConfig();
 
-    hiveClient = new HiveClientFactory(createHiveProperties(), "testPrefix").createHiveClient();
+    hiveClient = connectHiveClient();
   }
 }

@@ -41,14 +41,30 @@ public interface LakehouseRESTCatalogProvider {
   default void normalizeCatalogProperties(Map<String, String> properties) {}
 
   /**
-   * Supplies defaults for discovery and auto-registered catalogs.
+   * Supplies defaults for discovery, auto-registered catalogs, and supported explicit catalogs.
    *
-   * @param properties mutable global properties with explicit values already normalized
+   * <p>For an explicit catalog accepted by {@link #supportsExplicitCatalog}, the driver supplies
+   * its normalized options and copies only newly added {@code headers.*} entries into SparkConf.
+   * Changes to existing headers or other options are not copied back; explicit keys retain their
+   * original spelling.
+   *
+   * @param properties mutable catalog properties with explicit values already normalized
    * @param authType configured Gravitino authentication type
    * @param sparkUser user resolved by Spark, if available
    */
   default void applyCatalogDefaults(
       Map<String, String> properties, String authType, @Nullable String sparkUser) {}
+
+  /**
+   * Checks whether this provider can configure authentication for an explicit Spark catalog.
+   *
+   * @param catalogClassName configured Spark catalog class name
+   * @param properties explicit catalog properties
+   * @return whether the catalog uses this provider's REST implementation
+   */
+  default boolean supportsExplicitCatalog(String catalogClassName, Map<String, String> properties) {
+    return false;
+  }
 
   /**
    * Lists the catalog names discovered from the format's REST server.

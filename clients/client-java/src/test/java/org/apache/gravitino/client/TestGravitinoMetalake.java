@@ -84,6 +84,7 @@ import org.apache.gravitino.policy.PolicyChange;
 import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.policy.PolicyTagAssociation;
 import org.apache.gravitino.policy.TagValueSelector;
+import org.apache.gravitino.policy.TagValuesSelector;
 import org.apache.gravitino.tag.Tag;
 import org.apache.gravitino.tag.TagChange;
 import org.apache.gravitino.tag.TagValueConstraint;
@@ -871,6 +872,19 @@ public class TestGravitinoMetalake extends TestBase {
 
     PolicyTagAssociation added = gravitinoClient.addPolicyForTag(tagName, policyName);
     Assertions.assertEquals(AllValuesSelector.get(), added.selector());
+
+    TagValuesSelector namedValues = TagValuesSelector.of("finance", "risk");
+    PolicyAssociationSelectorDTO namedDto = PolicyAssociationSelectorDTO.fromSelector(namedValues);
+    buildMockResource(
+        Method.POST,
+        tagPolicyPath + "/" + policyName,
+        new PolicyTagAddRequest(namedDto),
+        new PolicyTagAssociationResponse(policyName, tagName, namedDto),
+        HttpStatus.SC_OK);
+    buildMockResource(Method.GET, policyPath, null, new PolicyResponse(policy), HttpStatus.SC_OK);
+    buildMockResource(Method.GET, tagPath, null, new TagResponse(tag), HttpStatus.SC_OK);
+    Assertions.assertEquals(
+        namedValues, gravitinoClient.addPolicyForTag(tagName, policyName, namedValues).selector());
 
     ErrorResponse alreadyAssociated =
         ErrorResponse.alreadyExists(

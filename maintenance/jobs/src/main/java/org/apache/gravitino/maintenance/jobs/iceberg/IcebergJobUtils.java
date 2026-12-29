@@ -59,6 +59,7 @@ public final class IcebergJobUtils {
   private static final Logger LOG = LoggerFactory.getLogger(IcebergJobUtils.class);
 
   private static final String ICEBERG_SPARK_CATALOG = "org.apache.iceberg.spark.SparkCatalog";
+
   /**
    * Matches a job template placeholder that no job configuration value replaced, e.g. {@code
    * {{use_caching}}}.

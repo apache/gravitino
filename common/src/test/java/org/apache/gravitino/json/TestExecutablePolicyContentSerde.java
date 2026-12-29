@@ -107,10 +107,18 @@ public class TestExecutablePolicyContentSerde {
     IcebergDataCompactionContent deserialized =
         MAPPER.readValue(json, IcebergDataCompactionContent.class);
 
+    Map<String, String> expectedRewriteOptions = new LinkedHashMap<>(rewriteOptions);
+    expectedRewriteOptions.put(
+        IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION,
+        IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD);
+
     Assertions.assertEquals(content, deserialized);
-    Assertions.assertEquals(rewriteOptions, deserialized.rewriteOptions());
+    Assertions.assertEquals(expectedRewriteOptions, deserialized.rewriteOptions());
     Assertions.assertEquals(
-        ImmutableList.of("target-file-size-bytes", "min-input-files"),
+        ImmutableList.of(
+            "target-file-size-bytes",
+            "min-input-files",
+            IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION),
         ImmutableList.copyOf(deserialized.rewriteOptions().keySet()));
     Assertions.assertEquals(
         ImmutableMap.of("spark.executor.memory", "4g"), deserialized.executionSpec().jobOptions());

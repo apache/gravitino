@@ -24,6 +24,8 @@ import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import io.airlift.log.Logger;
 import io.trino.spi.TrinoException;
 import io.trino.spi.connector.ConnectorContext;
+import io.trino.spi.security.ConnectorIdentity;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -43,9 +45,12 @@ import java.util.regex.Pattern;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Catalog;
+import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.client.GravitinoMetalake;
 import org.apache.gravitino.credential.CredentialInfos;
+import org.apache.gravitino.exceptions.ForbiddenException;
+import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.RESTException;
@@ -81,6 +86,10 @@ public class CatalogConnectorManager {
   private final ConcurrentHashMap<String, CatalogConnectorContext> catalogConnectors =
       new ConcurrentHashMap<>();
 
+  // Publish catalog ownership before initializing its backend. Failed connector initialization
+  // must not cause a Gravitino catalog to be treated as a native catalog by the visibility filter.
+  private final Map<String, NameIdentifier> catalogIdentifiers = new ConcurrentHashMap<>();
+
   // The registration state of every catalog seen by the load loop, keyed by the metalake and the
   // Trino catalog name (see stateKey), since two metalakes can report the same Trino catalog name
   // when every metalake is loaded with unqualified names. Written only by the load loop thread,
@@ -106,7 +115,7 @@ public class CatalogConnectorManager {
   private final IcebergRestUriDiscovery icebergRestUriDiscovery = new IcebergRestUriDiscovery();
 
   private GravitinoAdminClient gravitinoClient;
-  private GravitinoConfig config;
+  private volatile GravitinoConfig config;
   private TrinoCatalogNameHandler trinoCatalogNameHandler;
 
   /**
@@ -328,6 +337,12 @@ public class CatalogConnectorManager {
         .values()
         .removeIf(
             state -> !usedMetalakes.contains(state.getMetalake()) && !hasLiveConnector(state));
+    catalogIdentifiers
+        .entrySet()
+        .removeIf(
+            entry ->
+                !usedMetalakes.contains(entry.getValue().namespace().level(0))
+                    && canReleaseCatalogName(entry));
     metalakeErrors.keySet().removeIf(metalakeName -> !usedMetalakes.contains(metalakeName));
     metalakes.keySet().removeIf(metalakeName -> !usedMetalakes.contains(metalakeName));
   }
@@ -540,6 +555,16 @@ public class CatalogConnectorManager {
                     && !presentTrinoNames.contains(state.getTrinoCatalogName())
                     && !hasLiveConnector(state));
 
+    // Failed initializations have ownership but no live connector to unload. Only a successful
+    // listing can confirm deletion. Keep ownership when unregistering a live connector failed.
+    catalogIdentifiers
+        .entrySet()
+        .removeIf(
+            entry ->
+                entry.getValue().namespace().level(0).equals(metalakeName)
+                    && !allCatalogs.containsKey(entry.getValue().name())
+                    && canReleaseCatalogName(entry));
+
     // Load new catalogs belows to the metalake.
     for (String catalogName : catalogNames) {
       String trinoCatalogName = getTrinoCatalogName(metalakeName, catalogName);
@@ -574,12 +599,24 @@ public class CatalogConnectorManager {
         GravitinoCatalog gravitinoCatalog =
             new GravitinoCatalog(metalakeName, catalog, visibleProps(catalog));
         provider = gravitinoCatalog.getProvider();
+        if ("false"
+            .equalsIgnoreCase(gravitinoCatalog.getProperties().get(Catalog.PROPERTY_IN_USE))) {
+          String reason = "The catalog is not in use";
+          if (!alreadyRegistered || unloadIneligible(gravitinoCatalog, trinoCatalogName, reason)) {
+            recordCatalogState(
+                CatalogRegistrationState.skipped(
+                    metalakeName, catalogName, trinoCatalogName, reason),
+                null);
+          }
+          continue;
+        }
         // Checked before the already-registered path: a catalog can be dropped and recreated
         // under the same name with a type or provider this connector cannot serve, and treating
         // it as a refresh would leave Trino serving a catalog that no longer qualifies.
         String unsupportedReason = unsupportedReason(catalog, gravitinoCatalog);
         if (unsupportedReason != null) {
-          if (alreadyRegistered && !unloadUnsupported(gravitinoCatalog, trinoCatalogName)) {
+          if (alreadyRegistered
+              && !unloadIneligible(gravitinoCatalog, trinoCatalogName, unsupportedReason)) {
             // Still live in Trino, so reporting it as merely unsupported would hide that it is
             // also still being served.
             continue;
@@ -667,7 +704,8 @@ public class CatalogConnectorManager {
    *
    * @return true if it is gone from Trino, false if it is still there and was reported as failed
    */
-  private boolean unloadUnsupported(GravitinoCatalog catalog, String trinoCatalogName) {
+  private boolean unloadIneligible(
+      GravitinoCatalog catalog, String trinoCatalogName, String reason) {
     try {
       unloadCatalog(catalog);
       return true;
@@ -678,8 +716,7 @@ public class CatalogConnectorManager {
               catalog.getName(),
               trinoCatalogName,
               catalog.getProvider(),
-              "The catalog is no longer supported but could not be unregistered from Trino: "
-                  + toErrorMessage(e)),
+              reason + " but could not be unregistered from Trino: " + toErrorMessage(e)),
           e);
       return false;
     }
@@ -725,6 +762,9 @@ public class CatalogConnectorManager {
 
     catalogRegister.unregisterCatalog(catalogFullName);
     catalogConnectors.remove(catalogFullName);
+    catalogIdentifiers.remove(
+        CatalogRegister.trinoCatalogName(catalogFullName),
+        NameIdentifier.of(catalog.getMetalake(), catalog.getName()));
 
     loadCatalogImpl(catalog);
     LOG.info("Update catalog '%s' in metalake %s successfully.", catalog, catalog.getMetalake());
@@ -755,6 +795,9 @@ public class CatalogConnectorManager {
     String catalogFullName = getTrinoCatalogName(catalog);
     catalogRegister.unregisterCatalog(catalogFullName);
     catalogConnectors.remove(catalogFullName);
+    catalogIdentifiers.remove(
+        CatalogRegister.trinoCatalogName(catalogFullName),
+        NameIdentifier.of(catalog.getMetalake(), catalog.getName()));
     // Not removing catalogStates here: the caller may have just recorded a SKIPPED state for a
     // catalog that still exists in Gravitino, and unconditionally clearing it here would wipe
     // that state out in the same load cycle. The pruning in loadCatalogs() drops states for
@@ -806,6 +849,72 @@ public class CatalogConnectorManager {
    */
   public List<GravitinoCatalog> getCatalogs() {
     return catalogConnectors.values().stream().map(CatalogConnectorContext::getCatalog).toList();
+  }
+
+  /**
+   * Returns the ownership of Trino catalogs, including catalogs whose initialization failed.
+   *
+   * @return Gravitino identifiers keyed by normalized Trino catalog name
+   */
+  public Map<String, NameIdentifier> getCatalogIdentifiers() {
+    return Map.copyOf(catalogIdentifiers);
+  }
+
+  /**
+   * Returns whether queries forward the caller's credentials to Gravitino.
+   *
+   * @return true when per-user authorization is enabled
+   */
+  public boolean isUserForwardingEnabled() {
+    return config.isForwardUser();
+  }
+
+  /**
+   * Lists catalog names authorized by Gravitino for the caller in each requested metalake.
+   * Authorization results are read on every call so revocations and credential changes take effect.
+   *
+   * @param identity the caller's identity and forwarded credentials
+   * @param metalakeNames the metalakes to list
+   * @return catalog names keyed by metalake
+   */
+  public Map<String, Set<String>> listCatalogsForUser(
+      ConnectorIdentity identity, Set<String> metalakeNames) {
+    Map<String, Set<String>> visible = new HashMap<>();
+    Map<String, String> clientConfig = config.getClientConfig();
+    String credentialKey =
+        clientConfig.getOrDefault(
+            GravitinoAuthProvider.USER_TOKEN_CREDENTIAL_KEY,
+            GravitinoAuthProvider.DEFAULT_USER_TOKEN_CREDENTIAL_KEY);
+    if (config.isForwardUser()
+        && "oauth2".equalsIgnoreCase(clientConfig.get(GravitinoAuthProvider.AUTH_TYPE_KEY))
+        && StringUtils.isBlank(identity.getExtraCredentials().get(credentialKey))) {
+      metalakeNames.forEach(name -> visible.put(name, Set.of()));
+      return visible;
+    }
+    try (GravitinoAdminClient userClient = createUserClient(identity)) {
+      for (String metalakeName : metalakeNames) {
+        try {
+          visible.put(
+              metalakeName,
+              new HashSet<>(List.of(userClient.loadMetalake(metalakeName).listCatalogs())));
+        } catch (ForbiddenException | NoSuchMetalakeException e) {
+          visible.put(metalakeName, Set.of());
+        }
+      }
+    } catch (RESTException | GravitinoRuntimeException e) {
+      throw GravitinoErrorCode.toTrinoException(e, "Failed to list catalogs for the current user");
+    }
+    return visible;
+  }
+
+  /**
+   * Builds a client for the current caller, owned by the listing operation.
+   *
+   * @param identity the caller's identity and forwarded credentials
+   * @return the authenticated client
+   */
+  protected GravitinoAdminClient createUserClient(ConnectorIdentity identity) {
+    return GravitinoAuthProvider.buildForIdentity(config, identity);
   }
 
   /** Shuts down the catalog connector manager. */
@@ -869,6 +978,23 @@ public class CatalogConnectorManager {
     return catalogStates.values().stream()
         .filter(state -> state.getMetalake().equals(metalake))
         .toList();
+  }
+
+  private boolean canReleaseCatalogName(Map.Entry<String, NameIdentifier> entry) {
+    NameIdentifier id = entry.getValue();
+    String metalake = id.namespace().level(0);
+    String name = getTrinoCatalogName(metalake, id.name());
+    CatalogConnectorContext live = catalogConnectors.get(name);
+    if (live != null) {
+      return !live.getCatalog().getMetalake().equals(metalake);
+    }
+    try {
+      return !catalogRegister.isPersistedGravitinoCatalog(entry.getKey());
+    } catch (IOException | IllegalArgumentException e) {
+      // Keep filtering until a later refresh can confirm the registration is gone.
+      LOG.warn("Cannot verify Trino registration for %s; retaining catalog ownership", name);
+      return false;
+    }
   }
 
   private static String stateKey(String metalake, String trinoCatalogName) {
@@ -976,6 +1102,8 @@ public class CatalogConnectorManager {
       String catalogConfig = config.getCatalogConfig();
 
       GravitinoCatalog catalog = GravitinoCatalog.fromJson(catalogConfig);
+      catalogIdentifiers.put(
+          connectorName, NameIdentifier.of(catalog.getMetalake(), catalog.getName()));
       if (!this.config.catalogNameWithMetalake()
           && StringUtils.isNotBlank(targetMetalake)
           && !targetMetalake.equals(catalog.getMetalake())) {

@@ -56,6 +56,7 @@ env_map = {
     "GRAVITINO_ICEBERG_REST_CREDENTIAL_PROVIDERS": "iceberg-rest.credential-providers",
     # GCS
     "GRAVITINO_ICEBERG_REST_GCS_SERVICE_ACCOUNT_FILE": "iceberg-rest.gcs-service-account-file",
+    "GRAVITINO_ICEBERG_REST_GCS_IMPERSONATE_SERVICE_ACCOUNT": "iceberg-rest.gcs-impersonate-service-account",
     # S3
     "GRAVITINO_ICEBERG_REST_S3_ACCESS_KEY": "iceberg-rest.s3-access-key-id",
     "GRAVITINO_ICEBERG_REST_S3_SECRET_KEY": "iceberg-rest.s3-secret-access-key",

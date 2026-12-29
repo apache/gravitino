@@ -148,6 +148,130 @@ test('changed definitions cannot self-attest through a watcher-only failure', as
   assert.equal(result.title, TRUSTED_REQUIRED);
   assert.equal(statusState(result), 'pending');
 });
+const beforeSplit = '505c8220ac8da68c2edbcc071cb7f3a67a3e22c7';
+const afterSplit = '3759352edc1fae99d33aa3082b155af6a871c968';
+const oldBuild = () => ({ name: 'build / build (17)', conclusion: 'success',
+  steps: [{ name: 'Test publish to local', conclusion: 'success' }] });
+function behindBase(github, edit, target = afterSplit) {
+  const get = github.rest.git.getTree;
+  github.rest.git.getTree = async args => {
+    const { data } = await get(args);
+    if (args.tree_sha === B) data.tree[0].sha = 'updated-github';
+    if (args.tree_sha === 'updated-github') data.tree[0].sha = target;
+    if (args.tree_sha === 'github-tree') data.tree[0].sha = beforeSplit;
+    if (args.owner === 'fork') edit?.(data.tree);
+    return { data };
+  };
+  github.rest.repos.compareCommitsWithBasehead = async args => {
+    assert.deepEqual(args, { owner: 'apache', repo: 'gravitino', basehead: `${B}...${A}`, per_page: 1 });
+    return { data: { status: 'diverged', merge_base_commit: { sha: C } } };
+  };
+  return github;
+}
+
+test('a successful build child cannot cover a new verification job in the same suite', async () => {
+  // The tested workflow adds build / verify. Even a successful old publish step cannot cover it.
+  const github = behindBase(serviceMock({ forkJobs: [...jobs(pr()), oldBuild()] }), undefined, 'with-verify');
+  assert.equal((await createService(github).mirror(pr())).result.title, TRUSTED_REQUIRED);
+});
+
+test('the publish split requires a successful publish step in the latest legacy build job', async () => {
+  const build = oldBuild();
+  const github = behindBase(serviceMock({ forkJobs: [...jobs(pr()), build] }));
+  workflowSource(github, SUITES, B);
+  const service = createService(github);
+  assert.equal(statusState((await service.mirror(pr())).result), 'success');
+  build.steps[0].conclusion = 'skipped';
+  assert.equal((await service.mirror(pr())).result.title, TRUSTED_REQUIRED);
+  delete build.steps;
+  assert.equal((await service.mirror(pr())).result.title, TRUSTED_REQUIRED);
+  build.conclusion = 'failure';
+  assert.equal(statusState((await service.mirror(pr())).result), 'failure');
+  const missing = behindBase(serviceMock({ forkJobs: [...jobs(pr()).slice(0, -1), oldBuild()] }));
+  assert.equal(statusState((await createService(missing).mirror(pr())).result), 'error');
+});
+
+test('the publish split accepts compile-only runs only with an explicitly skipped legacy build', async () => {
+  const compile = { name: 'build / compile-check', conclusion: 'success' };
+  const skipped = { name: 'build / build', conclusion: 'skipped' };
+  const check = async (...children) => {
+    const github = behindBase(serviceMock({ forkJobs: [...jobs(pr()), ...children] }));
+    return (await createService(github).mirror(pr())).result;
+  };
+  assert.equal((await check(compile, skipped)).conclusion, 'success');
+  assert.equal((await check(compile, { ...skipped, name: 'build / build (17)' })).conclusion, 'success');
+  assert.equal((await check(compile)).title, TRUSTED_REQUIRED);
+  assert.equal((await check(skipped)).title, TRUSTED_REQUIRED);
+  assert.equal((await check({ ...compile, conclusion: 'skipped' }, skipped)).title, TRUSTED_REQUIRED);
+  assert.equal((await check(compile, skipped, { ...oldBuild(), steps: [] })).title, TRUSTED_REQUIRED);
+});
+
+test('compare against the verified tested commit even when the PR base snapshot is stale', async () => {
+  const forkJobs = jobs(pr());
+  forkJobs[0].name = requiredName(pr(), C);
+  const github = behindBase(serviceMock({ forkJobs }));
+  github.rest.repos.compareCommitsWithBasehead = async args => {
+    assert.equal(args.basehead, `${C}...main`);
+    return { data: { status: 'ahead' } };
+  };
+  workflowSource(github, SUITES, C);
+  assert.equal(statusState((await createService(github).mirror(pr())).result), 'success');
+});
+
+test('a stale snapshot matching the fork cannot hide new checks on the tested base', async () => {
+  const forkJobs = [...jobs(pr()), oldBuild()];
+  forkJobs[0].name = requiredName(pr(), C);
+  const github = serviceMock({ forkJobs });
+  const get = github.rest.git.getTree;
+  github.rest.git.getTree = async args => {
+    const response = await get(args);
+    if (args.tree_sha === C) response.data.tree[0].sha = 'new-github';
+    if (args.tree_sha === 'new-github') response.data.tree[0].sha = 'with-verify';
+    return response;
+  };
+  github.rest.repos.compareCommitsWithBasehead = async () => ({ data: { status: 'ahead' } });
+  assert.equal((await createService(github).mirror(pr())).result.title, TRUSTED_REQUIRED);
+});
+
+test('reverting the publish split in a PR still requires trusted CI', async () => {
+  const github = behindBase(serviceMock({ forkJobs: [...jobs(pr()), oldBuild()] }));
+  github.rest.repos.compareCommitsWithBasehead = async () => ({ data: { merge_base_commit: { sha: B } } });
+  assert.equal((await createService(github).mirror(pr())).result.title, TRUSTED_REQUIRED);
+});
+
+test('upstream drift cannot mask PR changes to any protected definition', async () => {
+  for (const path of ['workflows', 'actions', 'scripts', '.asf.yaml']) {
+    const github = behindBase(serviceMock({ forkJobs: [...jobs(pr()), oldBuild()] }), tree => {
+      const entry = tree.find(e => e.path === path);
+      if (entry) entry.sha = 'edited';
+    });
+    assert.equal((await createService(github).mirror(pr())).result.title, TRUSTED_REQUIRED, path);
+  }
+});
+
+test('missing merge bases require trusted verification and transient errors retry', async () => {
+  const github = behindBase(serviceMock({ forkJobs: [...jobs(pr()), oldBuild()] }));
+  for (const status of [404, 409]) {
+    github.rest.repos.compareCommitsWithBasehead = async () => { throw Object.assign(new Error(), { status }); };
+    assert.equal((await createService(github).mirror(pr())).result.title, TRUSTED_REQUIRED);
+  }
+  github.rest.repos.compareCommitsWithBasehead = async () => { throw new Error('API unavailable'); };
+  await assert.rejects(createService(github).mirror(pr()), /API unavailable/);
+});
+
+test('incomplete protected trees cannot establish trust', async () => {
+  for (const tree of [C, 'github-tree']) {
+    const github = behindBase(serviceMock({ forkJobs: [...jobs(pr()), oldBuild()] }));
+    const get = github.rest.git.getTree;
+    github.rest.git.getTree = async args => {
+      const response = await get(args);
+      if (args.owner === 'apache' && args.tree_sha === tree) response.data.truncated = true;
+      return response;
+    };
+    await assert.rejects(createService(github).mirror(pr()), /Incomplete .* tree/);
+  }
+});
+
 test('changed workflow definitions cannot self-attest a successful fork run', async () => {
   const service = createService(serviceMock({ changed: true }));
   assert.equal((await service.mirror(pr())).result.conclusion, 'action_required');
@@ -401,14 +525,13 @@ test('immutable CI definition comparisons are cached by repository, head and bas
   const get = github.rest.git.getTree;
   github.rest.git.getTree = async args => { calls++; return get(args); };
   const service = createService(github);
-  assert.equal(await service.unchanged(pr()), true);
+  assert.equal(await service.compatibleDefinitions(pr(), B, []), true);
   assert.equal(calls, 4);
-  assert.equal(await service.unchanged(pr()), true);
+  assert.equal(await service.compatibleDefinitions(pr(), B, []), true);
   assert.equal(calls, 4);
-  const changedBase = pr(); changedBase.base.sha = C;
-  await service.unchanged(changedBase);
+  await service.compatibleDefinitions(pr(), C, []);
   assert.equal(calls, 6);
-  assert.equal(await createService(github).unchanged(pr()), true);
+  assert.equal(await createService(github).compatibleDefinitions(pr(), B, []), true);
   assert.equal(calls, 10);
 });
 
@@ -1395,11 +1518,12 @@ test('a trusted result stays settled until its fork run changes', async () => wi
       ? [{ ...run(), run_attempt: forkAttempt }]
       : [{ ...run(), id: 2, head_sha: B, head_branch: 'main', display_title: 'Trusted Fork CI #7', created_at: '2026-01-02T00:00:00Z' }] } });
     const listPulls = github.rest.pulls.list, paginate = github.paginate;
-    github.paginate = async (endpoint, args) => endpoint === listPulls ? [recent] : paginate(endpoint, args);
-    github.rest.pulls.get = async () => ({ data: recent });
     let refreshed = false;
-    const getTree = github.rest.git.getTree;
-    github.rest.git.getTree = async args => { refreshed = true; return getTree(args); };
+    github.paginate = async (endpoint, args) => {
+      if (args.run_id === 2) refreshed = true;
+      return endpoint === listPulls ? [recent] : paginate(endpoint, args);
+    };
+    github.rest.pulls.get = async () => ({ data: recent });
     await update({ github, context: ctx, core, sleep: async () => {} });
     assert.equal(refreshed, forkAttempt === 2);
     assert.equal(statuses.length, writes);
@@ -2338,6 +2462,16 @@ test('trusted rerun failures stay retryable until the current summary identifies
   }
 });
 
+
+test('a sweep clears a stale trust request after verifying upstream-only drift', async () => withPublisher(async ({ ctx, core }) => {
+  ctx.eventName = 'schedule'; delete ctx.payload.inputs;
+  const { github, statuses } = publisherMock({ latest: forkStatus('pending', TRUSTED_REQUIRED) });
+  behindBase(github);
+  const paginate = github.paginate;
+  github.paginate = async (endpoint, args) => args.run_id ? [...jobs(pr()), oldBuild()] : paginate(endpoint, args);
+  await update({ github, context: ctx, core, sleep: async () => {} });
+  assert.deepEqual(statuses.map(s => s.state), ['success']);
+}));
 
 test('trusted verification names the actor and action in the short status', async () => withPublisher(async ({ ctx, core }) => {
   const { github, statuses } = publisherMock();

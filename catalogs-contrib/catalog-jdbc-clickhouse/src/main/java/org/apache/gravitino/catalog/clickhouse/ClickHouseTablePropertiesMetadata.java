@@ -37,6 +37,7 @@ import org.apache.gravitino.connector.PropertyEntry;
 public class ClickHouseTablePropertiesMetadata extends JdbcTablePropertiesMetadata {
   public static final String GRAVITINO_ENGINE_KEY = TableConstants.ENGINE;
   public static final String CLICKHOUSE_ENGINE_KEY = TableConstants.ENGINE_UPPER;
+
   /** Property key for the structured ClickHouse projection definitions. */
   public static final String CLICKHOUSE_PROJECTIONS_KEY = "clickhouse.projections";
 

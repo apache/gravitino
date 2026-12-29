@@ -294,6 +294,7 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
   private static final class RawPropertiesAndMetadata {
     private final Map<String, String> rawProperties;
     private final PropertiesMetadata metadata;
+
     /**
      * Properties used to resolve static credential keys to omit (effective providers for catalogs).
      */

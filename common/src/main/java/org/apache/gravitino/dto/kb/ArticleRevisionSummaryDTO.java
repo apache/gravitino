@@ -55,21 +55,25 @@ public class ArticleRevisionSummaryDTO implements ArticleRevisionSummary {
     this.status = status;
     this.auditInfo = auditInfo;
   }
+
   /** {@inheritDoc} */
   @Override
   public long revision() {
     return revision;
   }
+
   /** {@inheritDoc} */
   @Override
   public String title() {
     return title;
   }
+
   /** {@inheritDoc} */
   @Override
   public ArticleStatus status() {
     return status;
   }
+
   /** {@inheritDoc} */
   @Override
   public AuditDTO auditInfo() {

@@ -43,6 +43,8 @@ def _binding(binding: dict) -> dict:
         "type": target_type,
         **dict(zip(fields, parts, strict=True)),
     }
+    if "viewColumn" in binding:
+        result["column"] = binding["viewColumn"]
     if "metric" in binding:
         result["metric"] = binding["metric"]
     return result
@@ -181,7 +183,7 @@ class PlainRESTClientGlossaryOperation(GlossaryOperation):
     async def list_terms_for_metadata(
         self, metadata_full_name: str, metadata_type: str
     ) -> str:
-        children = metadata_type.upper() in ("TABLE", "SEMANTIC_MODEL")
+        children = metadata_type.upper() in ("TABLE", "VIEW", "SEMANTIC_MODEL")
         payload = await self._get(
             f"objects/{encode_path_segment(metadata_type)}/{encode_path_segment(metadata_full_name)}/terms",
             details="true",

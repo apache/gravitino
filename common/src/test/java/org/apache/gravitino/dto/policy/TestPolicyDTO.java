@@ -175,7 +175,8 @@ public class TestPolicyDTO {
         contentDTO.deleteFileNumberWeight());
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM, contentDTO.maxPartitionNum());
-    Assertions.assertTrue(contentDTO.rewriteOptions().isEmpty());
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS, contentDTO.rewriteOptions());
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY, contentDTO.rewriteStrategy());
     Assertions.assertEquals(

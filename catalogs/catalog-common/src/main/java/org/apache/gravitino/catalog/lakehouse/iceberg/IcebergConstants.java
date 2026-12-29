@@ -196,6 +196,7 @@ public class IcebergConstants {
 
   /** Iceberg REST client property for the OAuth2 scope. */
   public static final String ICEBERG_REST_SCOPE = "scope";
+
   /** Gravitino config key for REST catalog backend HTTP connection timeout. */
   public static final String REST_CATALOG_BACKEND_CLIENT_CONNECTION_TIMEOUT_MS =
       "rest-client-connection-timeout-ms";

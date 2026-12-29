@@ -60,6 +60,29 @@ class TestStatisticValues(unittest.TestCase):
         self.assertNotEqual(value, another_value)
         self.assertNotEqual(value, StatisticValues.LongValue(self._rand_int))
 
+    def test_invalid_scalar_inputs(self):
+        cases = [
+            (StatisticValues.boolean_value, 1),
+            (StatisticValues.boolean_value, "true"),
+            (StatisticValues.long_value, True),
+            (StatisticValues.long_value, 1.5),
+            (StatisticValues.string_value, 123),
+            (StatisticValues.string_value, None),
+        ]
+        with self.assertRaises(IllegalArgumentException):
+            StatisticValues.list_value(
+                [StatisticValues.long_value(1), StatisticValues.long_value(True)]
+            )
+        for factory, value in cases:
+            with self.subTest(factory=factory.__name__, value=value):
+                with self.assertRaises(IllegalArgumentException):
+                    factory(value)
+
+    def test_invalid_double_inputs(self):
+        for value in (float("nan"), float("inf"), -float("inf"), 10**400, True):
+            with self.subTest(value=value), self.assertRaises(IllegalArgumentException):
+                StatisticValues.double_value(value)
+
     def test_string_value(self):
         value = StatisticValues.StringValue(self._rand_str)
         twin_value = StatisticValues.string_value(self._rand_str)
@@ -135,7 +158,7 @@ class TestStatisticValues(unittest.TestCase):
         self.assertEqual(hash(value), hash(True))
         self.assertEqual(value, twin_value)
         self.assertNotEqual(value, another_value)
-        self.assertNotEqual(value, StatisticValues.LongValue(False))
+        self.assertNotEqual(value, StatisticValues.LongValue(0))
 
     def test_object_value_empty_dict(self):
         with self.assertRaisesRegex(

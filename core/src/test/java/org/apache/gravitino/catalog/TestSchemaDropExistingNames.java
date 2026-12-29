@@ -41,6 +41,7 @@ class TestSchemaDropExistingNames {
           public CapabilityResult specificationOnExistingName(Scope scope, String name) {
             return CapabilityResult.SUPPORTED;
           }
+
           /** {@inheritDoc} */
           @Override
           public CapabilityResult caseSensitiveOnName(Scope scope) {

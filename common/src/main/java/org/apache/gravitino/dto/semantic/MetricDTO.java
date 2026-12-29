@@ -65,6 +65,11 @@ public class MetricDTO {
   @Getter(AccessLevel.NONE)
   private CustomExtensionDTO[] customExtensions;
 
+  @Nullable
+  @JsonProperty("glossaryTerms")
+  @Getter(AccessLevel.NONE)
+  private String[] glossaryTerms;
+
   @Builder(setterPrefix = "with")
   private MetricDTO(
       String name,
@@ -72,13 +77,25 @@ public class MetricDTO {
       @Nullable String description,
       @Nullable DataType datatype,
       @Nullable AIContextDTO aiContext,
+      @Nullable String[] glossaryTerms,
       @Nullable CustomExtensionDTO[] customExtensions) {
     this.name = name;
+    this.glossaryTerms = SemanticDTOUtils.copyArray(glossaryTerms);
     this.expression = expression;
     this.description = description;
     this.datatype = datatype;
     this.aiContext = aiContext;
     this.customExtensions = SemanticDTOUtils.copyArray(customExtensions);
+  }
+
+  /**
+   * Returns the glossary term names associated with the metric.
+   *
+   * @return A defensive copy of the term names, or {@code null} when not provided.
+   */
+  @Nullable
+  public String[] getGlossaryTerms() {
+    return SemanticDTOUtils.copyArray(glossaryTerms);
   }
 
   /**
@@ -101,6 +118,7 @@ public class MetricDTO {
     AIContext sourceAIContext = metric.aiContext();
     return builder()
         .withName(metric.name())
+        .withGlossaryTerms(metric.glossaryTerms())
         .withExpression(ExpressionDTO.fromExpression(metric.expression()))
         .withDescription(metric.description())
         .withDatatype(metric.datatype())
@@ -124,6 +142,7 @@ public class MetricDTO {
             customExtensions, CustomExtensionDTO::toCustomExtension, CustomExtension[]::new);
     return Metric.builder()
         .withName(name)
+        .withGlossaryTerms(glossaryTerms)
         .withExpression(expression == null ? null : expression.toExpression())
         .withDescription(description)
         .withDatatype(datatype)

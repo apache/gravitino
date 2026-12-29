@@ -29,6 +29,7 @@ import org.apache.gravitino.stats.StatisticValues;
 public final class IcebergManifestStatistics {
   /** Object-valued manifest counts keyed by decimal spec ID. */
   public static final String MANIFEST_NUMBER = "custom-manifest-number-by-spec";
+
   /** Object-valued average manifest sizes in bytes keyed by decimal spec ID. */
   public static final String AVG_MANIFEST_SIZE = "custom-avg-manifest-size-by-spec";
 

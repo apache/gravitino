@@ -47,6 +47,7 @@ import org.apache.gravitino.exceptions.PolicyAlreadyExistsException;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.apache.gravitino.policy.sql.RestrictedSqlExpressionParserFacade;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.utils.MetadataObjectUtil;
@@ -63,8 +64,19 @@ public class PolicyManager implements PolicyDispatcher {
   private final IdGenerator idGenerator;
   private final EntityStore entityStore;
   private final ObjectPolicyResolver objectPolicyResolver;
+  private final PolicyAttributeAllowlists attributeAllowlists;
 
+  /** Creates a policy manager without configured attributes. */
   public PolicyManager(IdGenerator idGenerator, EntityStore entityStore) {
+    this(idGenerator, entityStore, PolicyAttributeAllowlists.EMPTY);
+  }
+
+  /** Creates a policy manager with the configured read-restriction attribute allowlists. */
+  public PolicyManager(
+      IdGenerator idGenerator,
+      EntityStore entityStore,
+      PolicyAttributeAllowlists attributeAllowlists) {
+    this.attributeAllowlists = attributeAllowlists;
     if (!(entityStore instanceof SupportsRelationOperations)) {
       String errorMsg =
           "PolicyManager cannot run with entity store that does not support policy operations, "
@@ -321,9 +333,6 @@ public class PolicyManager implements PolicyDispatcher {
       String metalake, String policyName, boolean expectedEnabledState) {
     NameIdentifier metalakeIdent = NameIdentifierUtil.ofMetalake(metalake);
     checkMetalake(metalakeIdent, entityStore);
-    if (policyEnabled(metalake, policyName) == expectedEnabledState) {
-      return;
-    }
 
     try {
       entityStore.update(
@@ -331,13 +340,17 @@ public class PolicyManager implements PolicyDispatcher {
           PolicyEntity.class,
           Entity.EntityType.POLICY,
           policyEntity -> {
+            // Compare with the store's update snapshot. A peer may have changed the policy
+            // since this node cached it.
+            if (policyEntity.enabled() == expectedEnabledState) {
+              return policyEntity;
+            }
             PolicyEntity.Builder builder = newPolicyBuilder(policyEntity);
             builder.withEnabled(expectedEnabledState);
             // Enable/disable must not re-validate legacy stored content.
             return builder.buildSkippingContentValidation();
           });
     } catch (NoSuchEntityException e) {
-      // The policy was dropped between the state check above and this update.
       throw new NoSuchPolicyException(
           e, "Policy with name %s under metalake %s does not exist", policyName, metalake);
     } catch (IOException ioe) {
@@ -363,21 +376,6 @@ public class PolicyManager implements PolicyDispatcher {
                 .withLastModifier(PrincipalUtils.getCurrentPrincipal().getName())
                 .withLastModifiedTime(Instant.now())
                 .build());
-  }
-
-  private boolean policyEnabled(String metalake, String policyName) throws NoSuchPolicyException {
-    NameIdentifier policyIdent = NameIdentifierUtil.ofPolicy(metalake, policyName);
-    try {
-      PolicyEntity policyEntity =
-          entityStore.get(policyIdent, Entity.EntityType.POLICY, PolicyEntity.class);
-      return policyEntity.enabled();
-    } catch (NoSuchEntityException e) {
-      throw new NoSuchPolicyException(
-          "Policy with name %s under metalake %s does not exist", policyName, metalake);
-    } catch (IOException ioe) {
-      LOG.error("Failed to get policy {} under metalake {}", policyName, metalake, ioe);
-      throw new RuntimeException(ioe);
-    }
   }
 
   @SuppressWarnings("deprecation")
@@ -437,15 +435,19 @@ public class PolicyManager implements PolicyDispatcher {
     return contentUpdated ? builder.build() : builder.buildSkippingContentValidation();
   }
 
-  private static void validateReadRestrictionContent(
+  private void validateReadRestrictionContent(
       Policy.BuiltInType policyType, PolicyContent content) {
     if (policyType == Policy.BuiltInType.ROW_FILTER && content instanceof RowFilterContent) {
-      RestrictedSqlExpressionParserFacade.validateRowFilter(
-          ((RowFilterContent) content).expression());
+      attributeAllowlists.validate(
+          RestrictedSqlExpressionParserFacade.parseRowFilter(
+                  ((RowFilterContent) content).expression())
+              .body());
     } else if (policyType == Policy.BuiltInType.COLUMN_MASK
         && content instanceof ColumnMaskContent) {
-      RestrictedSqlExpressionParserFacade.validateColumnMask(
-          ((ColumnMaskContent) content).expression());
+      attributeAllowlists.validate(
+          RestrictedSqlExpressionParserFacade.parseColumnMask(
+                  ((ColumnMaskContent) content).expression())
+              .body());
     }
   }
 }

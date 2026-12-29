@@ -161,6 +161,9 @@ public class MetalakeMetaService {
       SessionUtils.doWithCommit(
           MetalakeMetaMapper.class,
           mapper -> {
+            // Fence concurrent metalake creation against cross-metalake shared-resource cleanup,
+            // which holds FOR UPDATE on all active metalakes in ascending ID order.
+            mapper.selectFirstMetalakeMetaForShare();
             MetalakePO po = POConverters.initializeMetalakePOWithVersion(baseMetalake);
             if (overwrite) {
               mapper.insertMetalakeMetaOnDuplicateKeyUpdate(po);

@@ -56,4 +56,4 @@ class GlossaryOperation(ABC):
     async def list_terms_for_metadata(
         self, metadata_full_name: str, metadata_type: str
     ) -> str:
-        """List direct terms and, for tables or semantic models, child terms."""
+        """List direct terms and, for tables, views or semantic models, child terms."""

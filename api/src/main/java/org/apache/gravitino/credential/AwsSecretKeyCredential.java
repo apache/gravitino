@@ -33,8 +33,10 @@ public class AwsSecretKeyCredential implements Credential {
 
   /** AWS secret-key credential type. */
   public static final String AWS_SECRET_KEY_CREDENTIAL_TYPE = "aws-secret-key";
+
   /** AWS access key ID. */
   public static final String GRAVITINO_AWS_ACCESS_KEY_ID = "aws-access-key-id";
+
   /** AWS secret access key. */
   public static final String GRAVITINO_AWS_SECRET_ACCESS_KEY = "aws-secret-access-key";
 

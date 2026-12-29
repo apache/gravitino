@@ -40,6 +40,7 @@ public class ListEntityTags extends Command {
 
   /** The name of the metalake. */
   protected String metalake;
+
   /** The name of the entity. */
   protected FullName name;
 

@@ -31,6 +31,7 @@ import org.apache.gravitino.utils.MetadataObjectUtil;
 public class GetTagForMetadataObjectFailureEvent extends TagFailureEvent {
 
   private final String tagName;
+
   /**
    * Constructs a new {@code GetTagForMetadataObjectFailureEvent} instance.
    *

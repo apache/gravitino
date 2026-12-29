@@ -221,6 +221,9 @@ public final class ExecutablePolicyContentSerde {
         gen.writeStringField("location", value.location());
       }
       gen.writeBooleanField("dryRun", value.dryRun());
+      if (value.prefixListing() != null) {
+        gen.writeBooleanField("prefixListing", value.prefixListing());
+      }
       writeExecutionPeerFields(value.executionSpec(), gen);
       gen.writeEndObject();
     }
@@ -250,6 +253,7 @@ public final class ExecutablePolicyContentSerde {
               olderThanDays,
               textOrNull(node, "location"),
               dryRun,
+              booleanOrNull(node, "prefixListing"),
               textOrNull(node, "timeTrigger"),
               booleanOrNull(node, "commitTrigger"),
               longOrNull(node, "minIntervalMs"),

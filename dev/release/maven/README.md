@@ -57,7 +57,10 @@ inventory. A dependency's POM license declaration may omit embedded third-party 
   BSD-2-Clause header in `com/aliyun/oss/common/utils/IniEditor.java`.
 - Google API Client 1.24.1: its exact Maven Central source JAR contains a separate
   BSD-3-Clause header in `com/google/api/client/googleapis/auth/oauth2/CloudShellCredential.java`.
-- Google Auth credentials and OAuth2 HTTP 1.28.0: [BSD-3-Clause LICENSE](https://github.com/googleapis/google-auth-library-java/blob/v1.28.0/LICENSE).
+- Google Auth credentials, OAuth2 HTTP and CAB token generator 1.52.0: BSD-3-Clause headers in the
+  Maven Central source JARs and the [Google Auth license](https://github.com/googleapis/google-auth-library-java/blob/main/LICENSE).
+- Protocol Buffers [BSD-3-Clause license](https://github.com/protocolbuffers/protobuf/blob/v33.6/LICENSE)
+  and RE2/J [BSD-3-Clause license](https://github.com/google/re2j/blob/re2j-1.7/LICENSE) for the CAB generator dependencies.
 - gRPC 1.66.0: [NOTICE](https://github.com/grpc/grpc-java/blob/v1.66.0/NOTICE.txt).
   Only the gRPC attribution applies to `grpc-api`; the okhttp/xds portions are
   not bundled. `grpc-context` is an empty compatibility JAR.
@@ -100,9 +103,9 @@ inventory. A dependency's POM license declaration may omit embedded third-party 
   Its native libraries include [Snappy 1.1.10](https://github.com/google/snappy/blob/1.1.10/COPYING)
   and [Bitshuffle 0.3.4](https://github.com/kiyo-masui/bitshuffle/blob/0.3.4/LICENSE),
   as recorded by the tagged Makefile and VERSION file.
-- Netty 4.1.109/110/118/140: [NOTICE](https://github.com/netty/netty/blob/netty-4.1.118.Final/NOTICE.txt)
+- Netty 4.1.109/110/118/142: [NOTICE](https://github.com/netty/netty/blob/netty-4.1.118.Final/NOTICE.txt)
   and [companion license texts](https://github.com/netty/netty/tree/netty-4.1.118.Final/license).
-  The NOTICE and companion texts are identical in 4.1.118 and 4.1.140 (compared file by file),
+  The NOTICE and companion texts are identical in 4.1.118, 4.1.140 and 4.1.142 (compared file by file),
   and the selected companions match across these versions. They cover embedded
   SLF4J/Harmony/JCTools in common, Webbit and Hoehrmann UTF-8 validation in HTTP,
   Bzip2/FastLZ/libdivsufsort/Protobuf in codec, HPACK implementations in HTTP/2,

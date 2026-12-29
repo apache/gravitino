@@ -56,6 +56,7 @@ public final class MaintenanceTaskIds {
   private static final String POLICY_PAIR_PREFIX = POLICY_KEY + KV_SEP;
   private static final String TABLE_PAIR_PREFIX = TABLE_KEY + KV_SEP;
   private static final String BATCH_PAIR_PREFIX = BATCH_KEY + KV_SEP;
+
   /** Leading {@link #PAIR_SEP} plus the {@code policy}{@link #KV_SEP} prefix of the next pair. */
   private static final String POLICY_PAIR_SUFFIX = PAIR_SEP + POLICY_PAIR_PREFIX;
 

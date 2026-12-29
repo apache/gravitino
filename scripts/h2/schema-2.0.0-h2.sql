@@ -782,6 +782,7 @@ CREATE TABLE IF NOT EXISTS `table_maintenance_action` (
     `job_id` BIGINT COMMENT 'job run id, maps to job_run_meta.job_run_id',
     `table_id` BIGINT NOT NULL COMMENT 'table id from table_meta',
     `policy_id` BIGINT NOT NULL COMMENT 'policy id from policy_meta',
+    `policy_type` VARCHAR(64) NOT NULL COMMENT 'policy type snapshot, kept after the policy is deleted',
     `before_metrics_id` BIGINT COMMENT 'table_snapshot_metrics.metrics_id for S0 sample',
     `after_metrics_id` BIGINT COMMENT 'table_snapshot_metrics.metrics_id for S1 sample',
     `created_at` BIGINT NOT NULL COMMENT 'creation timestamp in milliseconds',
@@ -799,6 +800,7 @@ CREATE TABLE IF NOT EXISTS `table_snapshot_metrics` (
     `metrics_id` BIGINT AUTO_INCREMENT NOT NULL COMMENT 'metrics row id',
     `table_id` BIGINT NOT NULL COMMENT 'table id from table_meta',
     `policy_id` BIGINT NOT NULL COMMENT 'policy id from policy_meta',
+    `policy_type` VARCHAR(64) NOT NULL COMMENT 'policy type snapshot, kept after the policy is deleted',
     `snapshot_id` BIGINT NOT NULL COMMENT 'Iceberg snapshot id',
     `metrics_value` CLOB NOT NULL COMMENT 'metrics value as JSON',
     `created_at` BIGINT NOT NULL COMMENT 'creation timestamp in milliseconds',
@@ -1038,8 +1040,10 @@ CREATE TABLE IF NOT EXISTS glossary_term_binding (
     term_id BIGINT NOT NULL,
     target_type VARCHAR(64) NOT NULL,
     target_id BIGINT NOT NULL,
+    -- H2 counts UTF-16 units. Allow two per Unicode code point.
+    view_column_name VARCHAR(600) NOT NULL DEFAULT '',
     deleted_at BIGINT NOT NULL DEFAULT 0,
-    PRIMARY KEY (term_id, target_type, target_id, deleted_at)
+    PRIMARY KEY (term_id, target_type, target_id, view_column_name, deleted_at)
 );
 CREATE INDEX IF NOT EXISTS idx_glossary_binding_target ON glossary_term_binding (target_type, target_id, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_glossary_binding_metalake ON glossary_term_binding (metalake_id, deleted_at);
@@ -1047,8 +1051,9 @@ CREATE INDEX IF NOT EXISTS idx_glossary_binding_deleted ON glossary_term_binding
 COMMENT ON TABLE glossary_term_binding IS 'glossary term bindings to metadata objects and semantic-model metrics';
 COMMENT ON COLUMN glossary_term_binding.metalake_id IS 'owning metalake id';
 COMMENT ON COLUMN glossary_term_binding.term_id IS 'bound glossary term id';
-COMMENT ON COLUMN glossary_term_binding.target_type IS 'binding target type (CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, SEMANTIC_MODEL, or METRIC)';
+COMMENT ON COLUMN glossary_term_binding.target_type IS 'binding target type (CATALOG, SCHEMA, TABLE, VIEW, COLUMN, VIEW_COLUMN, FILESET, TOPIC, MODEL, SEMANTIC_MODEL, or METRIC)';
 COMMENT ON COLUMN glossary_term_binding.target_id IS 'stable id of the bound metadata object, table column, or semantic-model metric';
+COMMENT ON COLUMN glossary_term_binding.view_column_name IS 'view output name for VIEW_COLUMN targets, empty for all other targets';
 COMMENT ON COLUMN glossary_term_binding.deleted_at IS 'retirement time in epoch milliseconds, advanced past retained generations to avoid collisions, 0 means live';
 
 CREATE TABLE IF NOT EXISTS kb_article_meta (

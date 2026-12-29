@@ -164,6 +164,7 @@ class TestGlossaryAuthorization extends TestJDBCBackend {
 
   // Expected capabilities are independent of the production grant expansion.
   record Actor(String name, boolean published, boolean ownEdits, boolean manage, boolean create) {}
+
   /** Covers T6.1–T6.3 and T6.8–T6.11, including the precedence of visibility over edit errors. */
   @TestTemplate
   void testOperationMatrix() throws Exception {

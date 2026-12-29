@@ -21,6 +21,7 @@ package org.apache.gravitino.maintenance.jobs.iceberg;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -28,10 +29,16 @@ import java.io.File;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import org.apache.gravitino.maintenance.jobs.BuiltInJobTemplateProvider;
 import org.apache.gravitino.maintenance.optimizer.common.util.OrphanFileLocationUtils;
 import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
+import org.apache.iceberg.io.FileIO;
+import org.apache.iceberg.io.FileInfo;
+import org.apache.iceberg.io.InputFile;
+import org.apache.iceberg.io.OutputFile;
+import org.apache.iceberg.io.SupportsPrefixOperations;
 import org.junit.jupiter.api.Test;
 
 /** Tests orphan cleanup templates, SQL arguments, and location boundaries. */
@@ -83,11 +90,11 @@ public class TestIcebergRemoveOrphanFilesJob {
   public void testDefaultsAndExplicitDryRun() {
     assertEquals(
         "CALL `cat`.system.remove_orphan_files(table => 'db.tbl', dry_run => false)",
-        IcebergRemoveOrphanFilesJob.buildProcedureCall("cat", "db.tbl", null, null, false));
+        IcebergRemoveOrphanFilesJob.buildProcedureCall("cat", "db.tbl", null, null, false, null));
     assertEquals(
-        "CALL `cat`.system.remove_orphan_files(table => 'db.tbl', older_than => TIMESTAMP '2024-01-01 00:00:00', location => '/warehouse/tbl/data', dry_run => true)",
+        "CALL `cat`.system.remove_orphan_files(table => 'db.tbl', older_than => TIMESTAMP '2024-01-01 00:00:00', location => '/warehouse/tbl/data', dry_run => true, prefix_listing => true)",
         IcebergRemoveOrphanFilesJob.buildProcedureCall(
-            "cat", "db.tbl", "2024-01-01 00:00:00", "/warehouse/tbl/data", true));
+            "cat", "db.tbl", "2024-01-01 00:00:00", "/warehouse/tbl/data", true, true));
     assertFalse(IcebergRemoveOrphanFilesJob.parseDryRun(null));
     assertFalse(IcebergRemoveOrphanFilesJob.parseDryRun("false"));
     assertTrue(IcebergRemoveOrphanFilesJob.parseDryRun("true"));
@@ -95,11 +102,71 @@ public class TestIcebergRemoveOrphanFilesJob {
         IllegalArgumentException.class, () -> IcebergRemoveOrphanFilesJob.parseDryRun("yes"));
   }
 
+  /** Verifies prefix_listing is appended only when resolved. */
+  @Test
+  public void testPrefixListingInProcedureCall() {
+    assertEquals(
+        "CALL `cat`.system.remove_orphan_files(table => 'db.tbl', dry_run => true, prefix_listing => false)",
+        IcebergRemoveOrphanFilesJob.buildProcedureCall("cat", "db.tbl", null, null, true, false));
+    assertTrue(
+        new IcebergRemoveOrphanFilesJob()
+            .jobTemplate()
+            .arguments()
+            .contains("{{prefix_listing:-}}"));
+  }
+
+  /** Verifies explicit and FileIO-based prefix_listing resolution. */
+  @Test
+  public void testResolvePrefixListing() {
+    FileIO plainIo = new StubFileIO();
+    FileIO prefixIo = new StubPrefixFileIO();
+    assertNull(IcebergRemoveOrphanFilesJob.resolvePrefixListing(null, plainIo));
+    assertNull(IcebergRemoveOrphanFilesJob.resolvePrefixListing("  ", plainIo));
+    assertEquals(Boolean.TRUE, IcebergRemoveOrphanFilesJob.resolvePrefixListing(null, prefixIo));
+    assertEquals(Boolean.TRUE, IcebergRemoveOrphanFilesJob.resolvePrefixListing("true", plainIo));
+    assertEquals(
+        Boolean.FALSE, IcebergRemoveOrphanFilesJob.resolvePrefixListing("false", prefixIo));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> IcebergRemoveOrphanFilesJob.resolvePrefixListing("yes", plainIo));
+  }
+
+  private static class StubFileIO implements FileIO {
+    @Override
+    public InputFile newInputFile(String path) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public OutputFile newOutputFile(String path) {
+      throw new UnsupportedOperationException();
+    }
+
+    @Override
+    public void deleteFile(String path) {
+      throw new UnsupportedOperationException();
+    }
+  }
+
+  private static final class StubPrefixFileIO extends StubFileIO
+      implements SupportsPrefixOperations {
+    @Override
+    public Iterable<FileInfo> listPrefix(String prefix) {
+      return Collections.emptyList();
+    }
+
+    @Override
+    public void deletePrefix(String prefix) {
+      throw new UnsupportedOperationException();
+    }
+  }
+
   /** Verifies sql escaping. */
   @Test
   public void testSqlEscaping() {
     String sql =
-        IcebergRemoveOrphanFilesJob.buildProcedureCall("ca`t", "db.ta'ble", null, "/a/b'c", true);
+        IcebergRemoveOrphanFilesJob.buildProcedureCall(
+            "ca`t", "db.ta'ble", null, "/a/b'c", true, null);
     assertTrue(sql.contains("`ca``t`"));
     assertTrue(sql.contains("db.ta\\'ble"));
     assertTrue(sql.contains("/a/b\\'c"));

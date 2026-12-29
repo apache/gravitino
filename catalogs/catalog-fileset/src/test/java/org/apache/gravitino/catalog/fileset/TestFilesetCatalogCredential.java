@@ -20,21 +20,28 @@ package org.apache.gravitino.catalog.fileset;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
+import java.io.IOException;
 import java.time.Instant;
 import java.util.Map;
 import org.apache.gravitino.Catalog;
+import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
 import org.apache.gravitino.credential.COSSecretKeyCredential;
 import org.apache.gravitino.credential.CredentialConstants;
+import org.apache.gravitino.credential.CredentialProviderFactory;
+import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.storage.AzureProperties;
 import org.apache.gravitino.storage.COSProperties;
+import org.apache.gravitino.storage.GCSProperties;
 import org.apache.gravitino.storage.OSSProperties;
 import org.apache.gravitino.storage.S3Properties;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 /**
  * Verifies fileset catalog credential behavior, including hidden cloud credential properties (issue
@@ -56,6 +63,30 @@ public class TestFilesetCatalogCredential {
             .withAuditInfo(auditInfo)
             .build();
     return new FilesetCatalogImpl().withCatalogConf(properties).withCatalogEntity(entity);
+  }
+
+  @Test
+  void testGcsTargetRejectedBeforeProviderInitialization() throws IOException {
+    Map<String, String> properties =
+        Map.of(
+            FilesetCatalogPropertiesMetadata.LOCATION, "gs://test-bucket/warehouse",
+            CredentialConstants.CREDENTIAL_PROVIDERS, "gcs-token",
+            GCSProperties.GRAVITINO_GCS_IMPERSONATE_SERVICE_ACCOUNT,
+                "data@example.iam.gserviceaccount.com");
+    try (MockedStatic<GravitinoEnv> env = Mockito.mockStatic(GravitinoEnv.class);
+        MockedStatic<CredentialProviderFactory> providers =
+            Mockito.mockStatic(CredentialProviderFactory.class);
+        FilesetCatalogImpl catalog = newCatalog(properties)) {
+      env.when(GravitinoEnv::getInstance).thenReturn(Mockito.mock(GravitinoEnv.class));
+      Assertions.assertThrows(
+          IllegalArgumentException.class, () -> catalog.validateCredentialProviders(properties));
+      Assertions.assertThrows(IllegalArgumentException.class, catalog::catalogCredentialManager);
+      FilesetCatalogOperations ops = (FilesetCatalogOperations) catalog.ops();
+      Assertions.assertThrows(
+          ConnectionFailedException.class,
+          () -> ops.testConnection(catalog.entity().nameIdentifier()));
+      providers.verifyNoInteractions();
+    }
   }
 
   @Test

@@ -132,7 +132,10 @@ public class TableMaintenanceRESTFeature implements Feature {
         maintenanceConfig,
         config,
         MaintenanceJobManager.getInstance(
-            env.jobOperationDispatcher(), authorizationEnabled, jobSubmitter),
+            env.jobOperationDispatcher(),
+            authorizationEnabled,
+            jobSubmitter,
+            authorizationEnabled ? env.gravitinoAuthorizer() : null),
         MaintenanceActionManager.getInstance(),
         TableMaintenanceActionMetaService.getInstance(),
         tableEnumerator,

@@ -302,6 +302,60 @@ public class TestIcebergReadRestrictionConverter {
   }
 
   @Test
+  void testAttributesBindAsTypedConstantsAndSelectProjections() {
+    SqlDefinition filter = parse("region STRING", "region = user_attribute('country')");
+    SqlDefinition mask =
+        mask(
+            "STRING",
+            "CASE WHEN user_attribute('department') = 'HR' AND request_attribute('client_id') = 'hr-portal' "
+                + "THEN value ELSE mask_to_fixed_value(value) END");
+    for (String department : new String[] {"HR", "Sales"}) {
+      for (String client : new String[] {"hr-portal", "sql-editor"}) {
+        BindingContext context =
+            attributes(
+                "alice",
+                Map.of("country", "O'Brien", "department", department),
+                Map.of("client_id", client));
+        ReadRestrictions result =
+            IcebergReadRestrictionConverter.convert(
+                Optional.of(filter), Map.of(9, mask), SCHEMA, context);
+        Assertions.assertTrue(eval(result, row(2, "O'Brien")));
+        Assertions.assertFalse(eval(result, row(2, "O'BRIEN")));
+        Assertions.assertEquals(
+            department.equals("HR") && client.equals("hr-portal"),
+            result.columnProjections().isEmpty());
+        String json = ReadRestrictionsParser.toJson(result);
+        Assertions.assertFalse(json.contains(client));
+        Assertions.assertFalse(json.contains(department));
+      }
+    }
+  }
+
+  @Test
+  void testUnavailableAttributesFailOnlyWhenEvaluated() {
+    String call = "request_attribute('client_id')";
+    Assertions.assertTrue(
+        filter("", "CASE WHEN TRUE THEN TRUE ELSE " + call + " = 'portal' END").isEmpty());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            masks(2, mask("STRING", "CASE WHEN " + call + " = 'editor' THEN NULL ELSE value END")));
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> filter("", "user_attribute('removed') IS NULL"));
+    for (String invalid : new String[] {" ", "\0", "\uD800", "private-value".repeat(400)}) {
+      IllegalArgumentException failure =
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  convert(
+                      "",
+                      call + " = 'editor'",
+                      attributes("alice", Map.of(), Map.of("client_id", invalid))));
+      Assertions.assertFalse(failure.getMessage().contains("private-value"));
+    }
+  }
+
+  @Test
   void testUnknownGroupFailsBinding() {
     Assertions.assertThrows(
         IllegalArgumentException.class, () -> filter("", "is_group_member('unknown')"));
@@ -664,7 +718,22 @@ public class TestIcebergReadRestrictionConverter {
   }
 
   private static BindingContext context(String user) {
+    return attributes(user, Map.of(), Map.of());
+  }
+
+  private static BindingContext attributes(
+      String user, Map<String, String> subject, Map<String, String> request) {
     return new BindingContext() {
+      @Override
+      public Optional<String> userAttribute(String key) {
+        return Optional.ofNullable(subject.get(key));
+      }
+
+      @Override
+      public Optional<String> requestAttribute(String key) {
+        return Optional.ofNullable(request.get(key));
+      }
+
       @Override
       public String sessionUser() {
         return user;

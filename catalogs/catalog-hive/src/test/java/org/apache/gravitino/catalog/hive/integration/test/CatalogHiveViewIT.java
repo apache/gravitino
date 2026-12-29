@@ -34,6 +34,7 @@ import org.apache.gravitino.exceptions.ViewAlreadyExistsException;
 import org.apache.gravitino.integration.test.container.ContainerSuite;
 import org.apache.gravitino.integration.test.container.HiveContainer;
 import org.apache.gravitino.integration.test.util.BaseIT;
+import org.apache.gravitino.integration.test.util.ContainerGroup;
 import org.apache.gravitino.integration.test.util.GravitinoITUtils;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.SQLRepresentation;
@@ -53,6 +54,7 @@ import org.testcontainers.containers.Container.ExecResult;
 /** Integration tests for Hive catalog view CRUD operations. */
 @Tag("gravitino-docker-test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@ContainerGroup(4)
 public class CatalogHiveViewIT extends BaseIT {
 
   private static final String PROVIDER = "hive";
@@ -71,8 +73,13 @@ public class CatalogHiveViewIT extends BaseIT {
   @BeforeAll
   public void setup() throws Exception {
     super.startIntegrationTest();
+    // Same settings as CatalogHive2IT, so this class reuses its Hive container.
     containerSuite.startHiveContainer(
-        ImmutableMap.of(HiveContainer.HIVE_RUNTIME_VERSION, HiveContainer.HIVE2));
+        ImmutableMap.of(
+            HiveContainer.HIVE_RUNTIME_VERSION,
+            HiveContainer.HIVE2,
+            HiveContainer.ENABLE_SERDE_SCHEMA_TESTS,
+            "true"));
 
     metalakeName = GravitinoITUtils.genRandomName("hive_view_it_metalake");
     catalogName = GravitinoITUtils.genRandomName("hive_view_it_catalog");

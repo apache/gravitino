@@ -33,7 +33,7 @@ public final class AssetBindingPage {
    * Creates a page of visible bindings.
    *
    * @param objects the bindings in this window
-   * @param hasMore whether another readable binding follows
+   * @param hasMore whether another binding follows in the requested view
    */
   public AssetBindingPage(List<ArticleObjectIdentifier> objects, boolean hasMore) {
     this.objects = ImmutableList.copyOf(objects);

@@ -32,7 +32,11 @@ The typed content for `system_iceberg_compaction` supports the following fields:
 | `maxPartitionNum`        | No       | `50`              | Maximum number of partitions selected by optimizer. Must be `> 0`.                                     |
 | `rewriteStrategy`        | No       | `binpack`         | Iceberg `rewrite_data_files` top-level `strategy`. Supported values: `binpack`, `sort`.                |
 | `sortOrder`              | No       | `""`              | Iceberg `rewrite_data_files` top-level `sort_order`. Required for `sort`; must be empty for `binpack`. |
-| `rewriteOptions`         | No       | `{}`              | Iceberg `rewrite_data_files` `options` map entries, expanded as `job.options.*` rules.                 |
+| `rewriteOptions`         | No       | see below         | Iceberg `rewrite_data_files` `options` map entries, expanded as `job.options.*` rules.                 |
+
+When `rewriteOptions` omits `delete-file-threshold` (including an empty map), Gravitino fills
+`delete-file-threshold = 1` so delete-based triggers rewrite data files that have matching delete
+files. Explicit values are kept as provided.
 
 `rewriteStrategy` and `sortOrder` are **not** part of `rewriteOptions`. Iceberg treats them as procedure
 parameters separate from the `options` map.
@@ -105,11 +109,11 @@ Score is computed as:
 - `deleteFileNumberWeight = 100`
 - `maxPartitionNum = 50`
 
-Recommended `rewriteOptions`:
+Recommended additional `rewriteOptions` for production start (beyond the built-in
+`delete-file-threshold = 1` default):
 
 - `target-file-size-bytes = 134217728`
 - `min-input-files = 5`
-- `delete-file-threshold = 1`
 
 ### Rewrite Strategy and Sort Order
 

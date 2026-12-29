@@ -40,7 +40,7 @@ public class H2ExceptionConverter implements SQLExceptionConverter {
       throws IOException {
     switch (se.getErrorCode()) {
       case DUPLICATED_ENTRY_ERROR_CODE:
-        // compatible with H2 in MySQL mode
+      // compatible with H2 in MySQL mode
       case MySQLExceptionConverter.DUPLICATED_ENTRY_ERROR_CODE:
         throw new EntityAlreadyExistsException(
             se, "The %s entity: %s already exists.", type.name(), name);

@@ -85,7 +85,8 @@ public interface SupportsJobs {
    * @throws IllegalArgumentException if any of the changes cannot be applied to the job template
    */
   default JobTemplate alterJobTemplate(String jobTemplateName, JobTemplateChange... changes)
-      throws NoSuchJobTemplateException, JobTemplateAlreadyExistsException,
+      throws NoSuchJobTemplateException,
+          JobTemplateAlreadyExistsException,
           IllegalArgumentException {
     throw new UnsupportedOperationException("Not implemented");
   }

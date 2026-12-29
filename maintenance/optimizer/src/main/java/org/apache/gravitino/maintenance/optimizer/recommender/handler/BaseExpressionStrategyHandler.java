@@ -66,6 +66,7 @@ public abstract class BaseExpressionStrategyHandler implements StrategyHandler {
   private Map<PartitionPath, List<StatisticEntry<?>>> partitionStatistics;
   private Table tableMetadata;
   private NameIdentifier nameIdentifier;
+
   /**
    * Expression inputs from table metadata and numeric policy rules. Table-level statistics are
    * intentionally excluded so partition-aware strategies cannot be driven by stale {@code

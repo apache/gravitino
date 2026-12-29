@@ -199,6 +199,15 @@ tasks.test {
   } else {
     dependsOn(tasks.jar)
   }
+
+  // Run the classes that need the same Hive container one after another, so each container
+  // (Hive 3, Hive with cloud storage, Kerberos Hive, Hive 2) starts once. The Hive 2 group runs
+  // last: its container is the one shared with later modules, and a later group here would
+  // replace it.
+  systemProperty(
+    "junit.jupiter.testclass.order.default",
+    "org.apache.gravitino.integration.test.util.ContainerGroupOrderer"
+  )
 }
 
 tasks.getByName("generateMetadataFileForMavenJavaPublication") {

@@ -85,6 +85,14 @@ public class TestMysqlTableOperationsSqlGeneration {
   }
 
   @Test
+  void testUnsupportedPropertyChanges() {
+    TestableMysqlTableOperations ops = new TestableMysqlTableOperations();
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () -> ops.alterTableSql("test_table", TableChange.removeProperty("key")));
+  }
+
+  @Test
   void testAlterColumnCommentPreservesLoadedZeroDateDefault() {
     TestableMysqlTableOperations ops = new TestableMysqlTableOperations();
     ops.columns =

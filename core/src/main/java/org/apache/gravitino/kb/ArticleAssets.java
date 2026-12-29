@@ -27,8 +27,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiPredicate;
+import java.util.function.Function;
 import java.util.stream.Collectors;
-import javax.annotation.Nullable;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
@@ -99,10 +99,15 @@ final class ArticleAssets {
   }
 
   Set<Binding> lock(long lake, Plan plan) {
+    Set<Binding> locked = lockTargets(plan);
+    checkEdits(lake, plan, Set.of());
+    return locked;
+  }
+
+  Set<Binding> lockTargets(Plan plan) {
     if (plan.targets().isEmpty()) {
       return Set.of();
     }
-    var access = ArticleAssetAccess.forSnapshot(metalake, authorization);
     try {
       LiveEndpointService.lockLiveEndpoints(plan.targets().values());
     } catch (NoSuchEntityException missing) {
@@ -110,8 +115,28 @@ final class ArticleAssets {
           missing, "Article binding target no longer exists: %s", missing.getMessage());
     }
     Set<Binding> locked = new HashSet<>();
-    plan.targets().values().forEach(endpoint -> locked.add(check(lake, endpoint, access)));
+    for (var endpoint : plan.targets().values()) {
+      locked.add(new Binding(endpoint.type().name(), endpoint.ids().entityId()));
+    }
     return locked;
+  }
+
+  void checkEdits(long lake, Plan plan, Set<Binding> before) {
+    if (plan.targets().isEmpty()) {
+      return;
+    }
+    var access = ArticleAssetAccess.forSnapshot(metalake, authorization);
+    Set<Endpoint> checked = new HashSet<>();
+    for (Edit edit : plan.edits()) {
+      for (var object : edit.objects()) {
+        var endpoint = plan.targets().get(object);
+        var binding = new Binding(endpoint.type().name(), endpoint.ids().entityId());
+        // Only a removal of the same stable ID already bound under the Article lock is exempt.
+        if ((edit.add() || !before.contains(binding)) && checked.add(endpoint)) {
+          check(lake, endpoint, access);
+        }
+      }
+    }
   }
 
   Binding readableTarget(long lake, ArticleObjectIdentifier object) {
@@ -145,12 +170,33 @@ final class ArticleAssets {
   }
 
   Window window(long lake, long article, int limit, int offset) {
+    return window(
+        lake,
+        article,
+        limit,
+        offset,
+        ArticleAssetAccess.forSnapshot(metalake, authorization),
+        this::readableIdentifier);
+  }
+
+  AssetBindingPage identifiersForEdit(long lake, long article, int limit, int offset) {
+    if (authorization) {
+      ArticleAssetAccess.bindingAuthorizer();
+    }
+    return window(lake, article, limit, offset, (object, ids) -> true, this::pageIdentifier).page();
+  }
+
+  private Window window(
+      long lake,
+      long article,
+      int limit,
+      int offset,
+      BiPredicate<ArticleObjectIdentifier, NamespacedEntityId> access,
+      Function<Target, ArticleObjectIdentifier> identifier) {
     List<ArticleObjectIdentifier> objects = new ArrayList<>();
     Set<Binding> visible = new HashSet<>();
     Binding cursor = null;
     int remaining = offset;
-    Map<String, Capability> capabilities = new HashMap<>();
-    var access = ArticleAssetAccess.forSnapshot(metalake, authorization);
     while (true) {
       Binding after = cursor;
       List<Binding> rows;
@@ -176,7 +222,7 @@ final class ArticleAssets {
         } else if (objects.size() == limit) {
           return new Window(new AssetBindingPage(objects, true), visible);
         } else {
-          objects.add(pageIdentifier(target, capabilities));
+          objects.add(identifier.apply(target));
           visible.add(binding);
         }
       }
@@ -236,35 +282,28 @@ final class ArticleAssets {
         env::entityStore);
   }
 
-  private ArticleObjectIdentifier pageIdentifier(
-      Target target, Map<String, Capability> capabilities) {
+  private ArticleObjectIdentifier readableIdentifier(Target target) {
+    return switch (target.object().type()) {
+      case TABLE, COLUMN -> pageIdentifier(target);
+      default -> target.object();
+    };
+  }
+
+  private ArticleObjectIdentifier pageIdentifier(Target target) {
     var stored = target.object();
-    if (stored.type() != MetadataObject.Type.TABLE && stored.type() != MetadataObject.Type.COLUMN) {
+    if (stored.type() == MetadataObject.Type.CATALOG) {
       return stored;
     }
-    var parents = new ArrayList<>(stored.namespace());
-    String catalog = parents.get(0);
-    var capability =
-        capabilities.computeIfAbsent(
-            catalog,
-            key ->
-                GravitinoEnv.getInstance()
-                    .catalogManager()
-                    .doWithCatalog(NameIdentifier.of(metalake, key), c -> c.capability()));
-    String schemaInput = inputName(capability, Capability.Scope.SCHEMA, parents.get(1));
-    if (schemaInput != null) {
-      parents.set(1, schemaInput);
-    }
-    boolean column = stored.type() == MetadataObject.Type.COLUMN;
-    String table = column ? parents.get(2) : stored.name();
-    String tableInput = inputName(capability, Capability.Scope.TABLE, table);
-    String tableName = tableInput == null ? table : tableInput;
-    if (column) {
-      parents.set(2, tableName);
-    }
-    var result =
-        ArticleObjectIdentifier.of(stored.type(), parents, column ? stored.name() : tableName);
-    if (schemaInput == null || tableInput == null) {
+    var parts = new ArrayList<>(stored.namespace());
+    parts.add(stored.name());
+    boolean exact =
+        CapabilityHelpers.withCapability(
+            NameIdentifier.of(metalake, parts.get(0)),
+            GravitinoEnv.getInstance().catalogManager(),
+            capability -> encodeIdentifierParts(parts, stored.type(), capability));
+    String leaf = parts.remove(parts.size() - 1);
+    var result = ArticleObjectIdentifier.of(stored.type(), parts, leaf);
+    if (!exact) {
       // Some connectors resolve a folded table name back to a unique physical name.
       var resolved = resolve(List.of(result)).get(result);
       if (!Arrays.equals(resolved.ids().fullIds(), target.ids().fullIds())) {
@@ -275,15 +314,35 @@ final class ArticleAssets {
     return result;
   }
 
-  @Nullable
-  private static String inputName(Capability capability, Capability.Scope scope, String stored) {
+  private static boolean encodeIdentifierParts(
+      List<String> parts, MetadataObject.Type type, Capability capability) {
+    // Columns use their containing table's input name. Column and semantic model leaf names
+    // retain their stored spelling.
+    boolean exact = encodeInputName(parts, 1, capability, Capability.Scope.SCHEMA);
+    if (parts.size() > 2 && type != MetadataObject.Type.SEMANTIC_MODEL) {
+      Capability.Scope scope =
+          type == MetadataObject.Type.COLUMN
+              ? Capability.Scope.TABLE
+              : Capability.Scope.valueOf(type.name());
+      exact &= encodeInputName(parts, 2, capability, scope);
+    }
+    return exact;
+  }
+
+  private static boolean encodeInputName(
+      List<String> parts, int index, Capability capability, Capability.Scope scope) {
+    String stored = parts.get(index);
     if (stored.equals(capability.normalizeName(scope, stored))) {
-      return stored;
+      return true;
     }
     // Quote only when the catalog recognizes SQL identifier quoting and recovers the exact
     // stored name. Other catalogs use their normal physical-name resolution.
     String quoted = "\"" + stored.replace("\"", "\"\"") + "\"";
-    return stored.equals(capability.normalizeName(scope, quoted)) ? quoted : null;
+    if (stored.equals(capability.normalizeName(scope, quoted))) {
+      parts.set(index, quoted);
+      return true;
+    }
+    return false;
   }
 
   private static Binding check(

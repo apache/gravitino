@@ -29,8 +29,10 @@ public class COSSecretKeyCredential implements Credential {
 
   /** COS secret key credential type. */
   public static final String COS_SECRET_KEY_CREDENTIAL_TYPE = "cos-secret-key";
+
   /** The static access key ID (a.k.a. SecretId in Tencent Cloud) used to access COS data. */
   public static final String GRAVITINO_COS_STATIC_ACCESS_KEY_ID = "cos-access-key-id";
+
   /** The static secret access key (a.k.a. SecretKey in Tencent Cloud) used to access COS data. */
   public static final String GRAVITINO_COS_STATIC_SECRET_ACCESS_KEY = "cos-secret-access-key";
 

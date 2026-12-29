@@ -54,7 +54,7 @@ class TestMaintenanceMetaServiceMetrics extends TestJDBCBackend {
   @TestTemplate
   void testMonitoredMethodsRecordMetrics() {
     TableSnapshotMetricsMetaService service = TableSnapshotMetricsMetaService.getInstance();
-    long metricsId = service.insertMetrics(1L, 2L, 99L, "{\"mse\":1}");
+    long metricsId = service.insertMetrics(1L, 2L, "system_iceberg_compaction", 99L, "{\"mse\":1}");
     service.getMetrics(metricsId);
 
     assertMetrics("insertTableSnapshotMetrics", 1, 1, 0);

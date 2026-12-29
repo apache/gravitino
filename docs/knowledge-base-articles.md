@@ -139,6 +139,17 @@ depend on the caller's access to each target. Draft privacy requires authorizati
 effective view and create privileges can read, edit, and delete their own drafts. Managers with
 effective view and `MANAGE_DEFINITIONS` can also maintain other authors' Articles.
 
+Article editors can use `GET /api/metalakes/{metalake}/kb-articles/{article}/terms/names` to page through the names of
+all live Terms bound to the Article. Use `addTerms` with the exact name of an approved Term
+or `removeTerms` with a bound name. Opening a Term definition requires Glossary read access.
+Use `GET /api/metalakes/{metalake}/kb-articles/{article}/objects/identifiers` to list all live
+asset bindings for editing. Each entry in `objects` contains the type, namespace and name accepted
+by `removeObjects`. An editor can remove a bound asset after losing read access to it.
+Adding an asset requires read access.
+
+Both editor endpoints accept `?limit=20&offset=0`. When `hasMore` is true, advance the offset
+by the number of entries returned. Concurrent edits can shift offset-based pages.
+
 If an owner leaves, ask the metalake owner to reassign the Article through the Owner API.
 Domain administrators can see the name and type of a hidden draft in the Domain's definition
 member list for cleanup. Reading its body still requires Article access.

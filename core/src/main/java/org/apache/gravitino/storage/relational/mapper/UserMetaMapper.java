@@ -171,6 +171,7 @@ public interface UserMetaMapper {
       @Param("metalakeName") String metalakeName,
       @Param("userName") String userName,
       @Param("groupNames") List<String> groupNames);
+
   /**
    * Reads a principal and its live role memberships from one statement snapshot.
    *

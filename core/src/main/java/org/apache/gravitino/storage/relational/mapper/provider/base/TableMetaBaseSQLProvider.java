@@ -436,6 +436,7 @@ public class TableMetaBaseSQLProvider {
             """
         .formatted(TABLE_NAME, TableVersionMapper.TABLE_NAME);
   }
+
   /**
    * Builds a single-statement table and column snapshot by schema ID and name.
    *

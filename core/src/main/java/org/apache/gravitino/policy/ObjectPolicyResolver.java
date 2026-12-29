@@ -275,6 +275,9 @@ public class ObjectPolicyResolver {
     if (selector instanceof TagValueSelector) {
       return Arrays.asList(assignment.values()).contains(((TagValueSelector) selector).value());
     }
+    if (selector instanceof TagValuesSelector) {
+      return Arrays.stream(assignment.values()).anyMatch(((TagValuesSelector) selector)::contains);
+    }
     throw new IllegalArgumentException(
         "Unsupported policy association selector type: " + selector.type());
   }

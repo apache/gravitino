@@ -32,8 +32,10 @@ public class SchemaDetails extends Command {
 
   /** The name of the metalake. */
   protected final String metalake;
+
   /** The name of the catalog. */
   protected final String catalog;
+
   /** The name of the schema. */
   protected final String schema;
 

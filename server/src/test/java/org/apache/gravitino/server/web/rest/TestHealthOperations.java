@@ -151,6 +151,7 @@ public class TestHealthOperations {
     HealthResponse response = new HealthResponse();
     assertThrows(IllegalArgumentException.class, response::validate);
   }
+
   /** All probes stay down after OOM, even if the entity store would answer successfully. */
   @Test
   public void testAllEndpointsStayDownAfterOutOfMemory() {

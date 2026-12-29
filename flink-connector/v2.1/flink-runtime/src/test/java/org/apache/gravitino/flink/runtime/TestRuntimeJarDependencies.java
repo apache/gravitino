@@ -81,6 +81,7 @@ class TestRuntimeJarDependencies {
       Set<String> expectedFactories =
           Set.of(
               "org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactory",
+              "org.apache.gravitino.flink.connector.store.GravitinoRestEndpointFactory",
               "org.apache.gravitino.flink.connector.paimon.GravitinoPaimonCatalogFactoryFlink21",
               "org.apache.gravitino.flink.connector.iceberg.GravitinoIcebergCatalogFactoryFlink21",
               "org.apache.gravitino.flink.connector.jdbc.mysql.GravitinoMysqlJdbcCatalogFactoryFlink21",
@@ -88,7 +89,7 @@ class TestRuntimeJarDependencies {
       assertEquals(
           expectedFactories,
           new HashSet<>(gravitinoFactories),
-          "Runtime jar should register exactly the shared catalog-store and four Flink 2.1 factories");
+          "Runtime jar should register exactly the shared catalog store, REST endpoint, and four Flink 2.1 factories");
       assertEquals(
           expectedFactories.size(),
           gravitinoFactories.size(),

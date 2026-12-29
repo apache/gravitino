@@ -47,6 +47,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.IntStream;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Config;
@@ -66,6 +67,7 @@ import org.apache.gravitino.authorization.SecurableObject;
 import org.apache.gravitino.authorization.SecurableObjects;
 import org.apache.gravitino.catalog.CapabilityHelpers;
 import org.apache.gravitino.catalog.CatalogManager;
+import org.apache.gravitino.catalog.ManagedSemanticModelOperations;
 import org.apache.gravitino.catalog.SchemaOperationDispatcher;
 import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.catalog.TableOperationDispatcher;
@@ -88,6 +90,7 @@ import org.apache.gravitino.meta.RoleEntity;
 import org.apache.gravitino.meta.SemanticModelEntity;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.meta.UserEntity;
+import org.apache.gravitino.meta.ViewEntity;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableCatalog;
 import org.apache.gravitino.rel.TableChange;
@@ -99,6 +102,9 @@ import org.apache.gravitino.semantic.Expression;
 import org.apache.gravitino.semantic.Metric;
 import org.apache.gravitino.semantic.SemanticModel;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
+import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.semantic.SemanticModelSource;
+import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 import org.apache.gravitino.server.authorization.jcasbin.JcasbinAuthorizer;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.relational.RelationalEntityStore;
@@ -172,6 +178,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
   private CatalogManager previousCatalogs;
   private TableDispatcher previousTableDispatcher;
   private IdGenerator previousIdGenerator;
+  private GlossaryManager previousGlossary;
   private JcasbinAuthorizer authorizer;
   private Namespace schNs;
 
@@ -183,6 +190,8 @@ class TestGlossaryBindings extends TestJDBCBackend {
     previousStore = (EntityStore) FieldUtils.readField(env, "entityStore", true);
     previousCatalogs = (CatalogManager) FieldUtils.readField(env, "catalogManager", true);
     previousIdGenerator = env.idGenerator();
+    previousGlossary = env.glossaryManager();
+    FieldUtils.writeField(env, "glossaryManager", manager, true);
     previousTableDispatcher =
         (TableDispatcher) FieldUtils.readField(env, "internalTableDispatcher", true);
     FieldUtils.writeField(
@@ -219,7 +228,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
     createAndInsertSchema(LAKE, CAT, SCH);
     schNs = Namespace.of(LAKE, CAT, SCH);
     insertTable(TBL, List.of(col("customer_id", 0), col("is_active", 1), col("email", 2)));
-    backend.insert(createViewEntity(ids.incrementAndGet(), schNs, VIEW), false);
+    backend.insert(viewWithOutputs("id", "label"), false);
     backend.insert(createFilesetEntity(ids.incrementAndGet(), schNs, FILESET, AUDIT_INFO), false);
     backend.insert(createTopicEntity(ids.incrementAndGet(), schNs, TOPIC, AUDIT_INFO), false);
     backend.insert(
@@ -302,6 +311,7 @@ class TestGlossaryBindings extends TestJDBCBackend {
         authorizer.close();
       }
       env.setGravitinoAuthorizer(previousAuthorizer);
+      FieldUtils.writeField(env, "glossaryManager", previousGlossary, true);
       FieldUtils.writeField(env, "internalTableDispatcher", previousTableDispatcher, true);
       FieldUtils.writeField(env, "entityStore", previousStore, true);
       FieldUtils.writeField(env, "catalogManager", previousCatalogs, true);
@@ -686,31 +696,254 @@ class TestGlossaryBindings extends TestJDBCBackend {
             .anyMatch(t -> t.name().equals("DeprecatedTerm") || t.name().equals("AdminApproved")));
   }
 
-  /**
-   * Covers T11.16 (guard): view binding works, COLUMN under a view-only parent returns 404 and
-   * writes nothing, table-column request resolves table and column IDs.
-   */
   @TestTemplate
-  void testViewBindingAndRejectViewColumn() throws Exception {
-    as("lakeOwner", () -> manager.createTerm(LAKE, TermSpec.builder("ActiveUser").build()));
-    MetadataObject viewObj = MetadataObjects.of(List.of(CAT, SCH, VIEW), MetadataObject.Type.VIEW);
-    assertArrayEquals(
-        new String[] {"ActiveUser"},
-        as(
-            "lakeOwner",
-            () -> manager.associateTerms(LAKE, viewObj, new String[] {"ActiveUser"}, null)));
-    assertEquals(2L, as("lakeOwner", () -> manager.getTerm(LAKE, "ActiveUser")).version());
-
-    // COLUMN under a view-only parent name must fail with 404 (NoSuchMetadataObjectException).
-    MetadataObject viewCol =
-        MetadataObjects.of(List.of(CAT, SCH, VIEW, "id"), MetadataObject.Type.COLUMN);
+  void testViewAlterRetiresOutputBindingsAndTableTakesPrecedence() throws Exception {
+    MetadataObject output =
+        MetadataObjects.of(List.of(CAT, SCH, VIEW, "label"), MetadataObject.Type.COLUMN);
+    String[] terms = {"Label"};
+    openManager.createTerm(LAKE, TermSpec.builder("Label").build());
+    openManager.associateViewColumnTerms(
+        LAKE,
+        MetadataObjects.parse(output.parent(), MetadataObject.Type.VIEW),
+        "label",
+        terms,
+        null);
+    ViewMetaService.getInstance()
+        .updateView(
+            NameIdentifier.of(schNs, VIEW), (ViewEntity old) -> viewWithOutputs(old.id(), "id"));
+    assertTrue(openManager.listTermBindings(LAKE, "Label", null, null, null).isEmpty());
+    assertEquals("label", auditRecords.get(0).lostBindings().get(0).targetName());
+    backend.insert(viewWithOutputs("label"), true);
+    insertTable(VIEW, List.of(col("other", 0)));
     assertThrows(
         NoSuchMetadataObjectException.class,
+        () -> openManager.associateTerms(LAKE, output, terms, null));
+    assertTrue(openManager.listTermBindings(LAKE, "Label", null, null, null).isEmpty());
+  }
+
+  @TestTemplate
+  void testRegisteredColumnResolvesPhysicalTableOnlyOnce() throws Exception {
+    MetadataObject column =
+        MetadataObjects.of(List.of(CAT, SCH, TBL, "customer_id"), MetadataObject.Type.COLUMN);
+    CatalogManager catalogs = env.catalogManager();
+    Mockito.clearInvocations(catalogs);
+    assertTrue(openManager.listObjectTerms(LAKE, column, null).isEmpty());
+    // One capability lookup and one physical-name resolution, as for a plain column lookup.
+    Mockito.verify(catalogs, Mockito.times(2)).doWithCatalog(Mockito.any(), Mockito.any());
+  }
+
+  @TestTemplate
+  void testColdColumnReadProbesEachParentOnceBeforeImport() throws Exception {
+    NameIdentifier ident = NameIdentifier.of(schNs, "external");
+    MetadataObject column =
+        MetadataObjects.of(List.of(CAT, SCH, "external", "id"), MetadataObject.Type.COLUMN);
+    CatalogManager catalogs = env.catalogManager();
+    Mockito.when(env.internalTableDispatcher().loadTable(ident))
+        .thenAnswer(
+            inv -> {
+              assertFalse(SqlSessions.hasActiveSession());
+              // One capability check per parent and one physical table name lookup.
+              Mockito.verify(catalogs, Mockito.times(3))
+                  .doWithCatalog(Mockito.any(), Mockito.any());
+              insertTable("external", List.of(col("id", 0)));
+              return null;
+            });
+    Mockito.clearInvocations(catalogs);
+    assertTrue(openManager.listObjectTerms(LAKE, column, null).isEmpty());
+    Mockito.verify(env.internalTableDispatcher()).loadTable(ident);
+  }
+
+  @TestTemplate
+  void testReplayedTableColumnWriteCannotChangeReplacementView() throws Exception {
+    ViewMetaService.getInstance().deleteView(NameIdentifier.of(schNs, VIEW));
+    insertTable(VIEW, List.of(col("label", 0)));
+    MetadataObject view = MetadataObjects.of(List.of(CAT, SCH, VIEW), MetadataObject.Type.VIEW);
+    MetadataObject column =
+        MetadataObjects.of(view.fullName(), "label", MetadataObject.Type.COLUMN);
+    GlossaryTermViews views = new GlossaryTermViews(openManager);
+    String[] add = {"Added"};
+    String[] remove = {"Removed"};
+    openManager.createTerm(LAKE, TermSpec.builder("Added").build());
+    openManager.createTerm(LAKE, TermSpec.builder("Removed").build());
+    assertArrayEquals(remove, views.associateTerms(LAKE, column, null, remove, null));
+    assertArrayEquals(add, views.associateTerms(LAKE, column, null, add, remove));
+
+    TableMetaService.getInstance().deleteTable(NameIdentifier.of(schNs, VIEW));
+    backend.insert(viewWithOutputs("label"), false);
+    assertArrayEquals(remove, views.associateTerms(LAKE, view, "label", remove, null));
+    long addedVersion = openManager.getTerm(LAKE, "Added").version();
+    long removedVersion = openManager.getTerm(LAKE, "Removed").version();
+
+    assertThrows(
+        NoSuchMetadataObjectException.class,
+        () -> views.associateTerms(LAKE, column, null, add, remove));
+    assertArrayEquals(remove, views.listTargetTermNames(LAKE, view, "label", null));
+    assertArrayEquals(remove, views.listTargetTermNames(LAKE, column, null, null));
+    assertTrue(openManager.listTermBindings(LAKE, "Added", null, null, null).isEmpty());
+    assertEquals(
+        List.of(TermBinding.implementedByViewColumn(view, "label")),
+        openManager.listTermBindings(LAKE, "Removed", null, null, null));
+    assertEquals(addedVersion, openManager.getTerm(LAKE, "Added").version());
+    assertEquals(removedVersion, openManager.getTerm(LAKE, "Removed").version());
+  }
+
+  @TestTemplate
+  void testViewOutputSurvivesTableCollision() throws Exception {
+    MetadataObject view = MetadataObjects.of(List.of(CAT, SCH, VIEW), MetadataObject.Type.VIEW);
+    MetadataObject column =
+        MetadataObjects.of(view.fullName(), "label", MetadataObject.Type.COLUMN);
+    GlossaryTermViews views = new GlossaryTermViews(openManager);
+    String[] terms = {"Label"};
+    openManager.createTerm(LAKE, TermSpec.builder("Label").build());
+    views.associateTerms(LAKE, view, "label", terms, null);
+    insertTable(VIEW, List.of(col("label", 0)));
+    assertArrayEquals(new String[0], views.listTargetTermNames(LAKE, column, null, null));
+    assertArrayEquals(terms, views.listTargetTermNames(LAKE, view, "label", null));
+    openManager.associateTerms(LAKE, column, terms, null);
+    List<TermBinding> both =
+        openManager.listTermBindings(LAKE, "Label", null, Set.of(MetadataObject.Type.COLUMN), null);
+    assertEquals(
+        Set.of(
+            TermBinding.implementedBy(column), TermBinding.implementedByViewColumn(view, "label")),
+        Set.copyOf(both));
+    TermBinding output =
+        both.stream().filter(binding -> binding.viewColumn().isPresent()).findFirst().orElseThrow();
+    assertArrayEquals(
+        new String[0],
+        views.associateTerms(
+            LAKE, output.object(), output.viewColumn().orElseThrow(), null, terms));
+    assertArrayEquals(terms, views.listTargetTermNames(LAKE, column, null, null));
+    assertArrayEquals(new String[0], views.listTargetTermNames(LAKE, view, "label", null));
+    assertEquals(
+        List.of(TermBinding.implementedBy(column)),
+        openManager.listTermBindings(LAKE, "Label", null, null, null));
+  }
+
+  @TestTemplate
+  void testExactViewOutputRoundTrip() throws Exception {
+    backend.insert(viewWithOutputs("net.usd", "usd"), true);
+    MetadataObject view = MetadataObjects.of(List.of(CAT, SCH, VIEW), MetadataObject.Type.VIEW);
+    GlossaryTermViews views = new GlossaryTermViews(openManager);
+    String[] terms = {"Revenue"};
+    openManager.createTerm(LAKE, TermSpec.builder("Revenue").build());
+    assertArrayEquals(terms, views.associateTerms(LAKE, view, "net.usd", terms, null));
+    assertArrayEquals(new String[0], views.listTargetTermNames(LAKE, view, null, null));
+    assertArrayEquals(new String[0], views.listTargetTermNames(LAKE, view, "usd", null));
+    assertThrows(
+        NoSuchMetadataObjectException.class,
+        () -> views.associateTerms(LAKE, view, "NET.USD", null, terms));
+    TermBinding binding = openManager.listTermBindings(LAKE, "Revenue", null, null, null).get(0);
+    assertEquals(view, binding.object());
+    String name = binding.viewColumn().orElseThrow();
+    assertEquals("net.usd", name);
+    TermBindingDTO preview =
+        views.listTerms(LAKE, null, null, null, List.of("Revenue"), true)[0].getBindings().get(0);
+    assertEquals(view.fullName(), preview.getObject().fullName());
+    assertEquals(name, preview.getViewColumn());
+    assertArrayEquals(terms, views.listTargetTermNames(LAKE, view, name, null));
+    assertArrayEquals(new String[0], views.associateTerms(LAKE, view, name, null, terms));
+    assertTrue(openManager.listTermBindings(LAKE, "Revenue", null, null, null).isEmpty());
+  }
+
+  @TestTemplate
+  void testDeniedColumnDoesNotLoadCatalog() throws Exception {
+    MetadataObject output =
+        MetadataObjects.of(List.of(CAT, SCH, VIEW, "id"), MetadataObject.Type.COLUMN);
+    CatalogManager catalogs = env.catalogManager();
+    Mockito.clearInvocations(catalogs);
+    assertThrows(
+        ForbiddenException.class,
+        () -> as("glossaryOnlyAdmin", () -> manager.listObjectTerms(LAKE, output, null)));
+    assertThrows(
+        ForbiddenException.class,
         () ->
             as(
-                "lakeOwner",
-                () -> manager.associateTerms(LAKE, viewCol, new String[] {"ActiveUser"}, null)));
-    assertEquals(2L, as("lakeOwner", () -> manager.getTerm(LAKE, "ActiveUser")).version());
+                "glossaryOnlyAdmin",
+                () -> manager.associateTerms(LAKE, output, new String[] {"Hidden"}, null)));
+    GlossaryTermViews views = new GlossaryTermViews(manager);
+    MetadataObject view = MetadataObjects.parse(output.parent(), MetadataObject.Type.VIEW);
+    assertThrows(
+        ForbiddenException.class,
+        () -> as("glossaryOnlyAdmin", () -> views.listTargetTermNames(LAKE, view, "id", null)));
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "glossaryOnlyAdmin",
+                () -> views.associateTerms(LAKE, view, "id", new String[] {"Hidden"}, null)));
+    Mockito.verifyNoInteractions(catalogs);
+  }
+
+  @TestTemplate
+  void testViewOutputNameLimit() throws Exception {
+    String max = "😀".repeat(300);
+    String longer = "a".repeat(301);
+    backend.insert(viewWithOutputs(max, longer), true);
+    String[] terms = {"Label"};
+    openManager.createTerm(LAKE, TermSpec.builder("Label").build());
+    MetadataObject output =
+        MetadataObjects.of(List.of(CAT, SCH, VIEW, longer), MetadataObject.Type.COLUMN);
+    MetadataObject view = MetadataObjects.parse(output.parent(), MetadataObject.Type.VIEW);
+    IllegalArgumentException failure =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> openManager.associateViewColumnTerms(LAKE, view, longer, terms, null));
+    assertTrue(failure.getMessage().contains("300"));
+    assertThrows(
+        IllegalArgumentException.class, () -> openManager.listObjectTerms(LAKE, output, null));
+    assertTrue(openManager.listTermBindings(LAKE, "Label", null, null, null).isEmpty());
+    assertArrayEquals(terms, openManager.associateViewColumnTerms(LAKE, view, max, terms, null));
+    assertEquals(
+        List.of(TermBinding.implementedByViewColumn(view, max)),
+        openManager.listTermBindings(LAKE, "Label", null, null, null));
+  }
+
+  @TestTemplate
+  void testViewOutputBindings() throws Exception {
+    MetadataObject view = MetadataObjects.of(List.of(CAT, SCH, VIEW), MetadataObject.Type.VIEW);
+    MetadataObject id = MetadataObjects.of(view.fullName(), "id", MetadataObject.Type.COLUMN);
+    MetadataObject label = MetadataObjects.of(view.fullName(), "label", MetadataObject.Type.COLUMN);
+    String[] terms = {"ActiveUser"};
+    openManager.createTerm(LAKE, TermSpec.builder("ActiveUser").build());
+    GlossaryTermViews views = new GlossaryTermViews(openManager);
+    assertArrayEquals(terms, views.associateTerms(LAKE, view, null, terms, null));
+    for (String name : List.of("id", "label")) {
+      assertArrayEquals(terms, views.associateTerms(LAKE, view, name, terms, null));
+    }
+    assertEquals(
+        Set.of(
+            TermBinding.implementedByViewColumn(view, "id"),
+            TermBinding.implementedByViewColumn(view, "label")),
+        Set.copyOf(
+            openManager.listTermBindings(
+                LAKE,
+                "ActiveUser",
+                TermBinding.Kind.IMPLEMENTED_BY,
+                Set.of(MetadataObject.Type.COLUMN),
+                null)));
+    assertEquals(
+        List.of("id", "label"),
+        views.listTargetTermsWithChildren(LAKE, view, null).getChildren().stream()
+            .map(child -> child.getName())
+            .toList());
+    assertArrayEquals(new String[0], views.associateTerms(LAKE, view, "id", null, terms));
+    assertArrayEquals(terms, views.listTargetTermNames(LAKE, view, null, null));
+    assertArrayEquals(terms, views.listTargetTermNames(LAKE, label, null, null));
+    views.associateTerms(LAKE, view, "id", terms, null);
+    long version = openManager.getTerm(LAKE, "ActiveUser").version();
+    backend.insert(viewWithOutputs("label"), true);
+    assertEquals(version + 1, openManager.getTerm(LAKE, "ActiveUser").version());
+    assertThrows(
+        NoSuchMetadataObjectException.class,
+        () -> views.associateTerms(LAKE, view, "id", terms, null));
+    backend.insert(viewWithOutputs("label", "id"), true);
+    assertTrue(openManager.listObjectTerms(LAKE, id, null).isEmpty());
+    assertEquals(1, openManager.listObjectTerms(LAKE, label, null).size());
+    ViewMetaService.getInstance().deleteView(NameIdentifier.of(schNs, VIEW));
+    assertEquals(version + 2, openManager.getTerm(LAKE, "ActiveUser").version());
+    backend.insert(viewWithOutputs("label"), false);
+    assertTrue(openManager.listObjectTerms(LAKE, label, null).isEmpty());
+    assertTrue(openManager.listTermBindings(LAKE, "ActiveUser", null, null, null).isEmpty());
   }
 
   /**
@@ -1851,7 +2084,56 @@ class TestGlossaryBindings extends TestJDBCBackend {
 
     // View/Fileset/Topic/Model/SemanticModel: reader-only cannot act as object admin;
     // reader + term-creator (assetReaderWriter) CAN bind own draft across all asset types;
-    // VIEW::OWNER can bind APPROVED on view.
+    // A view output inherits view access, even for callers who can modify tables.
+    MetadataObject output =
+        MetadataObjects.of(viewObj.fullName(), "id", MetadataObject.Type.COLUMN);
+    assertThrows(
+        NoSuchMetadataObjectException.class,
+        () ->
+            as(
+                "tableAdmin",
+                () -> manager.associateTerms(LAKE, output, new String[] {"AuthApproved"}, null)));
+    GlossaryTermViews viewTerms = new GlossaryTermViews(manager);
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "tableAdmin",
+                () ->
+                    viewTerms.associateTerms(
+                        LAKE, viewObj, "id", new String[] {"AuthApproved"}, null)));
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "viewerWithTableRead",
+                () -> viewTerms.listTargetTermNames(LAKE, viewObj, "id", null)));
+    assertArrayEquals(
+        new String[] {"AuthApproved"},
+        as(
+            "viewOwnerUser",
+            () ->
+                viewTerms.associateTerms(
+                    LAKE, viewObj, "id", new String[] {"AuthApproved"}, null)));
+    assertEquals(1, as("assetReader", () -> manager.listObjectTerms(LAKE, output, null)).size());
+    assertThrows(
+        ForbiddenException.class,
+        () -> as("viewerWithTableRead", () -> manager.listObjectTerms(LAKE, output, null)));
+    assertTrue(
+        as(
+                "viewerWithTableRead",
+                () ->
+                    manager.listTermBindings(
+                        LAKE, "AuthApproved", null, Set.of(MetadataObject.Type.COLUMN), null))
+            .isEmpty());
+    assertEquals(
+        1,
+        as(
+                "assetReader",
+                () ->
+                    manager.listTermBindings(
+                        LAKE, "AuthApproved", null, Set.of(MetadataObject.Type.COLUMN), null))
+            .size());
     as(
         "assetReader",
         () -> {
@@ -2894,9 +3176,10 @@ class TestGlossaryBindings extends TestJDBCBackend {
         as(
             "limited",
             () -> views.listTargetTermNames(LAKE, view, null, GlossaryTerm.Status.APPROVED)));
-    assertThrows(
-        IllegalArgumentException.class,
-        () -> as("limited", () -> views.listTargetTermsWithChildren(LAKE, view, null)));
+    assertTrue(
+        as("limited", () -> views.listTargetTermsWithChildren(LAKE, view, null))
+            .getChildren()
+            .isEmpty());
     assertArrayEquals(
         new String[] {"Approved", "Draft", "Other"},
         as("limited", () -> views.listTargetTermNames(LAKE, model, null, null)));
@@ -3228,6 +3511,25 @@ class TestGlossaryBindings extends TestJDBCBackend {
     }
   }
 
+  private ViewEntity viewWithOutputs(String... outputs) {
+    return viewWithOutputs(ids.incrementAndGet(), outputs);
+  }
+
+  private ViewEntity viewWithOutputs(long viewId, String... outputs) {
+    ViewEntity view = createViewEntity(viewId, schNs, VIEW);
+    return ViewEntity.builder()
+        .withId(view.id())
+        .withName(VIEW)
+        .withNamespace(schNs)
+        .withColumns(
+            Arrays.stream(outputs)
+                .map(name -> Column.of(name, Types.StringType.get()))
+                .toArray(Column[]::new))
+        .withRepresentations(view.representations())
+        .withAuditInfo(AUDIT_INFO)
+        .build();
+  }
+
   private TableEntity insertTable(String name, List<ColumnEntity> columns) throws Exception {
     TableEntity entity =
         TableEntity.builder()
@@ -3251,6 +3553,296 @@ class TestGlossaryBindings extends TestJDBCBackend {
         .withAutoIncrement(false)
         .withAuditInfo(AUDIT_INFO)
         .build();
+  }
+
+  @TestTemplate
+  void testNewMetricEmptySelectionNeedsNoExistingModelPrivileges() throws Exception {
+    role(
+        "createModel",
+        SecurableObjects.ofMetalake(LAKE, List.of(Privileges.allow("CREATE_SEMANTIC_MODEL"))));
+    user("creator", "readTable", "createModel", "viewDef");
+    var operations =
+        new ManagedSemanticModelOperations(
+            env.entityStore(), ids::incrementAndGet, (ident, definition) -> {});
+    var table = TableMetaService.getInstance().getTableByIdentifier(NameIdentifier.of(schNs, TBL));
+    var sources =
+        SemanticModelSourceUpdate.replace(
+            List.of(new SemanticModelSource("orders", Entity.EntityType.TABLE, table.id())));
+    var ident = NameIdentifier.of(schNs, "created");
+    openManager.createTerm(
+        LAKE, TermSpec.builder("Sales").withStatus(GlossaryTerm.Status.APPROVED).build());
+    as(
+        "creator",
+        () -> {
+          var selected =
+              semanticModelWithExpression(
+                  ids.incrementAndGet(),
+                  ident.name(),
+                  List.of("total"),
+                  "COUNT(*)",
+                  new String[] {"Sales"});
+          assertThrows(
+              ForbiddenException.class,
+              () ->
+                  operations.createSemanticModel(
+                      ident, null, selected.definition(), Map.of(), sources));
+          assertFalse(operations.semanticModelExists(ident));
+          var empty =
+              semanticModelWithExpression(
+                  ids.incrementAndGet(), ident.name(), List.of("total"), "COUNT(*)", new String[0]);
+          var created =
+              operations.createSemanticModel(ident, null, empty.definition(), Map.of(), sources);
+          assertArrayEquals(new String[0], created.definition().metrics()[0].glossaryTerms());
+          return null;
+        });
+    assertTrue(openManager.listTermBindings(LAKE, "Sales", null, null, null).isEmpty());
+  }
+
+  @TestTemplate
+  void testClearConcurrentlyDeletedMetricTerm() throws Exception {
+    publishAfterTermDeletion(false);
+  }
+
+  @TestTemplate
+  void testSelectConcurrentlyDeletedMetricTerm() throws Exception {
+    publishAfterTermDeletion(true);
+  }
+
+  private void publishAfterTermDeletion(boolean selectDeletedTerm) throws Exception {
+    var models = SemanticModelMetaService.getInstance();
+    var ident = NameIdentifier.of(schNs, SMODEL);
+    ExecutorService writer = Executors.newSingleThreadExecutor();
+    try {
+      as(
+          "lakeOwner",
+          () -> {
+            manager.createTerm(LAKE, TermSpec.builder("Sales").build());
+            String[] names = {"Sales"};
+            var active = saveMetricTerms(SemanticModel.Status.PUBLISHED, names);
+            var draft =
+                saveMetricTerms(
+                    SemanticModel.Status.DRAFT, selectDeletedTerm ? names : new String[0]);
+
+            // Commit the drop in a separate transaction after reconciliation reads the bindings.
+            var terms = Mockito.spy(GlossaryTermMetaService.getInstance());
+            Mockito.doAnswer(
+                    invocation -> {
+                      assertTrue(
+                          writer
+                              .submit(() -> as("lakeOwner", () -> manager.dropTerm(LAKE, "Sales")))
+                              .get(15, TimeUnit.SECONDS));
+                      return invocation.callRealMethod();
+                    })
+                .when(terms)
+                .lockByIds(Mockito.any(), Mockito.anyLong(), Mockito.anySet());
+            var publisher = new GlossaryManager(ids::incrementAndGet, true);
+            FieldUtils.writeField(publisher, "terms", terms, true);
+            FieldUtils.writeField(env, "glossaryManager", publisher, true);
+            if (selectDeletedTerm) {
+              assertThrows(
+                  NoSuchTermException.class,
+                  () -> models.publishRevision(ident, draft.revision(), "lakeOwner"));
+              assertEquals(
+                  active.revision(), models.getSemanticModelByIdentifier(ident).revision());
+            } else {
+              models.publishRevision(ident, draft.revision(), "lakeOwner");
+              assertEquals(draft.revision(), models.getSemanticModelByIdentifier(ident).revision());
+            }
+            assertThrows(NoSuchTermException.class, () -> manager.getTerm(LAKE, "Sales"));
+            MetadataObject model =
+                MetadataObjects.of(List.of(CAT, SCH, SMODEL), MetadataObject.Type.SEMANTIC_MODEL);
+            assertTrue(manager.listMetricTerms(LAKE, model, "net_revenue", null).isEmpty());
+            return null;
+          });
+    } finally {
+      writer.shutdownNow();
+    }
+  }
+
+  @TestTemplate
+  void testMetricTermRevisionPublication() throws Exception {
+    var models = SemanticModelMetaService.getInstance();
+    var ident = NameIdentifier.of(schNs, SMODEL);
+    MetadataObject model =
+        MetadataObjects.of(List.of(CAT, SCH, SMODEL), MetadataObject.Type.SEMANTIC_MODEL);
+    as(
+        "lakeOwner",
+        () -> {
+          manager.createTerm(LAKE, TermSpec.builder("Sales").build());
+          manager.createTerm(LAKE, TermSpec.builder("Revenue").build());
+          var first = saveMetricTerms(SemanticModel.Status.PUBLISHED, new String[] {"Sales"});
+          long version = manager.getTerm(LAKE, "Sales").version();
+          var draft = saveMetricTerms(SemanticModel.Status.DRAFT, new String[] {"Revenue"});
+          assertEquals(
+              "Revenue",
+              models
+                  .getSemanticModelByIdentifier(ident, SemanticModelRevisionSelector.LATEST)
+                  .definition()
+                  .metrics()[0]
+                  .glossaryTerms()[0]);
+          assertEquals(
+              "Sales",
+              models
+                  .getSemanticModelByIdentifier(ident)
+                  .definition()
+                  .metrics()[0]
+                  .glossaryTerms()[0]);
+          assertEquals(
+              "Sales", manager.listMetricTerms(LAKE, model, "net_revenue", null).get(0).name());
+          assertEquals(version, manager.getTerm(LAKE, "Sales").version());
+          assertTrue(manager.listTermBindings(LAKE, "Revenue", null, null, null).isEmpty());
+          models.publishRevision(ident, draft.revision(), "lakeOwner");
+          assertEquals(
+              List.of(TermBinding.usedBy(model, "net_revenue")),
+              manager.listTermBindings(LAKE, "Revenue", null, null, null));
+          assertTrue(manager.listTermBindings(LAKE, "Sales", null, null, null).isEmpty());
+          assertEquals(version + 1, manager.getTerm(LAKE, "Sales").version());
+          assertEquals(
+              "Sales",
+              models
+                  .getSemanticModelByIdentifier(
+                      ident, SemanticModelRevisionSelector.numbered(first.revision()))
+                  .definition()
+                  .metrics()[0]
+                  .glossaryTerms()[0]);
+          manager.associateMetricTerms(LAKE, model, "net_revenue", new String[] {"Sales"}, null);
+          assertArrayEquals(
+              new String[] {"Revenue"},
+              models.getSemanticModelByIdentifier(ident).definition().metrics()[0].glossaryTerms());
+          saveMetricTerms(SemanticModel.Status.PUBLISHED, null);
+          assertEquals(2, manager.listMetricTerms(LAKE, model, "net_revenue", null).size());
+          saveMetricTerms(SemanticModel.Status.PUBLISHED, new String[0]);
+          assertTrue(manager.listMetricTerms(LAKE, model, "net_revenue", null).isEmpty());
+          return null;
+        });
+  }
+
+  @TestTemplate
+  void testMetricTermRevisionReplacesMetricsTogether() throws Exception {
+    var models = SemanticModelMetaService.getInstance();
+    var model = MetadataObjects.of(List.of(CAT, SCH, SMODEL), MetadataObject.Type.SEMANTIC_MODEL);
+    as(
+        "lakeOwner",
+        () -> {
+          manager.createTerm(LAKE, TermSpec.builder("Sales").build());
+          manager.associateMetricTerms(LAKE, model, "active_users", new String[] {"Sales"}, null);
+          long initial = manager.getTerm(LAKE, "Sales").version();
+          var entity =
+              semanticModelWithExpression(
+                  ids.incrementAndGet(),
+                  SMODEL,
+                  List.of("net_revenue", "new_metric"),
+                  "COUNT(*)",
+                  new String[] {"Sales"});
+          models.insertSemanticModel(entity, true);
+          assertEquals(initial + 1, manager.getTerm(LAKE, "Sales").version());
+          assertEquals(
+              Set.of(
+                  TermBinding.usedBy(model, "net_revenue"),
+                  TermBinding.usedBy(model, "new_metric")),
+              Set.copyOf(manager.listTermBindings(LAKE, "Sales", null, null, null)));
+          models.insertSemanticModel(entity, true);
+          assertEquals(initial + 1, manager.getTerm(LAKE, "Sales").version());
+          return null;
+        });
+  }
+
+  @TestTemplate
+  void testMetricTermPublicationChecksPolicyOncePerEffectiveChangeSet() throws Exception {
+    var models = SemanticModelMetaService.getInstance();
+    var ident = NameIdentifier.of(schNs, SMODEL);
+    AtomicInteger checks = new AtomicInteger();
+    AtomicBoolean approval = new AtomicBoolean(true);
+    GlossaryManager glossary =
+        new GlossaryManager(
+            ids::incrementAndGet,
+            true,
+            lake -> {
+              checks.incrementAndGet();
+              return approval.get();
+            });
+    FieldUtils.writeField(env, "glossaryManager", glossary, true);
+    as(
+        "lakeOwner",
+        () -> {
+          var sales = manager.createTerm(LAKE, TermSpec.builder("Sales").build());
+          var revenue = manager.createTerm(LAKE, TermSpec.builder("Revenue").build());
+          String[] names = {"Sales", "Revenue"};
+          var draft = saveMetricTerms(SemanticModel.Status.DRAFT, names);
+          assertEquals(0, checks.get());
+          assertThrows(
+              ForbiddenException.class,
+              () -> models.publishRevision(ident, draft.revision(), "lakeOwner"));
+          assertEquals(1, checks.getAndSet(0));
+          assertEquals(1, models.getSemanticModelByIdentifier(ident).revision());
+          assertTrue(manager.listTermBindings(LAKE, "Sales", null, null, null).isEmpty());
+          assertTrue(manager.listTermBindings(LAKE, "Revenue", null, null, null).isEmpty());
+          approval.set(false);
+          models.publishRevision(ident, draft.revision(), "lakeOwner");
+          assertEquals(1, checks.getAndSet(0));
+          approval.set(true);
+          saveMetricTerms(SemanticModel.Status.PUBLISHED, new String[] {" revenue ", "SALES"});
+          assertEquals(0, checks.get());
+          assertEquals(sales.version() + 1, manager.getTerm(LAKE, "Sales").version());
+          assertEquals(revenue.version() + 1, manager.getTerm(LAKE, "Revenue").version());
+          return null;
+        });
+  }
+
+  @TestTemplate
+  void testMetricTermRevisionRollback() throws Exception {
+    var models = SemanticModelMetaService.getInstance();
+    var ident = NameIdentifier.of(schNs, SMODEL);
+    as(
+        "lakeOwner",
+        () -> {
+          manager.createTerm(LAKE, TermSpec.builder("Sales").build());
+          manager.createTerm(LAKE, TermSpec.builder("Revenue").build());
+          manager.associateMetricTerms(
+              LAKE,
+              MetadataObjects.of(List.of(CAT, SCH, SMODEL), MetadataObject.Type.SEMANTIC_MODEL),
+              "net_revenue",
+              new String[] {"Sales"},
+              null);
+          assertThrows(
+              NoSuchTermException.class,
+              () -> saveMetricTerms(SemanticModel.Status.PUBLISHED, new String[] {"Missing"}));
+          assertThrows(
+              IllegalArgumentException.class,
+              () -> saveMetricTerms(SemanticModel.Status.DRAFT, new String[] {"Sales", " sales "}));
+          return null;
+        });
+    var draft =
+        as(
+            "lakeOwner",
+            () -> saveMetricTerms(SemanticModel.Status.DRAFT, new String[] {"Revenue"}));
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            as(
+                "viewerWithTableRead",
+                () -> models.publishRevision(ident, draft.revision(), "viewerWithTableRead")));
+    assertEquals(
+        SemanticModel.Status.DRAFT,
+        models.getSemanticModelByIdentifier(ident, SemanticModelRevisionSelector.LATEST).status());
+    as(
+        "lakeOwner",
+        () -> {
+          assertTrue(manager.dropTerm(LAKE, "Revenue"));
+          assertThrows(
+              NoSuchTermException.class,
+              () -> models.publishRevision(ident, draft.revision(), "lakeOwner"));
+          return null;
+        });
+    assertEquals(1, models.getSemanticModelByIdentifier(ident).revision());
+    assertEquals(1, openManager.listTermBindings(LAKE, "Sales", null, null, null).size());
+    assertArrayEquals(
+        new String[] {"Revenue"},
+        models
+            .getSemanticModelByIdentifier(ident, SemanticModelRevisionSelector.LATEST)
+            .definition()
+            .metrics()[0]
+            .glossaryTerms());
   }
 
   @TestTemplate
@@ -3298,18 +3890,56 @@ class TestGlossaryBindings extends TestJDBCBackend {
         termVersion + 1, as("lakeOwner", () -> manager.getTerm(LAKE, "Revenue")).version());
   }
 
+  private SemanticModelEntity saveMetricTerms(SemanticModel.Status status, String[] names)
+      throws Exception {
+    return SemanticModelMetaService.getInstance()
+        .updateSemanticModel(
+            NameIdentifier.of(schNs, SMODEL),
+            (SemanticModelEntity old) -> {
+              Metric[] metrics = old.definition().metrics();
+              metrics[0] =
+                  Metric.builder()
+                      .withName(metrics[0].name())
+                      .withExpression(metrics[0].expression())
+                      .withGlossaryTerms(names)
+                      .build();
+              return SemanticModelEntity.builder()
+                  .withId(old.id())
+                  .withName(old.name())
+                  .withNamespace(schNs)
+                  .withDefinition(
+                      SemanticModelDefinition.builder()
+                          .withDatasets(old.definition().datasets())
+                          .withMetrics(metrics)
+                          .build())
+                  .withAuditInfo(AUDIT_INFO)
+                  .withRevision(old.revision() + 1, status, null, null)
+                  .build();
+            });
+  }
+
   private SemanticModelEntity semanticModel(long id, String name, List<String> metricNames) {
     return semanticModelWithExpression(id, name, metricNames, "COUNT(*)");
   }
 
   private SemanticModelEntity semanticModelWithExpression(
       long id, String name, List<String> metricNames, String sqlExpression) {
+    return semanticModelWithExpression(id, name, metricNames, sqlExpression, null);
+  }
+
+  private SemanticModelEntity semanticModelWithExpression(
+      long id,
+      String name,
+      List<String> metricNames,
+      String sqlExpression,
+      @Nullable String[] terms) {
     Metric[] metrics =
         metricNames.stream()
             .map(
                 metricName ->
                     Metric.builder()
                         .withName(metricName)
+                        .withGlossaryTerms(terms)
                         .withExpression(
                             Expression.builder()
                                 .withDialects(

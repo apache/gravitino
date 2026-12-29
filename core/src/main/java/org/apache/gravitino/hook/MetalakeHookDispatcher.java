@@ -22,6 +22,8 @@ import java.util.Map;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityFieldLimits;
 import org.apache.gravitino.GravitinoEnv;
+import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.Metalake;
 import org.apache.gravitino.MetalakeChange;
 import org.apache.gravitino.NameIdentifier;
@@ -29,6 +31,7 @@ import org.apache.gravitino.authorization.AccessControlDispatcher;
 import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.Owner;
 import org.apache.gravitino.authorization.OwnerDispatcher;
+import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.exceptions.MetalakeAlreadyExistsException;
 import org.apache.gravitino.exceptions.MetalakeInUseException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
@@ -36,6 +39,8 @@ import org.apache.gravitino.exceptions.NonEmptyEntityException;
 import org.apache.gravitino.metalake.MetalakeDispatcher;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * {@code MetalakeHookDispatcher} is a decorator for {@link MetalakeDispatcher} that not only
@@ -43,6 +48,8 @@ import org.apache.gravitino.utils.PrincipalUtils;
  * operations before or after the underlying operations.
  */
 public class MetalakeHookDispatcher implements MetalakeDispatcher {
+  private static final Logger LOG = LoggerFactory.getLogger(MetalakeHookDispatcher.class);
+
   private final MetalakeDispatcher dispatcher;
 
   public MetalakeHookDispatcher(MetalakeDispatcher dispatcher) {
@@ -90,6 +97,7 @@ public class MetalakeHookDispatcher implements MetalakeDispatcher {
           NameIdentifierUtil.toMetadataObject(ident, Entity.EntityType.METALAKE),
           PrincipalUtils.getCurrentUserName(),
           Owner.Type.USER);
+      setGeneralOwner(ownerDispatcher, ident.name());
     }
     return metalake;
   }
@@ -147,5 +155,25 @@ public class MetalakeHookDispatcher implements MetalakeDispatcher {
   @Override
   public boolean metalakeExists(NameIdentifier ident) {
     return dispatcher.metalakeExists(ident);
+  }
+
+  // The built-in General domain is created with the metalake, so its owner starts as the metalake
+  // owner. The metalake and its owner are already committed here, and a failed write cannot be
+  // retried by creating the metalake again, so a failure leaves General without an owner, as for
+  // a General domain from an earlier release: the metalake owner can set one later.
+  private static void setGeneralOwner(OwnerDispatcher ownerDispatcher, String metalake) {
+    try {
+      ownerDispatcher.setOwner(
+          metalake,
+          MetadataObjects.of(null, Domain.GENERAL, MetadataObject.Type.DOMAIN),
+          PrincipalUtils.getCurrentUserName(),
+          Owner.Type.USER);
+    } catch (RuntimeException e) {
+      LOG.warn(
+          "Failed to set the owner of the built-in General domain of metalake {}, the metalake"
+              + " owner can set it later",
+          metalake,
+          e);
+    }
   }
 }

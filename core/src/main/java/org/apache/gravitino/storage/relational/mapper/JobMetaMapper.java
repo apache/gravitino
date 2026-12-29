@@ -69,6 +69,7 @@ public interface JobMetaMapper {
   @SelectProvider(type = JobMetaSQLProviderFactory.class, method = "batchSelectJobByRunIds")
   List<JobPO> batchSelectJobByRunIds(
       @Param("metalakeName") String metalakeName, @Param("jobRunIds") List<Long> jobRunIds);
+
   /**
    * Locks the active row for OCC identity validation.
    *
@@ -102,6 +103,7 @@ public interface JobMetaMapper {
    */
   @UpdateProvider(type = JobMetaSQLProviderFactory.class, method = "softDeleteJobsByTemplateId")
   int softDeleteJobsByTemplateId(@Param("jobTemplateId") Long jobTemplateId);
+
   /**
    * Locks a nonterminal job belonging to the template using a current database read.
    *

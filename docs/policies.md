@@ -248,7 +248,29 @@ An unknown group, unavailable subject or failed lookup is an error; an existing 
 the subject returns FALSE. Group names must be non-empty string literals. Nested group expansion
 is unsupported.
 
-User attributes and implicit string-to-number conversions are unsupported.
+`user_attribute('country')` and `request_attribute('client_id')` return
+non-null STRING values from [configured OAuth claims](security/how-to-authenticate.md#read-restriction-attributes).
+With OAuth enabled, `GET /configs` lists the permitted names under
+`gravitino.authenticator.oauth.userAttributes` and `gravitino.authenticator.oauth.requestAttributes`.
+Use the exact claim name as a nonblank string literal. Names and values are case-sensitive. Gravitino checks
+every name against its list when creating or replacing policy content, even in unselected CASE branches.
+At table load, only evaluated calls require values. Missing, blank, malformed, non-string or
+oversized values (over 4096 UTF-8 bytes) fail the load. Implicit string-to-number conversions
+are unsupported.
+
+```sql
+(country STRING) RETURNS BOOLEAN -> country = user_attribute('country')
+```
+
+```sql
+(value STRING) RETURNS STRING -> CASE
+  WHEN user_attribute('department') = 'HR' AND request_attribute('client_id') = 'hr-portal'
+  THEN value ELSE mask_to_fixed_value(value) END
+```
+
+The experimental Iceberg REST server evaluates the mask condition for each request. A missing
+client ID fails this load. A different authenticated client receives the fixed mask. Isolate
+table caches by authenticated session and reload tables after changing credentials.
 
 The predicate `is_nan(value)` accepts FLOAT or DOUBLE and preserves null input. Date parts
 `year`, `month`, and `day` accept DATE or TIMESTAMP, return INTEGER and preserve null input.
@@ -346,19 +368,20 @@ checks and response ETags.
 Each association connects one policy to one tag and stores a selector. The selector determines
 whether that association contributes the policy to an object's lookup result.
 
-| Selector     | When it matches                                                        |
-| ------------ | ---------------------------------------------------------------------- |
-| `ALL_VALUES` | The effective tag is present, including an assignment without a value. |
-| `TAG_VALUE`  | One of the effective tag assignment values equals the specified value. |
+| Selector     | When it matches                                                             |
+| ------------ | --------------------------------------------------------------------------- |
+| `ALL_VALUES` | The effective tag is present, including an assignment without a value.      |
+| `TAG_VALUE`  | One of the effective tag assignment values equals the specified value.      |
+| `TAG_VALUES` | Any effective assignment value equals any listed value (case-sensitive OR). |
 
 A policy may be associated with multiple tags. Association listings show those direct relations
 and their selectors, even if no object currently matches them. An object policy lookup returns each
 matching policy once.
 
-When adding a `TAG_VALUE` association, Gravitino validates its value against the tag's constraint
-in the same storage transaction as the association write. `NO_VALUE` tags reject `TAG_VALUE`;
-`ALLOWED_VALUES` tags accept only an exact, case-sensitive match. Invalid values
-return HTTP 400. `ALL_VALUES` is valid for every constraint.
+When adding a `TAG_VALUE` or `TAG_VALUES` association, Gravitino validates every value against the
+tag's constraint in the same storage transaction as the association write. `NO_VALUE` tags reject
+both named selector types; `ALLOWED_VALUES` tags accept only an exact, case-sensitive match.
+Invalid values return HTTP 400. `ALL_VALUES` is valid for every constraint.
 
 Tag value constraints are fixed at creation; the tag alteration API does not change them. This
 validation applies when creating associations and does not rewrite existing associations.
@@ -368,13 +391,14 @@ the new selector. Removing an association leaves the policy, tag, and tag assign
 Deleting a policy removes its associations.
 
 Object policy lookup covers `CATALOG`, `SCHEMA`, `TABLE`, `VIEW`, `COLUMN`, `FILESET`, `TOPIC`,
-`MODEL`, `MODEL_VERSION`, `SEMANTIC_MODEL`, and `FUNCTION`. A model version cannot carry a tag directly,
-but it can inherit tags from its model and higher ancestors, so their policies appear in model
-version lookups.
-This also includes columns, which did not support direct policy associations.
+`MODEL`, `SEMANTIC_MODEL`, and `FUNCTION`. This includes columns, which did not support direct
+policy associations.
 A tag assigned to a catalog or schema can therefore make its policies appear in descendant column
 lookups. Because lookup does not filter by `supportedObjectTypes`, a policy whose content lists
 only `TABLE` can still appear in a column lookup; consumers must enforce the intended scope.
+
+A model version is not a metadata object type, so it cannot carry a tag or be used in a policy
+lookup. Look up the policies of its model instead.
 
 ### Effective Tags and Inheritance
 

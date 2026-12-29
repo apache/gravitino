@@ -64,12 +64,14 @@ public final class DomainInfo {
     this.backingTag = backingTag;
     this.audit = audit;
   }
+
   /**
    * @return The domain name.
    */
   public String name() {
     return name;
   }
+
   /**
    * @return The optional comment.
    */
@@ -77,30 +79,35 @@ public final class DomainInfo {
   public String comment() {
     return comment;
   }
+
   /**
    * @return The immutable properties.
    */
   public Map<String, String> properties() {
     return properties;
   }
+
   /**
    * @return The visibility status.
    */
   public Domain.Status status() {
     return status;
   }
+
   /**
    * @return The parent name, or empty for a top-level domain.
    */
   public Optional<String> parent() {
     return Optional.ofNullable(parent);
   }
+
   /**
    * @return The name of the backing tag, or empty if unbound.
    */
   public Optional<String> backingTag() {
     return Optional.ofNullable(backingTag);
   }
+
   /**
    * @return The audit information, or null for a creation request.
    */

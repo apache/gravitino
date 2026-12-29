@@ -151,6 +151,22 @@ class TestGcpBundleSdk {
   }
 
   @Test
+  void testClientSideTokenFactoryInitializesInIsolation() throws Exception {
+    // Building the factory initializes Tink and the CEL compiler without contacting Google.
+    try (URLClassLoader loader = newLoader()) {
+      Class<?> credentials = loader.loadClass("com.google.auth.oauth2.GoogleCredentials");
+      Object sourceBuilder = credentials.getMethod("newBuilder").invoke(null);
+      Object source = sourceBuilder.getClass().getMethod("build").invoke(sourceBuilder);
+      Class<?> factory =
+          loader.loadClass(
+              "com.google.auth.credentialaccessboundary.ClientSideCredentialAccessBoundaryFactory");
+      Object builder = factory.getMethod("newBuilder").invoke(null);
+      builder.getClass().getMethod("setSourceCredential", credentials).invoke(builder, source);
+      assertTrue(factory.isInstance(builder.getClass().getMethod("build").invoke(builder)));
+    }
+  }
+
+  @Test
   void testClassFilesAreJava8Compatible() throws Exception {
     try (JarFile jar = new JarFile(BUNDLE)) {
       for (JarEntry entry : (Iterable<JarEntry>) jar.stream()::iterator) {

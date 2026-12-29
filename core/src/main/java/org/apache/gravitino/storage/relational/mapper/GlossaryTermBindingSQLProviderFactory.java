@@ -42,8 +42,9 @@ public class GlossaryTermBindingSQLProviderFactory {
       @Param("metalakeId") long metalakeId,
       @Param("termId") long termId,
       @Param("targetType") String targetType,
-      @Param("targetId") long targetId) {
-    return getProvider().insert(metalakeId, termId, targetType, targetId);
+      @Param("targetId") long targetId,
+      @Param("viewColumnName") String viewColumnName) {
+    return getProvider().insert(metalakeId, termId, targetType, targetId, viewColumnName);
   }
 
   /** Delegates {@link GlossaryTermBindingBaseSQLProvider#remove}. */
@@ -51,8 +52,9 @@ public class GlossaryTermBindingSQLProviderFactory {
       @Param("termId") long termId,
       @Param("targetType") String targetType,
       @Param("targetId") long targetId,
+      @Param("viewColumnName") String viewColumnName,
       @Param("deletedAt") long deletedAt) {
-    return getProvider().remove(termId, targetType, targetId, deletedAt);
+    return getProvider().remove(termId, targetType, targetId, viewColumnName, deletedAt);
   }
 
   /** Delegates {@link GlossaryTermBindingBaseSQLProvider#removeTerm}. */
@@ -81,8 +83,9 @@ public class GlossaryTermBindingSQLProviderFactory {
   public static String listTermIds(
       @Param("metalakeId") long metalakeId,
       @Param("targetType") String targetType,
-      @Param("targetId") long targetId) {
-    return getProvider().listTermIds(metalakeId, targetType, targetId);
+      @Param("targetId") long targetId,
+      @Param("viewColumnName") String viewColumnName) {
+    return getProvider().listTermIds(metalakeId, targetType, targetId, viewColumnName);
   }
 
   /** Delegates {@link GlossaryTermBindingBaseSQLProvider#listByTargets}. */

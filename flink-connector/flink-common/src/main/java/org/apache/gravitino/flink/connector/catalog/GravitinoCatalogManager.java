@@ -211,17 +211,12 @@ public class GravitinoCatalogManager {
   }
 
   /**
-   * List catalogs in Gravitino.
+   * List enabled relational catalogs in Gravitino.
    *
    * @return Set of catalog names
    */
   public Set<String> listCatalogs() {
-    String[] catalogNames = metalake.listCatalogs();
-    LOG.info(
-        "Load metalake {}'s catalogs. catalogs: {}.",
-        metalake.name(),
-        Arrays.toString(catalogNames));
-    return Sets.newHashSet(catalogNames);
+    return enabledCatalogNames(metalake.listCatalogsInfo(false));
   }
 
   /**
@@ -246,6 +241,17 @@ public class GravitinoCatalogManager {
         + ", gravitinoClientConfig="
         + gravitinoClientConfig
         + '}';
+  }
+
+  static Set<String> enabledCatalogNames(Catalog[] catalogs) {
+    return Arrays.stream(catalogs)
+        .filter(catalog -> Catalog.Type.RELATIONAL.equals(catalog.type()))
+        .filter(
+            catalog ->
+                catalog.properties() == null
+                    || !"false".equalsIgnoreCase(catalog.properties().get(Catalog.PROPERTY_IN_USE)))
+        .map(Catalog::name)
+        .collect(Collectors.toSet());
   }
 
   /**

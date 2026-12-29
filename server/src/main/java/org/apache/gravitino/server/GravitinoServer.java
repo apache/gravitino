@@ -340,16 +340,18 @@ public class GravitinoServer extends ResourceConfig {
     }
     LOG.info("Done, Gravitino server started.");
 
+    ServerShutdownWaiter shutdownWaiter = new ServerShutdownWaiter();
     Runtime.getRuntime()
         .addShutdownHook(
             new Thread(
                 () -> {
                   try {
-                    Thread.sleep(server.serverConfig.get(ServerConfig.SERVER_SHUTDOWN_TIMEOUT));
-                    server.gracefulStop();
-                  } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    LOG.error("Interrupted exception:", e);
+                    // Keep the JVM alive until the main thread has stopped the server. If it has
+                    // not done so in time, stop the server here.
+                    if (!shutdownWaiter.awaitStopped(
+                        server.serverConfig.get(ServerConfig.SERVER_SHUTDOWN_TIMEOUT))) {
+                      server.gracefulStop();
+                    }
                   } catch (Exception e) {
                     LOG.error("Error while running clean-up tasks in shutdown hook", e);
                   }
@@ -363,6 +365,8 @@ public class GravitinoServer extends ResourceConfig {
       LOG.info("Gravitino Server has shut down.");
     } catch (Exception e) {
       LOG.error("Error while stopping Gravitino Server", e);
+    } finally {
+      shutdownWaiter.markStopped();
     }
   }
 

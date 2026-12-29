@@ -97,10 +97,13 @@ public class SchemaDTO implements Schema {
   public static class Builder<S extends Builder> {
     /** The name of the schema. */
     protected String name;
+
     /** The comment associated with the schema. */
     protected String comment;
+
     /** The properties associated with the schema. */
     protected Map<String, String> properties;
+
     /** The audit information for the schema. */
     protected AuditDTO audit;
 

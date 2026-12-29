@@ -75,6 +75,22 @@ public class TestTermValues {
   }
 
   @Test
+  void testViewOutputBinding() {
+    MetadataObject view = MetadataObjects.parse("dw.sales.v", MetadataObject.Type.VIEW);
+    TermBinding output = TermBinding.implementedByViewColumn(view, "net.usd");
+    Assertions.assertEquals(view, output.object());
+    Assertions.assertEquals("net.usd", output.viewColumn().orElseThrow());
+    Assertions.assertFalse(output.metric().isPresent());
+    Assertions.assertNotEquals(TermBinding.implementedBy(view), output);
+    Assertions.assertNotEquals(TermBinding.implementedByViewColumn(view, "usd"), output);
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> TermBinding.implementedByViewColumn(view, " "));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> TermBinding.implementedByViewColumn(objectOf(MetadataObject.Type.TABLE), "net.usd"));
+  }
+
+  @Test
   public void testImplementedByBinding() {
     MetadataObject column =
         MetadataObjects.parse("dw.sales.customers.is_active", MetadataObject.Type.COLUMN);

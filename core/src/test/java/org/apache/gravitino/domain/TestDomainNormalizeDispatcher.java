@@ -115,6 +115,29 @@ class TestDomainNormalizeDispatcher {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"North America", "-start", "a.b", ""})
+  void reportsNamingRuleOnCreateAndRename(String name) {
+    String expected =
+        "The domain name '"
+            + name
+            + "' is illegal. It must start with an ASCII letter, digit or underscore, and contain"
+            + " only ASCII letters, digits, underscores and hyphens.";
+    assertEquals(
+        expected,
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> dispatcher.createDomain("m", name, null, null, tag, false))
+            .getMessage());
+    assertEquals(
+        expected,
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> dispatcher.alterDomain("m", "old", DomainChange.rename(name)))
+            .getMessage());
+    verifyNoInteractions(delegate);
+  }
+
   @Test
   void rejectsNullNameAndNullScopeCollection() {
     assertEquals(

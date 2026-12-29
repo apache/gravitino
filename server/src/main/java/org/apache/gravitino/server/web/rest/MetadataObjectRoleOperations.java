@@ -105,6 +105,7 @@ public class MetadataObjectRoleOperations {
       return ExceptionHandlers.handleRoleException(OperationType.LIST, "", metalake, e);
     }
   }
+
   /**
    * Lists the visible role grants attached directly to the requested resource.
    *

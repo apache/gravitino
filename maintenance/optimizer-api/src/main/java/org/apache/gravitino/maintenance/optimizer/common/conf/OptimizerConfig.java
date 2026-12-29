@@ -41,6 +41,7 @@ public class OptimizerConfig extends Config {
   public static final String GRAVITINO_METALAKE = OPTIMIZER_PREFIX + "gravitinoMetalake";
   public static final String GRAVITINO_DEFAULT_CATALOG =
       OPTIMIZER_PREFIX + "gravitinoDefaultCatalog";
+
   /**
    * Canonical auth property keys used when {@code builtin-iceberg-update-stats} loads {@code
    * --updater-options} into {@link OptimizerConfig}. Not CLI configuration entries.

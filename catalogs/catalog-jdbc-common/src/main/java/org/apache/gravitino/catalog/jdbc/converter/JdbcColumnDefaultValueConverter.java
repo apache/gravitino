@@ -32,8 +32,10 @@ import java.util.regex.Pattern;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.FunctionExpression;
+import org.apache.gravitino.rel.expressions.UnparsedExpression;
 import org.apache.gravitino.rel.expressions.literals.Literal;
 import org.apache.gravitino.rel.expressions.literals.Literals;
+import org.apache.gravitino.rel.types.Decimal;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 
@@ -157,6 +159,23 @@ public class JdbcColumnDefaultValueConverter {
   }
 
   /**
+   * Preserves the original default text when the declared decimal cannot be represented.
+   *
+   * @param type JDBC decimal metadata
+   * @param value non-null literal default from the driver
+   * @return a typed decimal literal or the unparsed default for an external decimal
+   */
+  protected static Expression decimalDefault(JdbcTypeConverter.JdbcTypeBean type, String value) {
+    Type decimal =
+        JdbcTypeConverter.decimalOrExternal(
+            type.getTypeName(), type.getColumnSize(), type.getScale());
+    if (decimal instanceof Types.DecimalType supported) {
+      return Literals.decimalLiteral(Decimal.of(value, supported.precision(), supported.scale()));
+    }
+    return UnparsedExpression.of(value);
+  }
+
+  /**
    * Renders a value as a quoted SQL string literal for a column default. The default escapes
    * backslashes and doubles single quotes, as MySQL-compatible dialects require. Dialects with
    * different string literal rules override this method.
@@ -186,7 +205,7 @@ public class JdbcColumnDefaultValueConverter {
    * @return the trimmed value
    * @throws IllegalArgumentException if the value is not a valid number
    */
-  protected static String validateNumericLiteral(String value) {
+  public static String validateNumericLiteral(String value) {
     String trimmed = value.trim();
     try {
       new BigDecimal(trimmed);

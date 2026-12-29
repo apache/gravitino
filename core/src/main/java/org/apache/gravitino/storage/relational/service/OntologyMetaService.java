@@ -423,7 +423,7 @@ public final class OntologyMetaService {
               throw new IllegalOntologyMappingException(
                   "$.ontology: ontology '%s' does not exist in the model's metalake", ontology);
             }
-            validateMappingReferences(mapper, ontologyId, definition);
+            OntologyReferences.of(storedOntology(mapper, ontologyId)).validateMapping(definition);
             OntologySnapshotPO row =
                 newRow(
                     ids.nextId(),
@@ -498,7 +498,8 @@ public final class OntologyMetaService {
                 definition,
                 content.properties);
             if (content.replaced) {
-              validateMappingReferences(mapper, row.getOntologyId(), definition);
+              OntologyReferences.validateMappingReplacement(
+                  storedOntology(mapper, row.getOntologyId()), definition);
             }
             content.update(row);
             if (content.snapshot) {
@@ -686,12 +687,9 @@ public final class OntologyMetaService {
     return new NoSuchOntologyException("Ontology '%s' does not exist", name);
   }
 
-  private static void validateMappingReferences(
-      OntologyMapper mapper, long ontologyId, OntologyMappingDefinition definition) {
-    OntologyReferences.of(
-            OntologyDefinition.of(
-                read(mapper.loadOntologyById(ontologyId).getDefinition(), DEFINITION)))
-        .validateMapping(definition);
+  private static OntologyDefinition storedOntology(OntologyMapper mapper, long ontologyId) {
+    return OntologyDefinition.of(
+        read(mapper.loadOntologyById(ontologyId).getDefinition(), DEFINITION));
   }
 
   /**

@@ -150,6 +150,7 @@ public class TestJdbcRegistrationMetadataReuse {
     public CountingFileIO() {
       super(new Configuration());
     }
+
     /** {@inheritDoc} */
     @Override
     public InputFile newInputFile(String path) {

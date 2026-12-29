@@ -87,6 +87,7 @@ public interface JobTemplateMetaMapper {
   List<JobTemplatePO> batchSelectJobTemplateByIdentifier(
       @Param("metalakeName") String metalakeName,
       @Param("jobTemplateNames") List<String> jobTemplateNames);
+
   /**
    * Locks the active row for OCC identity validation.
    *

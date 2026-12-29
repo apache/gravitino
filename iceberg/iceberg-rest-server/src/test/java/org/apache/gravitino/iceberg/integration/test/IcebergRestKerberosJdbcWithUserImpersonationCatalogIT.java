@@ -63,6 +63,14 @@ public class IcebergRestKerberosJdbcWithUserImpersonationCatalogIT
     return configMap;
   }
 
+  // Spark deletes the purged files as the Kerberos client user, which cannot delete the files the
+  // impersonated user wrote. Every delete then fails after retries with backoff, and cleanup takes
+  // about three minutes. The files live in a warehouse directory of this test only.
+  @Override
+  protected boolean purgeTablesOnCleanup() {
+    return false;
+  }
+
   @Override
   protected void initSparkEnv() {
     int port = getServerPort();

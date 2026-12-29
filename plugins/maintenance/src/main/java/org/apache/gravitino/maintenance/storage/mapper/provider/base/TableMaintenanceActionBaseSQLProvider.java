@@ -48,8 +48,8 @@ public class TableMaintenanceActionBaseSQLProvider {
   public String insertAction(@Param("actionMeta") TableMaintenanceActionPO actionMeta) {
     return "INSERT INTO "
         + TABLE_NAME
-        + " (table_id, policy_id, created_at, finished_at)"
-        + " VALUES (#{actionMeta.tableId}, #{actionMeta.policyId}, "
+        + " (table_id, policy_id, policy_type, created_at, finished_at)"
+        + " VALUES (#{actionMeta.tableId}, #{actionMeta.policyId}, #{actionMeta.policyType}, "
         + currentTimeMillisExpr()
         + ", 0)";
   }
@@ -59,18 +59,19 @@ public class TableMaintenanceActionBaseSQLProvider {
    * policy_id, finished_at=0)} must be free or the unique index rejects the whole batch.
    *
    * @param tableId table entity id (shared by all chain members)
-   * @param policyIds policy entity ids in chain order
+   * @param actions claim rows in chain order; each row carries {@code policyId} and {@code
+   *     policyType}
    * @return multi-row INSERT statement
    */
   public String insertActions(
-      @Param("tableId") long tableId, @Param("policyIds") List<Long> policyIds) {
+      @Param("tableId") long tableId, @Param("actions") List<TableMaintenanceActionPO> actions) {
     String now = currentTimeMillisExpr();
     return "<script>"
         + "INSERT INTO "
         + TABLE_NAME
-        + " (table_id, policy_id, created_at, finished_at) VALUES "
-        + "<foreach item='policyId' collection='policyIds' separator=','>"
-        + "(#{tableId}, #{policyId}, "
+        + " (table_id, policy_id, policy_type, created_at, finished_at) VALUES "
+        + "<foreach item='action' collection='actions' separator=','>"
+        + "(#{tableId}, #{action.policyId}, #{action.policyType}, "
         + now
         + ", 0)"
         + "</foreach>"
@@ -417,8 +418,9 @@ public class TableMaintenanceActionBaseSQLProvider {
 
   private static String selectColumns() {
     return "SELECT action_id AS actionId, job_id AS jobId, table_id AS tableId, policy_id AS policyId,"
-        + " before_metrics_id AS beforeMetricsId, after_metrics_id AS afterMetricsId,"
-        + " created_at AS createdAt, finished_at AS finishedAt FROM "
+        + " policy_type AS policyType, before_metrics_id AS beforeMetricsId,"
+        + " after_metrics_id AS afterMetricsId, created_at AS createdAt, finished_at AS finishedAt"
+        + " FROM "
         + TABLE_NAME;
   }
 }

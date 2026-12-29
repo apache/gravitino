@@ -32,8 +32,10 @@ public class DeleteUser extends Command {
 
   /** The name of the metalake. */
   protected final String metalake;
+
   /** The name of the user. */
   protected final String user;
+
   /** Whether to force the deletion. */
   protected final boolean force;
 

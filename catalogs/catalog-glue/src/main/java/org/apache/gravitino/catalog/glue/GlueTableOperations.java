@@ -72,11 +72,13 @@ class GlueTableOperations implements TableOperations, SupportsPartitions {
   private static final String ESCAPED_PATH_CHARS = "\"#%'*/:=?\\{[]^";
 
   private final GlueClient glueClient;
+
   /** Nullable — when null, Glue uses the caller's AWS account ID. */
   private final String catalogId;
 
   private final String dbName;
   private final String tableName;
+
   /** Ordered partition column names, matching the table's {@code partitionKeys()} order. */
   private final String[] partitionColNames;
 

@@ -102,12 +102,15 @@ public interface GlossaryTermMetaMapper {
   /** Executes insert within the current transaction. */
   @InsertProvider(type = GlossaryTermMetaSQLProviderFactory.class, method = "insert")
   void insert(@Param("term") GlossaryTermPO term);
+
   /** Executes update within the current transaction. */
   @UpdateProvider(type = GlossaryTermMetaSQLProviderFactory.class, method = "update")
   int update(@Param("term") GlossaryTermPO term, @Param("version") long version);
+
   /** Executes synonyms within the current transaction. */
   @SelectProvider(type = GlossaryTermMetaSQLProviderFactory.class, method = "synonyms")
   List<String> synonyms(@Param("termId") long termId);
+
   /** Executes addSynonym within the current transaction. */
   @InsertProvider(type = GlossaryTermMetaSQLProviderFactory.class, method = "addSynonym")
   void addSynonym(
@@ -115,34 +118,43 @@ public interface GlossaryTermMetaMapper {
       @Param("metalakeId") long metalakeId,
       @Param("synonym") String synonym,
       @Param("key") String key);
+
   /** Executes clearSynonyms within the current transaction. */
   @DeleteProvider(type = GlossaryTermMetaSQLProviderFactory.class, method = "clearSynonyms")
   void clearSynonyms(@Param("termId") long termId);
+
   /** Executes delete within the current transaction. */
   @UpdateProvider(type = GlossaryTermMetaSQLProviderFactory.class, method = "delete")
   int delete(
       @Param("termId") long termId,
       @Param("version") long version,
       @Param("deletedAt") long deletedAt);
+
   /** Executes deleteSynonyms within the current transaction. */
   @UpdateProvider(type = GlossaryTermMetaSQLProviderFactory.class, method = "deleteSynonyms")
   void deleteSynonyms(@Param("termId") long termId, @Param("deletedAt") long deletedAt);
+
   /** Executes dropMetalake within the current transaction. */
   @UpdateProvider(type = GlossaryTermMetaSQLProviderFactory.class, method = "dropMetalake")
   void dropMetalake(@Param("metalakeId") long metalakeId, @Param("deletedAt") long deletedAt);
+
   /** Executes dropMetalakeSynonyms within the current transaction. */
   @UpdateProvider(type = GlossaryTermMetaSQLProviderFactory.class, method = "dropMetalakeSynonyms")
   void dropMetalakeSynonyms(
       @Param("metalakeId") long metalakeId, @Param("deletedAt") long deletedAt);
+
   /** Executes expired within the current transaction. */
   @SelectProvider(type = GlossaryTermMetaSQLProviderFactory.class, method = "expired")
   List<Long> expired(@Param("cutoff") long cutoff, @Param("limit") int limit);
+
   /** Executes purgeSynonyms within the current transaction. */
   @DeleteProvider(type = GlossaryTermMetaSQLProviderFactory.class, method = "purgeSynonyms")
   void purgeSynonyms(@Param("termId") long termId);
+
   /** Executes purge within the current transaction. */
   @DeleteProvider(type = GlossaryTermMetaSQLProviderFactory.class, method = "purge")
   int purge(@Param("termId") long termId);
+
   /** Reads definitions, synonyms, domains and the live parent name in one non-locking snapshot. */
   @SelectProvider(type = GlossaryTermMetaSQLProviderFactory.class, method = "snapshot")
   List<GlossaryTermSnapshotPO> snapshot(

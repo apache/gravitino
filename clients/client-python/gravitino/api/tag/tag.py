@@ -58,6 +58,12 @@ class Tag(Auditable):
     or column. It can be used to categorize, classify, or annotate these objects.
     """
 
+    PROPERTY_MULTI_VALUE: ClassVar[str] = "multiValue"
+    """Enable up to ten values per object; defaults to false and cannot be disabled once true."""
+
+    MAX_ASSIGNMENT_VALUES: ClassVar[int] = 10
+    """Maximum number of distinct values per object for a multi-value tag."""
+
     PROPERTY_COLOR: ClassVar[str] = "color"
     """
     A reserved property to specify the color of the tag. The color is a string of hex code that

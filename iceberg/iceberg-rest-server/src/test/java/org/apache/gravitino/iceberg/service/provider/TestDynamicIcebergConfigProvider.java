@@ -52,6 +52,7 @@ import org.apache.gravitino.secret.SecretPropertyUtils;
 import org.apache.gravitino.secret.SecretProviderRegistry;
 import org.apache.gravitino.secret.SupportsSecrets;
 import org.apache.gravitino.secret.memory.InMemorySecretsProvider;
+import org.apache.gravitino.storage.GCSProperties;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.ThrowableFunction;
 import org.apache.iceberg.hive.HiveCatalog;
@@ -121,6 +122,18 @@ public class TestDynamicIcebergConfigProvider {
           }
         };
     provider.setCatalogFetcher(mockFetcher);
+  }
+
+  @Test
+  void testRejectCatalogControlledGcsImpersonation() {
+    String key = GCSProperties.GRAVITINO_GCS_IMPERSONATE_SERVICE_ACCOUNT;
+    for (String property : List.of(key, BaseCatalog.CATALOG_BYPASS_PREFIX + key, key + " ")) {
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              DynamicIcebergConfigProvider.getIcebergConfigFromCatalogProperties(
+                  Map.of(property, "data@example.iam.gserviceaccount.com")));
+    }
   }
 
   @Test

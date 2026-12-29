@@ -24,6 +24,7 @@ public class ClickHouseConstants {
   /** Constants for tables with the distributed engine. */
   public static final class DistributedTableConstants {
     private DistributedTableConstants() {}
+
     // Sharding key for the clickhouse cluster
     public static final String SHARDING_KEY = "cluster-sharding-key";
     public static final String REMOTE_DATABASE = "cluster-remote-database";

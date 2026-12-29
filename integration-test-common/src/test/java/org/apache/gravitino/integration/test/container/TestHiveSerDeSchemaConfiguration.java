@@ -43,13 +43,12 @@ class TestHiveSerDeSchemaConfiguration {
   @EnabledOnOs({OS.LINUX, OS.MAC})
   void testPrebuiltImageConfigurationPreservesExistingProperties() throws Exception {
     String script;
-    try (InputStream source =
-        getClass().getResourceAsStream("/hive/enable-serde-schema-tests.sh")) {
+    try (InputStream source = getClass().getResourceAsStream("/hive/start-hive.sh")) {
       Assertions.assertNotNull(source);
       script = new String(source.readAllBytes(), StandardCharsets.UTF_8);
     }
     // Run the actual configuration commands without starting the image's services.
-    script = script.substring(0, script.indexOf("exec /bin/bash"));
+    script = script.substring(0, script.indexOf("cp /usr/local/sbin/start.sh"));
     List<String> files = List.of("hive-site.xml", "hive-site-for-sql-base-auth.xml");
     for (String file : files) {
       Files.writeString(
@@ -61,6 +60,7 @@ class TestHiveSerDeSchemaConfiguration {
     }
     ProcessBuilder builder = new ProcessBuilder("bash", "-c", script).redirectErrorStream(true);
     builder.environment().put("HIVE_TMP_CONF_DIR", configurationDirectory.toString());
+    builder.environment().put("ENABLE_SERDE_SCHEMA_TESTS", "true");
     Process process = builder.start();
     try {
       Assertions.assertTrue(process.waitFor(10, TimeUnit.SECONDS));

@@ -180,6 +180,18 @@ class TestSemanticModelMembers(unittest.TestCase):
         self.assertIsNone(metric.ai_context())
         self.assertIsNone(metric.custom_extensions())
 
+    def test_metric_glossary_terms(self):
+        names = ["Sales"]
+        metric = Metric("total", _expression(), glossary_terms=names)
+        names.clear()
+        metric.glossary_terms().clear()
+        self.assertEqual(["Sales"], metric.glossary_terms())
+        self.assertNotEqual(metric, Metric("total", _expression(), glossary_terms=[]))
+        self.assertIsNone(Metric("total", _expression()).glossary_terms())
+        for invalid in ([" "], [None], "Sales"):
+            with self.assertRaises(ValueError):
+                Metric("total", _expression(), glossary_terms=invalid)
+
     def test_metric_equality(self):
         metric = Metric("total_revenue", _expression())
         equal_metric = Metric("total_revenue", _expression())

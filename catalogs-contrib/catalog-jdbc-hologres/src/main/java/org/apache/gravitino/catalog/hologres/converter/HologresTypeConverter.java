@@ -97,13 +97,15 @@ public class HologresTypeConverter extends JdbcTypeConverter {
             .map(Types.TimestampType::withTimeZone)
             .orElseGet(Types.TimestampType::withTimeZone);
       case NUMERIC:
-        return Types.DecimalType.of(typeBean.getColumnSize(), typeBean.getScale());
+        return decimalOrExternal(NUMERIC, typeBean.getColumnSize(), typeBean.getScale());
       case VARCHAR:
         return typeBean.getColumnSize() == null
             ? Types.StringType.get()
             : Types.VarCharType.of(typeBean.getColumnSize());
       case BPCHAR:
-        return Types.FixedCharType.of(typeBean.getColumnSize());
+        return typeBean.getColumnSize() == null || typeBean.getColumnSize() <= 0
+            ? Types.ExternalType.of(BPCHAR)
+            : Types.FixedCharType.of(typeBean.getColumnSize());
       case TEXT:
         return Types.StringType.get();
       case BYTEA:

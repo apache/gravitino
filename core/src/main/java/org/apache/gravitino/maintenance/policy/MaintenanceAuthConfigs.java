@@ -178,7 +178,8 @@ public final class MaintenanceAuthConfigs {
    * @return unmodifiable map keyed by updater short names; empty when unset
    */
   public static Map<String, String> loadGravitinoAuth(Config config) {
-    Map<String, String> loaded = loadAuthBag(config, GRAVITINO_AUTH_PREFIX, /*fixedSchema=*/ true);
+    Map<String, String> loaded =
+        loadAuthBag(config, GRAVITINO_AUTH_PREFIX, /* fixedSchema= */ true);
     if (loaded.isEmpty()) {
       return Collections.emptyMap();
     }
@@ -203,7 +204,8 @@ public final class MaintenanceAuthConfigs {
    * @return updater short name → conf key; empty when unset
    */
   public static Map<String, String> loadGravitinoAuthAsConfigKeys(Config config) {
-    Map<String, String> loaded = loadAuthBag(config, GRAVITINO_AUTH_PREFIX, /*fixedSchema=*/ true);
+    Map<String, String> loaded =
+        loadAuthBag(config, GRAVITINO_AUTH_PREFIX, /* fixedSchema= */ true);
     if (loaded.isEmpty()) {
       return Collections.emptyMap();
     }
@@ -225,7 +227,7 @@ public final class MaintenanceAuthConfigs {
    * @return unmodifiable map; empty when unset
    */
   public static Map<String, String> loadIrcAuth(Config config) {
-    return loadAuthBag(config, IRC_AUTH_PREFIX, /*fixedSchema=*/ false);
+    return loadAuthBag(config, IRC_AUTH_PREFIX, /* fixedSchema= */ false);
   }
 
   /**
@@ -235,7 +237,7 @@ public final class MaintenanceAuthConfigs {
    * @return IRC short suffix → conf key; empty when unset
    */
   public static Map<String, String> loadIrcAuthAsConfigKeys(Config config) {
-    Map<String, String> loaded = loadAuthBag(config, IRC_AUTH_PREFIX, /*fixedSchema=*/ false);
+    Map<String, String> loaded = loadAuthBag(config, IRC_AUTH_PREFIX, /* fixedSchema= */ false);
     if (loaded.isEmpty()) {
       return Collections.emptyMap();
     }

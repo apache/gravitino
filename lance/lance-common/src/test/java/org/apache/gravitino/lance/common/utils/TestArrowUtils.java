@@ -55,6 +55,7 @@ public class TestArrowUtils {
 
     Assertions.assertEquals(schema, parsedSchema);
   }
+
   /** Verifies schema-only streams and zero-row batches remain supported. */
   @Test
   public void testSchemaOnlyStreams() throws Exception {

@@ -51,31 +51,31 @@ val glueLibsApiUrl =
   "https://api.github.com/repos/datastrato/spark-hive-glue-libs/contents/spark3/glue-3.4.0"
 
 val downloadGlueHiveJars by
-tasks.registering {
-  glueHiveJarsDir?.let { outputs.dir(it) }
-  onlyIf {
-    val outputDir = file(glueHiveJarsDir ?: return@onlyIf false)
-    outputDir.listFiles()?.none { it.name.endsWith(".jar") } ?: true
-  }
-  doLast {
-    val outputDir = file(glueHiveJarsDir ?: return@doLast)
-    outputDir.mkdirs()
-    val response = URI(glueLibsApiUrl).toURL().readText()
+  tasks.registering {
+    glueHiveJarsDir?.let { outputs.dir(it) }
+    onlyIf {
+      val outputDir = file(glueHiveJarsDir ?: return@onlyIf false)
+      outputDir.listFiles()?.none { it.name.endsWith(".jar") } ?: true
+    }
+    doLast {
+      val outputDir = file(glueHiveJarsDir ?: return@doLast)
+      outputDir.mkdirs()
+      val response = URI(glueLibsApiUrl).toURL().readText()
 
-    @Suppress("UNCHECKED_CAST")
-    val entries = groovy.json.JsonSlurper().parseText(response) as List<Map<String, Any>>
-    entries
-      .filter { (it["name"] as String).endsWith(".jar") }
-      .forEach { entry ->
-        val jarName = entry["name"] as String
-        val downloadUrl = entry["download_url"] as String
-        val dest = outputDir.resolve(jarName)
-        if (!dest.exists()) {
-          logger.lifecycle("Downloading $jarName ...")
-          URI(downloadUrl).toURL().openStream().use { input ->
-            dest.outputStream().use { output -> input.copyTo(output) }
+      @Suppress("UNCHECKED_CAST")
+      val entries = groovy.json.JsonSlurper().parseText(response) as List<Map<String, Any>>
+      entries
+        .filter { (it["name"] as String).endsWith(".jar") }
+        .forEach { entry ->
+          val jarName = entry["name"] as String
+          val downloadUrl = entry["download_url"] as String
+          val dest = outputDir.resolve(jarName)
+          if (!dest.exists()) {
+            logger.lifecycle("Downloading $jarName ...")
+            URI(downloadUrl).toURL().openStream().use { input ->
+              dest.outputStream().use { output -> input.copyTo(output) }
+            }
           }
         }
-      }
+    }
   }
-}

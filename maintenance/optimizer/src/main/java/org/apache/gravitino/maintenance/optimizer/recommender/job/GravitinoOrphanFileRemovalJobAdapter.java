@@ -40,6 +40,7 @@ public class GravitinoOrphanFileRemovalJobAdapter implements GravitinoJobAdapter
   private static final String OLDER_THAN_KEY = "older_than";
   private static final String LOCATION_KEY = "location";
   private static final String DRY_RUN_KEY = "dry_run";
+  private static final String PREFIX_LISTING_KEY = "prefix_listing";
 
   @Override
   public Map<String, String> jobConfig(
@@ -89,6 +90,13 @@ public class GravitinoOrphanFileRemovalJobAdapter implements GravitinoJobAdapter
     config.put(OLDER_THAN_KEY, Long.toString(days));
     config.put(LOCATION_KEY, location);
     config.put(DRY_RUN_KEY, dryRun);
+    if (options.containsKey(IcebergOrphanFileRemovalContent.PREFIX_LISTING_KEY)) {
+      String prefixListing = options.get(IcebergOrphanFileRemovalContent.PREFIX_LISTING_KEY);
+      Preconditions.checkArgument(
+          "true".equals(prefixListing) || "false".equals(prefixListing),
+          "prefixListing must be true or false");
+      config.put(PREFIX_LISTING_KEY, prefixListing);
+    }
     return Map.copyOf(config);
   }
 }

@@ -21,6 +21,7 @@ package org.apache.gravitino.credential.config;
 
 import java.util.Map;
 import javax.annotation.Nullable;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.config.ConfigBuilder;
 import org.apache.gravitino.config.ConfigConstants;
@@ -34,6 +35,16 @@ public class GCSCredentialConfig extends Config {
           .doc("The path of GCS credential file")
           .version(ConfigConstants.VERSION_0_7_0)
           .stringConf()
+          .create();
+
+  /** Target service account email for GCS token vending. */
+  public static final ConfigEntry<String> GCS_IMPERSONATE_SERVICE_ACCOUNT =
+      new ConfigBuilder(GCSProperties.GRAVITINO_GCS_IMPERSONATE_SERVICE_ACCOUNT)
+          .doc("Email of the service account to impersonate when vending GCS tokens")
+          .version(ConfigConstants.VERSION_2_1_0)
+          .stringConf()
+          .checkValue(
+              v -> v == null || StringUtils.isNotBlank(v), ConfigConstants.NOT_BLANK_ERROR_MSG)
           .create();
 
   public GCSCredentialConfig(Map<String, String> properties) {

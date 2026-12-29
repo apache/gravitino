@@ -21,6 +21,7 @@ import com.diffplug.gradle.spotless.SpotlessExtension
 plugins {
   `maven-publish`
   id("java")
+  id("scala")
   id("idea")
   alias(libs.plugins.shadow)
 }
@@ -50,8 +51,13 @@ val artifactName = "${rootProject.name}-spark-${sparkMajorVersion}_$scalaVersion
 // own copy of lives in src/main/java.
 val sparkCommonDir = project(":spark-connector").projectDir.resolve("spark-common")
 
+tasks.withType<ScalaCompile>().configureEach {
+  scalaCompileOptions.additionalParameters = listOf("-release:17")
+}
+
 sourceSets {
   named("main") {
+    scala.srcDir("$sparkCommonDir/src/main/scala")
     java {
       setSrcDirs(
         listOf(
@@ -272,6 +278,8 @@ dependencies {
     exclude("com.sun.jersey")
     exclude("com.fasterxml.jackson")
     exclude("com.fasterxml.jackson.core")
+    // use hadoop from Spark
+    exclude("org.apache.hadoop", "hadoop-common")
   }
   testImplementation("org.scala-lang.modules:scala-collection-compat_$scalaVersion:$scalaCollectionCompatVersion")
   testImplementation("org.apache.spark:spark-catalyst_$scalaVersion:$sparkVersion")

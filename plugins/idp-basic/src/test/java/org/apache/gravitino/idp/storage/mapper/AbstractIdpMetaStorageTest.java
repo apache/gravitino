@@ -28,6 +28,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.NoSuchElementException;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.apache.commons.lang3.StringUtils;
@@ -38,18 +39,28 @@ import org.apache.gravitino.idp.storage.relational.converters.IdpSQLExceptionCon
 import org.apache.gravitino.integration.test.container.ContainerSuite;
 import org.apache.gravitino.integration.test.container.MySQLContainer;
 import org.apache.gravitino.integration.test.container.PostgreSQLContainer;
+import org.apache.gravitino.integration.test.util.CloseContainerExtension;
 import org.apache.gravitino.integration.test.util.TestDatabaseName;
 import org.apache.gravitino.storage.relational.JDBCBackend;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.extension.ExtendWith;
 
+// The MySQL and PostgreSQL containers are shared by every test case and class of the test task:
+// each case gets a fresh database (MySQL) or schema (PostgreSQL), and CloseContainerExtension
+// closes the containers when the test task ends.
+@ExtendWith(CloseContainerExtension.class)
 public abstract class AbstractIdpMetaStorageTest {
   private static final String H2_BACKEND = "h2";
   private static final String MYSQL_BACKEND = "mysql";
   private static final String POSTGRESQL_BACKEND = "postgresql";
   private static final TestDatabaseName MYSQL_TEST_DATABASE = TestDatabaseName.MYSQL_JDBC_BACKEND;
   private static final TestDatabaseName POSTGRESQL_TEST_DATABASE = TestDatabaseName.PG_JDBC_BACKEND;
+
+  // The PostgreSQL container the test database was created in. The cases share the container, so
+  // the database is created once per container and each case only adds its own schema.
+  private static PostgreSQLContainer postgreSQLContainerWithDatabase;
 
   protected JDBCBackend backend;
   public SqlSession sharedSession;
@@ -60,6 +71,9 @@ public abstract class AbstractIdpMetaStorageTest {
 
   private Config config;
   private Path h2Path;
+  // The PostgreSQL schema of the current case, dropped after it so the shared container stays
+  // small.
+  private String postgreSQLSchema;
 
   public static Stream<String> storageProvider() {
     return Stream.of(H2_BACKEND, MYSQL_BACKEND, POSTGRESQL_BACKEND);
@@ -75,7 +89,7 @@ public abstract class AbstractIdpMetaStorageTest {
 
     SqlSessionFactoryHelper.getInstance().close();
     IdpSQLExceptionConverterFactory.close();
-    ContainerSuite.getInstance().close();
+    dropPostgreSQLSchema();
 
     if (h2Path != null && Files.exists(h2Path)) {
       deleteDirectory(h2Path);
@@ -171,10 +185,9 @@ public abstract class AbstractIdpMetaStorageTest {
   }
 
   private void initializePostgreSQLBackend(Config backendConfig) throws IOException {
-    ContainerSuite containerSuite = ContainerSuite.getInstance();
-    containerSuite.startPostgreSQLContainer(POSTGRESQL_TEST_DATABASE);
-    PostgreSQLContainer postgreSQLContainer = containerSuite.getPostgreSQLContainer();
+    PostgreSQLContainer postgreSQLContainer = postgreSQLContainerWithDatabase();
     String schemaName = "idp_user_" + UUID.randomUUID().toString().replace("-", "");
+    postgreSQLSchema = schemaName;
     String jdbcUrl = postgreSQLContainer.getJdbcUrl(POSTGRESQL_TEST_DATABASE);
 
     backendConfig.set(
@@ -195,6 +208,41 @@ public abstract class AbstractIdpMetaStorageTest {
       executeSqlStatements(statement, loadSchemaStatements(POSTGRESQL_BACKEND));
     } catch (SQLException e) {
       throw new RuntimeException("Failed to initialize PostgreSQL backend for IdP user tests", e);
+    }
+  }
+
+  private static PostgreSQLContainer postgreSQLContainerWithDatabase() {
+    ContainerSuite containerSuite = ContainerSuite.getInstance();
+    PostgreSQLContainer running;
+    try {
+      running = containerSuite.getPostgreSQLContainer();
+    } catch (NoSuchElementException e) {
+      running = null;
+    }
+    if (running == null || running != postgreSQLContainerWithDatabase) {
+      containerSuite.startPostgreSQLContainer(POSTGRESQL_TEST_DATABASE);
+      postgreSQLContainerWithDatabase = containerSuite.getPostgreSQLContainer();
+    }
+    return postgreSQLContainerWithDatabase;
+  }
+
+  private void dropPostgreSQLSchema() {
+    if (postgreSQLSchema == null) {
+      return;
+    }
+
+    String schemaName = postgreSQLSchema;
+    postgreSQLSchema = null;
+    PostgreSQLContainer postgreSQLContainer = ContainerSuite.getInstance().getPostgreSQLContainer();
+    try (Connection connection =
+            DriverManager.getConnection(
+                postgreSQLContainer.getJdbcUrl(POSTGRESQL_TEST_DATABASE),
+                postgreSQLContainer.getUsername(),
+                postgreSQLContainer.getPassword());
+        Statement statement = connection.createStatement()) {
+      statement.execute("DROP SCHEMA IF EXISTS " + schemaName + " CASCADE");
+    } catch (SQLException e) {
+      throw new RuntimeException("Failed to drop PostgreSQL schema " + schemaName, e);
     }
   }
 

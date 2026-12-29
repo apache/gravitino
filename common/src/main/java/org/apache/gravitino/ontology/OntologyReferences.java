@@ -47,7 +47,7 @@ public final class OntologyReferences {
 
   private final Map<String, Concept> concepts = new LinkedHashMap<>();
 
-  private OntologyReferences(OntologyDefinition definition) {
+  private OntologyReferences(OntologyDefinition definition, boolean checkSupertypes) {
     JsonNode root = MAPPER.valueToTree(definition.fields());
     visit(
         root.path("ontology"),
@@ -60,7 +60,7 @@ public final class OntologyReferences {
                 "%s.concept: duplicate or built-in concept '%s'", path, name);
           }
         });
-    concepts.values().forEach(this::validateDeclaration);
+    concepts.values().forEach(concept -> validateDeclaration(concept, checkSupertypes));
     validateInheritance();
     concepts.forEach(
         (name, concept) ->
@@ -89,7 +89,19 @@ public final class OntologyReferences {
    * @return The index for validating one or more mappings.
    */
   public static OntologyReferences of(OntologyDefinition definition) {
-    return new OntologyReferences(definition);
+    return new OntologyReferences(definition, true);
+  }
+
+  /**
+   * Validates a replacement mapping against the stored ontology. An older ontology may have
+   * incompatible supertypes. Its mappings must be repairable before those edges can be removed.
+   *
+   * @param stored The ontology currently referenced by the mapping.
+   * @param replacement The structurally validated replacement mapping.
+   */
+  public static void validateMappingReplacement(
+      OntologyDefinition stored, OntologyMappingDefinition replacement) {
+    new OntologyReferences(stored, false).validateMapping(replacement);
   }
 
   /**
@@ -112,18 +124,28 @@ public final class OntologyReferences {
           visit(
               node.path("linkMappings"),
               path + ".linkMappings",
-              (link, linkPath) -> checkLinkMapping(link, concept, linkPath, 1));
+              (link, linkPath) -> checkLinkMapping(link, concept, linkPath, 1, null));
         });
   }
 
-  private void validateDeclaration(Concept concept) {
+  private void validateDeclaration(Concept concept, boolean checkSupertypes) {
     String conceptName = concept.node.path("concept").asText();
+    boolean valueType = isValueType(conceptName);
+    if (checkSupertypes && valueType && concept.node.path("extends").isEmpty()) {
+      throw new IllegalOntologyException(
+          "%s.extends: value type '%s' must extend a value type", concept.path, conceptName);
+    }
     visit(
         concept.node.path("extends"),
         concept.path + ".extends",
         (item, path) -> {
           String parent = item.asText();
           requireOntologyConcept(parent, path);
+          if (checkSupertypes && isValueType(parent) != valueType) {
+            throw new IllegalOntologyException(
+                "%s: '%s' and its parent '%s' must both be entity types or both be value types",
+                path, conceptName, parent);
+          }
           concept.parents.add(parent);
         });
     visit(
@@ -190,28 +212,27 @@ public final class OntologyReferences {
   }
 
   @Nullable
-  private JsonNode findRelationship(String concept, String name) {
-    if (name.contains(".")) {
-      int separator = name.indexOf('.');
-      String qualifier = name.substring(0, separator);
-      if (!lineage(concept).contains(qualifier)) {
-        return null;
-      }
-      concept = qualifier;
-      name = name.substring(separator + 1);
-    }
-    return findRelationshipByDeclaredName(concept, name);
+  private JsonNode findRelationshipByDeclaredName(String concept, String name) {
+    String declaringConcept = findDeclaringConcept(concept, name);
+    return declaringConcept == null ? null : concepts.get(declaringConcept).relationships.get(name);
   }
 
   @Nullable
-  private JsonNode findRelationshipByDeclaredName(String concept, String name) {
+  private String findDeclaringConcept(String concept, String name) {
     for (String ancestor : lineage(concept)) {
       Concept declaration = concepts.get(ancestor);
       if (declaration != null && declaration.relationships.containsKey(name)) {
-        return declaration.relationships.get(name);
+        return ancestor;
       }
     }
     return null;
+  }
+
+  private String qualifiedRelationshipHint(String concept, String dottedName) {
+    String declaringConcept = findDeclaringConcept(concept, dottedName);
+    return declaringConcept == null
+        ? ""
+        : String.format("; use '%s.%s' to reference it", declaringConcept, dottedName);
   }
 
   private List<String> lineage(String name) {
@@ -292,7 +313,8 @@ public final class OntologyReferences {
         });
   }
 
-  private void checkLinkMapping(JsonNode node, String concept, String path, int depth) {
+  private void checkLinkMapping(
+      JsonNode node, String concept, String path, int depth, @Nullable JsonNode parentRoles) {
     JsonNode relationship = null;
     if (node.has("relationship")) {
       String name = node.path("relationship").asText();
@@ -303,15 +325,43 @@ public final class OntologyReferences {
             "%s.relationship: '%s' has arity %s but is mapped at depth %s",
             path, name, arity, depth);
       }
+      // The first role is always the concept of this link tree.
+      for (int i = 0; parentRoles != null && i < parentRoles.size(); i++) {
+        String parent = parentRoles.get(i).path("concept").asText();
+        String child = relationship.path("roles").get(i).path("concept").asText();
+        if (!related(parent, child)) {
+          throw new IllegalOntologyMappingException(
+              "%s.relationship: '%s' expects '%s' at position %s of the parent tuple, found '%s'",
+              path, name, child, i + 2, parent);
+        }
+      }
     }
-    checkObjectMapping(
-        node.path("objectMapping"),
-        depth == 1 ? concept : lastRole(relationship),
-        path + ".objectMapping");
+    JsonNode object = node.path("objectMapping");
+    String expected = depth == 1 ? concept : lastRole(relationship);
+    if (expected != null && object.has("concept")) {
+      String actual = object.path("concept").asText();
+      if (hasConcept(actual) && !related(actual, expected)) {
+        throw new IllegalOntologyMappingException(
+            "%s.objectMapping.concept: '%s' cannot play role '%s'", path, actual, expected);
+      }
+    }
+    checkObjectMapping(object, expected, path + ".objectMapping");
+    // An unnamed intermediate link must not discard the last declared tuple.
+    JsonNode prefix = relationship == null ? parentRoles : relationship.path("roles");
     visit(
         node.path("children"),
         path + ".children",
-        (child, childPath) -> checkLinkMapping(child, concept, childPath, depth + 1));
+        (child, childPath) -> checkLinkMapping(child, concept, childPath, depth + 1, prefix));
+  }
+
+  private boolean related(String left, String right) {
+    if (left.equals(right)) {
+      return true;
+    }
+    if ("Any".equals(left) || "Any".equals(right)) {
+      return !isValueType(left) && !isValueType(right);
+    }
+    return lineage(left).contains(right) || lineage(right).contains(left);
   }
 
   private JsonNode requireRelationship(@Nullable String concept, String name, String path) {
@@ -319,7 +369,31 @@ public final class OntologyReferences {
       throw new IllegalOntologyMappingException(
           "%s: no concept to resolve relationship '%s' on", path, name);
     }
-    JsonNode result = findRelationship(concept, name);
+    if (name.contains(".")) {
+      int separator = name.indexOf('.');
+      String qualifier = name.substring(0, separator);
+      String shortName = name.substring(separator + 1);
+      String suggestion = qualifiedRelationshipHint(concept, name);
+      if (!hasConcept(qualifier)) {
+        throw new IllegalOntologyMappingException(
+            "%s: concept '%s' in qualified relationship '%s' is not declared%s",
+            path, qualifier, name, suggestion);
+      }
+      if (!lineage(concept).contains(qualifier)) {
+        throw new IllegalOntologyMappingException(
+            "%s: concept '%s' in qualified relationship '%s' is neither '%s' nor one of its"
+                + " supertypes%s",
+            path, qualifier, name, concept, suggestion);
+      }
+      JsonNode result = findRelationshipByDeclaredName(qualifier, shortName);
+      if (result == null) {
+        throw new IllegalOntologyMappingException(
+            "%s: relationship '%s' is not declared or inherited by '%s'%s",
+            path, shortName, qualifier, suggestion);
+      }
+      return result;
+    }
+    JsonNode result = findRelationshipByDeclaredName(concept, name);
     if (result == null) {
       throw new IllegalOntologyMappingException(
           "%s: relationship '%s' is not declared or inherited by '%s'", path, name, concept);

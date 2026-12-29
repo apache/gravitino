@@ -32,8 +32,10 @@ import org.apache.gravitino.tag.Tag;
 public class LineUtil {
   /** Represents an empty string. */
   public static final String EMPTY_DEFAULT_VALUE = "";
+
   /** Represents a null value. */
   public static final String NULL_DEFAULT_VALUE = "N/A";
+
   /** Represents an empty string for string type columns. */
   public static final String EMPTY_STRING_TYPE_DEFAULT_VALUE = "''";
 

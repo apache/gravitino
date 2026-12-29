@@ -83,7 +83,7 @@ public final class AutocommitDataSources {
       @Override
       public Connection getConnection() throws SQLException {
         return proxyConnection(
-            SqlSessions.currentConnection(), /*autocommit=*/ false, JOIN_SESSION_NOOPS);
+            SqlSessions.currentConnection(), /* autocommit= */ false, JOIN_SESSION_NOOPS);
       }
     };
   }
@@ -112,7 +112,7 @@ public final class AutocommitDataSources {
           new SimpleDataSource() {
             @Override
             public Connection getConnection() throws SQLException {
-              return proxyConnection(connection, /*autocommit=*/ false, BOUND_TX_NOOPS);
+              return proxyConnection(connection, /* autocommit= */ false, BOUND_TX_NOOPS);
             }
           };
       try {
@@ -223,7 +223,7 @@ public final class AutocommitDataSources {
 
     private static Connection withAutocommit(Connection connection) throws SQLException {
       connection.setAutoCommit(true);
-      return proxyConnection(connection, /*autocommit=*/ true, Set.of());
+      return proxyConnection(connection, /* autocommit= */ true, Set.of());
     }
   }
 

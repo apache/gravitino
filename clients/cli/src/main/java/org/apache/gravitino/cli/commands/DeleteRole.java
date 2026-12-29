@@ -34,10 +34,13 @@ import org.apache.gravitino.exceptions.NoSuchRoleException;
 public class DeleteRole extends Command {
   /** The joiner for the comma separated roles. */
   public static final Joiner COMMA_JOINER = Joiner.on(", ").skipNulls();
+
   /** The name of the metalake. */
   protected String metalake;
+
   /** The array of the role. */
   protected String[] roles;
+
   /** The flag to force the deletion. */
   protected boolean force;
 

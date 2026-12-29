@@ -176,6 +176,22 @@ public abstract class BaseContainer implements Startable {
     throw new RuntimeException("Impossible to reach here");
   }
 
+  /**
+   * Keeps this container for later test tasks: Testcontainers finds it again by its settings
+   * instead of starting a new one. Call it before {@link #start()}.
+   *
+   * @param slot the kind of shared container, set as a label so CI can remove it at the end
+   * @param scope the CI job the container belongs to; it is part of the settings, so other jobs
+   *     never reuse it
+   */
+  void shareWithLaterTestTasks(String slot, String scope) {
+    container
+        .withReuse(true)
+        .withLabel(SharedContainers.SLOT_LABEL, slot)
+        .withLabel(SharedContainers.SCOPE_LABEL, scope)
+        .withEnv(SharedContainers.SCOPE_ENV, scope);
+  }
+
   @Override
   public void start() {
     container.start();

@@ -143,6 +143,7 @@ final class RestrictedSqlSourceParser {
 
   private static final class RecursionLimit implements ParseTreeListener {
     private int operations;
+
     /** {@inheritDoc} */
     @Override
     public void enterEveryRule(ParserRuleContext context) {
@@ -151,6 +152,7 @@ final class RestrictedSqlSourceParser {
             context.getStart(), "operation depth must not exceed " + RestrictedSqlLimits.MAX_DEPTH);
       }
     }
+
     /** {@inheritDoc} */
     @Override
     public void exitEveryRule(ParserRuleContext context) {
@@ -158,9 +160,11 @@ final class RestrictedSqlSourceParser {
         operations--;
       }
     }
+
     /** {@inheritDoc} */
     @Override
     public void visitTerminal(TerminalNode node) {}
+
     /** {@inheritDoc} */
     @Override
     public void visitErrorNode(ErrorNode node) {}

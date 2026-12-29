@@ -47,7 +47,7 @@ public class CloseContainerExtension implements BeforeAllCallback {
     @Override
     public void close() {
       try {
-        CONTAINER_SUITE.close();
+        CONTAINER_SUITE.closeAtEndOfTestTask();
         LOGGER.info("Containers were closed successfully");
       } catch (Exception e) {
         LOGGER.warn("Containers were not closed as expected", e);

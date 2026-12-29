@@ -62,6 +62,7 @@ public final class OntologyDefinition {
   public int hashCode() {
     return fields.hashCode();
   }
+
   /** {@inheritDoc} */
   @Override
   public String toString() {

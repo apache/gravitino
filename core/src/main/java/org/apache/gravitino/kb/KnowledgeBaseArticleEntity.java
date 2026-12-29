@@ -105,6 +105,7 @@ public final class KnowledgeBaseArticleEntity implements Entity, HasIdentifier, 
   private final Long id;
   private final String name;
   private final String title;
+
   /** Body supplied on create or explicit replacement. Absent from persisted metadata results. */
   @Nullable private final ArticleBody bodyUpdate;
 
@@ -114,10 +115,12 @@ public final class KnowledgeBaseArticleEntity implements Entity, HasIdentifier, 
   @Nullable private final String sourceReference;
   private final Map<String, String> properties;
   private final long revision;
+
   /** Direct owner resolved in the same snapshot as the Article metadata. */
   @Nullable private final Owner owner;
 
   private final Set<Long> domainIds;
+
   /** Current Domain names visible to the caller in manager results. */
   private final List<String> domains;
 

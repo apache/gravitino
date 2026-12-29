@@ -20,6 +20,7 @@ package org.apache.gravitino.iceberg.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -32,6 +33,7 @@ import java.util.Map;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.iceberg.common.IcebergConfig;
 import org.apache.iceberg.DataFiles;
+import org.apache.iceberg.FileMetadata;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
@@ -43,6 +45,7 @@ import org.apache.iceberg.rest.credentials.Credential;
 import org.apache.iceberg.rest.credentials.ImmutableCredential;
 import org.apache.iceberg.rest.requests.PlanTableScanRequest;
 import org.apache.iceberg.rest.responses.ErrorResponse;
+import org.apache.iceberg.rest.responses.FetchPlanningResultResponse;
 import org.apache.iceberg.rest.responses.PlanTableScanResponse;
 import org.apache.iceberg.rest.responses.PlanTableScanResponseParser;
 import org.apache.iceberg.types.Types;
@@ -124,10 +127,28 @@ public class TestIcebergScanResponses {
                 .withRecordCount(1)
                 .build())
         .commit();
+    table
+        .newRowDelta()
+        .addDeletes(
+            FileMetadata.deleteFileBuilder(table.spec())
+                .ofEqualityDeletes(1)
+                .withPath(warehouse.resolve("delete.parquet").toString())
+                .withFileSizeInBytes(10)
+                .withRecordCount(1)
+                .build())
+        .commit();
     table.updateSpec().addField("id").commit();
     PlanTableScanResponse original = plan();
     assertEquals(1, original.fileScanTasks().size());
+    assertEquals(1, original.fileScanTasks().get(0).deletes().size());
     assertEquals(2, IcebergRESTUtils.scanResponseSpecs(original).size());
+    assertNotNull(original.planId());
+
+    FetchPlanningResultResponse fetched = wrapper.fetchPlanningResult(IDENT, original.planId());
+    assertEquals(PlanStatus.COMPLETED, fetched.planStatus());
+    assertEquals(original.fileScanTasks(), fetched.fileScanTasks());
+    assertEquals(
+        IcebergRESTUtils.scanResponseSpecs(original), IcebergRESTUtils.scanResponseSpecs(fetched));
 
     List<Credential> credentials =
         Collections.singletonList(

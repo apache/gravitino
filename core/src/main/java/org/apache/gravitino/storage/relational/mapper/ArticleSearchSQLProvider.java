@@ -107,20 +107,21 @@ public final class ArticleSearchSQLProvider {
     String fields = "LOWER(a.title)" + LIKE + " OR LOWER(a.body_content)" + LIKE + " OR ";
     return switch (database) {
       case H2 ->
-      // Array indexing preserves element boundaries. H2 returns a serialized JSON string, so
-      // remove its outer quotes and decode the canonical escapes before applying LOWER().
-      fields
-          + "EXISTS (SELECT 1 FROM SYSTEM_RANGE(1,"
-          + KnowledgeBaseArticle.SYNONYMS_MAX_COUNT
-          + ") slots WHERE LOWER(STRINGDECODE(REGEXP_REPLACE(CAST((a.synonyms FORMAT JSON)[slots.x] AS VARCHAR), '^\"|\"$', '')))"
-          + LIKE
-          + ")";
-      case MYSQL -> fields
-          + "EXISTS (SELECT 1 FROM ("
-          + MYSQL_SLOTS
-          + ") slots WHERE LOWER(JSON_UNQUOTE(JSON_EXTRACT(a.synonyms, CONCAT('$[',slots.pos,']'))))"
-          + LIKE
-          + ")";
+          // Array indexing preserves element boundaries. H2 returns a serialized JSON string, so
+          // remove its outer quotes and decode the canonical escapes before applying LOWER().
+          fields
+              + "EXISTS (SELECT 1 FROM SYSTEM_RANGE(1,"
+              + KnowledgeBaseArticle.SYNONYMS_MAX_COUNT
+              + ") slots WHERE LOWER(STRINGDECODE(REGEXP_REPLACE(CAST((a.synonyms FORMAT JSON)[slots.x] AS VARCHAR), '^\"|\"$', '')))"
+              + LIKE
+              + ")";
+      case MYSQL ->
+          fields
+              + "EXISTS (SELECT 1 FROM ("
+              + MYSQL_SLOTS
+              + ") slots WHERE LOWER(JSON_UNQUOTE(JSON_EXTRACT(a.synonyms, CONCAT('$[',slots.pos,']'))))"
+              + LIKE
+              + ")";
       case POSTGRESQL -> postgresKeyword(fields);
     };
   }

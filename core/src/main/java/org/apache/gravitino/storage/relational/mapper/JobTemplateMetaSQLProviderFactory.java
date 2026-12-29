@@ -113,6 +113,7 @@ public class JobTemplateMetaSQLProviderFactory {
       @Param("jobTemplateNames") List<String> jobTemplateNames) {
     return getProvider().batchSelectJobTemplateByIdentifier(metalakeName, jobTemplateNames);
   }
+
   /**
    * Locks the active row for OCC identity validation.
    *

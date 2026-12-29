@@ -74,6 +74,7 @@ public interface Metalake extends Auditable {
     throw new UnsupportedOperationException(
         "Metalake does not support secret property operations.");
   }
+
   /**
    * @return operations on Knowledge Base Articles in this metalake
    * @throws UnsupportedOperationException if this metalake does not support articles

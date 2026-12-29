@@ -430,15 +430,30 @@ A storage account key grants full access to every container in the storage accou
 
 ### `gcs-token`
 
-Gravitino downscopes its own credentials using GCS [credential access boundaries](https://cloud.google.com/iam/docs/downscoping-short-lived-credentials) and returns a token scoped to the table path.
+Gravitino returns a token scoped to the requested storage paths using a [Credential Access Boundary](https://cloud.google.com/iam/docs/downscoping-short-lived-credentials).
 
-There is no role to assume. The identity is the service account in `gcs-service-account-file`, or the application default credentials when that is unset. Grant that service account **Storage Object User** (`roles/storage.objectUser`) on the warehouse bucket, or **Storage Object Viewer** for read-only access. Downscoping narrows from those permissions, so the vended token can never exceed what the service account itself holds.
+By default, Gravitino downscopes the base credential from `gcs-service-account-file` or Application Default Credentials (ADC).
 
-| Property                   | Description                              | Default value                       | Required |
-|----------------------------|------------------------------------------|-------------------------------------|----------|
-| `gcs-service-account-file` | The location of the GCS credential file. | GCS Application default credential. | No       |
+Only the [static Iceberg REST configuration provider](../iceberg-rest-service.md#gcs) supports impersonation. To vend tokens as a dedicated service account, set these properties in the Iceberg REST server configuration.
 
-`gcs-service-account-file` is used both to vend downscoped tokens and to authenticate Iceberg `GCSFileIO` on the server (Gravitino injects `gcs.oauth2.token` at catalog load because Iceberg has no service-account-file property). Ensure the file is readable by the server process. If the property is unset, FileIO and token vending fall back to Application Default Credentials (for example GCE metadata or `GOOGLE_APPLICATION_CREDENTIALS`).
+```properties
+gravitino.iceberg-rest.credential-providers=gcs-token
+gravitino.iceberg-rest.gcs-impersonate-service-account=warehouse-data@my-project.iam.gserviceaccount.com
+```
+
+For a named static catalog, use the prefix `gravitino.iceberg-rest.catalog.<catalog-name>.` for both settings. Gravitino rejects targets supplied through catalog properties, including dynamic Iceberg REST catalogs.
+
+Enable the IAM Service Account Credentials API and grant the base identity **Service Account Token Creator** (`roles/iam.serviceAccountTokenCreator`) on the target account. Gravitino [impersonates the target](https://cloud.google.com/iam/docs/create-short-lived-credentials-direct) before applying the access boundary. Iceberg server-side FileIO still uses the base identity, which needs permissions for its own operations, such as reading and writing table metadata.
+
+Grant the following permissions on the warehouse bucket to the identity being downscoped (the target account when impersonating, otherwise the base identity).
+
+- For object access, grant **Storage Object Viewer** (`roles/storage.objectViewer`) for read-only access or **Storage Object User** (`roles/storage.objectUser`) for reads and writes.
+- Clients that also read bucket metadata need [`storage.buckets.get`](https://cloud.google.com/storage/docs/access-control/iam-permissions) on that bucket. Without it, Hadoop's `getFileStatus` at the bucket root can return HTTP 403 even when listing objects succeeds.
+
+| Property                          | Description                                            | Default value                   | Required |
+|-----------------------------------|--------------------------------------------------------|---------------------------------|----------|
+| `gcs-service-account-file`        | Path to a credential JSON file readable by the server. | Application Default Credentials | No       |
+| `gcs-impersonate-service-account` | Target account for static Iceberg REST catalogs only.  | (none)                          | No       |
 
 ## Requesting Vended Credentials
 

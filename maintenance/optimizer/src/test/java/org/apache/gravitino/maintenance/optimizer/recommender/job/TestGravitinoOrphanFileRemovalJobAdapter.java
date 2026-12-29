@@ -90,8 +90,14 @@ class TestGravitinoOrphanFileRemovalJobAdapter {
     Assertions.assertEquals("", job.get("location"));
     Assertions.assertEquals("false", job.get("dry_run"));
     Assertions.assertEquals("3", job.get("older_than"));
+    Assertions.assertFalse(job.containsKey("prefix_listing"));
     Assertions.assertEquals(
         "1", jobConf(context(Map.of("olderThanDays", "1"), null)).get("older_than"));
+    Assertions.assertEquals(
+        "true", jobConf(context(Map.of("prefixListing", "true"), null)).get("prefix_listing"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> jobConf(context(Map.of("prefixListing", "yes"), null)));
   }
 
   @Test

@@ -49,7 +49,8 @@ public interface TermPublicationPolicy {
   boolean requiresApproval(String metalake);
 
   /**
-   * Authorizes the current authenticated actor to publish or reject this exact submitted revision.
+   * Authorizes the current authenticated actor to publish, reject, or return this exact submitted
+   * revision to draft.
    */
   default boolean canPublishOrRejectCandidate(
       String metalake, long termId, long candidateRevisionId) {

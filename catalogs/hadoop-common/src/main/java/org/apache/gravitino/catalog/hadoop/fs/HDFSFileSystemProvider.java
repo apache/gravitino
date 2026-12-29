@@ -66,11 +66,14 @@ public class HDFSFileSystemProvider implements FileSystemProvider {
     String principal = conf.get(PRINCIPAL_KEY);
     if (StringUtils.isNotBlank(principal)) {
       principal = principal.replaceAll("@.*$", ""); // Remove realm if exists
-      authority = String.format("%s@%s", principal, authority);
+      authority = String.format("%s@%s", principal, authority == null ? "" : authority);
     }
     String impersonationEnabled = conf.get(IMPERSONATION_ENABLE_KEY);
     if (conf.containsKey(IMPERSONATION_ENABLE_KEY)) {
-      authority = String.format("%s?impersonation_enabled=%s", authority, impersonationEnabled);
+      authority =
+          String.format(
+              "%s?impersonation_enabled=%s",
+              authority == null ? "" : authority, impersonationEnabled);
     }
     return authority;
   }

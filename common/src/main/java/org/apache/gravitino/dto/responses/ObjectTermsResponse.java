@@ -29,7 +29,7 @@ import org.apache.gravitino.dto.glossary.TermDTO;
 
 /** A metadata object's visible direct terms and requested child terms. */
 public class ObjectTermsResponse extends TermListResponse {
-  /** Terms of one table column or semantic-model metric. */
+  /** Terms of one table column, view output or semantic-model metric. */
   public static final class Child {
     private final String name;
     private final List<TermDTO> terms;

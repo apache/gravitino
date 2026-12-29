@@ -252,22 +252,26 @@ public class OwnerMetaService {
     String metalake = NameIdentifierUtil.getMetalake(identifier);
     long ownerId = assignment.getOwnerId();
     return switch (Owner.Type.valueOf(assignment.getOwnerType())) {
-      case USER -> Optional.ofNullable(
-              SessionUtils.getWithoutCommit(
-                  UserMetaMapper.class, m -> m.selectUserMetaById(ownerId)))
-          .map(
-              user ->
-                  POConverters.fromUserPO(
-                      user, Collections.emptyList(), AuthorizationUtils.ofUserNamespace(metalake)));
-      case GROUP -> Optional.ofNullable(
-              SessionUtils.getWithoutCommit(
-                  GroupMetaMapper.class, m -> m.selectGroupMetaById(ownerId)))
-          .map(
-              group ->
-                  POConverters.fromGroupPO(
-                      group,
-                      Collections.emptyList(),
-                      AuthorizationUtils.ofGroupNamespace(metalake)));
+      case USER ->
+          Optional.ofNullable(
+                  SessionUtils.getWithoutCommit(
+                      UserMetaMapper.class, m -> m.selectUserMetaById(ownerId)))
+              .map(
+                  user ->
+                      POConverters.fromUserPO(
+                          user,
+                          Collections.emptyList(),
+                          AuthorizationUtils.ofUserNamespace(metalake)));
+      case GROUP ->
+          Optional.ofNullable(
+                  SessionUtils.getWithoutCommit(
+                      GroupMetaMapper.class, m -> m.selectGroupMetaById(ownerId)))
+              .map(
+                  group ->
+                      POConverters.fromGroupPO(
+                          group,
+                          Collections.emptyList(),
+                          AuthorizationUtils.ofGroupNamespace(metalake)));
     };
   }
 

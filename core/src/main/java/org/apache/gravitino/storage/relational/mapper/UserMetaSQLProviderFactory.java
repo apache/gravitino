@@ -141,6 +141,7 @@ public class UserMetaSQLProviderFactory {
       @Param("groupNames") List<String> groupNames) {
     return getProvider().batchGetAuthSubjectsForUser(metalakeName, userName, groupNames);
   }
+
   /**
    * Returns SQL for a principal and membership snapshot.
    *

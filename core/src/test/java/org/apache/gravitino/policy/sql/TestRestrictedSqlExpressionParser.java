@@ -42,6 +42,8 @@ class TestRestrictedSqlExpressionParser {
         "() RETURNS BOOLEAN -> TRUE",
         "() RETURNS BOOLEAN -> NULL",
         "() returns boolean -> current_user() = 'O''Brien'",
+        "() RETURNS BOOLEAN -> CURRENT_USER() = UsEr_AtTrIbUtE('name')",
+        "() RETURNS BOOLEAN -> REQUEST_ATTRIBUTE('client_id') = 'portal'",
         "() RETURNS BOOLEAN -> is_group_member('auditors')",
         "() RETURNS BOOLEAN -> NOT NULL OR FALSE AND TRUE",
         "() RETURNS BOOLEAN -> 1.0 = 1",
@@ -160,8 +162,12 @@ class TestRestrictedSqlExpressionParser {
             "is_group_member(CURRENT_USER())",
             "is_group_member('')",
             "user_attribute('') IS NULL",
-            "user_attribute('region') IS NULL",
-            "CURRENT_USER() = user_attribute('name')",
+            "user_attribute('  ') IS NULL",
+            "user_attribute(CURRENT_USER()) IS NULL",
+            "request_attribute('') IS NULL",
+            "request_attribute(NULL) IS NULL",
+            "request_attribute('client_id', 'azp') IS NULL",
+            "user_attribute() IS NULL",
             "is_nan('a')",
             "year('2026-01-01') = 2026",
             "CASE WHEN 1 THEN TRUE END",
@@ -389,7 +395,7 @@ class TestRestrictedSqlExpressionParser {
     for (String body :
         new String[] {
           "x IN (" + "'private-value',".repeat(200) + "'private-value')",
-          "user_attribute('private-value') IS NULL",
+          "user_attribute('private-value') = 1",
           "DATE '2025-02-29' IS NULL"
         }) {
       IllegalArgumentException error =

@@ -26,6 +26,7 @@ import com.google.common.collect.Maps;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.ToString;
 import org.apache.commons.lang3.ArrayUtils;
@@ -37,6 +38,7 @@ import org.apache.gravitino.catalog.lakehouse.iceberg.converter.ToIcebergPartiti
 import org.apache.gravitino.catalog.lakehouse.iceberg.converter.ToIcebergSortOrder;
 import org.apache.gravitino.catalog.lakehouse.iceberg.utils.IcebergTablePropertiesUtil;
 import org.apache.gravitino.connector.BaseTable;
+import org.apache.gravitino.connector.SupportsExternalId;
 import org.apache.gravitino.connector.TableOperations;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.rel.expressions.distributions.Distribution;
@@ -48,11 +50,11 @@ import org.apache.iceberg.DistributionMode;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.rest.requests.CreateTableRequest;
+import org.apache.iceberg.types.Types.NestedField;
 
 /** Represents an Apache Iceberg Table entity in the Iceberg table. */
 @ToString
-@Getter
-public class IcebergTable extends BaseTable {
+public class IcebergTable extends BaseTable implements SupportsExternalId {
 
   /**
    * A reserved property to specify the location of the table. The files of the table should be
@@ -68,14 +70,18 @@ public class IcebergTable extends BaseTable {
 
   /** The supported parquet file format for Iceberg tables. */
   public static final String ICEBERG_PARQUET_FILE_FORMAT = "parquet";
+
   /** The supported orc file format for Iceberg tables. */
   public static final String ICEBERG_ORC_FILE_FORMAT = "orc";
+
   /** The supported avro file format for Iceberg tables. */
   public static final String ICEBERG_AVRO_FILE_FORMAT = "avro";
 
   public static final String ICEBERG_COMMENT_FIELD_NAME = "comment";
 
-  private String location;
+  @Getter private String location;
+
+  @ToString.Exclude @Nullable private String uuid;
 
   private IcebergTable() {}
 
@@ -186,6 +192,7 @@ public class IcebergTable extends BaseTable {
     IcebergColumn[] icebergColumns =
         schema.columns().stream().map(ConvertUtil::fromNestedField).toArray(IcebergColumn[]::new);
     return IcebergTable.builder()
+        .withUuid(table.uuid())
         .withComment(table.property(IcebergTablePropertiesMetadata.COMMENT, null))
         .withLocation(table.location())
         .withProperties(properties)
@@ -196,6 +203,25 @@ public class IcebergTable extends BaseTable {
         .withSortOrders(sortOrder)
         .withDistribution(getDistribution(properties))
         .build();
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  @Nullable
+  public String externalId() {
+    return uuid;
+  }
+
+  // The create response contains the IDs assigned by Iceberg. Retain the caller's column types
+  // and defaults, which can differ from their representation in the Iceberg schema.
+  void bindCreatedTable(TableMetadata metadata, IcebergColumn[] createdColumns) {
+    uuid = metadata.uuid();
+    for (IcebergColumn column : createdColumns) {
+      NestedField field = metadata.schema().asStruct().field(column.name());
+      if (field != null) {
+        column.setFieldId(field.fieldId());
+      }
+    }
   }
 
   @Override
@@ -210,6 +236,8 @@ public class IcebergTable extends BaseTable {
     private Builder() {}
 
     private String location;
+
+    @Nullable private String uuid;
 
     public Builder withLocation(String location) {
       this.location = location;
@@ -230,6 +258,7 @@ public class IcebergTable extends BaseTable {
           properties != null ? Maps.newHashMap(properties) : Maps.newHashMap();
       icebergTable.auditInfo = auditInfo;
       icebergTable.columns = columns;
+      icebergTable.uuid = uuid;
       if (null != location) {
         icebergTable.location = location;
       } else {
@@ -246,7 +275,13 @@ public class IcebergTable extends BaseTable {
       }
       return icebergTable;
     }
+
+    private Builder withUuid(@Nullable String uuid) {
+      this.uuid = uuid;
+      return this;
+    }
   }
+
   /**
    * Creates a new instance of {@link Builder}.
    *

@@ -959,6 +959,89 @@ public class TestMetadataAuthzHelper {
                     templates)));
   }
 
+  /** Built-in job templates have no owner, so metalake users see them without any grant. */
+  @Test
+  public void testBuiltInJobTemplatesVisibleToMetalakeUsers() {
+    NameIdentifier[] templates =
+        new NameIdentifier[] {
+          NameIdentifierUtil.ofJobTemplate("testMetalake", "builtin-sparkpi"),
+          NameIdentifierUtil.ofJobTemplate("testMetalake", "custom-template"),
+          NameIdentifierUtil.ofJobTemplate("testMetalake", "builtin-iceberg-expire-snapshots")
+        };
+
+    GravitinoAuthorizer metalakeUserAuthorizer = mock(GravitinoAuthorizer.class);
+    when(metalakeUserAuthorizer.isMetalakeUser(eq("testMetalake"), any())).thenReturn(true);
+    withAuthorizer(
+        metalakeUserAuthorizer,
+        () ->
+            Assertions.assertArrayEquals(
+                new NameIdentifier[] {templates[0], templates[2]},
+                MetadataAuthzHelper.filterByExpression(
+                    "testMetalake",
+                    AuthorizationExpressionConstants.LOAD_JOB_TEMPLATE_AUTHORIZATION_EXPRESSION,
+                    Entity.EntityType.JOB_TEMPLATE,
+                    templates)));
+
+    GravitinoAuthorizer nonMetalakeUserAuthorizer = mock(GravitinoAuthorizer.class);
+    withAuthorizer(
+        nonMetalakeUserAuthorizer,
+        () ->
+            Assertions.assertArrayEquals(
+                new NameIdentifier[0],
+                MetadataAuthzHelper.filterByExpression(
+                    "testMetalake",
+                    AuthorizationExpressionConstants.LOAD_JOB_TEMPLATE_AUTHORIZATION_EXPRESSION,
+                    Entity.EntityType.JOB_TEMPLATE,
+                    templates)));
+  }
+
+  /** A USE_JOB_TEMPLATE deny hides built-in job templates from metalake users. */
+  @Test
+  public void testBuiltInJobTemplatesHiddenByDeny() {
+    NameIdentifier[] templates =
+        new NameIdentifier[] {
+          NameIdentifierUtil.ofJobTemplate("testMetalake", "builtin-sparkpi"),
+          NameIdentifierUtil.ofJobTemplate("testMetalake", "custom-template")
+        };
+    GravitinoAuthorizer authorizer = mock(GravitinoAuthorizer.class);
+    when(authorizer.isMetalakeUser(eq("testMetalake"), any())).thenReturn(true);
+    when(authorizer.deny(
+            any(), eq("testMetalake"), any(), eq(Privilege.Name.USE_JOB_TEMPLATE), any()))
+        .thenReturn(true);
+    withAuthorizer(
+        authorizer,
+        () ->
+            Assertions.assertArrayEquals(
+                new NameIdentifier[0],
+                MetadataAuthzHelper.filterByExpression(
+                    "testMetalake",
+                    AuthorizationExpressionConstants.LOAD_JOB_TEMPLATE_AUTHORIZATION_EXPRESSION,
+                    Entity.EntityType.JOB_TEMPLATE,
+                    templates)));
+  }
+
+  /** A metalake-scope USE_JOB_TEMPLATE grant lists built-in and custom job templates alike. */
+  @Test
+  public void testListShortCircuitJobTemplateIncludesBuiltIns() {
+    NameIdentifier[] templates =
+        new NameIdentifier[] {
+          NameIdentifierUtil.ofJobTemplate("testMetalake", "builtin-sparkpi"),
+          NameIdentifierUtil.ofJobTemplate("testMetalake", "custom-template")
+        };
+    GravitinoAuthorizer authorizer =
+        mockParentGrantAuthorizer(MetadataObject.Type.METALAKE, Privilege.Name.USE_JOB_TEMPLATE);
+    withAuthorizer(
+        authorizer,
+        () ->
+            Assertions.assertArrayEquals(
+                templates,
+                MetadataAuthzHelper.filterByExpression(
+                    "testMetalake",
+                    AuthorizationExpressionConstants.LOAD_JOB_TEMPLATE_AUTHORIZATION_EXPRESSION,
+                    Entity.EntityType.JOB_TEMPLATE,
+                    templates)));
+  }
+
   private static NameIdentifier[] models(int count) {
     return IntStream.range(0, count)
         .mapToObj(i -> NameIdentifierUtil.ofModel("testMetalake", "testCatalog", "s1", "m" + i))

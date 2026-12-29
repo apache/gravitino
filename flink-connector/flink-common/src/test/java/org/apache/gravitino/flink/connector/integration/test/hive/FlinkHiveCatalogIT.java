@@ -37,6 +37,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.stream.Collectors;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
@@ -141,13 +142,6 @@ public abstract class FlinkHiveCatalogIT extends FlinkCommonIT {
         containerSuite
             .getMySQLContainer()
             .getDriverClassName(TestDatabaseName.FLINK_HIVE_CATALOG_IT);
-  }
-
-  @Override
-  protected void stopCatalogEnv() throws Exception {
-    if (containerSuite != null) {
-      containerSuite.close();
-    }
   }
 
   protected void initDefaultHiveCatalog() {
@@ -958,7 +952,8 @@ public abstract class FlinkHiveCatalogIT extends FlinkCommonIT {
 
   @Test
   public void testGravitinoCreatePaimonTableReadableByNativePaimonCatalog() {
-    String databaseName = "test_native_read_paimon_db";
+    // Paimon keeps the table files after the drop, so use a new path in every run.
+    String databaseName = "test_native_read_paimon_db_" + uniqueSuffix();
     String tableName = "paimon_table";
     String tablePath = paimonTablePath(databaseName, tableName);
     doWithSchema(
@@ -1075,7 +1070,8 @@ public abstract class FlinkHiveCatalogIT extends FlinkCommonIT {
 
   @Test
   public void testNativeCreatePaimonTableReadableByGravitino() {
-    String databaseName = "test_gravitino_read_paimon_db";
+    // Paimon keeps the table files after the drop, so use a new path in every run.
+    String databaseName = "test_gravitino_read_paimon_db_" + uniqueSuffix();
     String tableName = "paimon_table";
     String tablePath = paimonTablePath(databaseName, tableName);
     doWithSchema(
@@ -1393,6 +1389,12 @@ public abstract class FlinkHiveCatalogIT extends FlinkCommonIT {
     } catch (SQLException e) {
       throw new RuntimeException("Failed to alter JDBC table " + tableName, e);
     }
+  }
+
+  // Hive keeps its data between test tasks when CI shares the Hive container across Flink versions
+  // and test modes.
+  private static String uniqueSuffix() {
+    return UUID.randomUUID().toString().replace("-", "").substring(0, 8);
   }
 
   private String paimonTablePath(String databaseName, String tableName) {

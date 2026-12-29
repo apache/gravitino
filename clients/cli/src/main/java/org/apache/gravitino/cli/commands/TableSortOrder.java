@@ -28,6 +28,7 @@ public class TableSortOrder extends TableCommand {
 
   /** The name of the schema. */
   protected final String schema;
+
   /** The name of the table. */
   protected final String table;
 

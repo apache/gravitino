@@ -27,6 +27,7 @@ import java.util.Optional;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.table.catalog.AbstractCatalogStore;
@@ -48,6 +49,7 @@ import org.slf4j.LoggerFactory;
 public class GravitinoCatalogStore extends AbstractCatalogStore {
   private static final Logger LOG = LoggerFactory.getLogger(GravitinoCatalogStore.class);
   private final GravitinoCatalogManager gravitinoCatalogManager;
+  private volatile Consumer<Set<String>> onCatalogsListed;
 
   public GravitinoCatalogStore(GravitinoCatalogManager catalogManager) {
     this.gravitinoCatalogManager = catalogManager;
@@ -68,6 +70,7 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
         catalogFactory.gravitinoCatalogProvider(),
         gravitinoProperties);
   }
+
   /**
    * Removes the specified catalog.
    *
@@ -98,6 +101,10 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
   public Optional<CatalogDescriptor> getCatalog(String catalogName) throws CatalogException {
     try {
       Catalog catalog = gravitinoCatalogManager.getGravitinoCatalogInfo(catalogName);
+      Map<String, String> properties = catalog.properties();
+      if (properties != null && "false".equalsIgnoreCase(properties.get(Catalog.PROPERTY_IN_USE))) {
+        return Optional.empty();
+      }
       BaseCatalogFactory catalogFactory = catalogFactoryForProvider(catalog.provider());
       CatalogPropertiesConverter catalogPropertiesConverter =
           catalogFactory.catalogPropertiesConverter();
@@ -114,13 +121,25 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
     }
   }
 
+  synchronized void onCatalogsListed(Consumer<Set<String>> listener) {
+    Preconditions.checkState(
+        onCatalogsListed == null,
+        "Catalog visibility requires a separate CatalogStore for each TableEnvironment");
+    onCatalogsListed = listener;
+  }
+
   @Override
   public Set<String> listCatalogs() throws CatalogException {
+    Set<String> catalogs;
     try {
-      return gravitinoCatalogManager.listCatalogs();
+      catalogs = gravitinoCatalogManager.listCatalogs();
     } catch (Exception e) {
       throw new CatalogException("Failed to list catalog.", e);
     }
+    if (onCatalogsListed != null) {
+      onCatalogsListed.accept(catalogs);
+    }
+    return catalogs;
   }
 
   @Override

@@ -40,8 +40,10 @@ public class GravitinoStrategy implements PartitionStrategy {
   @VisibleForTesting public static final String JOB_TEMPLATE_NAME_KEY = "job.template-name";
 
   private static final String JOB_OPTIONS_PREFIX = "job.options.";
+
   /** Rule key for the partition table score aggregation mode. */
   public static final String PARTITION_TABLE_SCORE_MODE = "partition_table_score_mode";
+
   /** Rule key for the maximum number of partitions selected for execution. */
   public static final String MAX_PARTITION_NUM = "max-partition-num";
 

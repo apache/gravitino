@@ -215,6 +215,7 @@ public class DorisContainer extends BaseContainer {
 
     await()
         .atMost(STARTUP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .pollDelay(0, TimeUnit.SECONDS)
         .pollInterval(STARTUP_TIMEOUT_SECONDS / retryLimit, TimeUnit.SECONDS)
         .until(
             () -> {

@@ -108,6 +108,7 @@ public class TrinoContainer extends BaseContainer {
   protected boolean checkContainerStatus(int retryLimit) {
     await()
         .atMost(30, TimeUnit.SECONDS)
+        .pollDelay(0, TimeUnit.SECONDS)
         .pollInterval(30 / retryLimit, TimeUnit.SECONDS)
         .until(
             () -> {
@@ -155,6 +156,7 @@ public class TrinoContainer extends BaseContainer {
   public boolean checkSyncCatalogFromGravitino(int retryLimit, String catalogName) {
     await()
         .atMost(30, TimeUnit.SECONDS)
+        .pollDelay(0, TimeUnit.SECONDS)
         .pollInterval(60 / retryLimit, TimeUnit.SECONDS)
         .until(
             () -> {

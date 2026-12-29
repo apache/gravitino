@@ -81,24 +81,27 @@ public class DomainAuthorizationIT extends DomainIT {
       GravitinoMetalake manager = managerClient.loadMetalake(metalake.name());
       GravitinoMetalake outsider = outsiderClient.loadMetalake(metalake.name());
 
-      // Drafts are hidden from readers but visible to inherited managers.
-      assertEquals(0, reader.listDomains().length);
+      // Drafts are hidden from readers but visible to inherited managers. Everyone can use the
+      // built-in General domain without a grant.
+      assertEquals(Set.of(Domain.GENERAL), Set.of(reader.listDomains()));
       assertThrows(NoSuchDomainException.class, () -> reader.getDomain(parent.name()));
       assertEquals(child.name(), manager.getDomain(child.name()).name());
 
       // Publication changes visibility independently for the parent and child.
       manager.getDomain(parent.name()).publish();
-      assertEquals(Set.of(parent.name()), Set.of(reader.listDomains()));
+      assertEquals(Set.of(Domain.GENERAL, parent.name()), Set.of(reader.listDomains()));
       assertThrows(NoSuchDomainException.class, () -> reader.getDomain(child.name()));
       manager.getDomain(child.name()).publish();
-      assertEquals(Set.of(parent.name(), child.name()), Set.of(reader.listDomains()));
-      assertEquals(0, outsider.listDomains().length);
+      assertEquals(
+          Set.of(Domain.GENERAL, parent.name(), child.name()), Set.of(reader.listDomains()));
+      assertEquals(Set.of(Domain.GENERAL), Set.of(outsider.listDomains()));
+      assertEquals(Domain.GENERAL, outsider.getDomain(Domain.GENERAL).name());
       assertThrows(ForbiddenException.class, () -> outsider.getDomain(parent.name()));
       assertThrows(ForbiddenException.class, () -> reader.getDomain(parent.name()).unpublish());
 
       // A child deny takes precedence over an allow inherited from the parent.
       grant("reader", List.of(scope(child.name(), Privileges.UseDomain.deny())));
-      assertEquals(Set.of(parent.name()), Set.of(reader.listDomains()));
+      assertEquals(Set.of(Domain.GENERAL, parent.name()), Set.of(reader.listDomains()));
       assertThrows(ForbiddenException.class, () -> reader.getDomain(child.name()));
 
       // Owners bypass denies; metalake grants also apply throughout the domain hierarchy.
@@ -121,6 +124,58 @@ public class DomainAuthorizationIT extends DomainIT {
       assertEquals(
           child.name(),
           inheritedClient.loadMetalake(metalake.name()).getDomain(child.name()).name());
+    }
+  }
+
+  @Test
+  void testGeneralDomainOwnerAndVisibility() {
+    MetadataObject general = MetadataObjects.of(null, Domain.GENERAL, MetadataObject.Type.DOMAIN);
+    // The metalake owner, the service admin here, also owns General.
+    Owner owner = metalake.getOwner(general).orElseThrow();
+    assertEquals("anonymous", owner.name());
+    assertEquals(Owner.Type.USER, owner.type());
+
+    for (String user : List.of("plain", "denied", "steward")) {
+      metalake.addUser(user);
+    }
+    grant("denied", List.of(scope(Domain.GENERAL, Privileges.UseDomain.deny())));
+    try (GravitinoAdminClient plainClient = userClient("plain");
+        GravitinoAdminClient deniedClient = userClient("denied");
+        GravitinoAdminClient stewardClient = userClient("steward")) {
+      GravitinoMetalake plain = plainClient.loadMetalake(metalake.name());
+      GravitinoMetalake denied = deniedClient.loadMetalake(metalake.name());
+      GravitinoMetalake steward = stewardClient.loadMetalake(metalake.name());
+
+      // Everyone can use General without a grant, but not manage it.
+      assertEquals(Set.of(Domain.GENERAL), Set.of(plain.listDomains()));
+      assertEquals(1, plain.listDomainsInfo().length);
+      assertEquals(Domain.Status.PUBLISHED, plain.getDomain(Domain.GENERAL).status());
+      assertThrows(
+          ForbiddenException.class,
+          () -> plain.alterDomain(Domain.GENERAL, DomainChange.updateComment("plain")));
+      assertThrows(
+          ForbiddenException.class,
+          () ->
+              plain
+                  .getDomain(Domain.GENERAL)
+                  .createSubdomain("Plain_Child", null, null, "plain child", true));
+
+      // An explicit usage deny on General still applies.
+      assertEquals(0, denied.listDomains().length);
+      assertThrows(ForbiddenException.class, () -> denied.getDomain(Domain.GENERAL));
+
+      // The owner can be transferred; the new owner manages General.
+      assertThrows(
+          ForbiddenException.class,
+          () -> steward.alterDomain(Domain.GENERAL, DomainChange.updateComment("steward")));
+      metalake.setOwner(general, "steward", Owner.Type.USER);
+      assertEquals("steward", metalake.getOwner(general).orElseThrow().name());
+      assertEquals(
+          "steward",
+          steward.alterDomain(Domain.GENERAL, DomainChange.updateComment("steward")).comment());
+      // Owning General does not lift its rules.
+      assertThrows(
+          IllegalArgumentException.class, () -> steward.getDomain(Domain.GENERAL).unpublish());
     }
   }
 
@@ -219,7 +274,7 @@ public class DomainAuthorizationIT extends DomainIT {
       assertEquals("ice.schema", visible[0].relations()[0].source().orElseThrow().fullName());
       assertEquals(0, reader.getDomain(parent.name()).listSubdomains().length);
       assertEquals(0, reader.getDomain(parent.name()).listSubdomainsInfo().length);
-      assertEquals(1, reader.listDomainsInfo().length);
+      assertEquals(2, reader.listDomainsInfo().length);
       assertEquals(
           0,
           reader

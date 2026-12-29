@@ -28,7 +28,23 @@ plugins {
 // Note: exclusion lists here are intentionally kept in sync with hive-metastore2-libs/build.gradle.kts.
 // Guava and Logback are excluded because they are provided by the Gravitino runtime classpath.
 
+// Keeps the Netty artifacts pulled in by hadoop-common and the Hive metastore client on the single
+// Netty version of the catalog. The BOM sits in a dedicated configuration so that it only applies
+// to this module and is not exported to the modules that depend on it.
+val nettyBom: Configuration by configurations.creating {
+  isCanBeConsumed = false
+  isCanBeResolved = false
+}
+listOf(
+  "compileClasspath",
+  "runtimeClasspath",
+  "testCompileClasspath",
+  "testRuntimeClasspath"
+).forEach {
+  configurations.named(it) { extendsFrom(nettyBom) }
+}
 dependencies {
+  nettyBom(platform(libs.netty.bom))
   // Only needed to compile HiveShimV3 against the shared HiveShim base class, Gravitino's own
   // Column/HiveTable types (HiveTable extends core's BaseTable) and RandomNameUtils; compileOnly
   // keeps these classes out of the shaded runtime jar produced by copyDepends.
@@ -119,9 +135,16 @@ tasks.withType<Test>().configureEach {
 }
 
 tasks {
-  val copyDepends by registering(Copy::class) {
+  // HiveClientClassLoader loads every jar under build/libs in tests, so this directory must hold
+  // exactly the current runtime dependencies. Sync removes jars left by earlier builds (for example
+  // an older Netty after a version upgrade), and the module's own jar written by the jar task
+  // (the Hive shim) is preserved.
+  val copyDepends by registering(Sync::class) {
     from(configurations.runtimeClasspath)
     into("build/libs")
+    preserve {
+      include(named<Jar>("jar").get().archiveFileName.get())
+    }
   }
   jar {
     finalizedBy(copyDepends)
@@ -134,5 +157,13 @@ tasks {
   }
 }
 
+// build/libs only stages the runtime jars (see copyDepends). The source and Javadoc archives are
+// never loaded or shipped, so keep them out of it: copyDepends would otherwise delete them, and
+// HiveClientClassLoader and copyLibs would treat them as runtime jars.
+tasks.withType<Jar>().configureEach {
+  if (name == "sourcesJar" || name == "javadocJar") {
+    destinationDirectory.set(layout.buildDirectory.dir("auxiliary-libs"))
+  }
+}
 tasks.withType<PublishToMavenLocal>().configureEach { enabled = false }
 tasks.withType<PublishToMavenRepository>().configureEach { enabled = false }

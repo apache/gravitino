@@ -50,6 +50,8 @@ jobs:
     timeout-minutes: 120
     env:
       PLATFORM: ${{ inputs.architecture }}
+      # Containers are only shared between the test tasks of this job.
+      GRAVITINO_IT_SHARED_SCOPE: ${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.java-version }}-${{ inputs.test-mode }}-${{ inputs.scala-version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,6 +86,12 @@ jobs:
 
       - name: Spark Integration Test
         id: integrationTest
+        env:
+          # Keep the Hive container running for the next Gradle test task (each Spark version is
+          # its own task), and start Hive without HiveServer2, which no test uses.
+          GRAVITINO_IT_SHARED_CONTAINERS: 'true'
+          GRAVITINO_IT_SKIP_HIVESERVER2: 'true'
+          TESTCONTAINERS_REUSE_ENABLE: 'true'
         run: |
           ./gradlew -PskipTests -PtestMode=${{ inputs.test-mode }} -PscalaVersion=${{ inputs.scala-version }} -PskipDockerTests=false -PskipWeb=true :spark-connector:spark-3.5:test --tests "org.apache.gravitino.spark.connector.integration.test.**"
           # The Spark 4 modules are Scala 2.13 only, so they ignore -PscalaVersion. Guard on 2.12 so
@@ -105,3 +113,8 @@ jobs:
             spark-connector/v4.1/spark/build/spark-4.1-integration-test.log
             distribution/package/logs/*.out
             distribution/package/logs/*.log
+
+      - name: Remove shared test containers
+        if: ${{ always() }}
+        run: |
+          docker ps -aq --filter "label=org.apache.gravitino.it.shared-scope=$GRAVITINO_IT_SHARED_SCOPE" | xargs -r docker rm -f

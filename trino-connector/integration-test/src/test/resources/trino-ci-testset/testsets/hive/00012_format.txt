@@ -38,6 +38,12 @@ INSERT: 1 row
 
 "true","127","32767","2147483647","9223372036854775807","123.345","234.567","346","12345678.91","1234567890123456789012.34567","ala ma    ","ala ma kot","ala ma kota","62 69 6e 61 72 79 20 63 6f 6e 74 65 6e 74","2024-11-11","2024-11-11 12:15:35.123","[1, 2, 3]","{foo=bar}","{f1=42, f2=Trino}"
 
+<QUERY_FAILED> Column 'c_tinyint' is tinyint, which is not supported by Avro. Use integer instead.
+
+<QUERY_FAILED> Column 'c_smallint' is smallint, which is not supported by Avro. Use integer instead.
+
+<QUERY_FAILED> Column 'c_map' has a non-varchar map key, which is not supported by Avro
+
 DROP TABLE
 
 DROP TABLE

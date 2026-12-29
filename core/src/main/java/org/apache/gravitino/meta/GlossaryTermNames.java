@@ -28,6 +28,7 @@ public final class GlossaryTermNames {
   private static final Pattern SPACE = Pattern.compile("\\s+", Pattern.UNICODE_CHARACTER_CLASS);
 
   private GlossaryTermNames() {}
+
   /** Removes surrounding Unicode whitespace while preserving display spelling. */
   public static String display(String value) {
     Preconditions.checkArgument(value != null, "name cannot be null");
@@ -41,10 +42,12 @@ public final class GlossaryTermNames {
     }
     return value.substring(start, end);
   }
+
   /** Returns the locale-independent lookup key. */
   public static String key(String value) {
     return SPACE.matcher(display(value)).replaceAll(" ").toLowerCase(Locale.ROOT);
   }
+
   /** Checks the persisted 128-code-point bound. */
   public static void validate(String value) {
     Preconditions.checkArgument(

@@ -65,7 +65,7 @@ public class GlossaryTermRevisionBaseSQLProvider {
           """;
   }
 
-  /** Appends the proposed or published content; subsequent decisions only change lifecycle. */
+  /** Appends the proposed or published definition. */
   public String insertTermRevision() {
     return """
           INSERT INTO glossary_term_revision_info(term_id, revision_id, base_meta_version, lifecycle, snapshot)
@@ -115,13 +115,16 @@ public class GlossaryTermRevisionBaseSQLProvider {
           """;
   }
 
-  /** Records the decision without replacing the snapshot. */
+  /** Records the decision and, when supplied, the snapshot with its materialized live version. */
   public String updateRevisionLifecycle() {
     return """
+          <script>
           UPDATE glossary_term_revision_info
           SET lifecycle = #{state}
+          <if test="publishedSnapshot != null">, snapshot = #{publishedSnapshot}</if>
           WHERE term_id = #{termId}
             AND revision_id = #{revisionId}
+          </script>
           """;
   }
 

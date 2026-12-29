@@ -24,10 +24,13 @@ import java.util.Objects;
 public final class SqlType {
   /** SQL Boolean type. */
   public static final SqlType BOOLEAN = new SqlType("BOOLEAN");
+
   /** SQL string type. */
   public static final SqlType STRING = new SqlType("STRING");
+
   /** SQL signed integer type. */
   public static final SqlType INTEGER = new SqlType("INTEGER");
+
   // Exact, as yet unbound numeric constants (not a supported declaration type).
   static final SqlType NUMBER = new SqlType("NUMBER");
 

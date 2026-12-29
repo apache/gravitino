@@ -244,6 +244,9 @@ class TestGravitinoEnvMetadataComponents {
 
       env.initializeFullComponents(config);
 
+      Object manager = FieldUtils.readField(env.internalMetalakeDispatcher(), "dispatcher", true);
+      assertSame(env.catalogDispatcher(), FieldUtils.readField(manager, "catalogDispatcher", true));
+
       assertInstanceOf(DomainNormalizeDispatcher.class, env.internalDomainDispatcher());
       assertDispatcherChain(
           env.domainDispatcher(),

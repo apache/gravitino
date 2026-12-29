@@ -90,6 +90,7 @@ public final class GlossaryTermMetaService {
   private static final GlossaryTermMetaService INSTANCE = new GlossaryTermMetaService();
 
   private GlossaryTermMetaService() {}
+
   /** Returns the shared service. */
   public static GlossaryTermMetaService getInstance() {
     return INSTANCE;

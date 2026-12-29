@@ -67,6 +67,7 @@ public class S3FileSystemProvider implements FileSystemProvider, SupportsCredent
 
   // We can't use Constants.AWS_CREDENTIALS_PROVIDER directly, as in 2.7, this key does not exist.
   private static final String S3_CREDENTIAL_KEY = "fs.s3a.aws.credentials.provider";
+
   // Class names instead of class literals, so that loading this class does not need the AWS SDK
   // that is not in use. TestS3CredentialsProviderSelection checks that they match the classes.
   @VisibleForTesting

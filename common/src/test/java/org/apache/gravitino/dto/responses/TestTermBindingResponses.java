@@ -61,6 +61,20 @@ class TestTermBindingResponses {
   }
 
   @Test
+  void testViewColumnBinding() throws Exception {
+    String view = "{\"fullName\":\"dw.sales.v\",\"type\":\"VIEW\"}";
+    String prefix = "{\"kind\":\"IMPLEMENTED_BY\",\"viewColumn\":\"net.usd\",\"object\":";
+    TermBindingListResponse reply = response(prefix + view + "}");
+    reply.validate();
+    assertEquals("net.usd", reply.getBindings()[0].getViewColumn());
+    assertEquals("dw.sales.v", reply.getBindings()[0].getObject().fullName());
+    assertThrows(IllegalArgumentException.class, response(prefix + TABLE + "}")::validate);
+    assertThrows(
+        IllegalArgumentException.class,
+        response(prefix.replace("net.usd", " ") + view + "}")::validate);
+  }
+
+  @Test
   void testDirectAndChildTerms() throws Exception {
     String envelope = "{\"terms\":[],\"children\":[]}";
     ObjectTermsResponse reply = MAPPER.readValue(envelope, ObjectTermsResponse.class);

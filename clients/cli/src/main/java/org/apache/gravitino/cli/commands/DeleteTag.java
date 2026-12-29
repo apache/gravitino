@@ -34,8 +34,10 @@ public class DeleteTag extends Command {
 
   /** The name of the metalake. */
   protected final String metalake;
+
   /** The array of the tags. */
   protected final String[] tags;
+
   /** The force flag. */
   protected final boolean force;
 

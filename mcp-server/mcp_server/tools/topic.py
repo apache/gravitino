@@ -17,9 +17,11 @@
 
 from fastmcp import Context, FastMCP
 
+from mcp_server.tools.annotations import ADDITIVE, DESTRUCTIVE, READ_ONLY
+
 
 def load_topic_tools(mcp: FastMCP):
-    @mcp.tool(tags={"topic"})
+    @mcp.tool(tags={"topic"}, annotations=READ_ONLY)
     async def list_of_topics(
         ctx: Context,
         catalog_name: str,
@@ -84,7 +86,7 @@ def load_topic_tools(mcp: FastMCP):
             catalog_name, schema_name
         )
 
-    @mcp.tool(tags={"topic"})
+    @mcp.tool(tags={"topic"}, annotations=READ_ONLY)
     async def load_topic(
         ctx: Context,
         catalog_name: str,
@@ -133,7 +135,7 @@ def load_topic_tools(mcp: FastMCP):
             catalog_name, schema_name, topic_name
         )
 
-    @mcp.tool(tags={"topic"})
+    @mcp.tool(tags={"topic"}, annotations=ADDITIVE)
     # pylint: disable=too-many-positional-arguments
     async def create_topic(
         ctx: Context,
@@ -165,7 +167,7 @@ def load_topic_tools(mcp: FastMCP):
             catalog_name, schema_name, name, comment, properties
         )
 
-    @mcp.tool(tags={"topic"})
+    @mcp.tool(tags={"topic"}, annotations=DESTRUCTIVE)
     async def alter_topic(
         ctx: Context,
         catalog_name: str,
@@ -195,7 +197,7 @@ def load_topic_tools(mcp: FastMCP):
             catalog_name, schema_name, topic_name, updates
         )
 
-    @mcp.tool(tags={"topic"})
+    @mcp.tool(tags={"topic"}, annotations=DESTRUCTIVE)
     async def delete_topic(
         ctx: Context, catalog_name: str, schema_name: str, topic_name: str
     ) -> str:

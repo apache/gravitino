@@ -235,6 +235,7 @@ public class RoleMetaBaseSQLProvider {
         + " WHERE role_id IN <foreach item='id' collection='roleIds' open='(' separator=','"
         + " close=')'>#{id}</foreach> AND deleted_at = 0</script>";
   }
+
   /**
    * Returns a single-statement role and privilege snapshot by name.
    *
@@ -287,6 +288,7 @@ public class RoleMetaBaseSQLProvider {
         + " p"
         + " ON r.roleId = p.role_id AND p.deleted_at = 0";
   }
+
   /**
    * Builds a batch compare-and-set for role privilege changes. Callers must roll back if any role
    * fails the version check.

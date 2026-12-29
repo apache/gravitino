@@ -164,7 +164,7 @@ paths:
         "403":
           $ref: "#/components/responses/SemanticModelForbiddenResponse"
         "404":
-          $ref: "#/components/responses/SemanticModelParentNotFoundResponse"
+          $ref: "#/components/responses/SemanticModelCreateNotFoundResponse"
         "409":
           $ref: "#/components/responses/SemanticModelAlreadyExistsResponse"
         "501":
@@ -229,7 +229,7 @@ paths:
         "403":
           $ref: "#/components/responses/SemanticModelForbiddenResponse"
         "404":
-          $ref: "#/components/responses/SemanticModelParentNotFoundResponse"
+          $ref: "#/components/responses/SemanticModelCreateNotFoundResponse"
         "409":
           $ref: "#/components/responses/SemanticModelAlreadyExistsResponse"
         "415":
@@ -305,7 +305,7 @@ paths:
         "403":
           $ref: "#/components/responses/SemanticModelForbiddenResponse"
         "404":
-          $ref: "#/components/responses/SemanticModelNotFoundResponse"
+          $ref: "#/components/responses/SemanticModelAlterNotFoundResponse"
         "409":
           $ref: "#/components/responses/SemanticModelAlterConflictResponse"
         "501":
@@ -818,6 +818,16 @@ components:
           $ref: "#/components/schemas/SemanticModelDataType"
         aiContext:
           $ref: "#/components/schemas/AIContext"
+        glossaryTerms:
+          type: array
+          description: >-
+            Glossary term names saved in this revision. On activation, an explicit list
+            replaces live metric bindings. An empty list clears them. Omission preserves them.
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
         customExtensions:
           type: array
           description: >-
@@ -993,6 +1003,16 @@ components:
           $ref: "#/components/schemas/SemanticModelDataType"
         ai_context:
           $ref: "#/components/schemas/AIContext"
+        glossary_terms:
+          type: array
+          description: >-
+            Glossary term names saved in this revision. On activation, an explicit list
+            replaces live metric bindings. An empty list clears them. Omission preserves them.
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+            maxLength: 128
         custom_extensions:
           type: array
           description: >-
@@ -1616,6 +1636,24 @@ components:
             NoSuchSchemaException:
               $ref: "./schemas.yaml#/components/examples/NoSuchSchemaException"
 
+    SemanticModelCreateNotFoundResponse:
+      description: >-
+        Not Found - The target metalake, catalog, or schema does not exist,
+        or a selected glossary term is missing or not visible to the caller.
+      content:
+        application/vnd.gravitino.v1+json:
+          schema:
+            $ref: "./openapi.yaml#/components/schemas/ErrorModel"
+          examples:
+            NoSuchMetalakeException:
+              $ref: "./metalakes.yaml#/components/examples/NoSuchMetalakeException"
+            NoSuchCatalogException:
+              $ref: "./catalogs.yaml#/components/examples/NoSuchCatalogException"
+            NoSuchSchemaException:
+              $ref: "./schemas.yaml#/components/examples/NoSuchSchemaException"
+            NoSuchTermException:
+              $ref: "#/components/examples/NoSuchTermException"
+
     SemanticModelNotFoundResponse:
       description: Not Found - The parent or target Semantic Model does not exist
       content:
@@ -1631,6 +1669,26 @@ components:
               $ref: "./schemas.yaml#/components/examples/NoSuchSchemaException"
             NoSuchSemanticModelException:
               $ref: "#/components/examples/NoSuchSemanticModelException"
+
+    SemanticModelAlterNotFoundResponse:
+      description: >-
+        Not Found - The parent or target Semantic Model does not exist,
+        or a selected glossary term is missing or not visible to the caller.
+      content:
+        application/vnd.gravitino.v1+json:
+          schema:
+            $ref: "./openapi.yaml#/components/schemas/ErrorModel"
+          examples:
+            NoSuchMetalakeException:
+              $ref: "./metalakes.yaml#/components/examples/NoSuchMetalakeException"
+            NoSuchCatalogException:
+              $ref: "./catalogs.yaml#/components/examples/NoSuchCatalogException"
+            NoSuchSchemaException:
+              $ref: "./schemas.yaml#/components/examples/NoSuchSchemaException"
+            NoSuchSemanticModelException:
+              $ref: "#/components/examples/NoSuchSemanticModelException"
+            NoSuchTermException:
+              $ref: "#/components/examples/NoSuchTermException"
 
     SemanticModelUnsupportedCatalogResponse:
       description: Not Implemented - Semantic Models are supported only by relational catalogs
@@ -1988,6 +2046,13 @@ components:
           "org.apache.gravitino.exceptions.IllegalSemanticModelException: datasets[0].source: source must use catalog.schema.name",
           "..."
         ]
+      }
+
+    NoSuchTermException:
+      value: {
+        "code": 1003,
+        "type": "NoSuchTermException",
+        "message": "Term metalake.sales does not exist"
       }
 
     NoSuchSemanticModelException:

@@ -33,6 +33,7 @@ public class ListTagProperties extends ListProperties {
 
   /** The name of the metalake. */
   protected final String metalake;
+
   /** The name of the tag. */
   protected final String tag;
 

@@ -122,7 +122,8 @@ public interface DomainDispatcher {
    * @throws NoSuchMetalakeException If the metalake does not exist.
    * @throws DomainAlreadyExistsException If a domain with the same name exists.
    * @throws NoSuchTagException If the existing backing tag to bind does not exist.
-   * @throws TagAlreadyExistsException If the backing tag to create already exists.
+   * @throws TagAlreadyExistsException If the backing tag to create already exists and backs no
+   *     domain.
    * @throws BackingTagAlreadyBoundException If the binding conflicts with the backing tag of
    *     another domain.
    * @throws IllegalArgumentException If the backing tag is null, a value is given for a tag to
@@ -135,8 +136,11 @@ public interface DomainDispatcher {
       @Nullable Map<String, String> properties,
       TagValue backingTag,
       boolean createBackingTag)
-      throws DomainAlreadyExistsException, NoSuchTagException, TagAlreadyExistsException,
-          BackingTagAlreadyBoundException, IllegalArgumentException;
+      throws DomainAlreadyExistsException,
+          NoSuchTagException,
+          TagAlreadyExistsException,
+          BackingTagAlreadyBoundException,
+          IllegalArgumentException;
 
   /**
    * Creates a sub-domain in draft status under a top-level domain, backed by a new or an existing
@@ -158,7 +162,8 @@ public interface DomainDispatcher {
    * @throws NoSuchDomainException If the parent does not exist.
    * @throws DomainAlreadyExistsException If a domain with the same name exists.
    * @throws NoSuchTagException If the existing backing tag to bind does not exist.
-   * @throws TagAlreadyExistsException If the backing tag to create already exists.
+   * @throws TagAlreadyExistsException If the backing tag to create already exists and backs no
+   *     domain.
    * @throws BackingTagAlreadyBoundException If the binding conflicts with the backing tag of
    *     another domain.
    * @throws IllegalArgumentException If the parent is the sub-domain itself or a sub-domain, the
@@ -173,8 +178,12 @@ public interface DomainDispatcher {
       @Nullable Map<String, String> properties,
       TagValue backingTag,
       boolean createBackingTag)
-      throws NoSuchDomainException, DomainAlreadyExistsException, NoSuchTagException,
-          TagAlreadyExistsException, BackingTagAlreadyBoundException, IllegalArgumentException;
+      throws NoSuchDomainException,
+          DomainAlreadyExistsException,
+          NoSuchTagException,
+          TagAlreadyExistsException,
+          BackingTagAlreadyBoundException,
+          IllegalArgumentException;
 
   /**
    * Alters a domain. Its status and parent are not changed by this method.
@@ -253,7 +262,9 @@ public interface DomainDispatcher {
    *     requires one.
    */
   DomainEntity updateBackingTag(String metalake, String name, @Nullable TagValue backingTag)
-      throws NoSuchDomainException, NoSuchTagException, BackingTagAlreadyBoundException,
+      throws NoSuchDomainException,
+          NoSuchTagException,
+          BackingTagAlreadyBoundException,
           IllegalArgumentException;
 
   /**

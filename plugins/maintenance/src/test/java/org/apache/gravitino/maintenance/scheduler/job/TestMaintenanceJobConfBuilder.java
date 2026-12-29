@@ -71,19 +71,33 @@ class TestMaintenanceJobConfBuilder {
                     null,
                     null,
                     null,
-                    Map.of("catalog_type", "rest", "catalog_uri", "http://localhost:9001/iceberg"),
+                    Map.of(
+                        "catalog_type",
+                        "rest",
+                        "catalog_uri",
+                        "http://localhost:9001/iceberg",
+                        "warehouse_location",
+                        "iceberg"),
                     Map.of()))
             .withAuditInfo(
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
             .build();
 
-    MaintenanceJobConfBuilder.ScheduleConf built =
+    MaintenanceJobConfBuilder.PolicyConf built =
         new MaintenanceJobConfBuilder(config).build(policy, "iceberg");
     Map<String, String> conf = built.asMap();
 
     Assertions.assertEquals("sort", conf.get("strategy"));
     Assertions.assertEquals("id ASC NULLS LAST", conf.get("sort_order"));
     Assertions.assertTrue(conf.get("options").contains("min-input-files"));
+    Assertions.assertTrue(
+        conf.get("options")
+            .contains(
+                "\""
+                    + IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
+                    + "\":\""
+                    + IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD
+                    + "\""));
     Assertions.assertNull(conf.get("where_clause"));
     Assertions.assertFalse(conf.containsKey("catalog_type"));
     Assertions.assertTrue(
@@ -103,7 +117,8 @@ class TestMaintenanceJobConfBuilder {
             .contains("\"gravitino_uri\":\"gravitino.maintenance.gravitinoAuth.uri\""));
     Assertions.assertFalse(conf.get("updater_options").contains(GRAVITINO_URI));
 
-    Map<String, String> resolved = new MaintenanceJobConfBuilder(config).resolveForSubmit(conf);
+    Map<String, String> resolved =
+        new MaintenanceJobConfBuilder(config).resolveForSubmit(withCatalogTask(conf));
     Assertions.assertTrue(
         resolved.get("updater_options").contains("\"gravitino_uri\":\"" + GRAVITINO_URI + "\""));
     Assertions.assertTrue(
@@ -140,7 +155,11 @@ class TestMaintenanceJobConfBuilder {
                         "spark_executor_cores",
                         "4",
                         "catalog_type",
-                        "rest"),
+                        "rest",
+                        "catalog_uri",
+                        "http://localhost:9001/iceberg",
+                        "warehouse_location",
+                        "iceberg"),
                     Map.of()))
             .withAuditInfo(
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
@@ -156,6 +175,14 @@ class TestMaintenanceJobConfBuilder {
         conf.get("spark_conf").contains("\"spark.sql.catalog.iceberg.type\":\"rest\""));
     Assertions.assertFalse(
         conf.get("spark_conf").contains("spark.sql.catalog.iceberg.spark.executor.memory"));
+    Assertions.assertTrue(
+        conf.get("options")
+            .contains(
+                "\""
+                    + IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
+                    + "\":\""
+                    + IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD
+                    + "\""));
   }
 
   @Test
@@ -167,7 +194,9 @@ class TestMaintenanceJobConfBuilder {
             .withNamespace(NamespaceUtil.ofPolicy("ml"))
             .withPolicyType(Policy.BuiltInType.ICEBERG_REWRITE_MANIFESTS)
             .withEnabled(true)
-            .withContent(PolicyContents.icebergRewriteManifests(100L, 0, false))
+            .withContent(
+                PolicyContents.icebergRewriteManifests(
+                    100L, 0, false, null, null, null, catalogJobOptions(), Map.of()))
             .withAuditInfo(
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
             .build();
@@ -193,7 +222,9 @@ class TestMaintenanceJobConfBuilder {
             .withNamespace(NamespaceUtil.ofPolicy("ml"))
             .withPolicyType(Policy.BuiltInType.ICEBERG_REWRITE_MANIFESTS)
             .withEnabled(true)
-            .withContent(PolicyContents.icebergRewriteManifests())
+            .withContent(
+                PolicyContents.icebergRewriteManifests(
+                    null, null, null, null, null, null, catalogJobOptions(), Map.of()))
             .withAuditInfo(
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
             .build();
@@ -214,7 +245,9 @@ class TestMaintenanceJobConfBuilder {
             .withNamespace(NamespaceUtil.ofPolicy("ml"))
             .withPolicyType(Policy.BuiltInType.ICEBERG_ORPHAN_FILE_REMOVAL)
             .withEnabled(true)
-            .withContent(PolicyContents.icebergOrphanFileRemoval(7L, null, false))
+            .withContent(
+                PolicyContents.icebergOrphanFileRemoval(
+                    7L, null, false, null, null, null, catalogJobOptions(), Map.of()))
             .withAuditInfo(
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
             .build();
@@ -270,13 +303,13 @@ class TestMaintenanceJobConfBuilder {
                     null,
                     null,
                     null,
-                    Map.of(),
+                    catalogJobOptions(),
                     Map.of("gravitino_uri", "http://policy-uri:8090", "metalake", "policy-ml")))
             .withAuditInfo(
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
             .build();
 
-    MaintenanceJobConfBuilder.ScheduleConf built =
+    MaintenanceJobConfBuilder.PolicyConf built =
         new MaintenanceJobConfBuilder(config).build(policy, "iceberg");
     Map<String, String> conf = built.asMap();
 
@@ -292,6 +325,7 @@ class TestMaintenanceJobConfBuilder {
     Map<String, String> jobOptions = new HashMap<>();
     jobOptions.put("spark_conf", "{\"spark.executor.memory\":\"4g\"}");
     jobOptions.put("spark_executor_memory", "7g");
+    jobOptions.putAll(catalogJobOptions());
     PolicyEntity policy =
         PolicyEntity.builder()
             .withId(POLICY_ID)
@@ -335,6 +369,141 @@ class TestMaintenanceJobConfBuilder {
             jobConf, List.of(new OccupancyClaim(42L, 100L)));
     Assertions.assertTrue(
         stamped.get(MaintenanceJobTemplates.TASKS_KEY).contains("\"action_id\":42"));
+  }
+
+  @Test
+  void testMissingSparkCatalogSettingsFailsClosed() {
+    PolicyEntity policy =
+        PolicyEntity.builder()
+            .withId(POLICY_ID)
+            .withName("c")
+            .withNamespace(NamespaceUtil.ofPolicy("ml"))
+            .withPolicyType(Policy.BuiltInType.ICEBERG_COMPACTION)
+            .withEnabled(true)
+            .withContent(PolicyContents.icebergDataCompaction())
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
+            .build();
+
+    IllegalArgumentException thrown =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> new MaintenanceJobConfBuilder(configWithUri()).build(policy, "iceberg"));
+    Assertions.assertTrue(thrown.getMessage().contains("spark.sql.catalog.iceberg.type"));
+    Assertions.assertTrue(thrown.getMessage().contains("spark.sql.catalog.iceberg.uri"));
+    Assertions.assertTrue(thrown.getMessage().contains("spark.sql.catalog.iceberg.warehouse"));
+  }
+
+  @Test
+  void testMissingWarehouseFailsClosed() {
+    PolicyEntity policy =
+        PolicyEntity.builder()
+            .withId(POLICY_ID)
+            .withName("c")
+            .withNamespace(NamespaceUtil.ofPolicy("ml"))
+            .withPolicyType(Policy.BuiltInType.ICEBERG_COMPACTION)
+            .withEnabled(true)
+            .withContent(
+                PolicyContents.icebergDataCompaction(
+                    IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                    IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
+                    IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
+                    IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
+                    IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM,
+                    IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
+                    IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
+                    null,
+                    null,
+                    null,
+                    null,
+                    Map.of("catalog_type", "rest", "catalog_uri", "http://localhost:9001/iceberg"),
+                    Map.of()))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
+            .build();
+
+    IllegalArgumentException thrown =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> new MaintenanceJobConfBuilder(configWithUri()).build(policy, "iceberg"));
+    Assertions.assertTrue(thrown.getMessage().contains("spark.sql.catalog.iceberg.warehouse"));
+    Assertions.assertFalse(thrown.getMessage().contains("spark.sql.catalog.iceberg.type"));
+    Assertions.assertFalse(thrown.getMessage().contains("spark.sql.catalog.iceberg.uri"));
+  }
+
+  @Test
+  void testIrcAuthCatalogSettingsSatisfyBuild() {
+    Config config = configWithUri();
+    config.loadFromMap(
+        Map.of(
+            "gravitino.maintenance.ircAuth.type",
+            "rest",
+            "gravitino.maintenance.ircAuth.uri",
+            "http://localhost:9001/iceberg",
+            "gravitino.maintenance.ircAuth.warehouse",
+            "iceberg"),
+        t -> true);
+    PolicyEntity policy =
+        PolicyEntity.builder()
+            .withId(POLICY_ID)
+            .withName("c")
+            .withNamespace(NamespaceUtil.ofPolicy("ml"))
+            .withPolicyType(Policy.BuiltInType.ICEBERG_COMPACTION)
+            .withEnabled(true)
+            .withContent(PolicyContents.icebergDataCompaction())
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
+            .build();
+
+    Map<String, String> conf =
+        new MaintenanceJobConfBuilder(config).build(policy, "iceberg").asMap();
+    Assertions.assertTrue(
+        conf.get("spark_conf")
+            .contains("\"spark.sql.catalog.iceberg.type\":\"gravitino.maintenance.ircAuth.type\""));
+    Map<String, String> resolved =
+        new MaintenanceJobConfBuilder(config).resolveForSubmit(withCatalogTask(conf));
+    Assertions.assertTrue(
+        resolved.get("spark_conf").contains("\"spark.sql.catalog.iceberg.type\":\"rest\""));
+    Assertions.assertTrue(
+        resolved
+            .get("spark_conf")
+            .contains("\"spark.sql.catalog.iceberg.uri\":\"http://localhost:9001/iceberg\""));
+    Assertions.assertTrue(
+        resolved.get("spark_conf").contains("\"spark.sql.catalog.iceberg.warehouse\":\"iceberg\""));
+  }
+
+  @Test
+  void testResolveForSubmitRejectsBlankCatalogUri() {
+    Config config = configWithUri();
+    Map<String, String> jobConf = new LinkedHashMap<>();
+    jobConf.put(MaintenanceJobTemplates.TASKS_KEY, "[{\"params\":{\"catalog_name\":\"iceberg\"}}]");
+    jobConf.put(
+        "spark_conf",
+        "{\"spark.sql.catalog.iceberg.type\":\"rest\","
+            + "\"spark.sql.catalog.iceberg.uri\":\"\","
+            + "\"spark.sql.catalog.iceberg.warehouse\":\"iceberg\"}");
+
+    IllegalArgumentException thrown =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> new MaintenanceJobConfBuilder(config).resolveForSubmit(jobConf));
+    Assertions.assertTrue(thrown.getMessage().contains("spark.sql.catalog.iceberg.uri"));
+  }
+
+  private static Map<String, String> withCatalogTask(Map<String, String> conf) {
+    Map<String, String> jobConf = new LinkedHashMap<>(conf);
+    jobConf.put(MaintenanceJobTemplates.TASKS_KEY, "[{\"params\":{\"catalog_name\":\"iceberg\"}}]");
+    return jobConf;
+  }
+
+  private static Map<String, String> catalogJobOptions() {
+    return Map.of(
+        "catalog_type",
+        "rest",
+        "catalog_uri",
+        "http://localhost:9001/iceberg",
+        "warehouse_location",
+        "iceberg");
   }
 
   private static Config configWithUri() {

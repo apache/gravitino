@@ -171,6 +171,7 @@ public interface RoleMetaMapper {
   List<RolePO> listRolesWithPrivilegesByMetadataObjectIdAndType(
       @Param("metadataObjectId") Long metadataObjectId,
       @Param("metadataObjectType") String metadataObjectType);
+
   /**
    * Reads roles and their direct privileges on a single resource in one statement.
    *
@@ -185,6 +186,7 @@ public interface RoleMetaMapper {
   List<RolePO> listRolesWithResourcePrivileges(
       @Param("metadataObjectId") Long metadataObjectId,
       @Param("metadataObjectType") String metadataObjectType);
+
   /**
    * Advances the version and audit metadata of roles with matching observed versions.
    *

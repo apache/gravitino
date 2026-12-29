@@ -28,5 +28,6 @@ public class GlossaryTermBindingPO {
   private Long termId;
   private String targetType;
   private Long targetId;
+  private String viewColumnName;
   private Long deletedAt;
 }

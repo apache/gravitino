@@ -28,12 +28,16 @@ public final class JdbcDataSourceFactory {
 
   /** Default maximum number of pooled connections. */
   public static final int DEFAULT_MAX_TOTAL = 10;
+
   /** Default minimum number of idle pooled connections. */
   public static final int DEFAULT_MIN_IDLE = 2;
+
   /** Default max wait time in milliseconds when borrowing a connection. */
   public static final long DEFAULT_MAX_WAIT_MILLIS = 30_000L;
+
   /** Default flag to validate connections when borrowing. */
   public static final boolean DEFAULT_TEST_ON_BORROW = true;
+
   /** Default validation SQL query. */
   public static final String DEFAULT_VALIDATION_QUERY = "SELECT 1";
 

@@ -21,6 +21,7 @@ package org.apache.gravitino.iceberg.service;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
@@ -29,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.credential.CredentialPrivilege;
@@ -53,6 +55,7 @@ import org.apache.iceberg.rest.ErrorHandlers;
 import org.apache.iceberg.rest.HTTPClient;
 import org.apache.iceberg.rest.ParserContext;
 import org.apache.iceberg.rest.RESTCatalog;
+import org.apache.iceberg.rest.RESTCatalogProperties;
 import org.apache.iceberg.rest.RESTClient;
 import org.apache.iceberg.rest.RESTUtil;
 import org.apache.iceberg.rest.ResourcePaths;
@@ -67,6 +70,7 @@ import org.apache.iceberg.rest.responses.ConfigResponse;
 import org.apache.iceberg.rest.responses.LoadCredentialsResponse;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
 import org.apache.iceberg.rest.responses.PlanTableScanResponse;
+import org.apache.iceberg.util.PropertyUtil;
 
 /**
  * A {@link CatalogWrapperForREST} for a federated Iceberg REST catalog (the underlying catalog is a
@@ -121,12 +125,9 @@ public class FederatedCatalogWrapper extends CatalogWrapperForREST {
           "token",
           "urn:ietf:params:oauth:token-type:");
 
-  /**
-   * Caches whether the remote catalog advertises the scan-plan endpoint. Only successful lookups
-   * are cached, so a failure to reach the remote can be retried. Races just repeat an idempotent
-   * lookup.
-   */
-  private volatile Boolean remoteSupportsScanPlan;
+  // Share successful lookups across capability checks. A failed fetch is retried on the next call.
+  private final Supplier<List<Endpoint>> remoteEndpoints =
+      Suppliers.memoize(() -> fetchRemoteConfig().endpoints());
 
   /** Whether storage credentials come from this catalog's providers rather than the remote. */
   private final boolean vendCredentialsLocally;
@@ -358,6 +359,39 @@ public class FederatedCatalogWrapper extends CatalogWrapperForREST {
         catalogCredentialManager.catalogName(), tableIdentifier, response);
   }
 
+  /** {@inheritDoc} */
+  @Override
+  public boolean supportsTableLoad() {
+    List<Endpoint> endpoints = remoteEndpoints.get();
+    // Iceberg's default endpoint set for older servers includes table loads.
+    return endpoints.isEmpty() || endpoints.contains(Endpoint.V1_LOAD_TABLE);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public boolean supportsTableExistenceCheck() {
+    return supportsTableLoad() || remoteEndpoints.get().contains(Endpoint.V1_TABLE_EXISTS);
+  }
+
+  /**
+   * Iceberg checks views with HEAD and falls back to loading the view. If neither endpoint is
+   * supported, {@link RESTCatalog#viewExists} returns false without contacting the remote.
+   *
+   * @return true if Iceberg can query the remote for the view
+   */
+  @Override
+  public boolean supportsViewExistenceCheck() {
+    List<Endpoint> endpoints = remoteEndpoints.get();
+    if (endpoints.isEmpty()) {
+      // Match RESTSessionCatalog's fallback for older servers using the merged catalog properties.
+      return PropertyUtil.propertyAsBoolean(
+          ((RESTCatalog) getCatalog()).properties(),
+          RESTCatalogProperties.VIEW_ENDPOINTS_SUPPORTED,
+          RESTCatalogProperties.VIEW_ENDPOINTS_SUPPORTED_DEFAULT);
+    }
+    return endpoints.contains(Endpoint.V1_VIEW_EXISTS) || endpoints.contains(Endpoint.V1_LOAD_VIEW);
+  }
+
   /**
    * Reports whether the remote catalog advertises the scan-plan endpoint, since {@link
    * #planTableScan} delegates planning to it rather than planning locally.
@@ -378,16 +412,8 @@ public class FederatedCatalogWrapper extends CatalogWrapperForREST {
    */
   @Override
   public boolean supportsScanPlanOperations() {
-    Boolean cached = remoteSupportsScanPlan;
-    if (cached != null) {
-      return cached;
-    }
-
     try {
-      boolean supported =
-          fetchRemoteConfig().endpoints().contains(Endpoint.V1_SUBMIT_TABLE_SCAN_PLAN);
-      remoteSupportsScanPlan = supported;
-      return supported;
+      return remoteEndpoints.get().contains(Endpoint.V1_SUBMIT_TABLE_SCAN_PLAN);
     } catch (Exception e) {
       LOG.warn(
           "Failed to read the endpoints advertised by the remote catalog of {}; not advertising the"

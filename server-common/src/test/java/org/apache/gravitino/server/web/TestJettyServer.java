@@ -230,6 +230,7 @@ public class TestJettyServer {
   public void testStartWithoutInitialise() throws InterruptedException {
     assertThrows(RuntimeException.class, () -> jettyServer.start());
   }
+
   /** Jetty worker failures update health before logging the uncaught error. */
   @Test
   public void testUncaughtOutOfMemoryUpdatesHealth() throws IOException {

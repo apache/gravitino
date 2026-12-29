@@ -88,6 +88,7 @@ import org.apache.gravitino.hive.HiveTable;
 import org.apache.gravitino.integration.test.container.ContainerSuite;
 import org.apache.gravitino.integration.test.container.HiveContainer;
 import org.apache.gravitino.integration.test.util.BaseIT;
+import org.apache.gravitino.integration.test.util.ContainerGroup;
 import org.apache.gravitino.integration.test.util.GravitinoITUtils;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.rel.Column;
@@ -131,6 +132,7 @@ import org.slf4j.LoggerFactory;
 
 @Tag("gravitino-docker-test")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@ContainerGroup(4)
 public class CatalogHive2IT extends BaseIT {
   private static final Logger LOG = LoggerFactory.getLogger(CatalogHive2IT.class);
 
@@ -366,7 +368,9 @@ public class CatalogHive2IT extends BaseIT {
       sparkSession.close();
     }
 
-    ContainerSuite.getInstance().close();
+    // Keep the containers for the next test class: ContainerSuite replaces the Hive container
+    // when a class needs other settings. CloseContainerExtension closes the ContainerSuite at the
+    // end of the run, which copies the Hive logs of the containers still running.
 
     if (fileSystem != null) {
       fileSystem.close();

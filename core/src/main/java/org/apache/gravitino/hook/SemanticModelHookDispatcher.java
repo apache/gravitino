@@ -124,7 +124,8 @@ public class SemanticModelHookDispatcher implements SemanticModelDispatcher {
       SemanticModelDefinition definition,
       Map<String, String> properties,
       SemanticModelSourceUpdate sourceUpdate)
-      throws NoSuchSchemaException, SemanticModelAlreadyExistsException,
+      throws NoSuchSchemaException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     SemanticModel semanticModel =
         dispatcher.createSemanticModel(ident, comment, definition, properties, sourceUpdate);
@@ -160,7 +161,8 @@ public class SemanticModelHookDispatcher implements SemanticModelDispatcher {
       @Nullable Integer expectedRevision,
       SemanticModelSourceUpdate sourceUpdate,
       SemanticModelChange... changes)
-      throws NoSuchSemanticModelException, SemanticModelAlreadyExistsException,
+      throws NoSuchSemanticModelException,
+          SemanticModelAlreadyExistsException,
           IllegalSemanticModelException {
     SemanticModel model =
         dispatcher.alterSemanticModel(ident, expectedRevision, sourceUpdate, changes);

@@ -316,6 +316,7 @@ public class GroupMetaBaseSQLProvider {
         + " WHERE mm.metalake_name = #{metalakeName} AND gm.group_name = #{groupName}"
         + " AND gm.deleted_at = 0";
   }
+
   /**
    * Returns a single-statement principal and membership snapshot.
    *

@@ -33,6 +33,7 @@ import static org.apache.gravitino.server.authorization.expression.Authorization
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_TAG_AUTHORIZATION_EXPRESSION;
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_TOPICS_AUTHORIZATION_EXPRESSION;
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_VIEW_AUTHORIZATION_EXPRESSION;
+import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.MODIFY_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,6 +41,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.apache.gravitino.auth.AuthConstants;
 import org.apache.gravitino.authorization.Privilege;
+import org.apache.gravitino.job.JobTemplateProvider;
 import org.apache.gravitino.policy.AccessControlContent;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
 
@@ -191,7 +193,7 @@ public class AuthorizationExpressionConverter {
               ( entityType == 'JOB_TEMPLATE' && (%s)) ||
               ( entityType == 'COLUMN' && (%s)) ||
               ( entityType == 'FUNCTION' && (%s)) ||
-              ( entityType == 'SEMANTIC_MODEL' && (%s)) ||
+              ( entityType == 'SEMANTIC_MODEL' && ((%s) && (semanticModelDraftAccess.isPublishedOrMissing(METALAKE_NAME,SEMANTIC_MODEL,authorizationContext) || (%s) || semanticModelDraftAccess.canViewDraft(principal,METALAKE_NAME,SEMANTIC_MODEL)))) ||
               ( entityType == 'ONTOLOGY' && (%s)) ||
               ( entityType == 'KNOWLEDGE_BASE_ARTICLE' && (authorizer.canAccessArticle(principal,METALAKE_NAME,KNOWLEDGE_BASE_ARTICLE,authorizationContext))) ||
               ( entityType == 'GLOSSARY_TERM' && (authorizer.canAccessGlossaryTerm(principal,METALAKE_NAME,GLOSSARY_TERM,authorizationContext))) ||
@@ -214,6 +216,7 @@ public class AuthorizationExpressionConverter {
                 LOAD_TABLE_AUTHORIZATION_EXPRESSION,
                 LOAD_FUNCTION_AUTHORIZATION_EXPRESSION,
                 LOAD_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION,
+                MODIFY_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION,
                 LOAD_ONTOLOGY_AUTHORIZATION_EXPRESSION));
   }
 
@@ -228,6 +231,14 @@ public class AuthorizationExpressionConverter {
     expression =
         expression.replaceAll(
             "METALAKE_USER", "authorizer.isMetalakeUser(METALAKE_NAME,authorizationContext)");
+    expression =
+        expression.replaceAll(
+            AuthorizationExpressionConstants.BUILT_IN_JOB_TEMPLATE,
+            Matcher.quoteReplacement(
+                String.format(
+                    "(JOB_TEMPLATE_NAME_IDENT != null"
+                        + " && JOB_TEMPLATE_NAME_IDENT.name().startsWith(\"%s\"))",
+                    JobTemplateProvider.BUILTIN_NAME_PREFIX)));
 
     // A single privilege (e.g., SELECT_TABLE) can be granted or denied at multiple namespace
     // levels: metalake, catalog, schema, and table.
@@ -445,8 +456,8 @@ public class AuthorizationExpressionConverter {
             case EXECUTE_FUNCTION -> schemaScopes + "FUNCTION";
             case USE_SEMANTIC_MODEL -> schemaScopes + "SEMANTIC_MODEL";
             case USE_ONTOLOGY -> "METALAKE,ONTOLOGY";
-            default -> throw new IllegalArgumentException(
-                "Missing tag privilege scope: " + privilege);
+            default ->
+                throw new IllegalArgumentException("Missing tag privilege scope: " + privilege);
           };
       expression =
           expression.replace(

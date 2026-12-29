@@ -500,6 +500,7 @@ public final class OssieOntologyDocuments {
                   .build());
     }
   }
+
   /** A parsed Ossie ontology before it has been persisted. */
   public static final class ParsedOntology {
     private final String name;

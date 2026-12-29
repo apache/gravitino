@@ -132,8 +132,8 @@ public interface KnowledgeBaseArticleOperations {
    *     used, or every derived-name candidate conflicts during the bounded allocation retries
    * @throws org.apache.gravitino.exceptions.UnapprovedTermException if a readable Term to bind is
    *     not approved
-   * @throws org.apache.gravitino.exceptions.NoSuchTermException if a Term to bind does not exist or
-   *     is invisible to the caller
+   * @throws org.apache.gravitino.exceptions.NoSuchTermException if a Term to bind is missing or is
+   *     both unapproved and unreadable
    */
   KnowledgeBaseArticle createArticle(ArticleCreate articleCreate)
       throws KnowledgeBaseArticleAlreadyExistsException;
@@ -164,10 +164,10 @@ public interface KnowledgeBaseArticleOperations {
    * @param expectedRevision opaque token from Article metadata or content, or null for an ordinary
    *     edit
    * @return the updated article with its editing token
-   * @throws org.apache.gravitino.exceptions.NoSuchTermException if a named Term is missing or
-   *     invisible
-   * @throws org.apache.gravitino.exceptions.UnapprovedTermException if a newly bound Term is not
-   *     approved
+   * @throws org.apache.gravitino.exceptions.NoSuchTermException if a named Term is missing, or an
+   *     unreadable, unbound Term is requested for removal or for addition while unapproved
+   * @throws org.apache.gravitino.exceptions.UnapprovedTermException if a new binding would be
+   *     created for a readable Term that is not approved
    * @throws ArticleRevisionConflictException if the token refers to another identity or a stale
    *     revision
    * @throws IllegalArgumentException if the token is malformed

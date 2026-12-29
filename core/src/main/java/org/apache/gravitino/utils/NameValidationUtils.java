@@ -31,6 +31,10 @@ public final class NameValidationUtils {
 
   private static final int DEFAULT_MAX_NAME_LENGTH = 64;
   private static final Pattern NAME_PATTERN = Pattern.compile("\\w[\\w-]*");
+  // Describes NAME_PATTERN in the error message; keep the two consistent.
+  private static final String NAME_RULE =
+      "It must start with an ASCII letter, digit or underscore, and contain only ASCII letters,"
+          + " digits, underscores and hyphens.";
 
   private NameValidationUtils() {}
 
@@ -49,7 +53,8 @@ public final class NameValidationUtils {
     }
     String error = nameValidationError(type, name, NAME_PATTERN);
     if (error != null) {
-      throw new IllegalArgumentException(error);
+      boolean validSyntax = NAME_PATTERN.matcher(name).matches();
+      throw new IllegalArgumentException(validSyntax ? error : error + " " + NAME_RULE);
     }
   }
 

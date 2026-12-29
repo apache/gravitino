@@ -619,7 +619,7 @@ public class TestPolicyAuthorizationH2 extends TestJDBCBackend {
               ignored -> legacy.removePolicyFromTag(metalake, "fresh", "policy"));
       assertEquals(403, intercept(viewUnbindMethod, viewUnbind).getStatus());
       current.set(new UserPrincipal("metalakeOwner"));
-      assertEquals(204, intercept(viewUnbindMethod, viewUnbind).getStatus());
+      assertEquals(200, intercept(viewUnbindMethod, viewUnbind).getStatus());
       current.set(new UserPrincipal("creatorBoth"));
       assertEquals(200, intercept(bindMethod, bindInvocation).getStatus());
       assertTrue(bindingNames(policies, metalake, "policy").contains("fresh"));
@@ -658,7 +658,7 @@ public class TestPolicyAuthorizationH2 extends TestJDBCBackend {
           new TagsAssociateRequest(new String[0], new String[] {"fresh"});
       assertEquals(200, associateCatalogTags(operations, metalake, removeFresh).getStatus());
       assertEquals(0, tags.listMetadataObjectsForTag(metalake, "fresh").length);
-      assertEquals(204, intercept(unbindMethod, unbindInvocation).getStatus());
+      assertEquals(200, intercept(unbindMethod, unbindInvocation).getStatus());
       assertFalse(bindingNames(policies, metalake, "policy").contains("fresh"));
       assertEquals(403, intercept(bindMethod, bindInvocation).getStatus());
       assertFalse(bindingNames(policies, metalake, "policy").contains("fresh"));
@@ -670,7 +670,7 @@ public class TestPolicyAuthorizationH2 extends TestJDBCBackend {
       assertEquals(200, intercept(bindMethod, bindInvocation).getStatus());
       assertTrue(bindingNames(policies, metalake, "policy").contains("fresh"));
       current.set(new UserPrincipal("metalakeOwner"));
-      assertEquals(204, intercept(unbindMethod, unbindInvocation).getStatus());
+      assertEquals(200, intercept(unbindMethod, unbindInvocation).getStatus());
       assertFalse(bindingNames(policies, metalake, "policy").contains("fresh"));
       PolicyContent initial = policy.content();
       PolicyContent wider = selectModifyContent();
@@ -802,7 +802,7 @@ public class TestPolicyAuthorizationH2 extends TestJDBCBackend {
               unbindMethod,
               new Object[] {metalake, "label", "governance"},
               i -> legacy.removePolicyFromTag(metalake, "label", "governance"));
-      assertEquals(204, intercept(unbindMethod, governanceUnbind).getStatus());
+      assertEquals(200, intercept(unbindMethod, governanceUnbind).getStatus());
       assertFalse(bindingNames(policies, metalake, "governance").contains("label"));
       assertEquals(200, intercept(bindMethod, governanceBind).getStatus());
     }

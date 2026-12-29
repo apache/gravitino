@@ -361,13 +361,22 @@ public class IcebergRESTUtils {
    *
    * <p>TODO: Remove when PlanTableScanResponse supports a native copy/toBuilder method.
    */
-  @SuppressWarnings("deprecation")
   static PlanTableScanResponse copyWithCredentials(
       PlanTableScanResponse response,
       List<org.apache.iceberg.rest.credentials.Credential> credentials) {
+    return copyScanPlanResponse(response, response.planId(), credentials);
+  }
+
+  /** Copies a scan plan with the supplied plan ID and credentials. */
+  @SuppressWarnings("deprecation")
+  static PlanTableScanResponse copyScanPlanResponse(
+      PlanTableScanResponse response,
+      @Nullable String planId,
+      List<org.apache.iceberg.rest.credentials.Credential> credentials) {
+    // Building from file scan tasks also collects their delete files in both Iceberg runtimes.
     return scanPlanResponseBuilder(scanResponseSpecs(response))
         .withPlanStatus(response.planStatus())
-        .withPlanId(response.planId())
+        .withPlanId(planId)
         .withPlanTasks(response.planTasks())
         .withFileScanTasks(response.fileScanTasks())
         .withErrorResponse(response.errorResponse())
@@ -378,12 +387,18 @@ public class IcebergRESTUtils {
   /** Creates a scan response builder with specs on both supported Iceberg runtimes. */
   static PlanTableScanResponse.Builder scanPlanResponseBuilder(
       @Nullable Map<Integer, PartitionSpec> specs) {
-    return SCAN_RESPONSE_WITH_SPECS.get().invoke(PlanTableScanResponse.builder(), specs);
+    return withScanResponseSpecs(PlanTableScanResponse.builder(), specs);
+  }
+
+  /** Sets the complete spec map on a scan response builder in either Iceberg runtime. */
+  static <B extends BaseScanTaskResponse.Builder<B, ?>> B withScanResponseSpecs(
+      B builder, @Nullable Map<Integer, PartitionSpec> specs) {
+    return SCAN_RESPONSE_WITH_SPECS.get().invoke(builder, specs);
   }
 
   /** Returns the full response spec map, including historical specs not referenced by tasks. */
   @Nullable
-  static Map<Integer, PartitionSpec> scanResponseSpecs(PlanTableScanResponse response) {
+  static Map<Integer, PartitionSpec> scanResponseSpecs(BaseScanTaskResponse response) {
     return SCAN_RESPONSE_SPECS.get().invoke(response);
   }
 

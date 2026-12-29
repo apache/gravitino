@@ -322,6 +322,7 @@ CREATE TABLE IF NOT EXISTS table_maintenance_action (
     job_id BIGINT,
     table_id BIGINT NOT NULL,
     policy_id BIGINT NOT NULL,
+    policy_type VARCHAR(64) NOT NULL,
     before_metrics_id BIGINT,
     after_metrics_id BIGINT,
     created_at BIGINT NOT NULL,
@@ -347,6 +348,7 @@ CREATE TABLE IF NOT EXISTS table_snapshot_metrics (
     metrics_id BIGSERIAL PRIMARY KEY,
     table_id BIGINT NOT NULL,
     policy_id BIGINT NOT NULL,
+    policy_type VARCHAR(64) NOT NULL,
     snapshot_id BIGINT NOT NULL,
     metrics_value TEXT NOT NULL,
     created_at BIGINT NOT NULL
@@ -877,8 +879,9 @@ CREATE TABLE IF NOT EXISTS glossary_term_binding (
     term_id BIGINT NOT NULL,
     target_type VARCHAR(64) NOT NULL,
     target_id BIGINT NOT NULL,
+    view_column_name VARCHAR(300) NOT NULL DEFAULT '',
     deleted_at BIGINT NOT NULL DEFAULT 0,
-    PRIMARY KEY (term_id, target_type, target_id, deleted_at)
+    PRIMARY KEY (term_id, target_type, target_id, view_column_name, deleted_at)
 );
 CREATE INDEX IF NOT EXISTS idx_glossary_binding_target ON glossary_term_binding (target_type, target_id, deleted_at);
 CREATE INDEX IF NOT EXISTS idx_glossary_binding_metalake ON glossary_term_binding (metalake_id, deleted_at);
@@ -886,8 +889,9 @@ CREATE INDEX IF NOT EXISTS idx_glossary_binding_deleted ON glossary_term_binding
 COMMENT ON TABLE glossary_term_binding IS 'glossary term bindings to metadata objects and semantic-model metrics';
 COMMENT ON COLUMN glossary_term_binding.metalake_id IS 'owning metalake id';
 COMMENT ON COLUMN glossary_term_binding.term_id IS 'bound glossary term id';
-COMMENT ON COLUMN glossary_term_binding.target_type IS 'binding target type (CATALOG, SCHEMA, TABLE, VIEW, COLUMN, FILESET, TOPIC, MODEL, SEMANTIC_MODEL, or METRIC)';
+COMMENT ON COLUMN glossary_term_binding.target_type IS 'binding target type (CATALOG, SCHEMA, TABLE, VIEW, COLUMN, VIEW_COLUMN, FILESET, TOPIC, MODEL, SEMANTIC_MODEL, or METRIC)';
 COMMENT ON COLUMN glossary_term_binding.target_id IS 'stable id of the bound metadata object, table column, or semantic-model metric';
+COMMENT ON COLUMN glossary_term_binding.view_column_name IS 'view output name for VIEW_COLUMN targets, empty for all other targets';
 COMMENT ON COLUMN glossary_term_binding.deleted_at IS 'retirement time in epoch milliseconds, advanced past retained generations to avoid collisions, 0 means live';
 
 CREATE INDEX IF NOT EXISTS idx_column_id_live_version ON table_column_version_info (column_id, table_id, table_version) WHERE deleted_at = 0;
@@ -991,3 +995,21 @@ WHERE a.deleted_at = 0
       WHERE r.metalake_id = a.metalake_id AND r.member_type = 'KNOWLEDGE_BASE_ARTICLE'
         AND r.member_id = a.article_id AND r.deleted_at = 0
   );
+
+-- Snapshot policy type onto maintenance history so metrics stay interpretable after policy deletion.
+ALTER TABLE table_maintenance_action ADD COLUMN IF NOT EXISTS policy_type VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE table_snapshot_metrics ADD COLUMN IF NOT EXISTS policy_type VARCHAR(64) NOT NULL DEFAULT '';
+COMMENT ON COLUMN table_maintenance_action.policy_type IS 'policy type snapshot, kept after the policy is deleted';
+COMMENT ON COLUMN table_snapshot_metrics.policy_type IS 'policy type snapshot, kept after the policy is deleted';
+
+UPDATE table_maintenance_action a
+SET policy_type = p.policy_type
+FROM policy_meta p
+WHERE a.policy_id = p.policy_id
+  AND a.policy_type = '';
+
+UPDATE table_snapshot_metrics m
+SET policy_type = p.policy_type
+FROM policy_meta p
+WHERE m.policy_id = p.policy_id
+  AND m.policy_type = '';

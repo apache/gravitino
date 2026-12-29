@@ -54,6 +54,7 @@ import org.apache.gravitino.dto.responses.SchemaResponse;
 import org.apache.gravitino.dto.responses.TableResponse;
 import org.apache.gravitino.exceptions.NoSuchPartitionException;
 import org.apache.gravitino.exceptions.PartitionAlreadyExistsException;
+import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.SupportsPartitions;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.expressions.literals.Literal;
@@ -285,5 +286,43 @@ public class TestRelationalTable extends TestRelationalCatalog {
     DropResponse notExistResp = new DropResponse(false);
     buildMockResource(Method.DELETE, partitionPath, null, notExistResp, SC_OK);
     Assertions.assertFalse(table.supportPartitions().dropPartition(partitionName));
+  }
+
+  @Test
+  public void testLoadTablePreservesGeneratedColumn() throws JsonProcessingException {
+    NameIdentifier tableId = NameIdentifier.of(schemaName, "generated_col_table");
+    String tablePath =
+        withSlash(
+            RelationalCatalog.formatTableRequestPath(
+                    Namespace.of(metalakeName, catalogName, schemaName))
+                + "/"
+                + tableId.name());
+    ColumnDTO[] columns =
+        new ColumnDTO[] {
+          ColumnDTO.builder().withName("ordinary").withDataType(Types.IntegerType.get()).build(),
+          ColumnDTO.builder()
+              .withName("computed")
+              .withDataType(Types.IntegerType.get())
+              .withGenerated(true)
+              .build()
+        };
+    TableDTO mockedTable =
+        createMockTable(
+            tableId.name(),
+            columns,
+            "comment",
+            Collections.emptyMap(),
+            new Partitioning[0],
+            DistributionDTO.NONE,
+            SortOrderDTO.EMPTY_SORT);
+    buildMockResource(Method.GET, tablePath, null, new TableResponse(mockedTable), SC_OK);
+
+    Table loaded = catalog.asTableCatalog().loadTable(tableId);
+    Column[] loadedColumns = loaded.columns();
+    Assertions.assertEquals(2, loadedColumns.length);
+    Assertions.assertInstanceOf(GenericColumn.class, loadedColumns[1]);
+    Assertions.assertFalse(loadedColumns[0].generated());
+    Assertions.assertTrue(loadedColumns[1].generated());
+    Assertions.assertEquals(Column.DEFAULT_VALUE_NOT_SET, loadedColumns[1].defaultValue());
   }
 }
