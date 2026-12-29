@@ -124,7 +124,8 @@ public final class OntologyReferences {
           visit(
               node.path("linkMappings"),
               path + ".linkMappings",
-              (link, linkPath) -> checkLinkMapping(link, concept, linkPath, 1, null));
+              (link, linkPath) ->
+                  checkLinkMapping(link, concept, linkPath, 1, null, Collections.emptyMap()));
         });
   }
 
@@ -319,7 +320,12 @@ public final class OntologyReferences {
   }
 
   private void checkLinkMapping(
-      JsonNode node, String concept, String path, int depth, @Nullable JsonNode parentRoles) {
+      JsonNode node,
+      String concept,
+      String path,
+      int depth,
+      @Nullable JsonNode parentRoles,
+      Map<Integer, String> unnamedRoles) {
     JsonNode relationship = null;
     if (node.has("relationship")) {
       String name = node.path("relationship").asText();
@@ -332,13 +338,10 @@ public final class OntologyReferences {
       }
       // The first role is always the concept of this link tree.
       for (int i = 0; parentRoles != null && i < parentRoles.size(); i++) {
-        String parent = parentRoles.get(i).path("concept").asText();
-        String child = relationship.path("roles").get(i).path("concept").asText();
-        if (!related(parent, child)) {
-          throw new IllegalOntologyMappingException(
-              "%s.relationship: '%s' expects '%s' at position %s of the parent tuple, found '%s'",
-              path, name, child, i + 2, parent);
-        }
+        checkSharedRole(name, relationship, i, parentRoles.get(i).path("concept").asText(), path);
+      }
+      for (Map.Entry<Integer, String> role : unnamedRoles.entrySet()) {
+        checkSharedRole(name, relationship, role.getKey(), role.getValue(), path);
       }
     }
     JsonNode object = node.path("objectMapping");
@@ -351,12 +354,31 @@ public final class OntologyReferences {
       }
     }
     checkObjectMapping(object, expected, path + ".objectMapping");
-    // An unnamed intermediate link must not discard the last declared tuple.
+    // Keep explicit objects between named links, including across gaps with no declared type.
+    // Index zero in roles is the second tuple position, after the implicit root concept.
+    Map<Integer, String> childRoles;
+    if (depth > 1 && relationship == null && object.has("concept")) {
+      childRoles = new LinkedHashMap<>(unnamedRoles);
+      childRoles.put(depth - 2, object.get("concept").asText());
+    } else {
+      childRoles = unnamedRoles;
+    }
     JsonNode prefix = relationship == null ? parentRoles : relationship.path("roles");
     visit(
         node.path("children"),
         path + ".children",
-        (child, childPath) -> checkLinkMapping(child, concept, childPath, depth + 1, prefix));
+        (child, childPath) ->
+            checkLinkMapping(child, concept, childPath, depth + 1, prefix, childRoles));
+  }
+
+  private void checkSharedRole(
+      String name, JsonNode relationship, int index, String parent, String path) {
+    String child = relationship.path("roles").get(index).path("concept").asText();
+    if (!related(parent, child)) {
+      throw new IllegalOntologyMappingException(
+          "%s.relationship: '%s' expects '%s' at position %s of the parent tuple, found '%s'",
+          path, name, child, index + 2, parent);
+    }
   }
 
   private boolean related(String left, String right) {

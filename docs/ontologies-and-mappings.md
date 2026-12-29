@@ -25,6 +25,8 @@ of participants in a link mapping. It stores the model expressions as written.
 In a link mapping, an explicit `concept` must match the role it fills or be a supertype or subtype
 of that role. The same rule applies to each position shared by a parent and child relationship.
 An intermediate link without a relationship name preserves the roles of the nearest named ancestor.
+If its object mapping specifies a concept, that concept must also fit the corresponding position
+in each descendant relationship.
 
 When a relationship name in a mapping contains a dot (`.`), Gravitino splits it at the first dot and
 treats the prefix as a declaring concept name, matching the Ossie validator. To reference a
