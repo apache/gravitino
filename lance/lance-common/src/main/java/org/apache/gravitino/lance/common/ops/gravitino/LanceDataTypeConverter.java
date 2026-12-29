@@ -232,6 +232,22 @@ public class LanceDataTypeConverter implements DataTypeConverter<ArrowType, Fiel
 
   @Override
   public Type toGravitino(Field arrowField) {
+    // Validate the entire tree once, including children of fields preserved as opaque Arrow JSON.
+    rejectDictionaryFields(arrowField, arrowField.getName());
+    return convertField(arrowField);
+  }
+
+  private static void rejectDictionaryFields(Field field, String path) {
+    Preconditions.checkArgument(
+        field.getDictionary() == null,
+        "Dictionary-encoded Arrow column '%s' is not supported; use the underlying value type instead",
+        path);
+    for (Field child : field.getChildren()) {
+      rejectDictionaryFields(child, path + "." + child.getName());
+    }
+  }
+
+  private Type convertField(Field arrowField) {
     Optional<String> blobType = LanceBlobTypes.toCatalogString(arrowField);
     if (blobType.isPresent()) {
       return Types.ExternalType.of(blobType.get());
@@ -248,13 +264,13 @@ public class LanceDataTypeConverter implements DataTypeConverter<ArrowType, Fiel
     switch (fieldType.getType().getTypeID()) {
       case Map:
         Field structField = arrowField.getChildren().get(0);
-        Type keyType = toGravitino(structField.getChildren().get(0));
-        Type valueType = toGravitino(structField.getChildren().get(1));
+        Type keyType = convertField(structField.getChildren().get(0));
+        Type valueType = convertField(structField.getChildren().get(1));
         boolean valueNullable = structField.getChildren().get(1).isNullable();
         return Types.MapType.of(keyType, valueType, valueNullable);
 
       case List:
-        Type elementType = toGravitino(arrowField.getChildren().get(0));
+        Type elementType = convertField(arrowField.getChildren().get(0));
         boolean containsNull = arrowField.getChildren().get(0).isNullable();
         return Types.ListType.of(elementType, containsNull);
 
@@ -265,14 +281,14 @@ public class LanceDataTypeConverter implements DataTypeConverter<ArrowType, Fiel
                     child ->
                         Types.StructType.Field.of(
                             child.getName(),
-                            toGravitino(child),
+                            convertField(child),
                             child.isNullable(),
                             null /*comment*/))
                 .toArray(Types.StructType.Field[]::new);
         return Types.StructType.of(fields);
 
       case Union:
-        List<Type> types = arrowField.getChildren().stream().map(this::toGravitino).toList();
+        List<Type> types = arrowField.getChildren().stream().map(this::convertField).toList();
         return Types.UnionType.of(types.toArray(new Type[0]));
 
       case Bool:

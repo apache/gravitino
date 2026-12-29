@@ -407,7 +407,6 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     List<Column> columns = new ArrayList<>();
 
     for (Field field : arrowSchema.getFields()) {
-      rejectDictionaryFields(field, field.getName());
       columns.add(
           Column.of(
               field.getName(),
@@ -418,16 +417,6 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
               DEFAULT_VALUE_NOT_SET));
     }
     return columns;
-  }
-
-  private static void rejectDictionaryFields(Field field, String path) {
-    Preconditions.checkArgument(
-        field.getDictionary() == null,
-        "Dictionary-encoded Arrow column '%s' is not supported; use the underlying value type instead",
-        path);
-    for (Field child : field.getChildren()) {
-      rejectDictionaryFields(child, path + "." + child.getName());
-    }
   }
 
   private JsonArrowSchema toJsonArrowSchema(Column[] columns) {

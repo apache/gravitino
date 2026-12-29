@@ -299,6 +299,23 @@ public class TestHiddenPropertyMaskUtils {
   }
 
   @Test
+  void testExactPublicPropertyTakesPrecedenceOverStoragePrefix() {
+    String key = "lance.storage.account_region";
+    PropertiesMetadata metadata =
+        () ->
+            Map.of(
+                "lance.storage.",
+                PropertyEntry.stringOptionalPropertyPrefixEntry(
+                    "lance.storage.", "Storage options", false, null, false, false),
+                key,
+                PropertyEntry.stringOptionalPropertyEntry(
+                    key, "Public region", false, null, false));
+    Map<String, String> raw = Map.of(key, "west");
+    Assertions.assertEquals(raw, HiddenPropertyMaskUtils.maskHiddenProperties(raw, metadata));
+    Assertions.assertFalse(SecretPropertyUtils.shouldRecoverSensitiveNamedSecret(key, metadata));
+  }
+
+  @Test
   void testPrefixDeclaredPropertyMasksSensitiveNamesOnly() {
     PropertiesMetadata metadata =
         () ->

@@ -19,18 +19,13 @@
 
 package org.apache.gravitino.audit;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.google.common.collect.ImmutableSet;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import org.apache.gravitino.json.JsonUtils;
+import org.apache.gravitino.utils.JsonObjectRedactor;
 import org.apache.gravitino.utils.RequestContext;
 
 /**
@@ -49,17 +44,6 @@ public final class AuditLogRedactor {
   private static final Set<String> MASKED_CUSTOM_INFO_KEYS =
       ImmutableSet.of(
           "authorization", "cookie", "x-amz-security-token", "s3.access-key-id", "jdbc-password");
-
-  /**
-   * Mapper for nested JSON redaction. Fails on trailing tokens and duplicate object keys so
-   * concatenated or shadowed fields cannot bypass redaction.
-   */
-  private static final ObjectMapper NESTED_JSON_MAPPER =
-      JsonUtils.anyFieldMapper()
-          .copy()
-          .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-          .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-          .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
 
   /**
    * Parameter keys whose values are expected to carry nested key-value maps (such as JSON objects).
@@ -147,60 +131,11 @@ public final class AuditLogRedactor {
     if (trimmed.isEmpty()) {
       return value;
     }
-    return redactNestedJsonValue(value, isMapBagKey);
-  }
-
-  private static String redactNestedJsonValue(String value, boolean failClosed) {
     try {
-      JsonNode root = NESTED_JSON_MAPPER.readTree(value);
-      if (!root.isObject()) {
-        return failClosed ? REDACTED_VALUE : value;
-      }
-      RedactedJson result = redactJsonNode(root);
-      return result.changed ? NESTED_JSON_MAPPER.writeValueAsString(result.node) : value;
-    } catch (Exception ignored) {
-      return failClosed ? REDACTED_VALUE : value;
-    }
-  }
-
-  private static RedactedJson redactJsonNode(JsonNode node) {
-    if (node.isObject()) {
-      ObjectNode copy = JsonNodeFactory.instance.objectNode();
-      boolean changed = false;
-      for (Map.Entry<String, JsonNode> entry : node.properties()) {
-        String fieldName = entry.getKey();
-        JsonNode fieldValue = entry.getValue();
-        if (isSensitiveKey(fieldName)) {
-          copy.put(fieldName, REDACTED_VALUE);
-          changed = true;
-        } else {
-          RedactedJson child = redactJsonNode(fieldValue);
-          copy.set(fieldName, child.node);
-          changed |= child.changed;
-        }
-      }
-      return new RedactedJson(copy, changed);
-    }
-    if (node.isArray()) {
-      ArrayNode copy = JsonNodeFactory.instance.arrayNode(node.size());
-      boolean changed = false;
-      for (JsonNode element : node) {
-        RedactedJson child = redactJsonNode(element);
-        copy.add(child.node);
-        changed |= child.changed;
-      }
-      return new RedactedJson(copy, changed);
-    }
-    return new RedactedJson(node, false);
-  }
-
-  private static final class RedactedJson {
-    private final JsonNode node;
-    private final boolean changed;
-
-    private RedactedJson(JsonNode node, boolean changed) {
-      this.node = node;
-      this.changed = changed;
+      return JsonObjectRedactor.redact(value, (name, node) -> isSensitiveKey(name), REDACTED_VALUE);
+    } catch (JsonProcessingException | RuntimeException ignored) {
+      // Only known map parameters are required to be JSON. Never log parser input.
+      return isMapBagKey ? REDACTED_VALUE : value;
     }
   }
 

@@ -74,7 +74,9 @@ import org.apache.arrow.vector.IntVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.ipc.ArrowReader;
 import org.apache.arrow.vector.types.pojo.ArrowType;
+import org.apache.arrow.vector.types.pojo.DictionaryEncoding;
 import org.apache.arrow.vector.types.pojo.Field;
+import org.apache.arrow.vector.types.pojo.FieldType;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
@@ -1686,6 +1688,41 @@ public class TestLanceTableOperations {
     inOrder.verify(alterDataset).createIndex(any(IndexOptions.class));
     inOrder.verify(alterDataset).getVersion();
     verify(store, Mockito.times(2))
+        .update(eq(ident), eq(TableEntity.class), eq(Entity.EntityType.TABLE), any());
+  }
+
+  @Test
+  void testDictionarySchemaDoesNotRepairOrAlterRegisteredTable() throws Exception {
+    NameIdentifier ident = NameIdentifier.of("schema", "table");
+    String location = tempDir.resolve("dictionary").toString();
+    AtomicReference<TableEntity> stored =
+        new AtomicReference<>(
+            tableEntity(
+                ident,
+                List.of(),
+                Map.of(Table.PROPERTY_LOCATION, location, LANCE_TABLE_REGISTER, "true")));
+    stubMutableTable(ident, stored);
+    var index = new ArrowType.Int(32, true);
+    var type = new FieldType(true, index, new DictionaryEncoding(0, false, index));
+    Dataset dataset = mock(Dataset.class);
+    when(dataset.version()).thenReturn(3L);
+    when(dataset.getSchema())
+        .thenReturn(new Schema(List.of(new Field("category", type, List.of()))));
+    Mockito.doReturn(dataset).when(lanceTableOps).openDataset(location, Map.of());
+
+    // Ordinary loads keep stored metadata on refresh failure. Alters must stop before writing.
+    Assertions.assertEquals(0, lanceTableOps.loadTable(ident).columns().length);
+    IllegalStateException failure =
+        Assertions.assertThrows(
+            IllegalStateException.class,
+            () ->
+                lanceTableOps.alterTable(
+                    ident, TableChange.deleteColumn(new String[] {"category"}, false)));
+    Assertions.assertInstanceOf(IllegalArgumentException.class, failure.getCause());
+    Assertions.assertTrue(failure.getCause().getMessage().contains("category"));
+    verify(dataset, Mockito.times(2)).getSchema();
+    verify(dataset, Mockito.times(2)).close();
+    verify(store, never())
         .update(eq(ident), eq(TableEntity.class), eq(Entity.EntityType.TABLE), any());
   }
 

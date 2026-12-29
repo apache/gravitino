@@ -39,6 +39,7 @@ import org.apache.gravitino.credential.S3SecretKeyCredential;
 import org.apache.gravitino.storage.AWSProperties;
 import org.apache.gravitino.storage.AzureProperties;
 import org.apache.gravitino.storage.COSProperties;
+import org.apache.gravitino.storage.LanceProperties;
 import org.apache.gravitino.storage.OSSProperties;
 import org.apache.gravitino.storage.S3Properties;
 
@@ -169,20 +170,21 @@ public final class StaticCredentialSecretKeys {
     return keys;
   }
 
-  /** Returns a copy of {@code secrets} with keys in {@code keysToOmit} removed. */
+  /** Omits static credential keys and sensitive Lance storage options before resolution. */
   static Map<String, String> omit(
       @Nullable Map<String, String> secrets, @Nullable Set<String> keysToOmit) {
     if (secrets == null || secrets.isEmpty()) {
       return ImmutableMap.of();
     }
     Set<String> omit = keysToOmit == null ? ALL_STATIC_CREDENTIAL_SECRET_KEYS : keysToOmit;
-    if (omit.isEmpty()) {
-      return ImmutableMap.copyOf(secrets);
-    }
     Map<String, String> filtered = new HashMap<>();
     for (Map.Entry<String, String> entry : secrets.entrySet()) {
       String key = entry.getKey();
-      if (key == null || omit.contains(key)) {
+      if (key == null
+          || entry.getValue() == null
+          || omit.contains(key)
+          || (key.startsWith(LanceProperties.STORAGE_OPTIONS_PREFIX)
+              && SecretPropertyUtils.isSensitivePropertyKey(key))) {
         continue;
       }
       filtered.put(key, entry.getValue());

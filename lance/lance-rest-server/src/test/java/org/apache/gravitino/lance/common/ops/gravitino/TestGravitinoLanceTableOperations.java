@@ -311,6 +311,7 @@ class TestGravitinoLanceTableOperations {
     Object previous = FieldUtils.readField(env, "secretManager", true);
     try {
       var manager = Mockito.mock(SecretManager.class);
+      Mockito.when(manager.toPlaintextProperties(Mockito.anyMap())).thenCallRealMethod();
       Mockito.when(manager.readSecret(SecretUrn.parse(regionUrn)))
           .thenReturn("test-region")
           .thenThrow(new IllegalStateException("Fixture provider unavailable"));

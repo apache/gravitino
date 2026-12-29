@@ -389,7 +389,8 @@ writing them takes `MODIFY_TABLE`. Model versions follow the model: `USE_MODEL` 
 alter or delete. Fetching plaintext secrets (`getSecrets`) requires owning the metalake or holding
 `USE_SECRETS`. Canonical static credential keys on that object (and catalog keys implied by
 its effective providers) are included only when the caller is the metalake owner or also holds
-`INCLUDE_CREDENTIAL_SECRETS`. Typos and non-canonical aliases are not treated as static
+`INCLUDE_CREDENTIAL_SECRETS`. The same check applies to sensitive-named `lance.storage.*`
+options stored in metadata. Other typos and non-canonical aliases are not treated as static
 credential keys for this filter. Catalog and fileset credential vending (`getCredentials`)
 always require metadata access (filesets keep path-based read/write checks). Static providers
 also need both `USE_SECRETS` and `INCLUDE_CREDENTIAL_SECRETS`, or metalake ownership; token

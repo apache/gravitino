@@ -81,9 +81,9 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
    * Returns plaintext secret properties for the given metadata object.
    *
    * <p>When {@code includeStaticCredentials} is {@code false}, static credential keys that apply to
-   * this object (declared in its {@link PropertiesMetadata} and/or used by an enabled static {@code
-   * credential-providers} entry, including providers inferred by the catalog) are omitted. Other
-   * secrets remain.
+   * this object and sensitive-named Lance storage options are omitted before resolving secret
+   * references. See {@link SecretPropertyUtils#omitStaticCredentialSecrets} for the selection
+   * rules.
    *
    * @param identifier The entity name identifier.
    * @param entityType The entity type.
@@ -93,14 +93,14 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
   public Map<String, String> getSecrets(
       NameIdentifier identifier, Entity.EntityType entityType, boolean includeStaticCredentials) {
     RawPropertiesAndMetadata loaded = loadRawPropertiesAndMetadata(identifier, entityType);
-    Map<String, String> secrets =
-        SecretPropertyUtils.buildSecrets(secretManager, loaded.rawProperties, loaded.metadata);
-    if (!includeStaticCredentials) {
-      secrets =
-          SecretPropertyUtils.omitStaticCredentialSecrets(
-              secrets, loaded.metadata, loaded.propertiesForStaticCredentialOmit);
-    }
-    return secrets;
+    // Filter raw keys before contacting providers. An omitted credential may be unavailable
+    // and must not prevent the caller from reading other secrets.
+    Map<String, String> allowed =
+        includeStaticCredentials
+            ? loaded.rawProperties
+            : SecretPropertyUtils.omitStaticCredentialSecrets(
+                loaded.rawProperties, loaded.metadata, loaded.propertiesForStaticCredentialOmit);
+    return SecretPropertyUtils.buildSecrets(secretManager, allowed, loaded.metadata);
   }
 
   /**

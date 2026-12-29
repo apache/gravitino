@@ -33,6 +33,7 @@ import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.connector.PropertiesMetadata;
 import org.apache.gravitino.connector.PropertyEntry;
+import org.apache.gravitino.storage.LanceProperties;
 
 /**
  * Helpers for secret-related entity property handling and request validation.
@@ -41,8 +42,6 @@ import org.apache.gravitino.connector.PropertyEntry;
  * (build/write/rollback) and secret-key uniqueness checks rather than property assembly.
  */
 public final class SecretPropertyUtils {
-
-  private static final String LANCE_STORAGE_OPTIONS_PREFIX = "lance.storage.";
 
   /** Empty metadata: every property key is undeclared (used for historical fuzzy recovery). */
   private static final PropertiesMetadata EMPTY_PROPERTIES_METADATA =
@@ -120,9 +119,24 @@ public final class SecretPropertyUtils {
     if (metadata.isHiddenProperty(key)) {
       return true;
     }
-    return (!metadata.containsProperty(key)
-            || (key.startsWith(LANCE_STORAGE_OPTIONS_PREFIX) && !metadata.hasExactProperty(key)))
-        && isSensitivePropertyKey(key);
+    return shouldMaskByName(key, metadata);
+  }
+
+  /**
+   * Tests a non-hidden, non-reserved property after the caller has classified its visibility. Exact
+   * declarations take precedence over the Lance storage prefix.
+   *
+   * @param key property name
+   * @param metadata property declarations for this object
+   * @return whether to mask and recover this property based on its name
+   */
+  public static boolean shouldMaskByName(String key, PropertiesMetadata metadata) {
+    if (!isSensitivePropertyKey(key)) {
+      return false;
+    }
+    return key.startsWith(LanceProperties.STORAGE_OPTIONS_PREFIX)
+        ? metadata.getNonPrefixEntry(key).isEmpty()
+        : !metadata.containsProperty(key);
   }
 
   /**
@@ -431,7 +445,9 @@ public final class SecretPropertyUtils {
    * raw entity map, so keys for inferred static providers are omitted even when undeclared in
    * {@code metadata}.
    *
-   * @param secrets plaintext secrets
+   * <p>Sensitive-named Lance storage options are also omitted, including unresolved URNs.
+   *
+   * @param secrets raw properties or plaintext secrets
    * @param metadata properties metadata for the object, or null when unavailable
    * @param propertiesWithProviders properties that carry {@code credential-providers} (explicit or
    *     inferred) and/or stored static credential keys, or null
@@ -442,22 +458,6 @@ public final class SecretPropertyUtils {
       @Nullable PropertiesMetadata metadata,
       @Nullable Map<String, String> propertiesWithProviders) {
     Set<String> keysToOmit = resolveStaticCredentialKeysToOmit(metadata, propertiesWithProviders);
-    if (secrets != null && !secrets.isEmpty()) {
-      Set<String> extraKeys = null;
-      for (String key : secrets.keySet()) {
-        if (key != null
-            && key.startsWith(LANCE_STORAGE_OPTIONS_PREFIX)
-            && isSensitivePropertyKey(key)) {
-          if (extraKeys == null) {
-            extraKeys = new HashSet<>(keysToOmit);
-          }
-          extraKeys.add(key);
-        }
-      }
-      if (extraKeys != null) {
-        keysToOmit = extraKeys;
-      }
-    }
     return StaticCredentialSecretKeys.omit(secrets, keysToOmit);
   }
 

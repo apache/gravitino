@@ -171,6 +171,15 @@ public class TestAuditLogRedactor {
   }
 
   @Test
+  void testNestedArrayRedactsEveryMatchingField() {
+    String raw =
+        "{\"items\":[{\"secret\":{\"value\":1}},{\"token\":\"value\",\"region\":\"west\"}]}";
+    Assertions.assertEquals(
+        "{\"items\":[{\"secret\":\"***\"},{\"token\":\"***\",\"region\":\"west\"}]}",
+        AuditLogRedactor.redactValue("properties", raw));
+  }
+
+  @Test
   public void testMalformedNestedMapBagValueFailsClosed() {
     Assertions.assertEquals(
         AuditLogRedactor.REDACTED_VALUE,

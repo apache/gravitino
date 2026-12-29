@@ -38,7 +38,6 @@ import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.secret.SecretManager;
 import org.apache.gravitino.secret.SecretPropertyUtils;
-import org.apache.gravitino.secret.SecretUrn;
 
 /**
  * A Table class to represent a table metadata object that combines the metadata both from {@link
@@ -181,15 +180,7 @@ public final class EntityCombinedTable implements Table {
     if (!includeStaticCredentials) {
       selected = SecretPropertyUtils.omitStaticCredentialSecrets(selected, null, raw);
     }
-    Map<String, String> resolved = new HashMap<>();
-    selected.forEach(
-        (key, value) ->
-            resolved.put(
-                key,
-                SecretPropertyUtils.isSecretProperty(key, value)
-                    ? secretManager.readSecret(SecretUrn.parse(value))
-                    : value));
-    return resolved;
+    return secretManager.toPlaintextProperties(selected);
   }
 
   @Override

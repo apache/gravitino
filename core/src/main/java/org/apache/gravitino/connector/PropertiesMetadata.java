@@ -108,16 +108,6 @@ public interface PropertiesMetadata {
   }
 
   /**
-   * Checks whether the specified property is explicitly declared as a non-prefix (exact) entry.
-   *
-   * @param propertyName the name of the property to check
-   * @return true if an exact non-prefix property entry exists, false otherwise
-   */
-  default boolean hasExactProperty(String propertyName) {
-    return getNonPrefixEntry(propertyName).isPresent();
-  }
-
-  /**
    * Get the value of the property from the given properties map.
    *
    * @param properties The properties map.

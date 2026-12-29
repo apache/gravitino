@@ -24,6 +24,7 @@ import static org.apache.gravitino.TestCatalog.PROPERTY_KEY2;
 import static org.apache.gravitino.TestCatalog.PROPERTY_KEY5_PREFIX;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
@@ -36,6 +37,7 @@ import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
+import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.catalog.CatalogManager;
@@ -50,6 +52,7 @@ import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.BaseMetalake;
+import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SchemaVersion;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Representation;
@@ -174,6 +177,28 @@ public class TestSecretPropertyOperationDispatcher extends TestOperationDispatch
     Assertions.assertFalse(withoutInclude.containsKey(S3Properties.GRAVITINO_S3_ACCESS_KEY_ID));
     Assertions.assertFalse(withoutInclude.containsKey(S3Properties.GRAVITINO_S3_SECRET_ACCESS_KEY));
     Assertions.assertEquals("keep-me", withoutInclude.get("custom-token"));
+  }
+
+  @Test
+  void testOmittedStorageCredentialDoesNotContactProvider() throws Exception {
+    NameIdentifier id = NameIdentifier.of(metalake, catalog, SCHEMA);
+    EntityStore store = mock(EntityStore.class);
+    SchemaEntity schema = mock(SchemaEntity.class);
+    String key = "lance.storage.aws_secret_access_key";
+    String urn = "urn:gravitino-secret:memory:schema:5:" + key;
+    when(schema.properties()).thenReturn(Map.of(key, urn, "custom-token", "keep"));
+    when(store.get(id, Entity.EntityType.SCHEMA, SchemaEntity.class)).thenReturn(schema);
+    SecretManager sm = mock(SecretManager.class);
+    when(sm.readSecret(SecretUrn.parse(urn)))
+        .thenThrow(new IllegalArgumentException("unavailable test provider"));
+    SecretPropertyOperationDispatcher dispatcher =
+        new SecretPropertyOperationDispatcher(catalogManager, store, idGenerator, sm);
+    Assertions.assertEquals(
+        Map.of("custom-token", "keep"), dispatcher.getSecrets(id, Entity.EntityType.SCHEMA, false));
+    verifyNoInteractions(sm);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> dispatcher.getSecrets(id, Entity.EntityType.SCHEMA, true));
   }
 
   @Test
