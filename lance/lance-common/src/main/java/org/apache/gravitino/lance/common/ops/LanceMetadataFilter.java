@@ -19,6 +19,7 @@
 package org.apache.gravitino.lance.common.ops;
 
 import java.util.List;
+import org.apache.gravitino.Entity;
 
 /** Filters Lance metadata before pagination; {@link #NOOP} keeps authorization-disabled lists. */
 public interface LanceMetadataFilter {
@@ -58,5 +59,29 @@ public interface LanceMetadataFilter {
   default List<String> filterTables(
       String catalogName, String schemaName, List<String> tableNames) {
     return tableNames;
+  }
+
+  /**
+   * Returns whether the current caller may resolve secrets on the target metadata object.
+   *
+   * @param entityType the entity type (catalog, schema, or table).
+   * @param names the entity name segments below the metalake.
+   * @return true when the caller may resolve secrets; defaults to true when authorization is off.
+   */
+  default boolean canUseSecrets(Entity.EntityType entityType, String... names) {
+    return true;
+  }
+
+  /**
+   * Returns whether the current caller may include static credential secrets when resolving secrets
+   * on the target metadata object.
+   *
+   * @param entityType the entity type (catalog, schema, or table).
+   * @param names the entity name segments below the metalake.
+   * @return true when static credential secrets may be included; defaults to true when
+   *     authorization is off.
+   */
+  default boolean canIncludeCredentialSecrets(Entity.EntityType entityType, String... names) {
+    return true;
   }
 }

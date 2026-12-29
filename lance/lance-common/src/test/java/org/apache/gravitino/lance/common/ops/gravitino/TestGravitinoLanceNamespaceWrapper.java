@@ -36,6 +36,7 @@ import org.apache.gravitino.catalog.CatalogDispatcher;
 import org.apache.gravitino.catalog.SchemaDispatcher;
 import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.lance.common.config.LanceConfig;
+import org.apache.gravitino.lance.common.ops.LanceMetadataFilter;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.TableCatalog;
 import org.apache.gravitino.secret.SecretPropertyOperationDispatcher;
@@ -450,6 +451,100 @@ public class TestGravitinoLanceNamespaceWrapper {
     Map<String, String> schemaMerged = wrapper.schemaPropsWithSecrets(catalog, "test_schema");
     Assertions.assertEquals("s1", schemaMerged.get("visible"));
     Assertions.assertEquals("from-dispatcher-schema", schemaMerged.get("schema-pwd"));
+  }
+
+  @Test
+  public void testSecretsRespectMetadataFilterPrivileges() throws Exception {
+    Catalog catalog =
+        createCatalogProxy(
+            Catalog.Type.RELATIONAL,
+            "lakehouse-generic",
+            Map.of("lance.storage.aws_secret_access_key", "******", "visible", "c1"),
+            Map.of());
+    Schema schema = createSchemaProxy(Map.of("visible", "s1", "schema-pwd", "******"), Map.of());
+
+    SecretPropertyOperationDispatcher dispatcher =
+        new SecretPropertyOperationDispatcher(null, null, null, null) {
+          @Override
+          public Map<String, String> getSecrets(
+              NameIdentifier identifier,
+              Entity.EntityType entityType,
+              boolean includeStaticCredentials) {
+            if (entityType == Entity.EntityType.CATALOG) {
+              return includeStaticCredentials
+                  ? Map.of("lance.storage.aws_secret_access_key", "plain-sk", "other", "v")
+                  : Map.of("other", "v");
+            }
+            if (entityType == Entity.EntityType.SCHEMA) {
+              return Map.of("schema-pwd", "plain-schema-pwd");
+            }
+            if (entityType == Entity.EntityType.TABLE) {
+              return includeStaticCredentials
+                  ? Map.of("lance.storage.aws_secret_access_key", "plain-table-sk")
+                  : Map.of();
+            }
+            return Map.of();
+          }
+        };
+    FieldUtils.writeField(
+        GravitinoEnv.getInstance(), "secretPropertyOperationDispatcher", dispatcher, true);
+    SchemaDispatcher schemaDispatcher =
+        (SchemaDispatcher)
+            Proxy.newProxyInstance(
+                SchemaDispatcher.class.getClassLoader(),
+                new Class<?>[] {SchemaDispatcher.class},
+                (proxy, method, args) -> "loadSchema".equals(method.getName()) ? schema : null);
+    FieldUtils.writeField(
+        GravitinoEnv.getInstance(),
+        "catalogDispatcher",
+        Proxy.newProxyInstance(
+            CatalogDispatcher.class.getClassLoader(),
+            new Class<?>[] {CatalogDispatcher.class},
+            (proxy, method, args) -> null),
+        true);
+    FieldUtils.writeField(GravitinoEnv.getInstance(), "schemaDispatcher", schemaDispatcher, true);
+
+    LanceConfig lanceConfig =
+        new LanceConfig(ImmutableMap.of(LanceConfig.METALAKE_NAME.getKey(), "test_metalake"));
+    GravitinoLanceNamespaceWrapper wrapper = new GravitinoLanceNamespaceWrapper(lanceConfig, true);
+    wrapper.asNamespaceOps();
+    wrapper.setCatalogOperator(catalogOperatorReturning(catalog));
+
+    // Caller without USE_SECRETS receives masked values and empty table secrets.
+    wrapper.setMetadataFilter(
+        new LanceMetadataFilter() {
+          @Override
+          public boolean canUseSecrets(Entity.EntityType entityType, String... names) {
+            return false;
+          }
+        });
+    Map<String, String> noSecretCatalog = wrapper.propsWithSecrets(catalog);
+    Assertions.assertEquals("******", noSecretCatalog.get("lance.storage.aws_secret_access_key"));
+    Assertions.assertFalse(noSecretCatalog.containsKey("other"));
+    Map<String, String> noSecretSchema = wrapper.schemaPropsWithSecrets(catalog, "test_schema");
+    Assertions.assertEquals("******", noSecretSchema.get("schema-pwd"));
+    Assertions.assertTrue(
+        wrapper.tableSecrets("test_catalog", NameIdentifier.of("test_schema", "t1")).isEmpty());
+
+    // Caller with USE_SECRETS but without INCLUDE_CREDENTIAL_SECRETS gets non-static secrets only.
+    wrapper.setMetadataFilter(
+        new LanceMetadataFilter() {
+          @Override
+          public boolean canUseSecrets(Entity.EntityType entityType, String... names) {
+            return true;
+          }
+
+          @Override
+          public boolean canIncludeCredentialSecrets(
+              Entity.EntityType entityType, String... names) {
+            return false;
+          }
+        });
+    Map<String, String> nonCredCatalog = wrapper.propsWithSecrets(catalog);
+    Assertions.assertEquals("******", nonCredCatalog.get("lance.storage.aws_secret_access_key"));
+    Assertions.assertEquals("v", nonCredCatalog.get("other"));
+    Assertions.assertTrue(
+        wrapper.tableSecrets("test_catalog", NameIdentifier.of("test_schema", "t1")).isEmpty());
   }
 
   @Test

@@ -244,6 +244,13 @@ public class LanceDataTypeConverter implements DataTypeConverter<ArrowType, Fiel
     }
 
     FieldType fieldType = arrowField.getFieldType();
+    if (fieldType.getDictionary() != null) {
+      throw new IllegalArgumentException(
+          String.format(
+              "Dictionary-encoded Arrow column '%s' is not supported; use the underlying value"
+                  + " type instead",
+              arrowField.getName()));
+    }
 
     switch (fieldType.getType().getTypeID()) {
       case Map:

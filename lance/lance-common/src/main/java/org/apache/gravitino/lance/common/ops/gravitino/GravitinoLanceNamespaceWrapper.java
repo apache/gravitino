@@ -145,33 +145,73 @@ public class GravitinoLanceNamespaceWrapper extends NamespaceWrapper {
   }
 
   /**
-   * Loads catalog secrets for in-process Lance storage config. Passes {@code true} for {@code
-   * includeStaticCredentials}: this is a server-side operational path that must merge the full
-   * secret map (including static credential keys) into properties so Lance can reach object
-   * storage. Caller privilege filtering for static credentials belongs only on the REST {@code
-   * getSecrets} boundary, not here. Lance does not use catalog {@code getCredentials} / credential
-   * vending.
+   * Loads catalog secrets for Lance REST responses when the current caller is authorized via {@code
+   * USE_SECRETS} (and {@code INCLUDE_CREDENTIAL_SECRETS} for static credentials). When
+   * authorization is disabled, {@link LanceMetadataFilter#NOOP} allows full resolution.
    */
   private Map<String, String> catalogSecrets(String catalogName) {
+    if (!metadataFilter().canUseSecrets(Entity.EntityType.CATALOG, catalogName)) {
+      return Map.of();
+    }
+    boolean includeStaticCredentials =
+        metadataFilter().canIncludeCredentialSecrets(Entity.EntityType.CATALOG, catalogName);
     SecretPropertyOperationDispatcher dispatcher = secretDispatcher();
     if (dispatcher != null) {
       return dispatcher.getSecrets(
-          NameIdentifierUtil.ofCatalog(metalakeName, catalogName), Entity.EntityType.CATALOG, true);
+          NameIdentifierUtil.ofCatalog(metalakeName, catalogName),
+          Entity.EntityType.CATALOG,
+          includeStaticCredentials);
     }
     return loadCatalog(catalogName).supportsSecrets().getSecrets();
   }
 
   /**
-   * Loads schema secrets for in-process Lance storage config. Same rationale as {@link
-   * #catalogSecrets(String)}: always include static credentials for operational merge.
+   * Loads schema secrets for Lance REST responses when the current caller is authorized via {@code
+   * USE_SECRETS} (and {@code INCLUDE_CREDENTIAL_SECRETS} for static credentials).
    */
   private Map<String, String> schemaSecrets(String catalogName, String schemaName) {
+    if (!metadataFilter().canUseSecrets(Entity.EntityType.SCHEMA, catalogName, schemaName)) {
+      return Map.of();
+    }
+    boolean includeStaticCredentials =
+        metadataFilter()
+            .canIncludeCredentialSecrets(Entity.EntityType.SCHEMA, catalogName, schemaName);
     SecretPropertyOperationDispatcher dispatcher = secretDispatcher();
     if (dispatcher != null) {
       return dispatcher.getSecrets(
-          schemaIdent(catalogName, schemaName), Entity.EntityType.SCHEMA, true);
+          schemaIdent(catalogName, schemaName), Entity.EntityType.SCHEMA, includeStaticCredentials);
     }
     return loadSchema(loadCatalog(catalogName), schemaName).supportsSecrets().getSecrets();
+  }
+
+  /**
+   * Loads table secrets for Lance REST responses when the current caller is authorized via {@code
+   * USE_SECRETS} (and {@code INCLUDE_CREDENTIAL_SECRETS} for static credentials).
+   */
+  Map<String, String> tableSecrets(String catalogName, NameIdentifier tableIdent) {
+    if (tableIdent == null
+        || tableIdent.namespace() == null
+        || tableIdent.namespace().length() < 1) {
+      return Map.of();
+    }
+    String schemaName = tableIdent.namespace().level(0);
+    String tableName = tableIdent.name();
+    if (!metadataFilter()
+        .canUseSecrets(Entity.EntityType.TABLE, catalogName, schemaName, tableName)) {
+      return Map.of();
+    }
+    boolean includeStaticCredentials =
+        metadataFilter()
+            .canIncludeCredentialSecrets(
+                Entity.EntityType.TABLE, catalogName, schemaName, tableName);
+    SecretPropertyOperationDispatcher dispatcher = secretDispatcher();
+    if (dispatcher != null) {
+      return dispatcher.getSecrets(
+          NameIdentifierUtil.ofTable(metalakeName, catalogName, schemaName, tableName),
+          Entity.EntityType.TABLE,
+          includeStaticCredentials);
+    }
+    return Map.of();
   }
 
   private SecretPropertyOperationDispatcher secretDispatcher() {

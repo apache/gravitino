@@ -156,4 +156,38 @@ public class TestAuditLogRedactor {
     Map<String, String> info = Collections.singletonMap("http.method", "GET");
     Assertions.assertEquals("GET", AuditLogRedactor.redactCustomInfo(info).get("http.method"));
   }
+
+  @Test
+  public void testNestedJsonStorageOptionsRedactsSensitiveKeys() {
+    String raw =
+        "{\"aws_secret_access_key\":\"LN-C08-MARKER-3\",\"aws_access_key_id\":\"AKIA123\","
+            + "\"azure_storage_account_key\":\"az-key\",\"region\":\"us-west-2\"}";
+    String redacted = AuditLogRedactor.redactValue("storage_options", raw);
+    Assertions.assertFalse(redacted.contains("LN-C08-MARKER-3"));
+    Assertions.assertFalse(redacted.contains("AKIA123"));
+    Assertions.assertFalse(redacted.contains("az-key"));
+    Assertions.assertTrue(redacted.contains("\"region\":\"us-west-2\""));
+    Assertions.assertTrue(redacted.contains(AuditLogRedactor.REDACTED_VALUE));
+  }
+
+  @Test
+  public void testMalformedNestedMapBagValueFailsClosed() {
+    Assertions.assertEquals(
+        AuditLogRedactor.REDACTED_VALUE,
+        AuditLogRedactor.redactValue("storage_options", "{not-json,\"secret\":\"val\"}"));
+    Assertions.assertEquals(
+        AuditLogRedactor.REDACTED_VALUE,
+        AuditLogRedactor.redactValue("storage_options", "{} {\"secret\":\"val\"}"));
+    Assertions.assertEquals(
+        AuditLogRedactor.REDACTED_VALUE,
+        AuditLogRedactor.redactValue(
+            "storage_options",
+            "{\"aws_secret_access_key\":\"val\",\"aws_secret_access_key\":\"\"}"));
+  }
+
+  @Test
+  public void testNonSensitiveJsonValueWithoutSensitiveKeysKeptAsIs() {
+    String raw = "{\"region\":\"us-west-2\",\"endpoint\":\"http://localhost:9000\"}";
+    Assertions.assertEquals(raw, AuditLogRedactor.redactValue("storage_options", raw));
+  }
 }

@@ -422,6 +422,50 @@ public class TestSecretPropertyUtils {
     }
   }
 
+  @Test
+  void testPrefixDeclaredLanceStorageSecretsRecoverAndOmitStaticCredentials() {
+    PropertiesMetadata metadata =
+        () ->
+            Map.of(
+                "lance.storage.",
+                PropertyEntry.stringOptionalPropertyPrefixEntry(
+                    "lance.storage.", "Lance storage options", false, null, false, false),
+                "credential-providers",
+                PropertyEntry.stringOptionalPropertyEntry(
+                    "credential-providers", "Credential providers", false, null, false));
+
+    Assertions.assertTrue(
+        SecretPropertyUtils.shouldRecoverSensitiveNamedSecret(
+            "lance.storage.aws_secret_access_key", metadata));
+    Assertions.assertTrue(
+        SecretPropertyUtils.shouldRecoverSensitiveNamedSecret(
+            "lance.storage.aws_access_key_id", metadata));
+    Assertions.assertFalse(
+        SecretPropertyUtils.shouldRecoverSensitiveNamedSecret("lance.storage.region", metadata));
+    Assertions.assertFalse(
+        SecretPropertyUtils.shouldRecoverSensitiveNamedSecret("credential-providers", metadata));
+
+    try (SecretManager sm = memorySecretManager()) {
+      Map<String, String> raw =
+          Map.of(
+              "lance.storage.aws_secret_access_key", "sk-val",
+              "lance.storage.aws_access_key_id", "ak-val",
+              "lance.storage.region", "us-east-1",
+              "custom-secret", "keep");
+      Map<String, String> recovered = SecretPropertyUtils.buildSecrets(sm, raw, metadata);
+      Assertions.assertEquals("sk-val", recovered.get("lance.storage.aws_secret_access_key"));
+      Assertions.assertEquals("ak-val", recovered.get("lance.storage.aws_access_key_id"));
+      Assertions.assertEquals("keep", recovered.get("custom-secret"));
+      Assertions.assertFalse(recovered.containsKey("lance.storage.region"));
+
+      Map<String, String> filtered =
+          SecretPropertyUtils.omitStaticCredentialSecrets(recovered, metadata, raw);
+      Assertions.assertEquals("keep", filtered.get("custom-secret"));
+      Assertions.assertFalse(filtered.containsKey("lance.storage.aws_secret_access_key"));
+      Assertions.assertFalse(filtered.containsKey("lance.storage.aws_access_key_id"));
+    }
+  }
+
   private static SecretManager memorySecretManager() {
     Config config = new Config(false) {};
     Properties properties = new Properties();

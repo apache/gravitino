@@ -70,6 +70,34 @@ public class LanceAuthorizationMetadataFilter implements LanceMetadataFilter {
         name -> NameIdentifierUtil.ofTable(metalakeName, catalogName, schemaName, name));
   }
 
+  @Override
+  public boolean canUseSecrets(Entity.EntityType entityType, String... names) {
+    return MetadataAuthzHelper.checkAccess(
+        toIdentifier(entityType, names),
+        entityType,
+        AuthorizationExpressionConstants.FILTER_USE_SECRET_AUTHORIZATION_EXPRESSION);
+  }
+
+  @Override
+  public boolean canIncludeCredentialSecrets(Entity.EntityType entityType, String... names) {
+    return MetadataAuthzHelper.checkAccess(
+        toIdentifier(entityType, names),
+        entityType,
+        AuthorizationExpressionConstants
+            .FILTER_INCLUDE_CREDENTIAL_SECRETS_AUTHORIZATION_EXPRESSION);
+  }
+
+  private NameIdentifier toIdentifier(Entity.EntityType entityType, String... names) {
+    return switch (entityType) {
+      case CATALOG -> NameIdentifierUtil.ofCatalog(metalakeName, names[0]);
+      case SCHEMA -> NameIdentifierUtil.ofSchema(metalakeName, names[0], names[1]);
+      case TABLE -> NameIdentifierUtil.ofTable(metalakeName, names[0], names[1], names[2]);
+      default ->
+          throw new IllegalArgumentException(
+              "Unsupported entity type for Lance secret authorization: " + entityType);
+    };
+  }
+
   private List<String> filter(
       List<String> names,
       Entity.EntityType entityType,

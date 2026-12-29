@@ -148,7 +148,8 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
             .orElse(null));
     response.setStorageOptions(
         LancePropertiesUtils.resolveLanceStorageOptions(
-            namespaceWrapper.propsWithSecrets(catalog), table.properties()));
+            namespaceWrapper.propsWithSecrets(catalog),
+            mergeTablePropertiesWithSecrets(catalog, tableIdentifier, table.properties())));
     response.setManagedVersioning(false);
     if (checkDeclared) {
       response.setIsOnlyDeclared(
@@ -203,7 +204,8 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     Map<String, String> properties = t.properties();
     Map<String, String> effectiveStorageOptions =
         LancePropertiesUtils.resolveLanceStorageOptions(
-            namespaceWrapper.propsWithSecrets(catalog), properties);
+            namespaceWrapper.propsWithSecrets(catalog),
+            mergeTablePropertiesWithSecrets(catalog, tableIdentifier, properties));
 
     CreateTableResponse response = new CreateTableResponse();
     response.setStorageOptions(effectiveStorageOptions);
@@ -440,6 +442,17 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     }
     return CommonUtil.parseEnumToken(CreateMode.class, mode, "Unknown create table mode: ", tableId)
         .name();
+  }
+
+  private Map<String, String> mergeTablePropertiesWithSecrets(
+      Catalog catalog, NameIdentifier tableIdentifier, Map<String, String> tableProperties) {
+    Map<String, String> merged =
+        Maps.newHashMap(tableProperties == null ? Map.of() : tableProperties);
+    Map<String, String> secrets = namespaceWrapper.tableSecrets(catalog.name(), tableIdentifier);
+    if (secrets != null && !secrets.isEmpty()) {
+      merged.putAll(secrets);
+    }
+    return merged;
   }
 
   private static String normalizeRegisterMode(String mode, String tableId) {

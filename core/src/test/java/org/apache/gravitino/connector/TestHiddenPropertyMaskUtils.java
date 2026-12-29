@@ -297,4 +297,31 @@ public class TestHiddenPropertyMaskUtils {
     Assertions.assertEquals("   ", HiddenPropertyMaskUtils.maskSensitiveJsonValue("   "));
     Assertions.assertNull(HiddenPropertyMaskUtils.maskSensitiveJsonValue(null));
   }
+
+  @Test
+  void testPrefixDeclaredPropertyMasksSensitiveNamesOnly() {
+    PropertiesMetadata metadata =
+        () ->
+            Map.of(
+                "lance.storage.",
+                PropertyEntry.stringOptionalPropertyPrefixEntry(
+                    "lance.storage.", "Lance storage options", false, null, false, false),
+                "credential-providers",
+                PropertyEntry.stringOptionalPropertyEntry(
+                    "credential-providers", "Credential providers", false, null, false));
+    Map<String, String> props =
+        Map.of(
+            "lance.storage.aws_secret_access_key", "secret-val",
+            "lance.storage.aws_access_key_id", "ak-val",
+            "lance.storage.region", "us-east-1",
+            "credential-providers", "s3-token");
+
+    Map<String, String> masked = HiddenPropertyMaskUtils.maskHiddenProperties(props, metadata);
+    Assertions.assertEquals(
+        HiddenPropertyMaskUtils.MASKED_VALUE, masked.get("lance.storage.aws_secret_access_key"));
+    Assertions.assertEquals(
+        HiddenPropertyMaskUtils.MASKED_VALUE, masked.get("lance.storage.aws_access_key_id"));
+    Assertions.assertEquals("us-east-1", masked.get("lance.storage.region"));
+    Assertions.assertEquals("s3-token", masked.get("credential-providers"));
+  }
 }

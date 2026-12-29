@@ -19,11 +19,18 @@
 
 package org.apache.gravitino.audit;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.collect.ImmutableSet;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import org.apache.gravitino.json.JsonUtils;
 
 /**
  * Utility methods for redacting sensitive values in audit logs.
@@ -47,6 +54,24 @@ public final class AuditLogRedactor {
           "authorization", "cookie", "x-amz-security-token", "s3.access-key-id", "jdbc-password");
 
   /**
+   * Mapper for nested JSON redaction. Fails on trailing tokens and duplicate object keys so
+   * concatenated or shadowed fields cannot bypass redaction.
+   */
+  private static final ObjectMapper NESTED_JSON_MAPPER =
+      JsonUtils.anyFieldMapper()
+          .copy()
+          .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+          .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+          .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
+
+  /**
+   * Parameter keys whose values are expected to carry nested key-value maps (such as JSON objects).
+   * If parsing fails on one of these keys, fail closed by redacting the entire value.
+   */
+  private static final Set<String> NESTED_MAP_BAG_KEYS =
+      ImmutableSet.of("storage_options", "properties", "x-lance-table-properties");
+
+  /**
    * Case-insensitive substrings of a {@code customInfo} key that mark it as sensitive, checked
    * (against a separator-stripped form of the key — see {@link #isSensitiveKey(String)}) in
    * addition to the exact-match {@link #MASKED_CUSTOM_INFO_KEYS}. This exists because some keys —
@@ -64,6 +89,7 @@ public final class AuditLogRedactor {
           "credential",
           "apikey",
           "accesskey",
+          "accountkey",
           "privatekey",
           "auth",
           "signature");
@@ -106,7 +132,75 @@ public final class AuditLogRedactor {
    * @return the redacted value for sensitive keys, otherwise the original value
    */
   public static String redactValue(String key, String value) {
-    return isSensitiveKey(key) ? REDACTED_VALUE : value;
+    if (isSensitiveKey(key)) {
+      return REDACTED_VALUE;
+    }
+    if (value == null) {
+      return null;
+    }
+    boolean isMapBagKey = key != null && NESTED_MAP_BAG_KEYS.contains(key.toLowerCase(Locale.ROOT));
+    String trimmed = value.trim();
+    if (!isMapBagKey && !trimmed.startsWith("{")) {
+      return value;
+    }
+    if (trimmed.isEmpty()) {
+      return value;
+    }
+    return redactNestedJsonValue(value, isMapBagKey);
+  }
+
+  private static String redactNestedJsonValue(String value, boolean failClosed) {
+    try {
+      JsonNode root = NESTED_JSON_MAPPER.readTree(value);
+      if (!root.isObject()) {
+        return failClosed ? REDACTED_VALUE : value;
+      }
+      RedactedJson result = redactJsonNode(root);
+      return result.changed ? NESTED_JSON_MAPPER.writeValueAsString(result.node) : value;
+    } catch (Exception ignored) {
+      return failClosed ? REDACTED_VALUE : value;
+    }
+  }
+
+  private static RedactedJson redactJsonNode(JsonNode node) {
+    if (node.isObject()) {
+      ObjectNode copy = JsonNodeFactory.instance.objectNode();
+      boolean changed = false;
+      for (Map.Entry<String, JsonNode> entry : node.properties()) {
+        String fieldName = entry.getKey();
+        JsonNode fieldValue = entry.getValue();
+        if (isSensitiveKey(fieldName)) {
+          copy.put(fieldName, REDACTED_VALUE);
+          changed = true;
+        } else {
+          RedactedJson child = redactJsonNode(fieldValue);
+          copy.set(fieldName, child.node);
+          changed |= child.changed;
+        }
+      }
+      return new RedactedJson(copy, changed);
+    }
+    if (node.isArray()) {
+      ArrayNode copy = JsonNodeFactory.instance.arrayNode(node.size());
+      boolean changed = false;
+      for (JsonNode element : node) {
+        RedactedJson child = redactJsonNode(element);
+        copy.add(child.node);
+        changed |= child.changed;
+      }
+      return new RedactedJson(copy, changed);
+    }
+    return new RedactedJson(node, false);
+  }
+
+  private static final class RedactedJson {
+    private final JsonNode node;
+    private final boolean changed;
+
+    private RedactedJson(JsonNode node, boolean changed) {
+      this.node = node;
+      this.changed = changed;
+    }
   }
 
   private static boolean isSensitiveKey(String key) {

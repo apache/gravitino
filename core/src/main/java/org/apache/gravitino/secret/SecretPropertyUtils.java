@@ -42,6 +42,8 @@ import org.apache.gravitino.connector.PropertyEntry;
  */
 public final class SecretPropertyUtils {
 
+  private static final String LANCE_STORAGE_OPTIONS_PREFIX = "lance.storage.";
+
   /** Empty metadata: every property key is undeclared (used for historical fuzzy recovery). */
   private static final PropertiesMetadata EMPTY_PROPERTIES_METADATA =
       new PropertiesMetadata() {
@@ -115,12 +117,15 @@ public final class SecretPropertyUtils {
     if (metadata == null) {
       return false;
     }
-    if (metadata.containsProperty(key)) {
+    if (metadata.hasExactProperty(key)) {
       // Align with HiddenPropertyMaskUtils: reserved+hidden keys are internal (e.g.
       // gravitino.identifier) and must not appear in getSecrets.
       return metadata.isHiddenProperty(key) && !metadata.isReservedProperty(key);
     }
-    return isSensitivePropertyKey(key);
+    if (metadata.isReservedProperty(key)) {
+      return false;
+    }
+    return metadata.isHiddenProperty(key) || isSensitivePropertyKey(key);
   }
 
   /**
@@ -440,8 +445,24 @@ public final class SecretPropertyUtils {
       @Nullable Map<String, String> secrets,
       @Nullable PropertiesMetadata metadata,
       @Nullable Map<String, String> propertiesWithProviders) {
-    return StaticCredentialSecretKeys.omit(
-        secrets, resolveStaticCredentialKeysToOmit(metadata, propertiesWithProviders));
+    Set<String> keysToOmit = resolveStaticCredentialKeysToOmit(metadata, propertiesWithProviders);
+    if (secrets != null && !secrets.isEmpty()) {
+      Set<String> extraKeys = null;
+      for (String key : secrets.keySet()) {
+        if (key != null
+            && key.startsWith(LANCE_STORAGE_OPTIONS_PREFIX)
+            && isSensitivePropertyKey(key)) {
+          if (extraKeys == null) {
+            extraKeys = new HashSet<>(keysToOmit);
+          }
+          extraKeys.add(key);
+        }
+      }
+      if (extraKeys != null) {
+        keysToOmit = extraKeys;
+      }
+    }
+    return StaticCredentialSecretKeys.omit(secrets, keysToOmit);
   }
 
   private static Set<String> resolveStaticCredentialKeysToOmit(
