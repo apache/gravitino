@@ -22,6 +22,7 @@ package org.apache.gravitino.lance.common.ops.gravitino;
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_TABLE_VERSION;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.channels.Channels;
 import java.util.HashMap;
 import java.util.List;
@@ -39,14 +40,17 @@ import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Entity;
+import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.catalog.EntityCombinedTable;
 import org.apache.gravitino.connector.MaskAndOmitKeys;
 import org.apache.gravitino.lance.common.config.LanceConfig;
 import org.apache.gravitino.lance.common.ops.LanceMetadataFilter;
 import org.apache.gravitino.lance.common.ops.gravitino.GravitinoLanceTableAlterHandler.AlterColumnsGravitinoLance;
 import org.apache.gravitino.lance.common.ops.gravitino.GravitinoLanceTableAlterHandler.DropColumns;
+import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.TableCatalog;
 import org.apache.gravitino.rel.TableChange;
@@ -286,12 +290,27 @@ class TestGravitinoLanceTableOperations {
     String regionUrn = "urn:gravitino-secret:memory:table:5:" + regionKey;
     Table connectorTable = Mockito.mock(Table.class);
     Mockito.when(connectorTable.properties())
-        .thenReturn(Map.of(key, "fixture-value", regionKey, regionUrn));
+        .thenReturn(
+            Map.of(
+                key,
+                "fixture-value",
+                regionKey,
+                regionUrn,
+                StringIdentifier.ID_KEY,
+                StringIdentifier.fromId(5L).toString()));
     var snapshot =
         EntityCombinedTable.of(connectorTable)
-            .withHiddenProperties(MaskAndOmitKeys.of(Set.of(key, regionKey), Set.of()));
+            .withHiddenProperties(
+                MaskAndOmitKeys.of(Set.of(key, regionKey), Set.of(StringIdentifier.ID_KEY)));
     var config = new LanceConfig(Map.of(LanceConfig.METALAKE_NAME.getKey(), "test_metalake"));
-    var wrapper = new GravitinoLanceNamespaceWrapper(config, true);
+    var wrapper =
+        new GravitinoLanceNamespaceWrapper(config, true) {
+          @Override
+          CatalogOperator createCatalogOperator(String metalakeName) {
+            return Mockito.mock(CatalogOperator.class);
+          }
+        };
+    wrapper.asTableOps();
     wrapper.setMetadataFilter(
         new LanceMetadataFilter() {
           @Override
@@ -309,7 +328,18 @@ class TestGravitinoLanceTableOperations {
         });
     var env = GravitinoEnv.getInstance();
     Object previous = FieldUtils.readField(env, "secretManager", true);
+    Object previousStore = FieldUtils.readField(env, "entityStore", true);
     try {
+      var store = Mockito.mock(EntityStore.class);
+      var registration = Mockito.mock(TableEntity.class);
+      Mockito.when(registration.id()).thenReturn(6L, 5L);
+      Mockito.when(
+              store.getTableForReconciliation(
+                  NameIdentifier.of("test_metalake", "cat", "schema", "table")))
+          .thenReturn(registration)
+          .thenThrow(new IOException("Unavailable registration"))
+          .thenReturn(registration);
+      FieldUtils.writeField(env, "entityStore", store, true);
       var manager = Mockito.mock(SecretManager.class);
       Mockito.when(manager.toPlaintextProperties(Mockito.anyMap())).thenCallRealMethod();
       Mockito.when(manager.readSecret(SecretUrn.parse(regionUrn)))
@@ -321,11 +351,16 @@ class TestGravitinoLanceTableOperations {
               ? Map.of(key, "fixture-value", regionKey, "test-region")
               : Map.of(regionKey, "test-region");
       var identifier = NameIdentifier.of("schema", "table");
+      // A grant on a replacement or an unverifiable registration cannot unlock this snapshot.
+      Assertions.assertTrue(wrapper.tableSecrets("cat", identifier, snapshot).isEmpty());
+      Assertions.assertTrue(wrapper.tableSecrets("cat", identifier, snapshot).isEmpty());
+      Mockito.verifyNoInteractions(manager);
       Assertions.assertEquals(expected, wrapper.tableSecrets("cat", identifier, snapshot));
       Assertions.assertTrue(wrapper.tableSecrets("cat", identifier, snapshot).isEmpty());
       Assertions.assertEquals(Map.of(key, "******", regionKey, "******"), snapshot.properties());
       Mockito.verify(connectorTable, Mockito.never()).supportsSecrets();
     } finally {
+      FieldUtils.writeField(env, "entityStore", previousStore, true);
       FieldUtils.writeField(env, "secretManager", previous, true);
     }
   }

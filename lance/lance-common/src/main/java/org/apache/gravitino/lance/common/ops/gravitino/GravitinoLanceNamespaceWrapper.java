@@ -25,6 +25,7 @@ import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_STORA
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import java.io.Closeable;
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -38,6 +39,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.SchemaChange;
+import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.auth.AuthProperties;
 import org.apache.gravitino.catalog.CatalogDispatcher;
 import org.apache.gravitino.catalog.EntityCombinedTable;
@@ -56,6 +58,7 @@ import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NonEmptyEntityException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.lance.common.config.LanceConfig;
+import org.apache.gravitino.lance.common.ops.LanceMetadataFilter;
 import org.apache.gravitino.lance.common.ops.LanceNamespaceOperations;
 import org.apache.gravitino.lance.common.ops.LanceTableOperations;
 import org.apache.gravitino.lance.common.ops.NamespaceWrapper;
@@ -199,30 +202,33 @@ public class GravitinoLanceNamespaceWrapper extends NamespaceWrapper {
   Map<String, String> tableSecrets(String catalogName, NameIdentifier tableIdent, Table table) {
     String schemaName = tableIdent.namespace().level(0);
     String tableName = tableIdent.name();
+    LanceMetadataFilter filter = metadataFilter();
     try {
-      if (!metadataFilter()
-          .canUseSecrets(Entity.EntityType.TABLE, catalogName, schemaName, tableName)) {
+      if (!filter.canUseSecrets(Entity.EntityType.TABLE, catalogName, schemaName, tableName)) {
         return Map.of();
       }
       boolean includeStaticCredentials =
-          metadataFilter()
-              .canIncludeCredentialSecrets(
-                  Entity.EntityType.TABLE, catalogName, schemaName, tableName);
+          filter.canIncludeCredentialSecrets(
+              Entity.EntityType.TABLE, catalogName, schemaName, tableName);
       if (isAuxMode()) {
-        if (table instanceof EntityCombinedTable snapshot) {
-          return snapshot.resolveMaskedProperties(
-              GravitinoEnv.getInstance().secretManager(),
-              LANCE_STORAGE_OPTIONS_PREFIX,
-              includeStaticCredentials);
+        if (!(table instanceof EntityCombinedTable snapshot)) {
+          return Map.of();
         }
-        return Map.of();
+        if (filter != LanceMetadataFilter.NOOP
+            && !matchesRegistration(snapshot, tableIdent(catalogName, tableIdent))) {
+          return Map.of();
+        }
+        return snapshot.resolveMaskedProperties(
+            GravitinoEnv.getInstance().secretManager(),
+            LANCE_STORAGE_OPTIONS_PREFIX,
+            includeStaticCredentials);
       }
 
       Map<String, String> secrets = table.supportsSecrets().getSecrets();
       return includeStaticCredentials
           ? secrets
           : SecretPropertyUtils.omitStaticCredentialSecrets(secrets, null, table.properties());
-    } catch (RuntimeException e) {
+    } catch (IOException | RuntimeException e) {
       // Table creation may already be committed. Preserve the response with masked properties.
       LOG.warn(
           "Could not resolve Lance storage secrets for {}.{}.{} ({})",
@@ -238,6 +244,20 @@ public class GravitinoLanceNamespaceWrapper extends NamespaceWrapper {
           e);
       return Map.of();
     }
+  }
+
+  private static boolean matchesRegistration(EntityCombinedTable snapshot, NameIdentifier ident)
+      throws IOException {
+    // Authorization checks use the current name. A replacement created after the snapshot was
+    // loaded must not authorize reading the old table's credentials. Bypass local caches without
+    // reloading the connector or opening the dataset.
+    StringIdentifier observed =
+        StringIdentifier.fromProperties(snapshot.tableFromCatalog().properties());
+    if (observed == null) {
+      return false;
+    }
+    long currentId = GravitinoEnv.getInstance().entityStore().getTableForReconciliation(ident).id();
+    return observed.id() == currentId;
   }
 
   private SecretPropertyOperationDispatcher secretDispatcher() {
