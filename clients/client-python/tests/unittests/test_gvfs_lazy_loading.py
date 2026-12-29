@@ -29,6 +29,19 @@ class TestGVFSLazyLoading(unittest.TestCase):
     and reducing resource usage when the filesystem is created but never used.
     """
 
+    @mock.patch("gravitino.filesystem.gvfs_base_operations.create_client")
+    def test_pool_rejected_before_client_creation(self, create_client):
+        with self.assertRaisesRegex(
+            ValueError, "gvfs_gravitino_client_connection_pool_size"
+        ):
+            gvfs.GravitinoVirtualFileSystem(
+                server_uri="http://localhost:9090",
+                metalake_name="metalake_demo",
+                options={"gvfs_gravitino_client_connection_pool_size": 1},
+                skip_instance_cache=True,
+            )
+        create_client.assert_not_called()
+
     def test_client_not_created_during_init(self):
         """
         Test that GravitinoClient is not created during filesystem initialization.
