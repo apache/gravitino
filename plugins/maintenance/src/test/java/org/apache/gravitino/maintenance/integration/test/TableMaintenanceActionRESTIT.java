@@ -136,6 +136,7 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
             .tryAcquireInFlight(
                 tableId,
                 policyId,
+                "system_iceberg_compaction",
                 TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10).claimTimeoutMs())
             .orElseThrow();
     assertNotNull(claim);
@@ -154,6 +155,7 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
     TableMaintenanceActionPO afterBefore = actions.getById(actionId);
     assertNotNull(afterBefore);
     assertEquals(jobId, afterBefore.jobId());
+    assertEquals("system_iceberg_compaction", afterBefore.policyType());
     assertNotNull(afterBefore.beforeMetricsId());
     assertEquals(0L, afterBefore.finishedAt());
     assertEquals(
@@ -161,6 +163,11 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
         TableSnapshotMetricsMetaService.getInstance()
             .getMetrics(afterBefore.beforeMetricsId())
             .metricsValue());
+    assertEquals(
+        "system_iceberg_compaction",
+        TableSnapshotMetricsMetaService.getInstance()
+            .getMetrics(afterBefore.beforeMetricsId())
+            .policyType());
     assertEquals(
         100L,
         TableSnapshotMetricsMetaService.getInstance()
@@ -186,6 +193,11 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
         TableSnapshotMetricsMetaService.getInstance()
             .getMetrics(finished.afterMetricsId())
             .metricsValue());
+    assertEquals(
+        "system_iceberg_compaction",
+        TableSnapshotMetricsMetaService.getInstance()
+            .getMetrics(finished.afterMetricsId())
+            .policyType());
     assertEquals(
         200L,
         TableSnapshotMetricsMetaService.getInstance()

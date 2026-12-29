@@ -53,13 +53,21 @@ class TestInstalledCoreMetadata(unittest.TestCase):
             raise ValueError("Server version checking must remain enabled")
         uri = os.environ["GRAVITINO_CORE_COMPATIBILITY_URI"]
         cls.metalake = f"core_compat_{uuid4().hex}"
-        cls.admin = GravitinoAdminClient(uri=uri)
+        size = os.environ.get("GRAVITINO_CORE_COMPATIBILITY_HTTP_POOL_SIZE")
+        config = (
+            {"gravitino_client_connection_pool_size": size}
+            if size is not None
+            else None
+        )
+        cls.admin = GravitinoAdminClient(uri=uri, client_config=config)
         cls.addClassCleanup(cls.admin.close)
         cls.admin.create_metalake(
             cls.metalake, comment="Core SDK acceptance", properties={}
         )
         cls.addClassCleanup(cls.admin.drop_metalake, cls.metalake, True)
-        cls.client = GravitinoClient(uri=uri, metalake_name=cls.metalake)
+        cls.client = GravitinoClient(
+            uri=uri, metalake_name=cls.metalake, client_config=config
+        )
         cls.addClassCleanup(cls.client.close)
         cls.catalog = cls.client.create_catalog(
             name="metadata",
