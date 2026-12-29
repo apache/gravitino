@@ -95,7 +95,7 @@ public class EffectiveTagResolver {
    * @return Effective tags with sources in deterministic nearest-assignment order.
    */
   public ResolvedTag[] resolveWithSources(String metalake, MetadataObject metadataObject) {
-    checkSupportedObjectType(metadataObject);
+    MetadataObjectUtil.checkTagLookupTarget(metadataObject);
     MetadataObjectUtil.checkMetadataObject(metalake, metadataObject);
     return resolveWithSources(
         metadataObject, object -> loadTags(metalake, normalizeForLookup(metalake, object), false));
@@ -190,10 +190,11 @@ public class EffectiveTagResolver {
    */
   public Map<MetadataObject, ResolvedTag[]> resolveWithSources(
       String metalake, List<MetadataObject> metadataObjects) {
+    Preconditions.checkArgument(metadataObjects != null, "Metadata objects cannot be null");
     if (metadataObjects.isEmpty()) {
       return new LinkedHashMap<>();
     }
-    metadataObjects.forEach(EffectiveTagResolver::checkSupportedObjectType);
+    metadataObjects.forEach(MetadataObjectUtil::checkTagLookupTarget);
     MetadataObjectUtil.checkMetadataObjects(metalake, metadataObjects);
     Map<MetadataObject, List<MetadataObject>> resolutionOrders = new LinkedHashMap<>();
     Map<MetadataObject, MetadataObject> normalizedObjects = new LinkedHashMap<>();
@@ -328,15 +329,6 @@ public class EffectiveTagResolver {
       LOG.error("Failed to resolve effective tags for metadata object {}", object, e);
       throw new RuntimeException(e);
     }
-  }
-
-  private static void checkSupportedObjectType(MetadataObject metadataObject) {
-    Preconditions.checkArgument(metadataObject != null, "Metadata object cannot be null");
-    Preconditions.checkArgument(
-        metadataObject.type() != MetadataObject.Type.TAG
-            && metadataObject.type() != MetadataObject.Type.POLICY,
-        "Cannot resolve tags for unsupported metadata object type %s",
-        metadataObject.type());
   }
 
   private MetadataObject normalizeForLookup(String metalake, MetadataObject object) {

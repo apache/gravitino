@@ -1083,6 +1083,16 @@ public class TestTagManager {
     Assertions.assertEquals("Metalake non_existent_metalake does not exist", e.getMessage());
   }
 
+  @Test
+  void testNullTagLookupTarget() {
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> tagManager.listTagsInfoForMetadataObject(METALAKE, null));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> tagManager.getTagForMetadataObject(METALAKE, null, "tag"));
+  }
+
   /**
    * Tag/policy objects cannot reach metadata tag-association reads or writes through the manager.
    */

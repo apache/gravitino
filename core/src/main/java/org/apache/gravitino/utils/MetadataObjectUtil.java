@@ -87,6 +87,20 @@ public class MetadataObjectUtil {
   private MetadataObjectUtil() {}
 
   /**
+   * Checks the target of a tag or tag-derived policy lookup before resolving its identity.
+   *
+   * @param object the metadata object to look up
+   * @throws IllegalArgumentException if the target is null, a tag, or a policy
+   */
+  public static void checkTagLookupTarget(MetadataObject object) {
+    Preconditions.checkArgument(object != null, "Metadata object cannot be null");
+    Preconditions.checkArgument(
+        object.type() != MetadataObject.Type.TAG && object.type() != MetadataObject.Type.POLICY,
+        "Cannot look up tags or policies for metadata object type %s",
+        object.type());
+  }
+
+  /**
    * Map the given {@link MetadataObject}'s type to the corresponding {@link Entity.EntityType}.
    *
    * @param metadataObject The metadata object

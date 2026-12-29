@@ -303,11 +303,7 @@ public class PolicyManager implements PolicyDispatcher {
   @Override
   public PolicyEntity[] listPolicyInfosForMetadataObject(
       String metalake, MetadataObject metadataObject) {
-    Preconditions.checkArgument(
-        metadataObject.type() != MetadataObject.Type.TAG
-            && metadataObject.type() != MetadataObject.Type.POLICY,
-        "Cannot list policies for unsupported metadata object type %s",
-        metadataObject.type());
+    MetadataObjectUtil.checkTagLookupTarget(metadataObject);
     MetadataObjectUtil.checkMetadataObject(metalake, metadataObject);
     checkMetalake(NameIdentifier.of(metalake), entityStore);
 
@@ -318,16 +314,11 @@ public class PolicyManager implements PolicyDispatcher {
   @Override
   public Map<MetadataObject, PolicyEntity[]> listPolicyInfosForMetadataObjects(
       String metalake, List<MetadataObject> metadataObjects) {
+    Preconditions.checkArgument(metadataObjects != null, "Metadata objects cannot be null");
     if (metadataObjects.isEmpty()) {
       return new LinkedHashMap<>();
     }
-    for (MetadataObject metadataObject : metadataObjects) {
-      Preconditions.checkArgument(
-          metadataObject.type() != MetadataObject.Type.TAG
-              && metadataObject.type() != MetadataObject.Type.POLICY,
-          "Cannot list policies for unsupported metadata object type %s",
-          metadataObject.type());
-    }
+    metadataObjects.forEach(MetadataObjectUtil::checkTagLookupTarget);
     checkMetalake(NameIdentifier.of(metalake), entityStore);
     return objectPolicyResolver.resolve(metalake, metadataObjects);
   }

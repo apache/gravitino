@@ -419,6 +419,19 @@ public class TestEffectiveTagResolver {
   }
 
   @Test
+  void testNullLookupTargets() {
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> resolver.resolveWithSources(METALAKE, (MetadataObject) null));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> resolver.resolveWithSources(METALAKE, (List<MetadataObject>) null));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> resolver.resolveWithSources(METALAKE, Collections.singletonList(null)));
+  }
+
+  @Test
   void testUnsupportedTagObjectTypeIsRejectedWithoutQueryingRelations() {
     MetadataObject tagObject = MetadataObjects.of(null, "sales", MetadataObject.Type.TAG);
     Assertions.assertThrows(
