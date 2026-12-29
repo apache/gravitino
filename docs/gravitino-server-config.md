@@ -485,7 +485,8 @@ vended credentials; the mechanism it opts out of is described in
 ### Sensitive property key matching
 
 Gravitino masks credential-like property keys on list/get responses and can recover undeclared
-inline values via `getSecrets`. By default, a key matches when its name contains `secret`,
+inline values via `getSecrets`. The same key matching applies to policy `jobOptions` and
+`updaterOptions`. By default, a key matches when its name contains `secret`,
 `password`, `token`, `credential`, `access`, or `account` (case-insensitive).
 
 `gravitino.secret.sensitiveKeyKeywords` **replaces** that default list. It does not store

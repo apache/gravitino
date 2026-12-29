@@ -348,7 +348,8 @@ components:
         catalog name unless `spark.sql.catalog.<catalog>.warehouse` is set. Short
         names `warehouse` and `warehouse_location` are overridden by that default.
         `jobOptions` cannot contain typed policy fields or Iceberg procedure
-        parameter names.
+        parameter names. List, get, and create responses replace sensitive
+        values with `******`. Create and `updateContent` reject `******`.
     updaterOptions:
       type: object
       nullable: true
@@ -359,7 +360,8 @@ components:
       description: >
         Optional updater option bag (for example `gravitino_uri`). Keys and values must be
         non-blank. `updaterOptions` cannot contain typed policy fields or Iceberg
-        procedure parameter names.
+        procedure parameter names. List, get, and create responses replace sensitive
+        values with `******`. Create and `updateContent` reject `******`.
 
   parameters:
     details:

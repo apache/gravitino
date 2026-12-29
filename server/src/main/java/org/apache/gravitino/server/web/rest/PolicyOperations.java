@@ -165,6 +165,7 @@ public class PolicyOperations {
           httpRequest,
           () -> {
             request.validate();
+            PolicyContentMask.rejectMaskedPlaceholders(request.getPolicyContent());
             NameIdentifierUtil.checkMetadataObjectName(
                 NameIdentifierUtil.ofPolicy(metalake, request.getName()), Entity.EntityType.POLICY);
             PolicyEntity policy =
@@ -236,6 +237,11 @@ public class PolicyOperations {
           httpRequest,
           () -> {
             request.validate();
+            request.getUpdates().stream()
+                .filter(update -> update instanceof PolicyUpdateRequest.UpdatePolicyContentRequest)
+                .map(update -> (PolicyUpdateRequest.UpdatePolicyContentRequest) update)
+                .forEach(
+                    update -> PolicyContentMask.rejectMaskedPlaceholders(update.getNewContent()));
             PolicyChange[] changes =
                 request.getUpdates().stream()
                     .map(PolicyUpdateRequest::policyChange)
@@ -400,7 +406,7 @@ public class PolicyOperations {
             .withComment(policy.comment())
             .withPolicyType(policyType)
             .withEnabled(policy.enabled())
-            .withContent(DTOConverters.toDTO(policy.content()))
+            .withContent(PolicyContentMask.maskForResponse(DTOConverters.toDTO(policy.content())))
             .withInherited(inherited)
             .withAudit(DTOConverters.toDTO(policy.auditInfo()));
 

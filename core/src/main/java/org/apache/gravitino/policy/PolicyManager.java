@@ -41,6 +41,7 @@ import org.apache.gravitino.RelationEdgeTarget;
 import org.apache.gravitino.RelationUpdate;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
+import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.exceptions.PolicyAlreadyExistsException;
@@ -189,6 +190,7 @@ public class PolicyManager implements PolicyDispatcher {
     NameIdentifier metalakeIdent = NameIdentifierUtil.ofMetalake(metalake);
     checkMetalake(metalakeIdent, entityStore);
     content.validate();
+    validateNoMaskedOptionPlaceholders(content);
     validateReadRestrictionContent(type, content);
 
     PolicyEntity policyEntity =
@@ -425,6 +427,7 @@ public class PolicyManager implements PolicyDispatcher {
     // Rename/comment must not re-validate legacy stored content that would fail new checks.
     if (contentUpdated) {
       newContent.validate();
+      validateNoMaskedOptionPlaceholders(newContent);
     }
 
     PolicyEntity.Builder builder = newPolicyBuilder(policyEntity);
@@ -433,6 +436,15 @@ public class PolicyManager implements PolicyDispatcher {
     builder.withContent(newContent);
 
     return contentUpdated ? builder.build() : builder.buildSkippingContentValidation();
+  }
+
+  private static void validateNoMaskedOptionPlaceholders(PolicyContent content) {
+    if (!(content instanceof ExecutablePolicyContent)) {
+      return;
+    }
+    PolicyExecutionSpec spec = ((ExecutablePolicyContent) content).executionSpec();
+    HiddenPropertyMaskUtils.validateNoMaskedPlaceholders(spec.jobOptions());
+    HiddenPropertyMaskUtils.validateNoMaskedPlaceholders(spec.updaterOptions());
   }
 
   private void validateReadRestrictionContent(

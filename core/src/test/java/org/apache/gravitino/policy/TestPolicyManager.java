@@ -88,6 +88,7 @@ import org.apache.gravitino.catalog.TreeLockTestSupport;
 import org.apache.gravitino.catalog.ViewDispatcher;
 import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.CatalogOperations;
+import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
 import org.apache.gravitino.connector.SupportsTableNameResolution;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.connector.capability.CapabilityResult;
@@ -596,6 +597,40 @@ public class TestPolicyManager {
     Assertions.assertDoesNotThrow(() -> policyManager.enablePolicy(METALAKE, renamedPolicy.name()));
     PolicyEntity enabledPolicy = policyManager.getPolicy(METALAKE, renamedPolicy.name());
     Assertions.assertTrue(enabledPolicy.enabled());
+  }
+
+  @Test
+  public void testCreateAndUpdateRejectMaskedJobOptionPlaceholder() {
+    String policyName = "policy_" + UUID.randomUUID().toString().replace("-", "");
+    PolicyContent masked =
+        compactionWithJobOptions(
+            ImmutableMap.of(
+                "s3.secret-access-key",
+                HiddenPropertyMaskUtils.MASKED_VALUE,
+                "spark.executor.memory",
+                "2g"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            policyManager.createPolicy(
+                METALAKE, policyName, Policy.BuiltInType.ICEBERG_COMPACTION, null, true, masked));
+
+    PolicyContent withSecret =
+        compactionWithJobOptions(
+            ImmutableMap.of("s3.secret-access-key", "plain-secret", "spark.executor.memory", "1g"));
+    PolicyEntity created =
+        policyManager.createPolicy(
+            METALAKE, policyName, Policy.BuiltInType.ICEBERG_COMPACTION, null, true, withSecret);
+    Assertions.assertEquals(withSecret, created.content());
+
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            policyManager.alterPolicy(
+                METALAKE,
+                policyName,
+                PolicyChange.updateContent("system_iceberg_compaction", masked)));
+    Assertions.assertEquals(withSecret, policyManager.getPolicy(METALAKE, policyName).content());
   }
 
   @Test
@@ -1371,6 +1406,25 @@ public class TestPolicyManager {
         Assertions.assertEquals(expected, actual);
       }
     }
+  }
+
+  private static PolicyContent compactionWithJobOptions(Map<String, String> jobOptions) {
+    IcebergDataCompactionContent defaults =
+        (IcebergDataCompactionContent) PolicyContents.icebergDataCompaction();
+    return PolicyContents.icebergDataCompaction(
+        defaults.minDataFileMse(),
+        defaults.minDeleteFileNumber(),
+        defaults.dataFileMseWeight(),
+        defaults.deleteFileNumberWeight(),
+        defaults.maxPartitionNum(),
+        defaults.rewriteStrategy(),
+        defaults.sortOrder(),
+        defaults.rewriteOptions(),
+        null,
+        null,
+        null,
+        jobOptions,
+        null);
   }
 
   private PolicyEntity createNormalizationPolicy(String name) {
