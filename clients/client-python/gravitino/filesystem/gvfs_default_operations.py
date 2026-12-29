@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import io
 import os
 
 from gravitino.name_identifier import NameIdentifier
@@ -451,6 +452,14 @@ class DefaultGVFSOperations(BaseGVFSOperations):
                 # a memoryview for the remainder.
                 written = outfile.write(data if len(view) == len(data) else view)
                 if written is None:
+                    if isinstance(outfile, io.RawIOBase):
+                        # A nonblocking raw stream returns None when
+                        # it would block, without accepting any bytes.
+                        raise BlockingIOError(
+                            "outfile.write() would block while downloading a gvfs file."
+                        )
+                    # Duck-typed writers may return None after a
+                    # full write.
                     written = len(view)
                 if written == 0:
                     raise IOError(

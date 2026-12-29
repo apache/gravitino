@@ -1087,6 +1087,40 @@ class TestLocalFilesystem(unittest.TestCase):
         fs.get_file(file_virtual_path, None, outfile=outfile)
         self.assertEqual(b"test_get_file", outfile.getvalue())
 
+        # test a nonblocking outfile that would block: write() returns
+        # None without accepting bytes, so nothing may be dropped or
+        # reported as progress
+        class WouldBlockWriter(io.RawIOBase):
+            def write(self, data):
+                return None
+
+        callback = mock.MagicMock()
+        with self.assertRaises(BlockingIOError):
+            fs.get_file(
+                file_virtual_path,
+                None,
+                outfile=WouldBlockWriter(),
+                callback=callback,
+            )
+        callback.relative_update.assert_not_called()
+
+        # test a plain writer that returns None after a full write
+        class NoneWriter:
+            def __init__(self):
+                self.data = b""
+
+            def write(self, data):
+                self.data += bytes(data)
+
+        outfile = NoneWriter()
+        callback = mock.MagicMock()
+        fs.get_file(file_virtual_path, None, outfile=outfile, callback=callback)
+        self.assertEqual(b"test_get_file", outfile.data)
+        self.assertEqual(
+            len(b"test_get_file"),
+            sum(call.args[0] for call in callback.relative_update.call_args_list),
+        )
+
     def test_get_file(self, *mock_methods):
         fileset_storage_location = f"{self._fileset_dir}/test_get_file"
         fileset_virtual_location = "fileset/fileset_catalog/tmp/test_get_file"
