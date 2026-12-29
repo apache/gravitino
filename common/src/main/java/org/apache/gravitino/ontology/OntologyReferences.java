@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import javax.annotation.Nullable;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.exceptions.IllegalOntologyException;
 import org.apache.gravitino.exceptions.IllegalOntologyMappingException;
 
@@ -266,6 +267,9 @@ public final class OntologyReferences {
   }
 
   private void checkObjectReference(JsonNode node, @Nullable String concept, String path) {
+    if (node.has("expression") && StringUtils.isBlank(node.path("expression").asText())) {
+      throw new IllegalOntologyMappingException("%s.expression: must not be blank", path);
+    }
     JsonNode referents = node.path("referentMappings");
     if (node.has("expression")
         && referents.isEmpty()
