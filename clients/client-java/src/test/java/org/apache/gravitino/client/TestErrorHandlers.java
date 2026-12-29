@@ -25,11 +25,27 @@ import java.util.List;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import org.apache.gravitino.dto.responses.ErrorResponse;
+import org.apache.gravitino.exceptions.AlreadyExistsException;
 import org.apache.gravitino.exceptions.CatalogNotInUseException;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.IllegalRoleException;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.LookupTooBroadException;
 import org.apache.gravitino.exceptions.MetalakeNotInUseException;
+import org.apache.gravitino.exceptions.NoSuchCatalogException;
+import org.apache.gravitino.exceptions.NoSuchDomainException;
+import org.apache.gravitino.exceptions.NoSuchFilesetException;
+import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
+import org.apache.gravitino.exceptions.NoSuchMetalakeException;
+import org.apache.gravitino.exceptions.NoSuchModelException;
+import org.apache.gravitino.exceptions.NoSuchSchemaException;
+import org.apache.gravitino.exceptions.NoSuchSemanticModelException;
+import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NoSuchTermException;
+import org.apache.gravitino.exceptions.NoSuchTopicException;
+import org.apache.gravitino.exceptions.NoSuchViewException;
+import org.apache.gravitino.exceptions.NotFoundException;
+import org.apache.gravitino.exceptions.NotInUseException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.exceptions.TermAlreadyExistsException;
@@ -106,6 +122,96 @@ public class TestErrorHandlers {
             handler.accept(
                 ErrorResponse.notInUse(
                     MetalakeNotInUseException.class.getSimpleName(), "metalake not in use", null)));
+
+    IllegalArgumentException illegalArg =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> handler.accept(ErrorResponse.illegalArguments("bad arg")));
+    Assertions.assertTrue(illegalArg.getMessage().contains("bad arg"));
+
+    Assertions.assertThrows(
+        NoSuchDomainException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.notFound(NoSuchDomainException.class.getSimpleName(), "missing")));
+    Assertions.assertThrows(
+        NoSuchMetalakeException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.notFound(NoSuchMetalakeException.class.getSimpleName(), "missing")));
+    Assertions.assertThrows(
+        NoSuchMetadataObjectException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.notFound(
+                    NoSuchMetadataObjectException.class.getSimpleName(), "missing")));
+    Assertions.assertThrows(
+        NoSuchCatalogException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.notFound(NoSuchCatalogException.class.getSimpleName(), "missing")));
+    Assertions.assertThrows(
+        NoSuchSchemaException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.notFound(NoSuchSchemaException.class.getSimpleName(), "missing")));
+    Assertions.assertThrows(
+        NoSuchTableException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.notFound(NoSuchTableException.class.getSimpleName(), "missing")));
+    Assertions.assertThrows(
+        NoSuchViewException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.notFound(NoSuchViewException.class.getSimpleName(), "missing")));
+    Assertions.assertThrows(
+        NoSuchFilesetException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.notFound(NoSuchFilesetException.class.getSimpleName(), "missing")));
+    Assertions.assertThrows(
+        NoSuchTopicException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.notFound(NoSuchTopicException.class.getSimpleName(), "missing")));
+    Assertions.assertThrows(
+        NoSuchModelException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.notFound(NoSuchModelException.class.getSimpleName(), "missing")));
+    Assertions.assertThrows(
+        NoSuchSemanticModelException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.notFound(
+                    NoSuchSemanticModelException.class.getSimpleName(), "missing")));
+    NotFoundException notFound =
+        Assertions.assertThrows(
+            NotFoundException.class,
+            () -> handler.accept(ErrorResponse.notFound("OtherNotFound", "other missing")));
+    Assertions.assertTrue(notFound.getMessage().contains("other missing"));
+
+    Assertions.assertThrows(
+        AlreadyExistsException.class,
+        () -> handler.accept(ErrorResponse.alreadyExists("OtherExists", "dup")));
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () ->
+            handler.accept(
+                ErrorResponse.unsupportedOperation(
+                    "unsupported", new UnsupportedOperationException("unsupported"))));
+    Assertions.assertThrows(
+        ForbiddenException.class, () -> handler.accept(ErrorResponse.forbidden("forbidden", null)));
+    Assertions.assertThrows(
+        NotInUseException.class,
+        () -> handler.accept(ErrorResponse.notInUse("OtherNotInUse", "not in use", null)));
+    Assertions.assertThrows(
+        InUseException.class,
+        () -> handler.accept(ErrorResponse.inUse("OtherInUse", "in use", null)));
+    Assertions.assertThrows(
+        RuntimeException.class,
+        () -> handler.accept(ErrorResponse.internalError("internal failure")));
   }
 
   @Test

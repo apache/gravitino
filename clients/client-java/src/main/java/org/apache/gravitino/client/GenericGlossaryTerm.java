@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import javax.annotation.Nullable;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Audit;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
@@ -52,7 +53,8 @@ class GenericGlossaryTerm implements GlossaryTerm {
   GenericGlossaryTerm(TermDTO termDTO, RESTClient restClient, String metalake) {
     this.termDTO = Preconditions.checkNotNull(termDTO, "termDTO must not be null");
     this.restClient = Preconditions.checkNotNull(restClient, "restClient must not be null");
-    this.metalake = Preconditions.checkNotNull(metalake, "metalake must not be null");
+    Preconditions.checkArgument(StringUtils.isNotBlank(metalake), "metalake must not be blank");
+    this.metalake = metalake;
   }
 
   /** {@inheritDoc} */
@@ -180,7 +182,11 @@ class GenericGlossaryTerm implements GlossaryTerm {
       return new TermMatch[0];
     }
     return matched.stream()
-        .map(m -> TermMatch.of(m.getWord(), m.getField()))
+        .map(
+            m -> {
+              Preconditions.checkArgument(m != null, "Match must not be null");
+              return TermMatch.of(m.getWord(), m.getField());
+            })
         .toArray(TermMatch[]::new);
   }
 
@@ -203,7 +209,7 @@ class GenericGlossaryTerm implements GlossaryTerm {
   /** {@inheritDoc} */
   @Override
   public boolean bindingsTruncated() {
-    return Boolean.TRUE.equals(termDTO.getBindingsTruncated());
+    return bindingsIncluded() && Boolean.TRUE.equals(termDTO.getBindingsTruncated());
   }
 
   /** {@inheritDoc} */

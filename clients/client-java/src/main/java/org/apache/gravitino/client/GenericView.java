@@ -280,6 +280,7 @@ class GenericView implements View, SupportsTags, SupportsDomains, SupportsSecret
       return internalColumn.initialDefaultValue();
     }
 
+    /** {@inheritDoc} */
     @Override
     public SupportsTerms supportsTerms() {
       return MetadataObjectTermOperations.forViewColumn(

@@ -63,6 +63,7 @@ import org.apache.gravitino.rest.RESTUtils;
 import org.apache.hc.core5.http.Method;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 import org.mockserver.matchers.Times;
 import org.mockserver.model.HttpRequest;
 import org.mockserver.model.HttpResponse;
@@ -524,10 +525,17 @@ public class TestGlossaryOperations extends TestBase {
     Assertions.assertThrows(IllegalArgumentException.class, () -> metalake.alterTerm(TERM_NAME));
     Assertions.assertThrows(
         IllegalArgumentException.class,
+        () -> metalake.alterTerm(TERM_NAME, (String) null, TermChange.rename("x")));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> metalake.alterTerm(TERM_NAME, "", TermChange.rename("x")));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
         () -> metalake.alterTerm(TERM_NAME, " ", TermChange.rename("x")));
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () -> metalake.alterTerm(TERM_NAME, "tok", (TermChange) null));
+    Assertions.assertThrows(IllegalArgumentException.class, () -> metalake.matchTerms(null, null));
     Assertions.assertThrows(
         IllegalArgumentException.class, () -> metalake.matchTerms(new String[0], null));
     String[] tooMany = new String[21];
@@ -535,19 +543,44 @@ public class TestGlossaryOperations extends TestBase {
     Assertions.assertThrows(
         IllegalArgumentException.class, () -> metalake.matchTerms(tooMany, null));
     Assertions.assertThrows(
+        IllegalArgumentException.class, () -> metalake.matchTerms(new String[] {null}, null));
+    Assertions.assertThrows(
         IllegalArgumentException.class, () -> metalake.matchTerms(new String[] {" "}, null));
     Assertions.assertThrows(
         IllegalArgumentException.class, () -> metalake.matchTerms(new String[] {"w"}, " "));
     Assertions.assertThrows(
         IllegalArgumentException.class, () -> metalake.listTermRelations(TERM_NAME, null, null));
     Assertions.assertThrows(
+        IllegalArgumentException.class, () -> metalake.listTermRevisions(TERM_NAME, -1L, 10));
+    Assertions.assertThrows(
         IllegalArgumentException.class, () -> metalake.listTermRevisions(TERM_NAME, 0L, 10));
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> metalake.listTermRevisions(TERM_NAME, null, -1));
     Assertions.assertThrows(
         IllegalArgumentException.class, () -> metalake.listTermRevisions(TERM_NAME, null, 0));
     Assertions.assertThrows(
         IllegalArgumentException.class, () -> metalake.listTermRevisions(TERM_NAME, null, 101));
     Assertions.assertThrows(
+        IllegalArgumentException.class, () -> metalake.getTermRevision(TERM_NAME, -1L));
+    Assertions.assertThrows(
         IllegalArgumentException.class, () -> metalake.getTermRevision(TERM_NAME, 0L));
+
+    // Special query-string characters in matchTerms combined with params map
+    mockServer
+        .when(
+            HttpRequest.request(ROOT)
+                .withMethod("GET")
+                .withQueryStringParameters(
+                    new Parameter("match", "a+b&c=1%"),
+                    new Parameter("details", "true"),
+                    new Parameter("bindings", "true"),
+                    new Parameter("domain", "Fin+1&2")),
+            Times.exactly(1))
+        .respond(
+            HttpResponse.response()
+                .withStatusCode(200)
+                .withBody(MAPPER.writeValueAsString(new TermListResponse(new TermDTO[0]))));
+    Assertions.assertEquals(0, metalake.matchTerms(new String[] {"a+b&c=1%"}, "Fin+1&2").length);
 
     buildMockResource(
         Method.GET, TERM_PATH, null, ErrorResponse.notFound("NoSuchTermException", "missing"), 404);
@@ -659,6 +692,32 @@ public class TestGlossaryOperations extends TestBase {
     GlossaryTerm invalidLinks =
         new GenericGlossaryTerm(malformedLinkTerm, client.restClient(), "metalake");
     Assertions.assertThrows(IllegalArgumentException.class, invalidLinks::links);
+
+    TermDTO unrequestedWithTruncated =
+        fullDto(
+            TERM_NAME,
+            GlossaryTerm.Status.APPROVED,
+            "tok",
+            1L,
+            null,
+            null,
+            null,
+            Boolean.TRUE,
+            null);
+    GlossaryTerm unrequestedTerm =
+        new GenericGlossaryTerm(unrequestedWithTruncated, client.restClient(), "metalake");
+    Assertions.assertFalse(unrequestedTerm.bindingsIncluded());
+    Assertions.assertFalse(unrequestedTerm.bindingsTruncated());
+
+    TermDTO malformedMatchDto = Mockito.mock(TermDTO.class);
+    Mockito.when(malformedMatchDto.getMatchedBy()).thenReturn(Collections.singletonList(null));
+    GlossaryTerm invalidMatches =
+        new GenericGlossaryTerm(malformedMatchDto, client.restClient(), "metalake");
+    Assertions.assertThrows(IllegalArgumentException.class, invalidMatches::matchedBy);
+
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> new GenericGlossaryTerm(unrequestedWithTruncated, client.restClient(), " "));
   }
 
   private static GravitinoMetalake metalake() {

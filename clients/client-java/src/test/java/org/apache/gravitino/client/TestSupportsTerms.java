@@ -295,11 +295,36 @@ public class TestSupportsTerms extends TestBase {
     Map<String, GlossaryTerm[]> columnTerms = view.supportsTerms().listColumnTerms();
     Assertions.assertEquals(1, columnTerms.size());
     Assertions.assertEquals("Net Revenue", columnTerms.get("net.usd")[0].name());
+
+    buildMockResource(
+        Method.GET,
+        path,
+        ImmutableMap.of("children", "true"),
+        null,
+        new ObjectTermsResponse(new TermDTO[0], Collections.emptyList()),
+        200);
+    Assertions.assertTrue(view.supportsTerms().listColumnTerms().isEmpty());
+
+    buildMockResource(
+        Method.GET,
+        path,
+        ImmutableMap.of("children", "true"),
+        null,
+        ErrorResponse.forbidden("denied", null),
+        403);
+    Assertions.assertThrows(ForbiddenException.class, () -> view.supportsTerms().listColumnTerms());
   }
 
   /** Verifies {@link SupportsTerms} on view output columns, including special output names. */
   @Test
   public void testViewOutputColumnTerms() throws Exception {
+    ViewDTO emptyColumnsViewDto = Mockito.mock(ViewDTO.class);
+    Mockito.when(emptyColumnsViewDto.name()).thenReturn("empty_view");
+    Mockito.when(emptyColumnsViewDto.columns()).thenReturn(null);
+    GenericView emptyColumnsView =
+        new GenericView(emptyColumnsViewDto, client.restClient(), NAMESPACE);
+    Assertions.assertEquals(0, emptyColumnsView.columns().length);
+
     ViewDTO viewDto = Mockito.mock(ViewDTO.class);
     Mockito.when(viewDto.name()).thenReturn("orders_view");
     Mockito.when(viewDto.columns())
@@ -309,6 +334,7 @@ public class TestSupportsTerms extends TestBase {
               ColumnDTO.builder().withName("..").withDataType(Types.StringType.get()).build(),
               ColumnDTO.builder().withName("net/usd").withDataType(Types.StringType.get()).build(),
               ColumnDTO.builder().withName("net.usd ").withDataType(Types.StringType.get()).build(),
+              ColumnDTO.builder().withName("a+b&c=1%").withDataType(Types.StringType.get()).build(),
               ColumnDTO.builder().withName(" ").withDataType(Types.StringType.get()).build()
             });
     GenericView view = new GenericView(viewDto, client.restClient(), NAMESPACE);
@@ -359,8 +385,9 @@ public class TestSupportsTerms extends TestBase {
     Assertions.assertArrayEquals(new String[] {"Net"}, dottedTerms.associateTerms(add, remove));
     Assertions.assertThrows(UnsupportedOperationException.class, dottedTerms::listColumnTerms);
 
-    for (int i = 1; i <= 3; i++) {
+    for (int i = 1; i <= 4; i++) {
       String specialName = view.columns()[i].name();
+      SupportsTerms specialTerms = view.columns()[i].supportsTerms();
       mockServer
           .when(
               HttpRequest.request(path)
@@ -372,12 +399,73 @@ public class TestSupportsTerms extends TestBase {
                   .withStatusCode(200)
                   .withBody(
                       MAPPER.writeValueAsString(new NameListResponse(new String[] {specialName}))));
-      Assertions.assertArrayEquals(
-          new String[] {specialName}, view.columns()[i].supportsTerms().listTerms());
+      Assertions.assertArrayEquals(new String[] {specialName}, specialTerms.listTerms());
+
+      mockServer
+          .when(
+              HttpRequest.request(path)
+                  .withMethod("GET")
+                  .withQueryStringParameters(
+                      new Parameter("viewColumn", specialName), new Parameter("details", "true")),
+              Times.exactly(1))
+          .respond(
+              HttpResponse.response()
+                  .withStatusCode(200)
+                  .withBody(
+                      MAPPER.writeValueAsString(
+                          new TermListResponse(new TermDTO[] {termDto(specialName)}))));
+      Assertions.assertEquals(specialName, specialTerms.listTermsInfo()[0].name());
+
+      mockServer
+          .when(
+              HttpRequest.request(path)
+                  .withMethod("POST")
+                  .withQueryStringParameters(new Parameter("viewColumn", specialName))
+                  .withBody(MAPPER.writeValueAsString(new TermsAssociateRequest(add, remove))),
+              Times.exactly(1))
+          .respond(
+              HttpResponse.response()
+                  .withStatusCode(200)
+                  .withBody(MAPPER.writeValueAsString(new NameListResponse(new String[] {"Net"}))));
+      Assertions.assertArrayEquals(new String[] {"Net"}, specialTerms.associateTerms(add, remove));
     }
 
+    mockServer
+        .when(
+            HttpRequest.request(path)
+                .withMethod("POST")
+                .withQueryStringParameters(new Parameter("viewColumn", "net.usd"))
+                .withBody(MAPPER.writeValueAsString(new TermsAssociateRequest(add, remove))),
+            Times.exactly(1))
+        .respond(
+            HttpResponse.response()
+                .withStatusCode(404)
+                .withBody(
+                    MAPPER.writeValueAsString(
+                        ErrorResponse.notFound("NoSuchTermException", "missing term"))));
     Assertions.assertThrows(
-        IllegalArgumentException.class, () -> view.columns()[4].supportsTerms());
+        NoSuchTermException.class, () -> dottedTerms.associateTerms(add, remove));
+
+    mockServer
+        .when(
+            HttpRequest.request(path)
+                .withMethod("GET")
+                .withQueryStringParameters(new Parameter("viewColumn", "net.usd")),
+            Times.exactly(1))
+        .respond(
+            HttpResponse.response()
+                .withStatusCode(403)
+                .withBody(MAPPER.writeValueAsString(ErrorResponse.forbidden("denied", null))));
+    Assertions.assertThrows(ForbiddenException.class, dottedTerms::listTerms);
+
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> dottedTerms.associateTerms(null, null));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> dottedTerms.associateTerms(new String[] {" "}, new String[0]));
+
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> view.columns()[5].supportsTerms());
   }
 
   /** Verifies {@link SupportsMetricTerms} on semantic models, including error cases. */
