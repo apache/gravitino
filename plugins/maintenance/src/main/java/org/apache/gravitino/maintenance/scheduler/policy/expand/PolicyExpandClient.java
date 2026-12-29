@@ -51,7 +51,7 @@ import org.slf4j.LoggerFactory;
  * MaintenanceExpandSubmitPipeline}).
  *
  * <p>{@code timeTrigger} is a six-field Quartz cron. This class decides whether the expression has
- * a next fire time and fires at most once a minute; policy content does not parse cron itself.
+ * a next fire time; policy content does not parse cron itself.
  *
  * <p>{@link #joiningCurrentTransaction()} writes through the open MyBatis session. The client must
  * not commit or close that connection, so the policy transaction and the expand row commit
@@ -241,26 +241,14 @@ public final class PolicyExpandClient {
   /**
    * Next fire time for a Quartz cron, strictly after now.
    *
-   * <p>The expression must fire at most once a minute. Cron such as {@code * * * * * ?} is
-   * rejected.
-   *
    * @param timeTrigger six-field Quartz cron expression
    * @return next execution instant in the system default zone
-   * @throws IllegalArgumentException if the cron is invalid, has no next fire, or fires more often
-   *     than once a minute
    */
   public static Instant nextExecution(String timeTrigger) {
     CronSchedule schedule = new CronSchedule(timeTrigger, ZoneId.systemDefault(), CronStyle.QUARTZ);
     Instant next = schedule.getNextExecutionTime(ExecutionComplete.simulatedSuccess(Instant.now()));
     if (next == null || Schedule.NEVER.equals(next)) {
       throw new IllegalArgumentException("timeTrigger has no next execution: " + timeTrigger);
-    }
-    Instant following = schedule.getNextExecutionTime(ExecutionComplete.simulatedSuccess(next));
-    if (following != null
-        && !Schedule.NEVER.equals(following)
-        && following.isBefore(next.plusSeconds(60))) {
-      throw new IllegalArgumentException(
-          "timeTrigger fires more often than once a minute: " + timeTrigger);
     }
     return next;
   }

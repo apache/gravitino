@@ -77,22 +77,6 @@ class TestPolicyExpandLifecycleHook extends TestJDBCBackend {
   }
 
   @TestTemplate
-  void testEverySecondCronIsRejectedOnPersist() {
-    PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
-    PolicyExpandClient reader = PolicyExpandClient.forReads(entityStoreDataSource());
-    PolicyExpandLifecycleHook hook = new PolicyExpandLifecycleHook(writer);
-
-    IllegalArgumentException error =
-        Assertions.assertThrows(
-            IllegalArgumentException.class,
-            () ->
-                SessionUtils.doMultipleWithCommit(
-                    () -> hook.afterPersist(policy(55L, true, compaction("* * * * * ?")))));
-    Assertions.assertTrue(error.getMessage().contains("once a minute"));
-    Assertions.assertTrue(reader.scheduledExecutionTime(55L).isEmpty());
-  }
-
-  @TestTemplate
   void testDeleteRemovesByPolicyId() {
     PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
     PolicyExpandClient reader = PolicyExpandClient.forReads(entityStoreDataSource());
