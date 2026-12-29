@@ -89,6 +89,49 @@ class TestMetalake(unittest.TestCase):
                 self.assertEqual(properties, catalog.properties())
                 self.assertEqual("tester", catalog.audit_info().creator())
 
+    def test_messaging_catalog(self):
+        events = {
+            "name": "events",
+            "type": "messaging",
+            "provider": "kafka",
+            "comment": "test catalog",
+            "properties": {"bootstrap.servers": "localhost:9092"},
+            "audit": {"creator": "tester"},
+        }
+        files = {**events, "name": "files", "type": "fileset", "provider": "fileset"}
+        catalog_response = MagicMock(body=json.dumps({"code": 0, "catalog": events}))
+        list_response = MagicMock(
+            body=json.dumps({"code": 0, "catalogs": [files, events]})
+        )
+        rest_client = MagicMock()
+        rest_client.get.side_effect = [list_response, catalog_response]
+        rest_client.post.return_value = catalog_response
+        rest_client.put.return_value = catalog_response
+        metalake = GravitinoMetalake(
+            MetalakeDTO("metalake", None, {}, None), rest_client
+        )
+
+        listed = metalake.list_catalogs_info()
+        loaded = metalake.load_catalog("events")
+        created = metalake.create_catalog(
+            "events", Catalog.Type.MESSAGING, "kafka", "test catalog", {}
+        )
+        altered = metalake.alter_catalog(
+            "events", CatalogChange.update_comment("test catalog")
+        )
+
+        self.assertEqual(["files", "events"], [catalog.name() for catalog in listed])
+        for catalog in (listed[1], loaded, created, altered):
+            self.assertEqual("events", catalog.name())
+            self.assertEqual(Catalog.Type.MESSAGING, catalog.type())
+            self.assertEqual("kafka", catalog.provider())
+            self.assertEqual("test catalog", catalog.comment())
+            self.assertEqual(events["properties"], catalog.properties())
+            self.assertEqual("tester", catalog.audit_info().creator())
+            self.assertIs(catalog, catalog.as_schemas())
+            with self.assertRaises(UnsupportedOperationException):
+                catalog.as_topic_catalog()
+
     def test_client_list_catalogs_info_delegation(self):
         client = MagicMock(spec=GravitinoClient)
         for include_properties in (None, True, False):

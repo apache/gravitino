@@ -47,6 +47,7 @@ from gravitino.api.policy.policy_content import (
 )
 from gravitino.api.policy.policy_contents import PolicyContents
 from gravitino.api.tag.tag_change import TagChange
+from gravitino.client.base_schema_catalog import BaseSchemaCatalog
 from gravitino.client.fileset_catalog import FilesetCatalog
 from gravitino.client.generic_model_catalog import GenericModelCatalog
 from gravitino.client.relational_catalog import RelationalCatalog
@@ -142,6 +143,18 @@ class DTOConverters:
             )
         if catalog.type() == Catalog.Type.RELATIONAL:
             return RelationalCatalog(
+                catalog_namespace=namespace,
+                name=catalog.name(),
+                catalog_type=catalog.type(),
+                provider=catalog.provider(),
+                comment=catalog.comment(),
+                properties=catalog.properties(),
+                audit=catalog.audit_info(),
+                rest_client=client,
+            )
+
+        if catalog.type() == Catalog.Type.MESSAGING:
+            return BaseSchemaCatalog(
                 catalog_namespace=namespace,
                 name=catalog.name(),
                 catalog_type=catalog.type(),
