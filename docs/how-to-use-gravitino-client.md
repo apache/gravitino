@@ -180,8 +180,47 @@ finally:
 | Configuration item | Description | Default value | Required |
 |--------------------|-------------|---------------|----------|
 | `gravitino_client_request_timeout` | An optional client timeout in seconds. | `10` | No |
+| `gravitino_client_connection_pool_size` | Maximum simultaneous connections to the configured server per client. Requires the `http` extra and a positive integer. | Disabled | No |
 
 **Note:** Invalid configuration properties will result in exceptions.
+
+#### Reuse Python HTTP connections
+
+Install `apache-gravitino[http]` and set the pool size when constructing a client.
+Installing the extra alone leaves the default `urllib` transport unchanged.
+
+```python
+from gravitino import GravitinoAdminClient
+
+client = GravitinoAdminClient(
+    uri="https://gravitino.example.com",
+    client_config={
+        "gravitino_client_connection_pool_size": 4,
+        "gravitino_client_request_timeout": 10,
+    },
+)
+try:
+    for metalake in client.list_metalakes():
+        print(metalake.list_catalogs())
+finally:
+    client.close()
+```
+
+`GravitinoClient` and `GravitinoAdminClient` each own a separate pool. Loaded
+objects share their client's connections. Close the client after using those
+objects. Closing releases idle connections, retires active connections when
+returned and prevents further requests through that client or its objects.
+
+Pooling requires a positive request timeout. When all connections are busy, a
+caller waits up to the effective request timeout for a slot. If that wait expires,
+the client raises `TimeoutError` without sending the request. The connection wait
+and socket timeouts apply separately.
+
+The pooled transport reads HTTP and HTTPS proxy settings and `NO_PROXY` when the
+client is created. It verifies HTTPS certificates and hostnames. A proxy failure
+does not trigger a direct connection. Pooled requests do not retry or follow
+redirects. A redirect raises `HTTPResponseException` with its status code.
+Configure the final server URL when using a redirecting gateway.
 
 ## Retrying concurrent metadata changes
 
