@@ -91,8 +91,9 @@ class GravitinoClient(
         super().__init__(
             uri, check_version, auth_data_provider, request_headers, client_config
         )
-        self.check_metalake_name(metalake_name)
-        self._metalake = super().load_metalake(metalake_name)
+        with self._close_on_init_failure():
+            self.check_metalake_name(metalake_name)
+            self._metalake = super().load_metalake(metalake_name)
 
     def get_metalake(self) -> GravitinoMetalake:
         """Get the current metalake object

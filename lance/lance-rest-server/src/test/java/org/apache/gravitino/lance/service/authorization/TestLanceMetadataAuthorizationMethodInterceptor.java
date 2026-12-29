@@ -371,6 +371,32 @@ class TestLanceMetadataAuthorizationMethodInterceptor {
   }
 
   @Test
+  void testMalformedIdentifiersFailBeforeAuthorization() throws Throwable {
+    Method describe =
+        LanceTableOperations.class.getMethod(
+            "describeTable", String.class, String.class, Boolean.class, DescribeTableRequest.class);
+    Method root =
+        LanceNamespaceOperations.class.getMethod(
+            "listNamespacesOnRoot", String.class, String.class, Integer.class);
+    for (MethodInvocation request :
+        new MethodInvocation[] {
+          listTablesInvocation(CATALOG),
+          describeTableInvocation(CATALOG + "$" + SCHEMA),
+          describeTableInvocation(CATALOG + "$$" + SCHEMA + "$" + TABLE),
+          invocation(describe, "abc", "", null, new DescribeTableRequest()),
+          invocation(root, "", null, null),
+          invocation(namespaceMethod("describeNamespace"), "cat::schema::", "::")
+        }) {
+      Object result = interceptor.invoke(request);
+      assertErrorResponse(result, Response.Status.BAD_REQUEST);
+      assertEquals("", ((ErrorResponse) ((Response) result).getEntity()).getDetail());
+      verify(request, never()).proceed();
+    }
+    authorizationUtils.verify(
+        () -> AuthorizationUtils.checkCurrentUser(any(), any(), any()), never());
+  }
+
+  @Test
   void testTableExpressionsRejectIdentifiersOfTheWrongDepth() throws Throwable {
     when(authorizer.isOwner(any(), any(), any(), any())).thenReturn(true);
     allow(Privilege.Name.values());
@@ -378,15 +404,15 @@ class TestLanceMetadataAuthorizationMethodInterceptor {
     // A catalog or schema identifier must not be authorized as if it addressed a table, on either
     // the read expression or the wider probe expression.
     assertErrorResponse(
-        interceptor.invoke(describeTableInvocation(CATALOG)), Response.Status.FORBIDDEN);
+        interceptor.invoke(describeTableInvocation(CATALOG)), Response.Status.BAD_REQUEST);
     assertErrorResponse(
         interceptor.invoke(describeTableInvocation(CATALOG + "$" + SCHEMA)),
-        Response.Status.FORBIDDEN);
+        Response.Status.BAD_REQUEST);
     assertErrorResponse(
-        interceptor.invoke(tableExistsInvocation(CATALOG)), Response.Status.FORBIDDEN);
+        interceptor.invoke(tableExistsInvocation(CATALOG)), Response.Status.BAD_REQUEST);
     assertErrorResponse(
         interceptor.invoke(tableExistsInvocation(CATALOG + "$" + SCHEMA)),
-        Response.Status.FORBIDDEN);
+        Response.Status.BAD_REQUEST);
     assertErrorResponse(
         interceptor.invoke(describeTableInvocation(tableId() + "$extra")),
         Response.Status.BAD_REQUEST);
@@ -462,16 +488,17 @@ class TestLanceMetadataAuthorizationMethodInterceptor {
     // Overwrite authorization must retain the table operation's target type. Deriving the
     // expression from the identifier depth would authorize these as catalog or schema overwrites.
     assertErrorResponse(
-        interceptor.invoke(createTableInvocation(CATALOG, "overwrite")), Response.Status.FORBIDDEN);
+        interceptor.invoke(createTableInvocation(CATALOG, "overwrite")),
+        Response.Status.BAD_REQUEST);
     assertErrorResponse(
         interceptor.invoke(createTableInvocation(CATALOG + "$" + SCHEMA, "overwrite")),
-        Response.Status.FORBIDDEN);
+        Response.Status.BAD_REQUEST);
     assertErrorResponse(
         interceptor.invoke(registerTableInvocation(CATALOG, "overwrite")),
-        Response.Status.FORBIDDEN);
+        Response.Status.BAD_REQUEST);
     assertErrorResponse(
         interceptor.invoke(registerTableInvocation(CATALOG + "$" + SCHEMA, "overwrite")),
-        Response.Status.FORBIDDEN);
+        Response.Status.BAD_REQUEST);
   }
 
   @Test
@@ -583,9 +610,10 @@ class TestLanceMetadataAuthorizationMethodInterceptor {
 
     // A schema identifier must not be authorized as if it addressed a table.
     assertErrorResponse(
-        interceptor.invoke(dropTableInvocation(CATALOG + "$" + SCHEMA)), Response.Status.FORBIDDEN);
+        interceptor.invoke(dropTableInvocation(CATALOG + "$" + SCHEMA)),
+        Response.Status.BAD_REQUEST);
     assertErrorResponse(
-        interceptor.invoke(dropColumnsInvocation(CATALOG)), Response.Status.FORBIDDEN);
+        interceptor.invoke(dropColumnsInvocation(CATALOG)), Response.Status.BAD_REQUEST);
   }
 
   private MethodInvocation dropTableInvocation(String tableId) throws Throwable {
