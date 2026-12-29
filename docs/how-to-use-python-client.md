@@ -84,7 +84,11 @@ client construction. Writes, token requests, job polling and Fileset location re
 remain single-attempt. Applications still handle optimistic lock conflicts.
 
 The client retries connection refusals, connection resets and network timeouts during
-these reads. It also retries HTTP 503 with Gravitino code 1013, and HTTP 429, 502, 503
+these reads. When using a proxy, the client does not retry connection failures or
+timeouts that occur before it receives the response headers. A timeout while reading
+the body of a successful response can still trigger a retry.
+
+The client also retries HTTP 503 with Gravitino code 1013, and HTTP 429, 502, 503
 or 504 without a usable error response. Other domain errors stop retries, including
 catalog connection failures (HTTP 502 with code 1007). Authentication failures also
 stop retries. When attempts run out, the last failure retains its usual exception type.
