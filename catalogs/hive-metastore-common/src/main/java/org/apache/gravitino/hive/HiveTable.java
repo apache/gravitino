@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import lombok.ToString;
 import org.apache.gravitino.catalog.hive.TableType;
 import org.apache.gravitino.connector.BaseTable;
@@ -50,6 +51,7 @@ public class HiveTable extends BaseTable {
   private String catalogName;
   private String databaseName;
   private String viewOriginalText;
+  @Nullable private String viewExpandedText;
   private List<Column> originalStorageColumns = Collections.emptyList();
 
   protected HiveTable() {}
@@ -62,6 +64,16 @@ public class HiveTable extends BaseTable {
    */
   public String viewOriginalText() {
     return viewOriginalText;
+  }
+
+  /**
+   * Returns the expanded SQL from the same HMS record as the original SQL.
+   *
+   * @return The expanded SQL, or null if unavailable.
+   */
+  @Nullable
+  public String viewExpandedText() {
+    return viewExpandedText;
   }
 
   /**
@@ -105,6 +117,7 @@ public class HiveTable extends BaseTable {
     private String catalogName;
     private String databaseName;
     private String viewOriginalText;
+    @Nullable private String viewExpandedText;
 
     /** Creates a new instance of {@link Builder}. */
     private Builder() {}
@@ -143,6 +156,17 @@ public class HiveTable extends BaseTable {
     }
 
     /**
+     * Sets the expanded SQL read from HMS.
+     *
+     * @param viewExpandedText The expanded SQL, or null if unavailable.
+     * @return This builder.
+     */
+    public Builder withViewExpandedText(@Nullable String viewExpandedText) {
+      this.viewExpandedText = viewExpandedText;
+      return this;
+    }
+
+    /**
      * Internal method to build a HiveTable instance using the provided values.
      *
      * @return A new HiveTable instance with the configured values.
@@ -162,6 +186,7 @@ public class HiveTable extends BaseTable {
       hiveTable.databaseName = databaseName;
       hiveTable.proxyPlugin = proxyPlugin;
       hiveTable.viewOriginalText = viewOriginalText;
+      hiveTable.viewExpandedText = viewExpandedText;
 
       // HMS put table comment in parameters
       if (comment != null) {
