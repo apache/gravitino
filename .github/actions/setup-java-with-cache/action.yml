@@ -35,6 +35,7 @@ runs:
       uses: ./.github/actions/lookup-warm-gradle-cache
 
     - uses: actions/setup-java@v4
+      id: java
       with:
         distribution: temurin
         java-version: ${{ inputs.java-version }}
@@ -76,5 +77,5 @@ runs:
         path: ${{ steps.warm.outputs.paths }}
 
     - name: Restore a default-branch setup-java cache
-      if: github.event.repository.fork && inputs.cache == 'gradle' && steps.legacy.outputs.cache-hit != 'true' && steps.verified.outputs.cache-hit != 'true'
+      if: inputs.cache == 'gradle' && ((github.event.repository.fork && steps.legacy.outputs.cache-hit != 'true' && steps.verified.outputs.cache-hit != 'true') || (!github.event.repository.fork && steps.java.outputs.cache-hit != 'true'))
       uses: ./.github/actions/restore-default-gradle-cache

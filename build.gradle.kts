@@ -373,7 +373,15 @@ licenseReport {
   renderers = arrayOf<ReportRenderer>(InventoryHtmlReportRenderer("report.html", "Backend"))
   filters = arrayOf<DependencyFilter>(LicenseBundleNormalizer())
 }
-repositories { mavenCentral() }
+val googleMavenCentralMirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2"
+
+repositories {
+  maven {
+    name = "GoogleMavenCentralMirror"
+    url = uri(googleMavenCentralMirrorUrl)
+  }
+  mavenCentral()
+}
 
 // Keep server drivers out of the test JVM classpath. The CI warm-up resolves this configuration too.
 val deployJdbcDrivers by configurations.creating {
@@ -404,6 +412,10 @@ allprojects {
 
   apply(plugin = "com.diffplug.spotless")
   repositories {
+    maven {
+      name = "GoogleMavenCentralMirror"
+      url = uri(googleMavenCentralMirrorUrl)
+    }
     mavenCentral()
     mavenLocal()
   }
@@ -696,6 +708,10 @@ subprojects {
     exclude(group = "log4j", module = "log4j")
   }
   repositories {
+    maven {
+      name = "GoogleMavenCentralMirror"
+      url = uri(googleMavenCentralMirrorUrl)
+    }
     mavenCentral()
     mavenLocal()
   }
