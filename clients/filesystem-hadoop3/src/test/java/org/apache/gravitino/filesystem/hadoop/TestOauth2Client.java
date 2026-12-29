@@ -35,7 +35,6 @@ import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.Base64;
 import java.util.Collections;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
 import org.apache.gravitino.client.DefaultOAuth2TokenProvider;
@@ -70,7 +69,6 @@ public class TestOauth2Client extends TestGvfsBase {
 
   private static String accessToken;
 
-  @SuppressWarnings("JavaUtilDate")
   @BeforeAll
   public static void setup() {
     Oauth2MockServerBase.setup();
@@ -88,10 +86,10 @@ public class TestOauth2Client extends TestGvfsBase {
         credential);
     conf.set(GravitinoVirtualFileSystemConfiguration.FS_GRAVITINO_CLIENT_OAUTH2_SCOPE_KEY, scope);
 
+    // The mock reuses this JWT across tests. Use the relative expires_in on each response.
     accessToken =
         Jwts.builder()
             .setSubject("gravitino")
-            .setExpiration(new Date(System.currentTimeMillis() + 10000))
             .setAudience("service1")
             .signWith(
                 Keys.keyPairFor(SignatureAlgorithm.RS256).getPrivate(), SignatureAlgorithm.RS256)
@@ -99,7 +97,7 @@ public class TestOauth2Client extends TestGvfsBase {
 
     // mock authentication normally
     OAuth2TokenResponse response =
-        new OAuth2TokenResponse(accessToken, "2", "bearer", 1, "test", null);
+        new OAuth2TokenResponse(accessToken, "2", "bearer", 3600, "test", null);
     try {
       String respJson = JsonUtils.objectMapper().writeValueAsString(response);
       HttpResponse mockResponse = response().withStatusCode(HttpStatus.SC_OK);
@@ -144,7 +142,7 @@ public class TestOauth2Client extends TestGvfsBase {
     assertEquals("2", response.getIssuedTokenType());
     assertEquals("bearer", response.getTokenType());
     assertEquals("test", response.getScope());
-    assertEquals(1, response.getExpiresIn());
+    assertEquals(3600, response.getExpiresIn());
   }
 
   @Test
