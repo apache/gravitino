@@ -113,6 +113,21 @@ public final class SQLRepresentationDTO extends RepresentationDTO {
     return expandedSql;
   }
 
+  /**
+   * Returns this representation without catalog-provided SQL for use in write requests.
+   *
+   * @return A representation containing only the writable fields.
+   */
+  public SQLRepresentationDTO withoutExpandedSql() {
+    if (expandedSql == null) {
+      return this;
+    }
+    SQLRepresentationDTO copy = new SQLRepresentationDTO(dialect, sql, null);
+    // Preserve the supplied discriminator until request validation.
+    copy.type = type;
+    return copy;
+  }
+
   @Override
   public void validate() throws IllegalArgumentException {
     Preconditions.checkArgument(Representation.TYPE_SQL.equals(type), "\"type\" must be \"sql\"");
