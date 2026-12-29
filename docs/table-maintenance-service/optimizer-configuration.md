@@ -60,9 +60,10 @@ gravitino.maintenance.gravitinoAuth.uri = http://localhost:8090
 
 ### TMS commit-job (IRC update → chained Spark)
 
-When Iceberg REST runs as an auxiliary service in the same JVM, register the TMS listener so a
-successful IRC table update upserts a one-shot `commit-job` / `{table_id}` (bursts merge and
-keep the first snapshot). **At schedule**, TMS collects nearest policies with
+When Iceberg REST runs as an auxiliary service in the same JVM, register the TMS listener so an
+IRC commit that adds or removes data files or delete files upserts a one-shot `commit-job` /
+`{table_id}` (bursts merge and keep the first snapshot). Property changes, empty writes, snapshot
+expiration, and `replace` commits do not upsert that row. **At schedule**, TMS collects nearest policies with
 `commitTrigger=true` in order compaction → manifest-rewrite → snapshot-expiry, drops members
 still inside `minIntervalMs`, **fails closed when effective `gravitinoAuth` / `ircAuth` bags
 disagree across the chain**, and writes a schedule-time job snapshot (`task_data`: tables,

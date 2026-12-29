@@ -153,8 +153,8 @@ task kind” for expand / cron-job / commit-job.
 TMS has two trigger paths that stay separate:
 
 - **crontab** — expand a policy into one-shot Spark submits (one type per submit).
-- **onCommit** — after an IRC commit, schedule one per-table commit-job; one pick runs a
-  chained Spark Job for the allowed types.
+- **onCommit** — after an IRC commit that adds or removes data or delete files, schedule one
+  per-table commit-job; one pick runs a chained Spark Job for the allowed types.
 
 Both paths **build a schedule-time job snapshot** (tables, chain steps, merged `jobConf`) into
 db-scheduler `task_data` before insert. The cron / commit pool pick **consumes that snapshot** —
@@ -194,7 +194,9 @@ only one:
 | `commitTrigger=true`   | IRC → **commit-job** only (skips expand) | Compaction / manifest-rewrite / snapshot-expiry |
 | `timeTrigger`          | **policy-expand** → cron-job             | All four types                                  |
 
-**`commitTrigger`** runs after a successful Iceberg commit through IRC. That fits types that
+**`commitTrigger`** runs after an Iceberg commit through IRC that adds or removes data or delete
+files (`append`, `overwrite`, or `delete` snapshots). Property-only updates, empty writes,
+snapshot expiration, and `replace` commits do not schedule a commit-job. That fits types that
 rewrite or expire data and metadata from the commit stream. **`orphan-cleanup` does not:**
 it scans storage for unreferenced files on a schedule. Running it on every commit would be
 too heavy. Create/alter rejects `commitTrigger = true` for orphan-cleanup; that type is
@@ -537,8 +539,9 @@ gravitino.maintenance.scheduler.commitThreads = 4
 
 `extensionPackages` plus colocated IRC start the TMS Feature and db-scheduler pools. The
 **event-listener** config wakes commit maintenance: on successful IRC `IcebergUpdateTableEvent`,
-the listener upserts `commit-job` / `table:{table_id}`. Without it, the crontab path still works;
-onCommit does not. HTTP / Kafka commit ingress is out of scope.
+the listener upserts `commit-job` / `table:{table_id}` only when the update adds an `append`,
+`overwrite`, or `delete` snapshot with data or delete-file changes. Without it, the crontab path
+still works; onCommit does not. HTTP / Kafka commit ingress is out of scope.
 
 ### 7.2 Scheduler pools
 

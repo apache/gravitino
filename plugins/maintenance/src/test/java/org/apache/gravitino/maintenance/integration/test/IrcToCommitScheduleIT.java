@@ -51,8 +51,10 @@ import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceTaskIds;
 import org.apache.gravitino.maintenance.scheduler.SchedulerPoolTestHooks;
 import org.apache.gravitino.maintenance.web.rest.feature.TableMaintenanceRESTFeature;
+import org.apache.iceberg.MetadataUpdate;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
+import org.apache.iceberg.SnapshotParser;
 import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.rest.requests.UpdateTableRequest;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
@@ -155,7 +157,15 @@ public class IrcToCommitScheduleIT extends BaseIT {
     return new IcebergUpdateTableEvent(
         new IcebergRequestContext(request, tableId.namespace().level(1)),
         tableId,
-        new UpdateTableRequest(Collections.emptyList(), Collections.emptyList()),
+        new UpdateTableRequest(
+            Collections.emptyList(),
+            List.of(
+                new MetadataUpdate.AddSnapshot(
+                    SnapshotParser.fromJson(
+                        "{\"snapshot-id\": 11, \"sequence-number\": 1, \"timestamp-ms\": 1, "
+                            + "\"manifest-list\": \"file:///tmp/snap-11.avro\", \"schema-id\": 0, "
+                            + "\"summary\": {\"operation\": \"append\", \"added-data-files\": \"1\", "
+                            + "\"added-records\": \"1\"}}")))),
         LoadTableResponse.builder().withTableMetadata(metadata).build());
   }
 
