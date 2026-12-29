@@ -48,7 +48,10 @@ class TestDTOConvertersToTableUpdateRequest(unittest.TestCase):
         self.assertListEqual(add_column_request.field_name, ["new_col"])
         self.assertEqual(add_column_request.data_type, Types.IntegerType.get())
         self.assertEqual(add_column_request.comment, "test column")
-        self.assertIsNone(add_column_request.position)
+        self.assertEqual(
+            add_column_request.position, TableChange.ColumnPosition.default_pos()
+        )
+        self.assertIn('"position": "default"', add_column_request.to_json())
         self.assertFalse(add_column_request.is_nullable)
         self.assertTrue(add_column_request.is_auto_increment)
         self.assertIsNotNone(add_column_request.default_value)
