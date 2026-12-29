@@ -454,7 +454,7 @@ class BaseGVFSOperations(ABC):
         pass
 
     @abstractmethod
-    def get_file(self, rpath, lpath, callback=None, outfile=None, **kwargs):
+    def get_file(self, rpath, lpath=None, callback=None, outfile=None, **kwargs):
         """Copy single remote file to local.
         :param rpath: Remote file path
         :param lpath: Local file path
