@@ -54,7 +54,8 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Plans a {@code commit-job}: resolve the table, skip if already queued, collect the onCommit
- * chain, drop in-flight or cooling-down members, check auth, and build {@link MaintenanceJobSpec}.
+ * chain, drop in-flight or cooling-down members, check auth and {@code spark_conf}, and build
+ * {@link MaintenanceJobSpec}.
  */
 public class CommitJobPlanner {
 
@@ -187,12 +188,20 @@ public class CommitJobPlanner {
             identifier);
         return Optional.empty();
       }
+      String catalogName = MaintenanceJobSpecFactory.catalogName(identifier);
+      if (!specFactory.hasCompatibleSparkConf(readyPolicies, catalogName)) {
+        LOG.error(
+            "Skipping commit-job schedule for {}: onCommit policies disagree on non-resource"
+                + " spark_conf",
+            identifier);
+        return Optional.empty();
+      }
       return Optional.of(
           specFactory.forCommit(
               List.of(
                   new TableCandidate(
                       tableId,
-                      MaintenanceJobSpecFactory.catalogName(identifier),
+                      catalogName,
                       MaintenanceJobSpecFactory.sparkTableIdentifier(identifier),
                       readyPolicies))));
     } catch (NoSuchEntityException e) {

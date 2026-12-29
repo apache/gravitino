@@ -148,6 +148,8 @@ TMS fills `action_ids` when it builds the job. Do not put `action_ids` in policy
 
 `jobOptions` is for Spark settings and Iceberg catalog / REST connection settings. Keys that start with `spark.` stay unchanged, except `spark.sql.catalog.<catalog>.*`: TMS writes those keys to `spark_conf` only when `<catalog>` equals `tasks[].params.catalog_name`. Other keys become `spark.sql.catalog.<catalog>.<key>` for the table catalog. An explicit matching `spark.sql.catalog.<catalog>.*` key overrides the expanded short name for that catalog property. Placeholders `catalog_type`, `catalog_uri`, `warehouse_location`, `spark_master`, `spark_executor_instances`, `spark_executor_cores`, `spark_executor_memory`, `spark_driver_memory`, and nested `spark_conf` are still converted. Do not put typed policy fields or Iceberg procedure parameters in `jobOptions` or `updaterOptions`. Create and update reject those keys. TMS also fails the job if a stored policy still contains them. Policy list, get, and create responses replace sensitive `jobOptions` and `updaterOptions` values with `******`. Create and `updateContent` reject `******`.
 
+When TMS puts more than one snapshot-expiry table, or more than one commit-triggered policy, in one Spark job, it merges the assembled `spark_conf` maps only when every Spark key other than `memory`, `cores`, and `instances` is present on both sides with the same value. Those resource keys take the larger value. Snapshot-expiry jobs stay separate when the non-resource keys or values differ. TMS skips a commit-triggered chain in that case.
+
 The job reads two bags that were snapshotted at enqueue time:
 
 - `gravitinoAuth` becomes `updater_options`, including `gravitino_uri` and `metalake`. `metalake` always comes from the policy namespace.
@@ -245,7 +247,8 @@ Without the listener, time triggers still run. Commit-triggered maintenance does
 2. TMS loads the nearest policies with `commitTrigger` set to `true`, in order: compaction, manifest rewrite, then snapshot expiry.
 3. A policy still inside `minIntervalMs` is dropped from the chain.
 4. If the effective `gravitinoAuth` or `ircAuth` bags disagree across the remaining policies, the chain is not submitted.
-5. Otherwise one chained `builtin-iceberg-maintenance-task` job runs every remaining policy. The job needs the same Spark catalog settings as the cron path.
+5. If the remaining policies disagree on assembled non-resource `spark_conf` keys or values, the chain is not submitted. Resource keys may still take the larger value.
+6. Otherwise one chained `builtin-iceberg-maintenance-task` job runs every remaining policy. The job needs the same Spark catalog settings as the cron path.
 
 ## Related
 

@@ -32,6 +32,7 @@ import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
@@ -68,7 +69,8 @@ public final class MaintenanceJobSpecFactory {
   /**
    * Cron schedule-time spec. Each {@link TableCandidate} may carry its own policy list; every
    * (table, policy) pair becomes one {@link Task}. Shared {@code updater_options} come from the
-   * first policy encountered; {@code spark_conf} max-merges across all policies.
+   * first policy encountered; {@code spark_conf} merges only when non-resource keys match, and
+   * resource keys take the larger value.
    *
    * <p>All tables must share the same Spark catalog name so catalog-scoped {@code spark_conf} keys
    * stay correct for every member of a batch.
@@ -82,8 +84,9 @@ public final class MaintenanceJobSpecFactory {
 
   /**
    * Commit schedule-time spec. Same shape as {@link #forCron}: typically one {@link TableCandidate}
-   * whose {@code policies} are the onCommit chain. Caller filters cooldown and checks auth before
-   * this. Each task carries the effective {@code minIntervalMs} for submit-time cooldown.
+   * whose {@code policies} are the onCommit chain. Caller filters cooldown and checks auth and
+   * {@code spark_conf} compatibility before this. Each task carries the effective {@code
+   * minIntervalMs} for submit-time cooldown.
    *
    * @param tables table + policies units
    * @return spec with one task per (table, policy)
@@ -208,6 +211,29 @@ public final class MaintenanceJobSpecFactory {
   }
 
   /**
+   * Whether every policy builds a {@code spark_conf} that can share one Spark job.
+   *
+   * @param policies policies that would share one maintenance job
+   * @param catalogName Spark catalog alias used when building {@code spark_conf}
+   * @return true when non-resource {@code spark_conf} keys and values match
+   */
+  public boolean hasCompatibleSparkConf(List<PolicyEntity> policies, String catalogName) {
+    Preconditions.checkNotNull(policies, "policies");
+    Preconditions.checkArgument(StringUtils.isNotBlank(catalogName), "catalogName is blank");
+    if (policies.size() <= 1) {
+      return true;
+    }
+    String baseline = jobConfBuilder.build(policies.get(0), catalogName).sparkConf();
+    for (int i = 1; i < policies.size(); i++) {
+      if (!compatibleSparkConf(
+          baseline, jobConfBuilder.build(policies.get(i), catalogName).sparkConf())) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
    * Assembles the Spark {@code runJob} map for every task in {@code spec} (cron single-table, cron
    * snapshot-expiry batch, or commit chain): shared {@code updater_options}/{@code spark_conf} plus
    * a {@link MaintenanceJobTemplates#TASKS_KEY} JSON array. Each task keeps its own {@code params}
@@ -315,17 +341,43 @@ public final class MaintenanceJobSpecFactory {
   }
 
   /**
-   * Merges nested {@code spark_conf} JSON into {@code into}: max resource-shaped values, otherwise
-   * first-wins {@code putIfAbsent}. Used by commit-chain build and cron snapshot-expiry merge.
+   * Returns whether two {@code spark_conf} maps can share one Spark job.
+   *
+   * <p>Resource-shaped keys (memory / cores / instances) may differ. Every other key must be
+   * present on both sides with the same value. An extra non-resource key on either side, or the
+   * same non-resource key with different values, is incompatible.
+   *
+   * @param leftJson left {@code spark_conf} JSON, or null/blank
+   * @param rightJson right {@code spark_conf} JSON, or null/blank
+   * @return true when the non-resource keys and values match
+   */
+  public static boolean compatibleSparkConf(@Nullable String leftJson, @Nullable String rightJson) {
+    return nonResourceSparkConf(parseSparkConf(leftJson))
+        .equals(nonResourceSparkConf(parseSparkConf(rightJson)));
+  }
+
+  /**
+   * Merges nested {@code spark_conf} JSON into {@code into}: max resource-shaped values.
+   * Non-resource keys must already match; otherwise this method throws. Used by commit-chain build
+   * and cron snapshot-expiry merge.
    *
    * @param into mutable flat spark conf map
    * @param fromJson candidate {@code spark_conf} JSON, or null/blank
+   * @throws IllegalArgumentException if non-resource keys or values differ
    */
   public static void mergeSparkConfMaps(Map<String, String> into, @Nullable String fromJson) {
-    if (fromJson == null || fromJson.trim().isEmpty()) {
+    Map<String, String> later = parseSparkConf(fromJson);
+    if (later.isEmpty() && into.isEmpty()) {
       return;
     }
-    Map<String, String> later = IcebergSparkConfigUtils.parseFlatJsonMap(fromJson, "spark_conf");
+    if (!into.isEmpty()) {
+      Preconditions.checkArgument(
+          nonResourceSparkConf(into).equals(nonResourceSparkConf(later)),
+          "spark_conf non-resource keys must match to merge");
+    }
+    if (later.isEmpty()) {
+      return;
+    }
     mergeResourceKeys(into, later);
     for (Map.Entry<String, String> entry : later.entrySet()) {
       into.putIfAbsent(entry.getKey(), entry.getValue());
@@ -334,10 +386,11 @@ public final class MaintenanceJobSpecFactory {
 
   /**
    * Merges several schedule-time {@code spark_conf} JSON strings. Resource-shaped keys (memory /
-   * cores / instances) take the larger magnitude; other keys are first-wins.
+   * cores / instances) take the larger magnitude. Non-resource keys must match on every input.
    *
-   * @param sparkConfJsons ordered {@code spark_conf} JSON strings (earlier wins non-resource keys)
+   * @param sparkConfJsons ordered {@code spark_conf} JSON strings
    * @return merged JSON, or null when empty
+   * @throws IllegalArgumentException if non-resource keys or values differ
    */
   @Nullable
   public static String mergeSparkConfJson(String... sparkConfJsons) {
@@ -454,6 +507,29 @@ public final class MaintenanceJobSpecFactory {
     } catch (JsonProcessingException e) {
       throw new IllegalStateException("Failed to serialize tables for runJob", e);
     }
+  }
+
+  private static Map<String, String> parseSparkConf(@Nullable String sparkConfJson) {
+    if (sparkConfJson == null || sparkConfJson.trim().isEmpty()) {
+      return Map.of();
+    }
+    return IcebergSparkConfigUtils.parseFlatJsonMap(sparkConfJson, "spark_conf");
+  }
+
+  private static Map<String, String> nonResourceSparkConf(Map<String, String> sparkConf) {
+    Map<String, String> filtered = new TreeMap<>();
+    if (sparkConf == null) {
+      return filtered;
+    }
+    for (Map.Entry<String, String> entry : sparkConf.entrySet()) {
+      String key = entry.getKey();
+      String value = entry.getValue();
+      if (key == null || value == null || isResourceKey(key)) {
+        continue;
+      }
+      filtered.put(key, value);
+    }
+    return filtered;
   }
 
   private static boolean isResourceKey(String key) {

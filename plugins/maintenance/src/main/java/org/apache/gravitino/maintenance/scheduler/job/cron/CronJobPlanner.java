@@ -272,8 +272,8 @@ public class CronJobPlanner {
   /**
    * Claim-first merge into {@code target}: cancel each unpicked merge candidate then reschedule the
    * target's {@code task_data} in one JDBC transaction. Target {@code task_instance} is unchanged.
-   * Envelope {@code spark_conf} is max-merged across target, optional schedule spec, and merged
-   * candidates.
+   * Envelope {@code spark_conf} merges only when non-resource keys match; resource keys take the
+   * larger value.
    *
    * @return true when the target was updated, or when there was nothing to merge
    */
@@ -290,12 +290,28 @@ public class CronJobPlanner {
           target.instanceId.getId());
       return false;
     }
+    if (scheduleSpec != null
+        && !MaintenanceJobSpecFactory.compatibleSparkConf(
+            target.spec.getSparkConf(), scheduleSpec.getSparkConf())) {
+      LOG.debug(
+          "Skipping snapshot-expiry merge into {}: schedule spark_conf mismatch with target",
+          target.instanceId.getId());
+      return false;
+    }
 
     List<QueuedExpireJob> mergeCandidates = new ArrayList<>();
     for (QueuedExpireJob candidate : candidates) {
       if (!MaintenanceAuthConsistency.hasSameAuth(gravitinoConfig, target.spec, candidate.spec)) {
         LOG.debug(
             "Skipping merge candidate {} for snapshot-expiry merge: auth mismatch with target {}",
+            candidate.instanceId.getId(),
+            target.instanceId.getId());
+        continue;
+      }
+      if (!MaintenanceJobSpecFactory.compatibleSparkConf(
+          target.spec.getSparkConf(), candidate.spec.getSparkConf())) {
+        LOG.debug(
+            "Skipping merge candidate {} for snapshot-expiry merge: spark_conf mismatch with target {}",
             candidate.instanceId.getId(),
             target.instanceId.getId());
         continue;
@@ -333,6 +349,10 @@ public class CronJobPlanner {
               if (claimedSpec.isEmpty()) {
                 continue;
               }
+              if (!MaintenanceJobSpecFactory.compatibleSparkConf(
+                  target.spec.getSparkConf(), claimedSpec.get().getSparkConf())) {
+                throw new MergeTransactionAborted();
+              }
               claimedTasks.addAll(claimedSpec.get().getTasks());
               sparkConfJsons.add(claimedSpec.get().getSparkConf());
             }
@@ -345,8 +365,14 @@ public class CronJobPlanner {
               }
               throw new MergeTransactionAborted();
             }
-            String mergedSparkConf =
-                MaintenanceJobSpecFactory.mergeSparkConfJson(sparkConfJsons.toArray(new String[0]));
+            String mergedSparkConf;
+            try {
+              mergedSparkConf =
+                  MaintenanceJobSpecFactory.mergeSparkConfJson(
+                      sparkConfJsons.toArray(new String[0]));
+            } catch (IllegalArgumentException e) {
+              throw new MergeTransactionAborted();
+            }
             if (!rescheduleMergedTaskData(
                 txClient, target, tasksToAdd, mergedSparkConf, batchCapacity)) {
               throw new MergeTransactionAborted();
@@ -456,7 +482,7 @@ public class CronJobPlanner {
 
   /**
    * Reschedules {@code target} with claimed/schedule tasks appended. Per-task {@code policyId} is
-   * preserved; {@code sparkConf} is the already max-merged {@code spark_conf}.
+   * preserved; {@code sparkConf} is the already merged {@code spark_conf}.
    */
   private boolean rescheduleMergedTaskData(
       SchedulerClient client,
