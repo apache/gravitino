@@ -22,7 +22,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
-from typing import Tuple
+from contextlib import nullcontext
+from importlib import import_module
+from threading import Lock
 from http.client import IncompleteRead
 from urllib.request import Request, build_opener
 from urllib.parse import urlencode, urlsplit
@@ -46,11 +48,13 @@ from gravitino.exceptions.handlers.error_handler import ErrorHandler
 
 
 class Response:
-    def __init__(self, response):
-        self._status_code = response.getcode()
+    def __init__(self, response, *, request_url=None):
+        self._status_code = (
+            response.getcode() if request_url is None else response.status
+        )
         self._body = response.read()
         self._headers = response.info()
-        self._url = response.url
+        self._url = response.url if request_url is None else request_url
 
     @property
     def status_code(self):
@@ -72,6 +76,28 @@ class Response:
         if self.body:
             return _json.loads(self.body.decode("utf-8"))
         return None
+
+
+class _ClientCleanup:
+    """Stop admission once and retain only resources that still need closing."""
+
+    def __init__(self, pool, provider):
+        self.closed = False
+        self._pool = pool
+        self._provider = provider
+        self._lock = Lock() if pool is not None else nullcontext()
+
+    def close(self):
+        with self._lock:
+            self.closed = True
+            try:
+                if self._pool is not None:
+                    self._pool.close()
+                    self._pool = None
+            finally:
+                if self._provider is not None:
+                    self._provider.close()
+                    self._provider = None
 
 
 class HTTPClient:
@@ -102,7 +128,18 @@ class HTTPClient:
         self.timeout = gravitino_client_config.get_client_request_timeout()
         self.is_debug = is_debug
         self.auth_data_provider = auth_data_provider
-        self._closed = False
+        size = gravitino_client_config.get_connection_pool_size()
+        self._pool = None
+        if size is not None:
+            try:
+                pool_type = import_module("gravitino.utils._http_pool").HTTPPool
+            except ImportError:
+                raise ImportError(
+                    "Install apache-gravitino[http] to enable HTTP connection pooling"
+                ) from None
+            pool_type.validate_timeout(self.timeout)
+            self._pool = pool_type(host, size)
+        self._cleanup = _ClientCleanup(self._pool, self.auth_data_provider)
 
     def _build_url(self, endpoint=None, params=None):
         url = self.host
@@ -134,10 +171,14 @@ class HTTPClient:
                 _headers[key] = value
         return _headers
 
-    def _make_request(self, opener, request, timeout=None) -> Tuple[bool, Response]:
-        timeout = timeout or self.timeout
+    def _make_request(self, request, timeout):
+        if self._pool is not None:
+            if self._cleanup.closed:
+                raise RuntimeError("HTTP client is closed")
+            return self._make_pooled_request(request, timeout)
+
         try:
-            return (True, Response(opener.open(request, timeout=timeout)))
+            return (True, Response(build_opener().open(request, timeout=timeout)))
         except HTTPError as err:
             try:
                 return (False, self._read_error_response(err, request))
@@ -148,17 +189,39 @@ class HTTPClient:
                     # Closing a failed response must not replace its HTTP failure.
                     pass
 
+    def _make_pooled_request(self, request, timeout):
+        status = None
+        try:
+            with self._pool.open(request, timeout) as response:
+                status = response.status
+                if 200 <= status < 300:
+                    return True, Response(response, request_url=request.full_url)
+                if 300 <= status < 400:
+                    raise self._http_response_exception(
+                        status, request, "Redirects are disabled"
+                    )
+                body = response.read()
+        except (IncompleteRead, OSError):
+            if status is None or status < 400:
+                raise
+            raise self._http_response_exception(
+                status, request, "Unable to read error response"
+            ) from None
+        return False, self._decode_error_response(status, request, body)
+
     def _read_error_response(self, err, request) -> ErrorResponse:
         try:
             err_body = err.read()
         except (IncompleteRead, OSError):
             raise self._http_response_exception(
-                err, request, "Unable to read error response"
+                err.code, request, "Unable to read error response"
             ) from None
+        return self._decode_error_response(err.code, request, err_body)
 
+    def _decode_error_response(self, status, request, err_body) -> ErrorResponse:
         if not err_body:
             raise self._http_response_exception(
-                err, request, "Empty error response"
+                status, request, "Empty error response"
             ) from None
 
         try:
@@ -166,12 +229,12 @@ class HTTPClient:
             response.validate()
         except (ValueError, TypeError, KeyError, BadRequestException, RecursionError):
             raise self._http_response_exception(
-                err, request, "Invalid error response"
+                status, request, "Invalid error response"
             ) from None
         return response
 
     @staticmethod
-    def _http_response_exception(err, request, reason) -> HTTPResponseException:
+    def _http_response_exception(status, request, reason) -> HTTPResponseException:
         endpoint = "<unknown endpoint>"
         try:
             address = urlsplit(request.full_url)
@@ -184,7 +247,7 @@ class HTTPClient:
                     endpoint = f"{endpoint}:{port}"
         except ValueError:
             pass
-        return HTTPResponseException(err.code, request.get_method(), endpoint, reason)
+        return HTTPResponseException(status, request.get_method(), endpoint, reason)
 
     def _parse_error_response(self, err_body: bytes) -> ErrorResponse:
         json_err_body = _json.loads(err_body)
@@ -222,6 +285,14 @@ class HTTPClient:
             raise ValueError("Invalid OAuth2 error stack")
         return OAuth2ErrorResponse(None, error, description, stack)
 
+    def _effective_timeout(self, timeout):
+        if self._pool is not None:
+            if self._cleanup.closed:
+                raise RuntimeError("HTTP client is closed")
+            if timeout is not None and (isinstance(timeout, bool) or timeout != 0):
+                self._pool.validate_timeout(timeout)
+        return timeout or self.timeout
+
     # pylint: disable=too-many-locals
     def _request(
         self,
@@ -252,20 +323,20 @@ class HTTPClient:
         if headers:
             request_headers.update(headers)
 
-        opener = build_opener()
         request = Request(self._build_url(endpoint, params), data=request_data)
         if request_headers:
             for key, value in request_headers.items():
                 request.add_header(key, value)
         if request_data and ("Content-Type" not in request_headers):
             request.add_header("Content-Type", "application/json")
+        timeout = self._effective_timeout(timeout)
         if self.auth_data_provider is not None:
             request.add_header(
                 AuthConstants.HTTP_HEADER_AUTHORIZATION,
                 self.auth_data_provider.get_token_data().decode("utf-8"),
             )
         request.get_method = lambda: method
-        is_success, resp = self._make_request(opener, request, timeout=timeout)
+        is_success, resp = self._make_request(request, timeout)
 
         if is_success:
             return resp
@@ -317,13 +388,7 @@ class HTTPClient:
         )
 
     def close(self):
-        if self._closed:
-            return
-
-        if self.auth_data_provider is not None:
-            self.auth_data_provider.close()
-
-        self._closed = True
+        self._cleanup.close()
 
 
 def unpack(path: str):

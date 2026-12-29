@@ -50,6 +50,8 @@ import java.util.stream.IntStream;
 import org.apache.gravitino.connector.DataTypeConverter;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
+import org.apache.hadoop.hive.common.type.HiveChar;
+import org.apache.hadoop.hive.common.type.HiveVarchar;
 import org.apache.hadoop.hive.serde2.typeinfo.CharTypeInfo;
 import org.apache.hadoop.hive.serde2.typeinfo.DecimalTypeInfo;
 import org.apache.hadoop.hive.serde2.typeinfo.ListTypeInfo;
@@ -82,9 +84,13 @@ public class HiveDataTypeConverter implements DataTypeConverter<TypeInfo, String
       case STRING:
         return getPrimitiveTypeInfo(STRING_TYPE_NAME);
       case VARCHAR:
-        return getVarcharTypeInfo(((Types.VarCharType) type).length());
+        int varcharLength = ((Types.VarCharType) type).length();
+        validateLength(type, varcharLength, HiveVarchar.MAX_VARCHAR_LENGTH);
+        return getVarcharTypeInfo(varcharLength);
       case FIXEDCHAR:
-        return getCharTypeInfo(((Types.FixedCharType) type).length());
+        int charLength = ((Types.FixedCharType) type).length();
+        validateLength(type, charLength, HiveChar.MAX_CHAR_LENGTH);
+        return getCharTypeInfo(charLength);
       case DATE:
         return getPrimitiveTypeInfo(DATE_TYPE_NAME);
       case TIMESTAMP:
@@ -93,12 +99,12 @@ public class HiveDataTypeConverter implements DataTypeConverter<TypeInfo, String
           // Timestamps are interpreted to be timezoneless in Hive:
           // https://hive.apache.org/docs/latest/languagemanual-types_27838462/#timestamps
           if (tsType.hasTimeZone()) {
-            throw new UnsupportedOperationException(
+            throw new IllegalArgumentException(
                 "Unsupported conversion: Please use the TIMESTAMP WITHOUT TIMEZONE type. TIMESTAMP WITH TIMEZONE type is not supported by Hive.");
           }
           return getPrimitiveTypeInfo(TIMESTAMP_TYPE_NAME);
         }
-        throw new UnsupportedOperationException("Unknown timestamp type: " + type);
+        throw new IllegalArgumentException("Unknown timestamp type: " + type.simpleString());
       case DECIMAL:
         Types.DecimalType decimalType = (Types.DecimalType) type;
         return getDecimalTypeInfo(decimalType.precision(), decimalType.scale());
@@ -140,7 +146,8 @@ public class HiveDataTypeConverter implements DataTypeConverter<TypeInfo, String
                 .map(this::fromGravitino)
                 .collect(Collectors.toList()));
       default:
-        throw new UnsupportedOperationException("Unsupported conversion to Hive type: " + type);
+        throw new IllegalArgumentException(
+            "Unsupported conversion to Hive type: " + type.simpleString());
     }
   }
 
@@ -224,5 +231,13 @@ public class HiveDataTypeConverter implements DataTypeConverter<TypeInfo, String
       default:
         return Types.ExternalType.of(hiveTypeInfo.getQualifiedName());
     }
+  }
+
+  private static void validateLength(Type type, int length, int max) {
+    Preconditions.checkArgument(
+        length >= 1 && length <= max,
+        "Invalid Hive type %s. Length must be in [1, %s].",
+        type.simpleString(),
+        max);
   }
 }

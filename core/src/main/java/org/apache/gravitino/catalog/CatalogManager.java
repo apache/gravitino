@@ -19,7 +19,6 @@
 package org.apache.gravitino.catalog;
 
 import static org.apache.gravitino.Catalog.PROPERTY_IN_USE;
-import static org.apache.gravitino.Catalog.Type.FILESET;
 import static org.apache.gravitino.StringIdentifier.DUMMY_ID;
 import static org.apache.gravitino.catalog.PropertiesMetadataHelpers.validatePropertyForAlter;
 import static org.apache.gravitino.catalog.PropertiesMetadataHelpers.validatePropertyForCreate;
@@ -93,6 +92,7 @@ import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.apache.gravitino.connector.authorization.BaseAuthorization;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.credential.CredentialConstants;
+import org.apache.gravitino.exceptions.AuthorizationPluginException;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
 import org.apache.gravitino.exceptions.CatalogInUseException;
 import org.apache.gravitino.exceptions.CatalogNotInUseException;
@@ -723,7 +723,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
           // The old fileset catalog's provider is "hadoop", whereas the new fileset catalog's
           // provider is "fileset", still using "hadoop" will lead to catalog loading issue. So
           // after reading the catalog entity, we convert it to the new fileset catalog entity.
-          .map(this::convertFilesetCatalogEntity)
+          .map(CatalogEntity::withCurrentProvider)
           .map(
               e ->
                   includeProperties
@@ -1166,7 +1166,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
                         effectiveProperties,
                         effectiveChanges)
                     .build();
-            effectiveEntity = convertFilesetCatalogEntity(effectiveEntity);
+            effectiveEntity = effectiveEntity.withCurrentProvider();
 
             CatalogWrapper temporaryWrapper = createCatalogWrapper(effectiveEntity, null);
             try {
@@ -1349,7 +1349,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
             // The old fileset catalog's provider is "hadoop", whereas the new fileset catalog's
             // provider is "fileset", still using "hadoop" will lead to catalog loading issue. So
             // after reading the catalog entity, we convert it to the new fileset catalog entity.
-            CatalogEntity convertedCatalog = convertFilesetCatalogEntity(updatedCatalog);
+            CatalogEntity convertedCatalog = updatedCatalog.withCurrentProvider();
             // Use put() instead of get() to force the updated wrapper into the cache, preventing
             // a background thread from overwriting it with stale data between invalidate and put.
             try (CatalogLease lease =
@@ -1477,6 +1477,10 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
               checkCatalogSchemasBeforeDrop(ident, schemaEntities, catalogWrapper);
             }
 
+            AuthorizationPlugin plugin =
+                catalogWrapper.doWithCatalog(BaseCatalog::getAuthorizationPlugin);
+            boolean hive = "hive".equals(catalogWrapper.catalog().provider());
+
             // Child write-through secrets: capture properties (URNs) from the entity, then
             // deleteSecrets after a successful drop — same capture-before-delete pattern as
             // FilesetCatalogOperations.dropSchema. Fileset secrets are cleaned inside that
@@ -1493,8 +1497,11 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
               }
 
               // A refused drop must not revoke access. Keep the validated wrapper leased until the
-              // delete finishes and run the plugin before any managed storage is removed.
-              removeCatalogPrivileges(ident, catalogWrapper);
+              // delete finishes and run the plugin before any managed storage is removed. A Hive
+              // catalog removes its privileges together with the delete below.
+              if (plugin != null && !hive) {
+                catalogPrivilegeRemoval(ident, catalogWrapper, plugin).run();
+              }
 
               if (managedStorage) {
                 dropManagedSchemas(schemaEntities, catalogWrapper);
@@ -1510,7 +1517,10 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
             // the cache with stale data between invalidate and delete.
             Map<String, String> catalogProperties =
                 copyProperties(catalogWrapper.catalog().entity().getProperties());
-            boolean deleted = store.delete(ident, EntityType.CATALOG, true);
+            boolean deleted =
+                hive
+                    ? HiveCatalogCleanup.drop(this, store, ident, catalogWrapper, plugin)
+                    : store.delete(ident, EntityType.CATALOG, true);
             if (deleted) {
               try {
                 catalogWrapper.doWithCatalogOps(
@@ -1553,19 +1563,45 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
         });
   }
 
-  private void removeCatalogPrivileges(NameIdentifier ident, CatalogWrapper wrapper)
-      throws Exception {
-    AuthorizationPlugin plugin = wrapper.doWithCatalog(BaseCatalog::getAuthorizationPlugin);
-    if (plugin == null) {
-      return;
-    }
+  // A disabled peer can still own warehouse grants. Only this uncached, read-only connector
+  // may look up its default schema. Keep the stored entity and the lock snapshot unchanged.
+  CatalogWrapper createWarehouseReader(CatalogEntity peer) {
+    Map<String, String> properties = new HashMap<>(peer.getProperties());
+    properties.remove(PROPERTY_METALAKE_IN_USE);
+    properties.remove(PROPERTY_IN_USE);
+    properties.remove(Catalog.AUTHORIZATION_PROVIDER);
+    CatalogEntity reader = peer.toBuilder().withProperties(properties).build();
+    return createCatalogWrapper(reader, null, false);
+  }
+
+  /**
+   * Checks whether the catalog is configured to publish Hive warehouse grants.
+   *
+   * @param catalog catalog whose authorization configuration determines the drop order
+   * @return true for a direct or chained Ranger HDFS publisher
+   */
+  public static boolean publishesWarehouses(CatalogEntity catalog) {
+    return HiveCatalogCleanup.publishesWarehouses(catalog);
+  }
+
+  static Runnable catalogPrivilegeRemoval(
+      NameIdentifier ident, CatalogWrapper wrapper, AuthorizationPlugin plugin) {
     List<String> locations =
         AuthorizationUtils.getMetadataObjectLocation(ident, EntityType.CATALOG);
-    wrapper.doWithCatalog(
-        catalog -> {
-          AuthorizationUtils.removeCatalogPrivileges(plugin, catalog.name(), locations);
-          return null;
-        });
+    return () -> {
+      try {
+        wrapper.doWithCatalog(
+            catalog -> {
+              AuthorizationUtils.removeCatalogPrivileges(plugin, catalog.name(), locations);
+              return null;
+            });
+      } catch (RuntimeException e) {
+        throw e;
+      } catch (Exception e) {
+        throw new AuthorizationPluginException(
+            e, "Failed to remove privileges for catalog %s", ident);
+      }
+    };
   }
 
   private void checkManagedSchemasDrop(
@@ -1859,15 +1895,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
   }
 
   private CatalogEntity.Builder newCatalogBuilder(Namespace namespace, CatalogEntity catalog) {
-    CatalogEntity.Builder builder =
-        CatalogEntity.builder()
-            .withId(catalog.id())
-            .withName(catalog.name())
-            .withNamespace(namespace)
-            .withType(catalog.getType())
-            .withProvider(catalog.getProvider())
-            .withComment(catalog.getComment());
-
+    CatalogEntity.Builder builder = catalog.toBuilder().withNamespace(namespace);
     AuditInfo newInfo =
         AuditInfo.builder()
             .withCreator(catalog.auditInfo().creator())
@@ -1931,7 +1959,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       // The old fileset catalog's provider is "hadoop", whereas the new fileset catalog's
       // provider is "fileset", still using "hadoop" will lead to catalog loading issue. So
       // after reading the catalog entity, we convert it to the new fileset catalog entity.
-      CatalogEntity convertedEntity = convertFilesetCatalogEntity(entity);
+      CatalogEntity convertedEntity = entity.withCurrentProvider();
       return createCatalogWrapper(convertedEntity, null);
 
     } catch (NoSuchEntityException ne) {
@@ -2472,36 +2500,6 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
     }
 
     return builder.withProperties(newProps);
-  }
-
-  private CatalogEntity convertFilesetCatalogEntity(CatalogEntity entity) {
-    if (entity.getType() != FILESET) {
-      return entity;
-    }
-
-    if ("hadoop".equalsIgnoreCase(entity.getProvider())) {
-      // If the provider is "hadoop", we need to convert it to a fileset catalog entity.
-      // This is a special case to maintain compatibility.
-      return CatalogEntity.builder()
-          .withId(entity.id())
-          .withName(entity.name())
-          .withNamespace(entity.namespace())
-          .withType(FILESET)
-          .withProvider("fileset")
-          .withComment(entity.getComment())
-          .withProperties(entity.getProperties())
-          .withAuditInfo(
-              AuditInfo.builder()
-                  .withCreator(entity.auditInfo().creator())
-                  .withCreateTime(entity.auditInfo().createTime())
-                  .withLastModifier(entity.auditInfo().lastModifier())
-                  .withLastModifiedTime(entity.auditInfo().lastModifiedTime())
-                  .build())
-          .build();
-    }
-
-    // If the provider is not "hadoop", we assume it is already a fileset catalog entity.
-    return entity;
   }
 
   /**

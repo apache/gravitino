@@ -47,6 +47,7 @@ import org.apache.gravitino.catalog.mysql.converter.MysqlTypeConverter;
 import org.apache.gravitino.dto.util.DTOConverters;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.rel.expressions.UnparsedExpression;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
 import org.apache.gravitino.rel.expressions.literals.Literals;
 import org.apache.gravitino.rel.expressions.transforms.Transforms;
@@ -67,6 +68,33 @@ import org.junit.jupiter.params.provider.ValueSource;
 public class TestMysqlTableOperations extends TestMysql {
   private static final Type VARCHAR = Types.VarCharType.of(255);
   private static final Type INT = Types.IntegerType.get();
+
+  @Test
+  void testGeneratedColumnsAndExpressionDefaults() throws Exception {
+    String schema = TEST_DB_NAME.toString();
+    String name = "generated_and_defaults";
+    try (BasicDataSource source =
+            (BasicDataSource) DataSourceUtils.createDataSource(getMySQLCatalogProperties());
+        Connection connection = source.getConnection();
+        Statement statement = connection.createStatement()) {
+      connection.setCatalog(schema);
+      statement.executeUpdate(
+          "CREATE TABLE "
+              + name
+              + " (a INT DEFAULT (RAND()), b INT GENERATED ALWAYS AS (a * 2) STORED, c INT AS (a + 1) VIRTUAL)");
+      try {
+        Column[] columns = TABLE_OPERATIONS.load(schema, name).columns();
+        Assertions.assertFalse(columns[0].generated());
+        Assertions.assertEquals(UnparsedExpression.of("rand()"), columns[0].defaultValue());
+        for (int i = 1; i < columns.length; i++) {
+          Assertions.assertTrue(columns[i].generated());
+          Assertions.assertEquals(Column.DEFAULT_VALUE_NOT_SET, columns[i].defaultValue());
+        }
+      } finally {
+        statement.executeUpdate("DROP TABLE " + name);
+      }
+    }
+  }
 
   @Test
   void testVariableLengthBinary() throws Exception {

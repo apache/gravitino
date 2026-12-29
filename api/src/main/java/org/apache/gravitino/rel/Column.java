@@ -85,6 +85,16 @@ public interface Column {
   boolean autoIncrement();
 
   /**
+   * Returns whether the source computes this column from a generation expression. This is read-only
+   * metadata, independent of auto-increment and write defaults.
+   *
+   * @return true for a computed column, false when absent or unknown
+   */
+  default boolean generated() {
+    return false;
+  }
+
+  /**
    * Returns the default value used for new records that omit this column.
    *
    * <p>Catalogs that do not support column defaults leave this unset ({@link

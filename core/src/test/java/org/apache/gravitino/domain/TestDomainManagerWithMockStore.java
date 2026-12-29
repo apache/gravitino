@@ -57,6 +57,7 @@ import org.apache.gravitino.utils.NamespaceUtil;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.mockito.invocation.InvocationOnMock;
@@ -363,15 +364,40 @@ public class TestDomainManagerWithMockStore {
     Assertions.assertEquals(TagValueConstraint.noValue(), tag.valueConstraint());
     assertIsNewDomainCheck(checkCaptor.getValue());
 
-    // A tag name in use reaches the caller unchanged.
-    Mockito.doThrow(new TagAlreadyExistsException("exists"))
+    // A tag name in use reaches the caller unchanged if the tag backs no domain, or if the tag or
+    // the domains it backs cannot be read.
+    TagAlreadyExistsException tagExists = new TagAlreadyExistsException("exists");
+    Mockito.doThrow(tagExists)
         .when(domainOperations)
         .insertDomainWithNewBackingTag(any(), any(), any());
-    Assertions.assertThrows(
-        TagAlreadyExistsException.class,
+    Mockito.doThrow(new NoSuchEntityException("deleted"))
+        .doReturn(tag)
+        .when(entityStore)
+        .get(tag.nameIdentifier(), Entity.EntityType.TAG, TagEntity.class);
+    Mockito.when(
+            domainOperations.listDomainsByBackingTagIds(
+                METALAKE, Collections.singletonList(tag.id())))
+        .thenReturn(Collections.emptyList())
+        .thenThrow(new IOException("mock error"))
+        .thenReturn(
+            Collections.singletonList(
+                domain("Markets", null, Domain.Status.DRAFT).toBuilder().withId(200L).build()));
+    Executable create =
         () ->
             domainManager.createDomain(
-                METALAKE, "Finance", null, null, TagValue.noValue("finance_tag"), true));
+                METALAKE, "Finance", null, null, TagValue.noValue("trading_tag"), true);
+    for (int i = 0; i < 3; i++) {
+      Assertions.assertSame(
+          tagExists, Assertions.assertThrows(TagAlreadyExistsException.class, create));
+    }
+
+    // If the tag backs a domain, the failure names that domain.
+    BackingTagAlreadyBoundException bound =
+        Assertions.assertThrows(BackingTagAlreadyBoundException.class, create);
+    Assertions.assertEquals(
+        "Tag trading_tag already backs domain Markets without a value, so it cannot back domain"
+            + " Finance",
+        bound.getMessage());
 
     // A missing tag, a value for a new tag and a null tag are refused before the store is called.
     Mockito.doThrow(new NoSuchTagException("missing"))

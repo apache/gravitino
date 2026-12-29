@@ -985,3 +985,22 @@ tests:
       - equal:
           path: spec.template.spec.topologySpreadConstraints[0].whenUnsatisfiable
           value: DoNotSchedule
+
+  - it: does not render priorityClassName by default
+    template: deployment.yaml
+    release:
+      name: gravitino
+    asserts:
+      - notExists:
+          path: spec.template.spec.priorityClassName
+
+  - it: renders priorityClassName when set
+    template: deployment.yaml
+    release:
+      name: gravitino
+    set:
+      priorityClassName: high-priority
+    asserts:
+      - equal:
+          path: spec.template.spec.priorityClassName
+          value: high-priority

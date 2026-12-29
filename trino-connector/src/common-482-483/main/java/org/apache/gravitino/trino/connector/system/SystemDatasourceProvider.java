@@ -56,6 +56,6 @@ public class SystemDatasourceProvider extends GravitinoSystemConnector.Datasourc
       List<ColumnHandle> columns,
       DynamicFilter dynamicFilter,
       MemoryContext memoryContext) {
-    return createPageSource(table, columns);
+    return createPageSource(session, table, columns);
   }
 }

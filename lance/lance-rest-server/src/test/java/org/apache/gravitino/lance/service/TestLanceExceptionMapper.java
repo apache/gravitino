@@ -37,6 +37,7 @@ import javax.ws.rs.core.Response;
 import javax.ws.rs.ext.ReaderInterceptorContext;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.exceptions.UnauthorizedException;
 import org.apache.gravitino.rest.RESTUtils;
 import org.apache.logging.log4j.Level;
@@ -217,6 +218,21 @@ public class TestLanceExceptionMapper extends JerseyTest {
   @Test
   public void testBackendUnauthorized() {
     assertAuthenticationError(new UnauthorizedException("Invalid credentials"), 401);
+  }
+
+  /** Verifies optimistic-lock conflicts map to HTTP 409 ConcurrentModificationException. */
+  @Test
+  public void testOptimisticLockConflictMapsToConcurrentModification() {
+    try (Response response =
+        LanceExceptionMapper.toRESTResponse(
+            "catalog.schema.table",
+            new OptimisticLockException("Lance table changed during overwrite"))) {
+      Assertions.assertEquals(409, response.getStatus());
+      ErrorResponse error = (ErrorResponse) response.getEntity();
+      Assertions.assertEquals(ErrorCode.CONCURRENT_MODIFICATION.getCode(), error.getCode());
+      Assertions.assertEquals("Lance table changed during overwrite", error.getError());
+      Assertions.assertEquals("catalog.schema.table", error.getInstance());
+    }
   }
 
   /** Verifies unexpected exceptions do not expose internal details in the response. */

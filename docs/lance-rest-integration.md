@@ -313,7 +313,7 @@ spark.sql("""
 """)
 ```
 
-If you need a per-table override, `lance.storage.*` table properties are still supported and take precedence over catalog defaults.
+If you need a per-table override, `lance.storage.*` table properties are supported and replace the catalog's `lance.storage.*` options as a whole (catalog storage options are not merged with table storage options). Provide the full set of `lance.storage.*` properties required for that table when overriding.
 
 ## Ray Integration
 

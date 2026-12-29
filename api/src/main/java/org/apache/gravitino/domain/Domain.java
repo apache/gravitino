@@ -263,8 +263,10 @@ public interface Domain extends Auditable {
    * @throws NoSuchDomainException If this domain does not exist or is not visible to the caller.
    * @throws DomainAlreadyExistsException If a domain with the same name already exists.
    * @throws NoSuchTagException If the existing backing tag to bind does not exist.
-   * @throws TagAlreadyExistsException If the backing tag to create already exists.
-   * @throws BackingTagAlreadyBoundException If the existing tag already backs another domain.
+   * @throws TagAlreadyExistsException If the backing tag to create already exists and backs no
+   *     domain.
+   * @throws BackingTagAlreadyBoundException If the tag, existing or to create, already backs
+   *     another domain.
    * @throws ForbiddenException If the caller does not own the existing backing tag or the metalake,
    *     or may not create tags.
    * @throws IllegalArgumentException If the backing tag is null or blank, the existing backing tag

@@ -112,6 +112,7 @@ public class TestGenericCatalogOperations {
   private static final String METALAKE_NAME = "metalake_for_lakehouse_test";
   private static final String CATALOG_NAME = "lakehouse_catalog_test";
 
+  @Nullable private static Config previousConfig;
   private static EntityStore store;
   private static IdGenerator idGenerator;
   private static GenericCatalogOperations ops;
@@ -120,6 +121,7 @@ public class TestGenericCatalogOperations {
 
   @BeforeAll
   public static void setUp() throws IOException, IllegalAccessException {
+    previousConfig = GravitinoEnv.getInstance().config();
     Config config = Mockito.mock(Config.class);
     when(config.get(ENTITY_STORE)).thenReturn(RELATIONAL_ENTITY_STORE);
     when(config.get(ENTITY_RELATIONAL_STORE)).thenReturn(DEFAULT_ENTITY_RELATIONAL_STORE);
@@ -342,12 +344,16 @@ public class TestGenericCatalogOperations {
   }
 
   @AfterAll
-  public static void tearDown() throws IOException {
-    ops.close();
-    opsWithFakeProvider.close();
-    opsWithDefaultProvider.close();
-    store.close();
-    FileUtils.deleteDirectory(new File(STORE_PATH));
+  public static void tearDown() throws IOException, IllegalAccessException {
+    try {
+      ops.close();
+      opsWithFakeProvider.close();
+      opsWithDefaultProvider.close();
+      store.close();
+      FileUtils.deleteDirectory(new File(STORE_PATH));
+    } finally {
+      FieldUtils.writeField(GravitinoEnv.getInstance(), "config", previousConfig, true);
+    }
   }
 
   @Test
