@@ -244,13 +244,16 @@ public class TestGlossaryOperations extends TestBase {
 
     MetadataObject tableTarget =
         MetadataObjects.of(Arrays.asList("cat", "db", "orders"), MetadataObject.Type.TABLE);
+    MetadataObject viewTarget =
+        MetadataObjects.of(Arrays.asList("cat", "db", "orders_view"), MetadataObject.Type.VIEW);
     MetadataObject smTarget =
         MetadataObjects.of(
             Arrays.asList("cat", "db", "sales_sm"), MetadataObject.Type.SEMANTIC_MODEL);
     List<TermBindingDTO> bindingDTOs =
         Arrays.asList(
             TermBindingDTO.from(TermBinding.implementedBy(tableTarget)),
-            TermBindingDTO.from(TermBinding.usedBy(smTarget, "gross_revenue")));
+            TermBindingDTO.from(TermBinding.usedBy(smTarget, "gross_revenue")),
+            TermBindingDTO.from(TermBinding.implementedByViewColumn(viewTarget, "net.usd")));
     List<TermMatchDTO> matches =
         Collections.singletonList(new TermMatchDTO("Net Sales", TermMatch.Field.SYNONYM));
     TermDTO lookupWithBindings =
@@ -290,9 +293,11 @@ public class TestGlossaryOperations extends TestBase {
     Assertions.assertTrue(term.bindingsTruncated());
     Assertions.assertArrayEquals(
         new TermMatch[] {TermMatch.of("Net Sales", TermMatch.Field.SYNONYM)}, term.matchedBy());
-    Assertions.assertEquals(2, term.bindings().length);
+    Assertions.assertEquals(3, term.bindings().length);
     Assertions.assertEquals(TermBinding.implementedBy(tableTarget), term.bindings()[0]);
     Assertions.assertEquals(TermBinding.usedBy(smTarget, "gross_revenue"), term.bindings()[1]);
+    Assertions.assertEquals(
+        TermBinding.implementedByViewColumn(viewTarget, "net.usd"), term.bindings()[2]);
 
     TermDTO lookupDefinitionOnly =
         fullDto(
@@ -325,7 +330,9 @@ public class TestGlossaryOperations extends TestBase {
         new TermBindingListResponse(bindingDTOs.toArray(new TermBindingDTO[0])),
         200);
     TermBinding[] allBindings = term.listBindings(null);
-    Assertions.assertEquals(2, allBindings.length);
+    Assertions.assertEquals(3, allBindings.length);
+    Assertions.assertEquals(
+        TermBinding.implementedByViewColumn(viewTarget, "net.usd"), allBindings[2]);
 
     buildMockResource(
         Method.GET,

@@ -57,6 +57,10 @@ import org.apache.hc.core5.http.Method;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import org.mockserver.matchers.Times;
+import org.mockserver.model.HttpRequest;
+import org.mockserver.model.HttpResponse;
+import org.mockserver.model.Parameter;
 
 /** Tests {@link SupportsTerms} and {@link SupportsMetricTerms} across all metadata object types. */
 public class TestSupportsTerms extends TestBase {
@@ -120,8 +124,9 @@ public class TestSupportsTerms extends TestBase {
               ColumnDTO.builder().withName("vcol1").withDataType(Types.IntegerType.get()).build()
             });
     GenericView view = new GenericView(viewDto, client.restClient(), NAMESPACE);
+    Assertions.assertNotNull(view.columns()[0].supportsTerms());
     Assertions.assertThrows(
-        UnsupportedOperationException.class, () -> view.columns()[0].supportsTerms());
+        UnsupportedOperationException.class, () -> view.columns()[0].supportsTags());
 
     GenericFileset fileset =
         new GenericFileset(
@@ -215,9 +220,11 @@ public class TestSupportsTerms extends TestBase {
       Assertions.assertArrayEquals(
           new String[] {"Revenue"}, operations[i].associateTerms(toAdd, toRemove));
 
-      if (objects[i].type() != MetadataObject.Type.TABLE) {
-        SupportsTerms nonTable = operations[i];
-        Assertions.assertThrows(UnsupportedOperationException.class, nonTable::listColumnTerms);
+      if (objects[i].type() != MetadataObject.Type.TABLE
+          && objects[i].type() != MetadataObject.Type.VIEW) {
+        SupportsTerms nonColumnContainer = operations[i];
+        Assertions.assertThrows(
+            UnsupportedOperationException.class, nonColumnContainer::listColumnTerms);
       }
 
       buildMockResource(Method.GET, path, null, ErrorResponse.forbidden("denied", null), 403);
@@ -260,6 +267,117 @@ public class TestSupportsTerms extends TestBase {
     Map<String, GlossaryTerm[]> columnTerms = table.supportsTerms().listColumnTerms();
     Assertions.assertEquals(1, columnTerms.size());
     Assertions.assertEquals("Customer ID", columnTerms.get("col1")[0].name());
+  }
+
+  /** Verifies {@link SupportsTerms#listColumnTerms()} on views. */
+  @Test
+  public void testListColumnTermsOnView() throws Exception {
+    ViewDTO viewDto = Mockito.mock(ViewDTO.class);
+    Mockito.when(viewDto.name()).thenReturn("orders_view");
+    Mockito.when(viewDto.columns())
+        .thenReturn(
+            new ColumnDTO[] {
+              ColumnDTO.builder().withName("net.usd").withDataType(Types.DoubleType.get()).build()
+            });
+    GenericView view = new GenericView(viewDto, client.restClient(), NAMESPACE);
+    TermDTO colTerm = termDto("Net Revenue");
+    String path = "/api/metalakes/metalake/objects/view/cat.db.orders_view/terms";
+    buildMockResource(
+        Method.GET,
+        path,
+        ImmutableMap.of("children", "true"),
+        null,
+        new ObjectTermsResponse(
+            new TermDTO[0],
+            Collections.singletonList(
+                new ObjectTermsResponse.Child("net.usd", Collections.singletonList(colTerm)))),
+        200);
+    Map<String, GlossaryTerm[]> columnTerms = view.supportsTerms().listColumnTerms();
+    Assertions.assertEquals(1, columnTerms.size());
+    Assertions.assertEquals("Net Revenue", columnTerms.get("net.usd")[0].name());
+  }
+
+  /** Verifies {@link SupportsTerms} on view output columns, including special output names. */
+  @Test
+  public void testViewOutputColumnTerms() throws Exception {
+    ViewDTO viewDto = Mockito.mock(ViewDTO.class);
+    Mockito.when(viewDto.name()).thenReturn("orders_view");
+    Mockito.when(viewDto.columns())
+        .thenReturn(
+            new ColumnDTO[] {
+              ColumnDTO.builder().withName("net.usd").withDataType(Types.DoubleType.get()).build(),
+              ColumnDTO.builder().withName("..").withDataType(Types.StringType.get()).build(),
+              ColumnDTO.builder().withName("net/usd").withDataType(Types.StringType.get()).build(),
+              ColumnDTO.builder().withName("net.usd ").withDataType(Types.StringType.get()).build(),
+              ColumnDTO.builder().withName(" ").withDataType(Types.StringType.get()).build()
+            });
+    GenericView view = new GenericView(viewDto, client.restClient(), NAMESPACE);
+    String path = "/api/metalakes/metalake/objects/view/cat.db.orders_view/column-terms";
+    SupportsTerms dottedTerms = view.columns()[0].supportsTerms();
+
+    mockServer
+        .when(
+            HttpRequest.request(path)
+                .withMethod("GET")
+                .withQueryStringParameters(new Parameter("viewColumn", "net.usd")),
+            Times.exactly(1))
+        .respond(
+            HttpResponse.response()
+                .withStatusCode(200)
+                .withBody(MAPPER.writeValueAsString(new NameListResponse(new String[] {"Net"}))));
+    Assertions.assertArrayEquals(new String[] {"Net"}, dottedTerms.listTerms());
+
+    TermDTO dto = termDto("Net");
+    mockServer
+        .when(
+            HttpRequest.request(path)
+                .withMethod("GET")
+                .withQueryStringParameters(
+                    new Parameter("viewColumn", "net.usd"), new Parameter("details", "true")),
+            Times.exactly(1))
+        .respond(
+            HttpResponse.response()
+                .withStatusCode(200)
+                .withBody(MAPPER.writeValueAsString(new TermListResponse(new TermDTO[] {dto}))));
+    GlossaryTerm[] info = dottedTerms.listTermsInfo();
+    Assertions.assertEquals(1, info.length);
+    Assertions.assertEquals("Net", info[0].name());
+
+    String[] add = new String[] {"Net"};
+    String[] remove = new String[] {"Old"};
+    mockServer
+        .when(
+            HttpRequest.request(path)
+                .withMethod("POST")
+                .withQueryStringParameters(new Parameter("viewColumn", "net.usd"))
+                .withBody(MAPPER.writeValueAsString(new TermsAssociateRequest(add, remove))),
+            Times.exactly(1))
+        .respond(
+            HttpResponse.response()
+                .withStatusCode(200)
+                .withBody(MAPPER.writeValueAsString(new NameListResponse(new String[] {"Net"}))));
+    Assertions.assertArrayEquals(new String[] {"Net"}, dottedTerms.associateTerms(add, remove));
+    Assertions.assertThrows(UnsupportedOperationException.class, dottedTerms::listColumnTerms);
+
+    for (int i = 1; i <= 3; i++) {
+      String specialName = view.columns()[i].name();
+      mockServer
+          .when(
+              HttpRequest.request(path)
+                  .withMethod("GET")
+                  .withQueryStringParameters(new Parameter("viewColumn", specialName)),
+              Times.exactly(1))
+          .respond(
+              HttpResponse.response()
+                  .withStatusCode(200)
+                  .withBody(
+                      MAPPER.writeValueAsString(new NameListResponse(new String[] {specialName}))));
+      Assertions.assertArrayEquals(
+          new String[] {specialName}, view.columns()[i].supportsTerms().listTerms());
+    }
+
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> view.columns()[4].supportsTerms());
   }
 
   /** Verifies {@link SupportsMetricTerms} on semantic models, including error cases. */

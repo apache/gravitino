@@ -321,8 +321,11 @@ class GenericGlossaryTerm implements GlossaryTerm {
     dto.validate();
     MetadataObject target =
         MetadataObjects.parse(dto.getObject().fullName(), dto.getObject().type());
-    return dto.getKind() == TermBinding.Kind.IMPLEMENTED_BY
-        ? TermBinding.implementedBy(target)
-        : TermBinding.usedBy(target, dto.getMetric());
+    if (dto.getKind() == TermBinding.Kind.USED_BY) {
+      return TermBinding.usedBy(target, dto.getMetric());
+    }
+    return dto.getViewColumn() != null
+        ? TermBinding.implementedByViewColumn(target, dto.getViewColumn())
+        : TermBinding.implementedBy(target);
   }
 }

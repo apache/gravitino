@@ -30,32 +30,57 @@ import org.apache.gravitino.dto.glossary.TermDTO;
 import org.apache.gravitino.dto.requests.TermsAssociateRequest;
 import org.apache.gravitino.dto.responses.NameListResponse;
 import org.apache.gravitino.dto.responses.ObjectTermsResponse;
+import org.apache.gravitino.dto.responses.TermListResponse;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NoSuchTermException;
 import org.apache.gravitino.glossary.GlossaryTerm;
 import org.apache.gravitino.glossary.SupportsTerms;
 import org.apache.gravitino.rest.RESTUtils;
 
-/** Client-side {@link SupportsTerms} delegate for a metadata object. */
+/** Client-side {@link SupportsTerms} delegate for a metadata object or view output column. */
 class MetadataObjectTermOperations implements SupportsTerms {
   private final RESTClient restClient;
   private final String metalake;
   private final MetadataObject metadataObject;
   private final String termRequestPath;
+  private final boolean isViewColumn;
 
   MetadataObjectTermOperations(
       String metalake, MetadataObject metadataObject, RESTClient restClient) {
+    this(metalake, metadataObject, restClient, objectTermsPath(metalake, metadataObject), false);
+  }
+
+  private MetadataObjectTermOperations(
+      String metalake,
+      MetadataObject metadataObject,
+      RESTClient restClient,
+      String termRequestPath,
+      boolean isViewColumn) {
     Preconditions.checkArgument(StringUtils.isNotBlank(metalake), "metalake must not be blank");
     this.metadataObject =
         Preconditions.checkNotNull(metadataObject, "metadataObject must not be null");
     this.restClient = Preconditions.checkNotNull(restClient, "restClient must not be null");
     this.metalake = metalake;
-    this.termRequestPath =
+    this.termRequestPath = termRequestPath;
+    this.isViewColumn = isViewColumn;
+  }
+
+  static MetadataObjectTermOperations forViewColumn(
+      String metalake, MetadataObject viewObject, String viewColumn, RESTClient restClient) {
+    Preconditions.checkArgument(StringUtils.isNotBlank(metalake), "metalake must not be blank");
+    Preconditions.checkArgument(
+        viewObject != null && viewObject.type() == MetadataObject.Type.VIEW,
+        "viewObject must be a VIEW metadata object");
+    Preconditions.checkArgument(
+        StringUtils.isNotBlank(viewColumn), "View column name cannot be blank");
+    // Pass viewColumn as a query parameter so literal dots and '/' are preserved unchanged.
+    String path =
         String.format(
-            "api/metalakes/%s/objects/%s/%s/terms",
+            "api/metalakes/%s/objects/view/%s/column-terms?viewColumn=%s",
             RESTUtils.encodeString(metalake),
-            metadataObject.type().name().toLowerCase(Locale.ROOT),
-            RESTUtils.encodeMetadataObjectName(metadataObject));
+            RESTUtils.encodeMetadataObjectName(viewObject),
+            RESTUtils.encodeString(viewColumn));
+    return new MetadataObjectTermOperations(metalake, viewObject, restClient, path, true);
   }
 
   /** {@inheritDoc} */
@@ -74,6 +99,17 @@ class MetadataObjectTermOperations implements SupportsTerms {
   /** {@inheritDoc} */
   @Override
   public GlossaryTerm[] listTermsInfo() {
+    if (isViewColumn) {
+      TermListResponse response =
+          restClient.get(
+              termRequestPath,
+              ImmutableMap.of("details", "true"),
+              TermListResponse.class,
+              Collections.emptyMap(),
+              ErrorHandlers.glossaryErrorHandler());
+      response.validate();
+      return GlossaryClientOperations.toTerms(response.getTerms(), restClient, metalake);
+    }
     ObjectTermsResponse response =
         restClient.get(
             termRequestPath,
@@ -105,8 +141,10 @@ class MetadataObjectTermOperations implements SupportsTerms {
   /** {@inheritDoc} */
   @Override
   public Map<String, GlossaryTerm[]> listColumnTerms() {
-    if (metadataObject.type() != MetadataObject.Type.TABLE) {
-      throw new UnsupportedOperationException("Table-column term operations are not supported.");
+    if (isViewColumn
+        || (metadataObject.type() != MetadataObject.Type.TABLE
+            && metadataObject.type() != MetadataObject.Type.VIEW)) {
+      throw new UnsupportedOperationException("Column term operations are not supported.");
     }
     ObjectTermsResponse response =
         restClient.get(
@@ -124,5 +162,15 @@ class MetadataObjectTermOperations implements SupportsTerms {
       columnTerms.put(child.getName(), terms);
     }
     return Collections.unmodifiableMap(columnTerms);
+  }
+
+  private static String objectTermsPath(String metalake, MetadataObject metadataObject) {
+    Preconditions.checkArgument(StringUtils.isNotBlank(metalake), "metalake must not be blank");
+    Preconditions.checkNotNull(metadataObject, "metadataObject must not be null");
+    return String.format(
+        "api/metalakes/%s/objects/%s/%s/terms",
+        RESTUtils.encodeString(metalake),
+        metadataObject.type().name().toLowerCase(Locale.ROOT),
+        RESTUtils.encodeMetadataObjectName(metadataObject));
   }
 }
