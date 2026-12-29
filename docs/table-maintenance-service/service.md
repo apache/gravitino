@@ -168,8 +168,10 @@ These endpoints are for the Spark job, not for operators. Schemas are in the [ma
 ### Validation before and after metrics
 
 Cron and commit paths submit `builtin-iceberg-maintenance-task`, which posts before and after
-metrics through the callbacks above. The UI can show Before, After, and Change (After minus
-Before when both exist). Standalone procedure templates used by the CLI or optimizer
+metrics through the callbacks above. Each stored metrics row keeps the policy type from the
+action, so the sample stays interpretable after the policy is deleted. The UI can show Before,
+After, and Change (After minus Before when both exist). Standalone procedure templates used by
+the CLI or optimizer
 (`builtin-iceberg-rewrite-data-files`, `builtin-iceberg-rewrite-manifests`,
 `builtin-iceberg-expire-snapshots`, `builtin-iceberg-remove-orphan-files`) do not report these
 metrics.
