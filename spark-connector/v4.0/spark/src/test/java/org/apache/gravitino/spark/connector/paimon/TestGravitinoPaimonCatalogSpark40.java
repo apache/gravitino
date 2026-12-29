@@ -86,7 +86,6 @@ public class TestGravitinoPaimonCatalogSpark40 {
 
   @Test
   void testHiveMetastoreConfigurationAndCredentials() {
-
     when(catalog.properties())
         .thenReturn(
             Map.of(

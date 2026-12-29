@@ -286,8 +286,10 @@ dependencies {
   testRuntimeOnly(libs.junit.jupiter.engine)
 }
 
+// runtimeJars writes to the same build/libs directory as the Paimon catalog JAR.
+// Order the tasks when both are scheduled without pulling runtime JARs into compile-only builds.
 tasks.named("compileTestJava") {
-  dependsOn(":catalogs:catalog-lakehouse-paimon:runtimeJars")
+  mustRunAfter(":catalogs:catalog-lakehouse-paimon:runtimeJars")
 }
 
 tasks.test {
@@ -303,6 +305,7 @@ tasks.test {
     dependsOn(":catalogs:catalog-lakehouse-iceberg:jar")
     dependsOn(":catalogs:catalog-hive:jar")
     dependsOn(":catalogs:catalog-lakehouse-paimon:jar")
+    dependsOn(":catalogs:catalog-lakehouse-paimon:runtimeJars")
     dependsOn(":iceberg:iceberg-rest-server:jar")
     dependsOn(":lance:lance-rest-server:jar")
     dependsOn(":catalogs:catalog-jdbc-mysql:jar")
