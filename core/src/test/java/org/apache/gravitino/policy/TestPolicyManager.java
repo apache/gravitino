@@ -703,6 +703,37 @@ public class TestPolicyManager {
   }
 
   @Test
+  public void testUnusedRowFilterParameterRejectedOnCreateAndUpdate() {
+    String name = "unused_filter_" + UUID.randomUUID().toString().replace("-", "");
+    PolicyContent invalid = PolicyContents.rowFilter("(region STRING) RETURNS BOOLEAN -> TRUE");
+    IllegalArgumentException error =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                policyManager.createPolicy(
+                    METALAKE, name, Policy.BuiltInType.ROW_FILTER, null, true, invalid));
+    Assertions.assertTrue(error.getMessage().contains("REGION"));
+    PolicyContent valid =
+        PolicyContents.rowFilter("(region STRING) RETURNS BOOLEAN -> region = 'US'");
+    policyManager.createPolicy(METALAKE, name, Policy.BuiltInType.ROW_FILTER, null, true, valid);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            policyManager.alterPolicy(
+                METALAKE, name, PolicyChange.updateContent("system_row_filter", invalid)));
+    Assertions.assertEquals(valid, policyManager.getPolicy(METALAKE, name).content());
+    Assertions.assertDoesNotThrow(
+        () ->
+            policyManager.createPolicy(
+                METALAKE,
+                name + "_constant",
+                Policy.BuiltInType.ROW_FILTER,
+                null,
+                true,
+                PolicyContents.rowFilter("() RETURNS BOOLEAN -> TRUE")));
+  }
+
+  @Test
   public void testRenameAndCommentUpdateDoNotRevalidateStoredRowFilter() throws IOException {
     String policyName = "stored_row_filter_" + UUID.randomUUID().toString().replace("-", "");
     PolicyContent storedContent =
@@ -932,6 +963,31 @@ public class TestPolicyManager {
             () -> policyManager.listPoliciesForMetadataObject(METALAKE, nonExistentObject));
     Assertions.assertTrue(
         e.getMessage().contains("non_existent_catalog"), "Actual message: " + e.getMessage());
+  }
+
+  @Test
+  void testInvalidPolicyLookupTargets() {
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> policyManager.listPolicyInfosForMetadataObject(METALAKE, null));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> policyManager.listPolicyInfosForMetadataObjects(METALAKE, null));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            policyManager.listPolicyInfosForMetadataObjects(
+                METALAKE, Collections.singletonList(null)));
+
+    // Unsupported object types (e.g. TAG) are rejected with IllegalArgumentException instead of
+    // throwing a ClassCastException from TAG_METADATA_OBJECT_REL.
+    MetadataObject tagObject = MetadataObjects.of(null, "sales_tag", MetadataObject.Type.TAG);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> policyManager.listPolicyInfosForMetadataObject(METALAKE, tagObject));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> policyManager.listPolicyInfosForMetadataObjects(METALAKE, List.of(tagObject)));
   }
 
   @ParameterizedTest

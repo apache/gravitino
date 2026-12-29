@@ -206,12 +206,32 @@ public class TestIcebergReadRestrictionConverter {
   }
 
   @Test
+  void testLikeWithWildcardEscapeCharacters() {
+    ReadRestrictions like = filter("region STRING", "region LIKE 'A__%' ESCAPE '_'");
+    Assertions.assertTrue(eval(like, row(2, "A_1")));
+    Assertions.assertFalse(eval(like, row(2, "AB1")));
+    ReadRestrictions notLike = filter("region STRING", "region NOT LIKE 'A__%' ESCAPE '_'");
+    Assertions.assertFalse(eval(notLike, row(2, "A_1")));
+    Assertions.assertTrue(eval(notLike, row(2, "AB1")));
+    Assertions.assertFalse(eval(notLike, row(2, null)));
+
+    // The final percent is a dangling escape, so there is no trailing wildcard.
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> filter("region STRING", "region LIKE 'A%%%' ESCAPE '%'"));
+  }
+
+  @Test
   void testRangesPrefixAndNaN() {
     Assertions.assertTrue(eval(filter("id INTEGER", "id BETWEEN 1 AND 3"), row(1, 1)));
     Assertions.assertTrue(eval(filter("id INTEGER", "id NOT BETWEEN 1 AND 3"), row(1, 4)));
     Assertions.assertTrue(
         eval(filter("region STRING", "region LIKE 'Acme%'"), row(2, "Acme Corp")));
     Assertions.assertFalse(eval(filter("region STRING", "region NOT LIKE 'Acme%'"), row(2, null)));
+    ReadRestrictions escaped = filter("region STRING", "region LIKE 'US!_EAST!%%' ESCAPE '!'");
+    Assertions.assertTrue(eval(escaped, row(2, "US_EAST%1")));
+    Assertions.assertFalse(eval(escaped, row(2, "USXEAST%1")));
+    Assertions.assertFalse(eval(escaped, row(2, "US_EASTx1")));
     Assertions.assertTrue(eval(filter("score FLOAT", "is_nan(score)"), row(8, Float.NaN)));
     Assertions.assertFalse(eval(filter("score FLOAT", "NOT is_nan(score)"), row(8, null)));
     Assertions.assertTrue(eval(filter("score FLOAT", "is_nan(score) = FALSE"), row(8, 0.5F)));
