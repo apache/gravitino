@@ -613,6 +613,49 @@ public class TestOntologyMetaService extends TestJDBCBackend {
     assertEquals(1, STORE.retireVersions(true, 1, 100));
   }
 
+  /** A mapping remains valid when its concept stops repeating an inherited identifier. */
+  @TestTemplate
+  public void testReplaceOntologyWithInheritedIdentifier() {
+    String text =
+        """
+        version: 0.3.0.dev0
+        name: Sales
+        ontology:
+          - concept: Party
+            type: EntityType
+            identify_by: [id]
+            relationships:
+              - {name: id, roles: [{concept: Integer}], verbalizes: ["{Party} has {Integer}"]}
+          - {concept: Customer, type: EntityType, extends: [Party], identify_by: [id]}
+        """;
+    createOntology(OssieOntologyDocuments.importOntology(OssieDocument.yaml(text)).definition());
+    createMapping();
+
+    String inherited = text.replace(", identify_by: [id]", "");
+    OntologyDefinition replacement =
+        OssieOntologyDocuments.importOntology(OssieDocument.yaml(inherited)).definition();
+    STORE.alterOntology(
+        METALAKE, ONTOLOGY, (m, published) -> true, OntologyChange.replaceDefinition(replacement));
+
+    OntologyDefinition missing =
+        OssieOntologyDocuments.importOntology(
+                OssieDocument.yaml(inherited.replace("identify_by: [id]", "")))
+            .definition();
+    assertThrows(
+        OntologyInUseException.class,
+        () ->
+            STORE.alterOntology(
+                METALAKE,
+                ONTOLOGY,
+                (m, published) -> true,
+                OntologyChange.replaceDefinition(missing)));
+    assertEquals(
+        replacement,
+        STORE.getEntity(NameIdentifierUtil.ofOntology(METALAKE, ONTOLOGY)).definition());
+    assertEquals(
+        MAPPING_DEFINITION, STORE.loadMapping(MODEL, MAPPING, ignored -> true).definition());
+  }
+
   /** Checks mapping reads and conflict details before and after the model's first publication. */
   @TestTemplate
   public void testMappingVisibilityFollowsModelPublication() throws IOException {
