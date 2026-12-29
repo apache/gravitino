@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.policy;
 
+import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableSet;
 import java.util.List;
 import java.util.Map;
@@ -37,6 +38,8 @@ public class PolicyContents {
    * @param supportedObjectTypes The set of metadata object types that the policy can be applied to.
    * @param properties The additional properties of the policy.
    * @return A new instance of {@link PolicyContent} with the specified rules and properties.
+   * @throws IllegalArgumentException if {@code supportedObjectTypes} contains a {@code null}
+   *     element
    */
   public static PolicyContent custom(
       Map<String, Object> rules,
@@ -516,6 +519,14 @@ public class PolicyContents {
         Set<MetadataObject.Type> supportedObjectTypes,
         Map<String, String> properties) {
       this.customRules = customRules;
+      // Validate before ImmutableSet.copyOf: a null element would otherwise throw
+      // NullPointerException.
+      if (supportedObjectTypes != null) {
+        supportedObjectTypes.forEach(
+            type ->
+                Preconditions.checkArgument(
+                    type != null, "supportedObjectTypes cannot contain null"));
+      }
       this.supportedObjectTypes =
           supportedObjectTypes == null
               ? ImmutableSet.of()

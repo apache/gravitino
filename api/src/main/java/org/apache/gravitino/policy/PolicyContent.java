@@ -59,10 +59,16 @@ public interface PolicyContent {
    * <p>Checks universal fields such as {@link #supportedObjectTypes()}. Maintenance execution-field
    * validation lives on {@link ExecutablePolicyContent} implementations.
    *
-   * @throws IllegalArgumentException if the content is invalid.
+   * @throws IllegalArgumentException if the content is invalid, including a {@code null} element in
+   *     {@link #supportedObjectTypes()}
    */
   default void validate() throws IllegalArgumentException {
     Preconditions.checkArgument(
         CollectionUtils.isNotEmpty(supportedObjectTypes()), "supportedObjectTypes cannot be empty");
+    supportedObjectTypes()
+        .forEach(
+            type ->
+                Preconditions.checkArgument(
+                    type != null, "supportedObjectTypes cannot contain null"));
   }
 }

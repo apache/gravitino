@@ -24,6 +24,7 @@ import com.google.common.collect.ImmutableSet;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -329,6 +330,19 @@ public class TestPolicyContents {
         PolicyContents.custom(
                 ImmutableMap.of("rule", "v"), ImmutableSet.of(MetadataObject.Type.TABLE), null)
             instanceof ExecutablePolicyContent);
+  }
+
+  @Test
+  void testCustomContentRejectsNullSupportedObjectTypes() {
+    Set<MetadataObject.Type> types = new HashSet<>();
+    types.add(MetadataObject.Type.TABLE);
+    types.add(null);
+
+    IllegalArgumentException exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> PolicyContents.custom(ImmutableMap.of("rule", "v"), types, null));
+    Assertions.assertEquals("supportedObjectTypes cannot contain null", exception.getMessage());
   }
 
   @Test

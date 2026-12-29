@@ -101,6 +101,23 @@ public class TestPolicyCreateRequest {
   }
 
   @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "{\"customRules\":{},\"supportedObjectTypes\":[\"TABLE\",null]}",
+        "{\"customRules\":{},\"supportedObjectTypes\":[null]}"
+      })
+  public void testValidateRejectsNullSupportedObjectTypes(String content)
+      throws JsonProcessingException {
+    String json =
+        "{\"name\":\"p\",\"policyType\":\"custom\",\"enabled\":true,\"content\":" + content + "}";
+    PolicyCreateRequest request =
+        JsonUtils.objectMapper().readValue(json, PolicyCreateRequest.class);
+    IllegalArgumentException exception =
+        Assertions.assertThrows(IllegalArgumentException.class, request::validate);
+    Assertions.assertEquals("supportedObjectTypes cannot contain null", exception.getMessage());
+  }
+
+  @ParameterizedTest
   @ValueSource(strings = {"custom", "CUSTOM", "Custom"})
   public void testDeserializeAcceptsCustomPolicyTypeCaseInsensitively(String policyType)
       throws JsonProcessingException {
