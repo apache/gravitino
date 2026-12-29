@@ -54,6 +54,18 @@ class TestRestrictedSqlExpressionParser {
     Assertions.assertEquals("A!!", second.prefix());
   }
 
+  @Test
+  void testNotLikeWithUnderscoreEscape() {
+    Not not =
+        (Not)
+            RestrictedSqlExpressionParserFacade.parseRowFilter(
+                    "(x STRING) RETURNS BOOLEAN -> x NOT LIKE 'A__%' ESCAPE '_'")
+                .body();
+    Like like = (Like) not.operand();
+    Assertions.assertEquals("A_", like.prefix());
+    Assertions.assertEquals("_", like.escape());
+  }
+
   @ParameterizedTest
   @MethodSource("validFilters")
   void testValidFilters(String source) {
@@ -214,6 +226,7 @@ class TestRestrictedSqlExpressionParser {
             "'x' LIKE '%'",
             "'x' LIKE 'A_me%'",
             "'x' LIKE 'A%%'",
+            "'x' LIKE 'A%%%' ESCAPE '%'",
             "'x' LIKE 'Acme!x%' ESCAPE '!'",
             "'x' LIKE 'Acme!%' ESCAPE '!'",
             "'x' LIKE 'Acme!%' ESCAPE ''",

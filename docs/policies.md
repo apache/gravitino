@@ -178,17 +178,20 @@ quotedIdentifier := '"' (nonDoubleQuote | '""')+ '"'
 string      := "'" (nonSingleQuote | "''")* "'"
 ```
 
-`asciiLetter` means A–Z or a–z. Keywords shown in the grammar are reserved; quote them when used
-as parameter names. Quoted identifiers and strings preserve Unicode and decode doubled quotes
-once. There is no backslash escape layer inside SQL literals. Every number must end at a token
-boundary: `1and TRUE` is invalid. The `AND` in `BETWEEN` separates its two scalar bounds;
-`NOT active = TRUE` means `NOT (active = TRUE)`. Chained comparisons are invalid.
+`asciiLetter` means A–Z or a–z. You can use `ESCAPE` as an unquoted parameter name. Quote
+other grammar keywords when using them as parameter names. Quoted identifiers and strings
+preserve Unicode and decode doubled quotes once. SQL literals do not interpret backslashes as
+escapes. Every number must end at a token boundary, so `1and TRUE` is invalid. The `AND` in
+`BETWEEN` separates its two scalar bounds. `NOT active = TRUE` means `NOT (active = TRUE)`.
+Chained comparisons are invalid.
 
 #### Result Types and Binding Contract
 
-A row filter declares zero or more parameters and returns BOOLEAN. Each input must resolve to
-exactly one table column under the identifier matching rules; each declared type must match exactly.
-Missing, ambiguous or mismatched inputs are errors. A context-only filter can declare no inputs:
+A row filter declares zero or more parameters and returns BOOLEAN. When you create a policy or
+update its row filter, Gravitino rejects any declared parameter that the expression does not use.
+Each input must resolve to exactly one table column under the identifier matching rules and its
+declared type must match exactly. Missing, ambiguous or mismatched inputs are errors.
+A context-only filter can declare no inputs, as in this example.
 
 ```sql
 () RETURNS BOOLEAN -> is_group_member('auditors')

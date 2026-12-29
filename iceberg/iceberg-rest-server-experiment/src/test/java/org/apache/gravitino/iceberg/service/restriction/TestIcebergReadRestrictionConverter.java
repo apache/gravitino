@@ -206,6 +206,22 @@ public class TestIcebergReadRestrictionConverter {
   }
 
   @Test
+  void testLikeWithWildcardEscapeCharacters() {
+    ReadRestrictions like = filter("region STRING", "region LIKE 'A__%' ESCAPE '_'");
+    Assertions.assertTrue(eval(like, row(2, "A_1")));
+    Assertions.assertFalse(eval(like, row(2, "AB1")));
+    ReadRestrictions notLike = filter("region STRING", "region NOT LIKE 'A__%' ESCAPE '_'");
+    Assertions.assertFalse(eval(notLike, row(2, "A_1")));
+    Assertions.assertTrue(eval(notLike, row(2, "AB1")));
+    Assertions.assertFalse(eval(notLike, row(2, null)));
+
+    // The final percent is a dangling escape, so there is no trailing wildcard.
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> filter("region STRING", "region LIKE 'A%%%' ESCAPE '%'"));
+  }
+
+  @Test
   void testRangesPrefixAndNaN() {
     Assertions.assertTrue(eval(filter("id INTEGER", "id BETWEEN 1 AND 3"), row(1, 1)));
     Assertions.assertTrue(eval(filter("id INTEGER", "id NOT BETWEEN 1 AND 3"), row(1, 4)));
