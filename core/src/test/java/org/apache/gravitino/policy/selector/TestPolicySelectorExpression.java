@@ -152,6 +152,20 @@ public class TestPolicySelectorExpression {
   }
 
   @Test
+  public void testValidateForWriteChecksTagValues() {
+    PolicySelectorExpression.validateForWrite(
+        "has_tag_value('classification', 'pii') AND has_tag('domain')");
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> PolicySelectorExpression.validateForWrite("has_tag_value('domain', 'finance ')"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            PolicySelectorExpression.validateForWrite(
+                "has_tag_value('domain', '" + "x".repeat(257) + "')"));
+  }
+
+  @Test
   public void testRejectsInvalidSyntax() {
     String[] invalidExpressions = {
       null,

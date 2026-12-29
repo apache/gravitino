@@ -291,7 +291,7 @@ configurations.matching { it.name in setOf("api", "implementation") }.configureE
 }
 
 tasks.generateGrammarSource {
-  arguments = arguments + listOf("-visitor", "-no-listener", "-package", "org.apache.gravitino.policy.sql.antlr")
+  arguments = arguments + listOf("-visitor", "-no-listener")
 }
 
 tasks.named<Jar>("sourcesJar") {
@@ -322,7 +322,7 @@ components.named<AdhocComponentWithVariants>("java") {
 }
 
 tasks.javadoc {
-  exclude("**/policy/sql/antlr/**")
+  exclude("**/policy/sql/antlr/**", "**/policy/selector/antlr/**")
 }
 
 tasks.named<JavaCompile>("jmhCompileGeneratedClasses").configure {

@@ -34,7 +34,6 @@ import org.apache.gravitino.policy.ExpressionSelector;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.TagValueSelector;
 import org.apache.gravitino.policy.TagValuesSelector;
-import org.apache.gravitino.policy.selector.PolicySelectorExpression;
 import org.apache.gravitino.tag.TagValue;
 
 /** Data transfer object for a policy-to-tag selector. */
@@ -168,8 +167,11 @@ public class PolicyAssociationSelectorDTO {
     } else if (TagValuesSelector.TYPE.equals(type)) {
       Arrays.stream(values).forEach(TagValue::validateValue);
     } else if (ExpressionSelector.TYPE.equals(type)) {
-      PolicySelectorExpression parsed = PolicySelectorExpression.parse(expression);
-      parsed.referencedTagValues().values().forEach(vs -> vs.forEach(TagValue::validateValue));
+      Preconditions.checkArgument(
+          expression.length() <= ExpressionSelector.MAX_EXPRESSION_LENGTH,
+          "Selector expression length %s exceeds maximum allowed length %s",
+          expression.length(),
+          ExpressionSelector.MAX_EXPRESSION_LENGTH);
     }
   }
 

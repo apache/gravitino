@@ -384,15 +384,107 @@ tag's constraint in the same storage transaction as the association write. `NO_V
 both named selector types; `ALLOWED_VALUES` tags accept only an exact, case-sensitive match.
 Invalid values return HTTP 400. `ALL_VALUES` is valid for every constraint.
 
-An `EXPRESSION` selector combines `has_tag('tag')` and `has_tag_value('tag', 'value')` predicates
-with `AND`, `OR`, and parentheses (case-insensitive operators/functions; exact, case-sensitive tag
-names and values; escape single quotes inside literals by doubling them as `''`). The bound tag
-must still be present on the object for the association to match, and only the bound tag determines
-the match source and `inherited` flag. When adding an `EXPRESSION` association, Gravitino validates
-every referenced tag and every value in `has_tag_value` against that tag's constraint in the same
-storage transaction. At resolution time, parse/evaluation errors or missing tag definitions are
-isolated per association: access control grants nothing for a broken association, whereas row
-filters and column masks fail closed and reject the affected read.
+#### Expression Selector
+
+`EXPRESSION` is an optional selector type for combining predicates across one or more effective
+tags. Existing `ALL_VALUES`, `TAG_VALUE`, and `TAG_VALUES` selectors remain valid and require no
+migration. Assuming the policy is bound to `classification`:
+
+| Existing selector                                        | Equivalent expression                                                                |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `{"type": "ALL_VALUES"}`                                 | `has_tag('classification')`                                                          |
+| `{"type": "TAG_VALUE", "value": "pii"}`                  | `has_tag_value('classification', 'pii')`                                             |
+| `{"type": "TAG_VALUES", "values": ["pii", "financial"]}` | `has_tag_value('classification', 'pii') OR has_tag_value('classification', 'financial')` |
+
+For example, a masking policy bound to `classification` that applies to PII in either the `finance`
+or `medical` domain uses:
+
+```json
+{
+  "type": "EXPRESSION",
+  "expression": "has_tag_value('classification', 'pii') AND (has_tag_value('domain', 'finance') OR has_tag_value('domain', 'medical'))"
+}
+```
+
+**The bound tag must still be present.** Even an expression such as `has_tag('domain')` matches
+through an association bound to `classification` only when the object has an effective
+`classification` assignment. Only the bound tag determines the match source and `inherited` flag;
+other referenced tags decide only whether the expression matches and add no extra priority in
+nearest-level policy resolution.
+
+##### Syntax and Quoting
+
+Use double quotes for JSON keys and string values, including the outer `expression` field. Inside
+the expression, enclose tag names and values in single quotes. Double a single quote to represent a
+literal apostrophe: for example, the JSON string `"has_tag_value('owner', 'O''Brien')"` matches the
+value `O'Brien`.
+
+After JSON decoding, an expression must conform to the following EBNF grammar (double quotes below
+delimit literal grammar tokens):
+
+```ebnf
+expression  ::= conjunction ("OR" conjunction)*
+conjunction ::= primary ("AND" primary)*
+primary     ::= "(" expression ")" | predicate
+predicate   ::= "has_tag" "(" string ")"
+              | "has_tag_value" "(" string "," string ")"
+string      ::= "'" ([^'] | "''")+ "'"
+```
+
+- Function names (`has_tag`, `has_tag_value`) and logical operators (`AND`, `OR`) are
+  case-insensitive.
+- Whitespace separates adjacent words and is optional between other tokens.
+- Tag names and values must be nonblank and match exactly (case-sensitive).
+- `AND` binds more tightly than `OR`; parentheses override precedence.
+- Negation (`NOT`) is not supported in v1.
+- Expressions are limited to 4096 UTF-16 code units, parenthesis nesting depth 64, and 64
+  predicates.
+
+##### Predicate Semantics and Missing Assignments
+
+Both predicates take the explicit tag name as their first argument, even when testing the bound
+tag:
+
+| Predicate                               | True when                                                                |
+| --------------------------------------- | ------------------------------------------------------------------------ |
+| `has_tag('domain')`                     | The object has an effective `domain` assignment, even with no values.    |
+| `has_tag_value('domain', 'finance')`    | The object's effective `domain` assignment includes `finance`.           |
+
+To require two values on the same tag, combine predicates with `AND`, for example
+`has_tag_value('classification', 'pii') AND has_tag_value('classification', 'financial')`.
+
+Assuming the bound tag is present and `domain` exists as a tag definition, `has_tag_value` returns
+`false` for both an unassigned tag and a valueless assignment `[]`. Use `has_tag` to distinguish
+them:
+
+| Effective `domain`    | `has_tag('domain')` | `has_tag_value('domain', 'finance')` |
+| --------------------- | ------------------- | ------------------------------------ |
+| Unassigned            | `false`             | `false`                              |
+| `[]`                  | `true`              | `false`                              |
+| `["finance", "risk"]` | `true`              | `true`                               |
+| `["medical"]`         | `true`              | `false`                              |
+
+##### Table and Column Evaluation
+
+An expression evaluated on a column sees the column's own tags plus inherited tags from its table,
+schema, and catalog. An expression evaluated on a table sees the table's own tags plus inherited
+tags from its schema and catalog, excluding tags assigned to its columns. For example, if only
+`customers.email` is tagged `pii`, `has_tag('pii')` evaluates to `true` on `customers.email` and
+`false` on `customers`.
+
+##### Validation and Error Handling
+
+When adding an `EXPRESSION` association, Gravitino validates syntax, limits, every referenced tag
+(must exist in the same metalake and not be a reserved internal tag), and every `has_tag_value`
+literal against that tag's value constraints (including values inside `OR` branches) in the same
+storage transaction as the write. Expressions are stored and returned verbatim as submitted.
+
+At resolution time, parse or evaluation errors — including a referenced tag whose definition no
+longer exists — are isolated per affected association so unrelated policies are not disrupted:
+
+- **Access control**: the broken association grants nothing.
+- **Row filters and column masks**: fail closed and reject the affected read so data is never
+  exposed without its intended restriction.
 
 Tag value constraints are fixed at creation; the tag alteration API does not change them. This
 validation applies when creating associations and does not rewrite existing associations.

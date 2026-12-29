@@ -19,20 +19,29 @@
 package org.apache.gravitino.policy.selector;
 
 import com.google.common.base.Preconditions;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import org.antlr.v4.runtime.BaseErrorListener;
+import org.antlr.v4.runtime.CharStreams;
+import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.RecognitionException;
+import org.antlr.v4.runtime.Recognizer;
+import org.antlr.v4.runtime.Token;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.policy.ExpressionSelector;
+import org.apache.gravitino.policy.selector.antlr.PolicySelectorBaseVisitor;
+import org.apache.gravitino.policy.selector.antlr.PolicySelectorLexer;
+import org.apache.gravitino.policy.selector.antlr.PolicySelectorParser;
+import org.apache.gravitino.tag.TagValue;
 
 /**
- * Parsed boolean expression for an {@link ExpressionSelector}.
+ * Parsed boolean expression for an {@link ExpressionSelector}, backed by the {@code PolicySelector}
+ * ANTLR grammar.
  *
  * <p>Supported v1 grammar:
  *
@@ -51,7 +60,7 @@ import org.apache.gravitino.policy.ExpressionSelector;
 public final class PolicySelectorExpression {
 
   /** Maximum allowed expression length in UTF-16 code units. */
-  public static final int MAX_EXPRESSION_LENGTH = 4096;
+  public static final int MAX_EXPRESSION_LENGTH = ExpressionSelector.MAX_EXPRESSION_LENGTH;
 
   /** Maximum allowed parenthesis nesting depth. */
   public static final int MAX_DEPTH = 64;
@@ -95,18 +104,39 @@ public final class PolicySelectorExpression {
         expression.length(),
         MAX_EXPRESSION_LENGTH);
 
-    List<Token> tokens = tokenize(expression);
-    Parser parser = new Parser(tokens);
-    Node root = parser.parseExpression(0);
-    if (!parser.isAtEnd()) {
-      Token unexpected = parser.peek();
-      throw new IllegalArgumentException(
-          String.format(
-              "Unexpected token '%s' at position %d in selector expression",
-              unexpected.text, unexpected.position));
-    }
+    PolicySelectorLexer lexer = new PolicySelectorLexer(CharStreams.fromString(expression));
+    lexer.removeErrorListeners();
+    lexer.addErrorListener(SyntaxErrorListener.INSTANCE);
+    CommonTokenStream tokens = new CommonTokenStream(lexer);
+    tokens.fill();
+    validateTokens(tokens.getTokens());
+
+    PolicySelectorParser parser = new PolicySelectorParser(tokens);
+    parser.removeErrorListeners();
+    parser.addErrorListener(SyntaxErrorListener.INSTANCE);
+    PolicySelectorParser.SelectorExpressionContext tree = parser.selectorExpression();
+
+    AstBuilder builder = new AstBuilder();
+    Node root = builder.visit(tree);
     return new PolicySelectorExpression(
-        expression, root, parser.referencedTags, parser.referencedTagValues);
+        expression, root, builder.referencedTags, builder.referencedTagValues);
+  }
+
+  /**
+   * Parses an expression and validates every {@code has_tag_value} literal against {@link
+   * TagValue#validateValue(String)}.
+   *
+   * @param expression The selector expression string.
+   * @return The parsed immutable expression.
+   * @throws IllegalArgumentException If syntax, limits, or tag values are invalid.
+   */
+  public static PolicySelectorExpression validateForWrite(String expression) {
+    PolicySelectorExpression parsed = parse(expression);
+    parsed
+        .referencedTagValues()
+        .values()
+        .forEach(values -> values.forEach(TagValue::validateValue));
+    return parsed;
   }
 
   /**
@@ -174,253 +204,123 @@ public final class PolicySelectorExpression {
     return "PolicySelectorExpression{source='" + source + "'}";
   }
 
-  private enum TokenType {
-    WORD,
-    STRING,
-    LPAREN,
-    RPAREN,
-    COMMA,
-    EOF
-  }
-
-  private static final class Token {
-    private final TokenType type;
-    private final String text;
-    private final int position;
-
-    private Token(TokenType type, String text, int position) {
-      this.type = type;
-      this.text = text;
-      this.position = position;
-    }
-  }
-
-  private static List<Token> tokenize(String input) {
-    List<Token> tokens = new ArrayList<>();
-    int length = input.length();
-    int i = 0;
-    while (i < length) {
-      char c = input.charAt(i);
-      if (Character.isWhitespace(c)) {
-        i++;
-        continue;
+  private static void validateTokens(List<Token> tokens) {
+    int depth = 0;
+    int predicateCount = 0;
+    for (Token token : tokens) {
+      int type = token.getType();
+      if (type == PolicySelectorLexer.NOT) {
+        throw syntaxError(token, "NOT operator is not supported in policy selector expressions");
       }
-      if (c == '(') {
-        tokens.add(new Token(TokenType.LPAREN, "(", i));
-        i++;
-      } else if (c == ')') {
-        tokens.add(new Token(TokenType.RPAREN, ")", i));
-        i++;
-      } else if (c == ',') {
-        tokens.add(new Token(TokenType.COMMA, ",", i));
-        i++;
-      } else if (c == '\'') {
-        int start = i;
-        i++;
-        StringBuilder sb = new StringBuilder();
-        boolean closed = false;
-        while (i < length) {
-          char ch = input.charAt(i);
-          if (ch == '\'') {
-            if (i + 1 < length && input.charAt(i + 1) == '\'') {
-              sb.append('\'');
-              i += 2;
-            } else {
-              closed = true;
-              i++;
-              break;
-            }
-          } else {
-            sb.append(ch);
-            i++;
-          }
+      if (type == PolicySelectorLexer.LPAREN) {
+        if (++depth > MAX_DEPTH) {
+          throw syntaxError(token, "nesting depth exceeds maximum allowed depth " + MAX_DEPTH);
         }
-        if (!closed) {
-          throw new IllegalArgumentException(
-              String.format(
-                  "Unterminated string literal starting at position %d in selector expression",
-                  start));
+      } else if (type == PolicySelectorLexer.RPAREN) {
+        depth = Math.max(0, depth - 1);
+      } else if (type == PolicySelectorLexer.HAS_TAG || type == PolicySelectorLexer.HAS_TAG_VALUE) {
+        if (++predicateCount > MAX_PREDICATES) {
+          throw syntaxError(
+              token, "predicate count exceeds maximum allowed count " + MAX_PREDICATES);
         }
-        if (sb.length() == 0) {
-          throw new IllegalArgumentException(
-              String.format(
-                  "String literal at position %d cannot be empty in selector expression", start));
-        }
-        tokens.add(new Token(TokenType.STRING, sb.toString(), start));
-      } else if (isWordStart(c)) {
-        int start = i;
-        i++;
-        while (i < length && isWordPart(input.charAt(i))) {
-          i++;
-        }
-        tokens.add(new Token(TokenType.WORD, input.substring(start, i), start));
-      } else {
-        throw new IllegalArgumentException(
-            String.format("Unexpected character '%s' at position %d in selector expression", c, i));
       }
     }
-    tokens.add(new Token(TokenType.EOF, "", length));
-    return tokens;
   }
 
-  private static boolean isWordStart(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+  private static String decodeNonBlankString(Token token, String label) {
+    String raw = token.getText();
+    String decoded = raw.substring(1, raw.length() - 1).replace("''", "'");
+    if (StringUtils.isBlank(decoded)) {
+      throw syntaxError(token, label + " cannot be blank");
+    }
+    return decoded;
   }
 
-  private static boolean isWordPart(char c) {
-    return isWordStart(c) || (c >= '0' && c <= '9');
+  private static IllegalArgumentException syntaxError(Token token, String message) {
+    return new IllegalArgumentException(
+        String.format(
+            "Invalid selector expression at line %d, column %d: %s",
+            token.getLine(), token.getCharPositionInLine() + 1, message));
   }
 
-  private static final class Parser {
-    private final List<Token> tokens;
-    private final Set<String> referencedTags = new LinkedHashSet<>();
-    private final Map<String, Set<String>> referencedTagValues = new LinkedHashMap<>();
-    private int index = 0;
-    private int predicateCount = 0;
+  private static final class SyntaxErrorListener extends BaseErrorListener {
+    private static final SyntaxErrorListener INSTANCE = new SyntaxErrorListener();
 
-    private Parser(List<Token> tokens) {
-      this.tokens = tokens;
-    }
-
-    private Node parseExpression(int depth) {
-      Node left = parseConjunction(depth);
-      while (matchKeyword("OR")) {
-        Node right = parseConjunction(depth);
-        left = new OrNode(left, right);
-      }
-      return left;
-    }
-
-    private Node parseConjunction(int depth) {
-      Node left = parsePrimary(depth);
-      while (matchKeyword("AND")) {
-        Node right = parsePrimary(depth);
-        left = new AndNode(left, right);
-      }
-      return left;
-    }
-
-    private Node parsePrimary(int depth) {
-      Token token = peek();
-      if (token.type == TokenType.LPAREN) {
-        if (depth + 1 > MAX_DEPTH) {
-          throw new IllegalArgumentException(
-              String.format(
-                  "Selector expression nesting depth exceeds maximum allowed depth %d", MAX_DEPTH));
-        }
-        advance();
-        Node inner = parseExpression(depth + 1);
-        expect(TokenType.RPAREN, "')'");
-        return inner;
-      }
-      if (token.type == TokenType.WORD) {
-        String lower = token.text.toLowerCase(Locale.ROOT);
-        if ("not".equals(lower)) {
-          throw new IllegalArgumentException(
-              String.format(
-                  "NOT operator at position %d is not supported in policy selector expressions",
-                  token.position));
-        }
-        if ("has_tag".equals(lower)) {
-          return parseHasTag();
-        }
-        if ("has_tag_value".equals(lower)) {
-          return parseHasTagValue();
-        }
-        throw new IllegalArgumentException(
-            String.format(
-                "Unknown function or unexpected keyword '%s' at position %d in selector expression",
-                token.text, token.position));
-      }
+    @Override
+    public void syntaxError(
+        Recognizer<?, ?> recognizer,
+        Object offendingSymbol,
+        int line,
+        int charPositionInLine,
+        String msg,
+        RecognitionException e) {
       throw new IllegalArgumentException(
           String.format(
-              "Expected '(' or predicate at position %d in selector expression, found '%s'",
-              token.position, token.type == TokenType.EOF ? "<end of input>" : token.text));
+              "Invalid selector expression at line %d, column %d: %s",
+              line, charPositionInLine + 1, msg));
+    }
+  }
+
+  private static final class AstBuilder extends PolicySelectorBaseVisitor<Node> {
+    private final Set<String> referencedTags = new LinkedHashSet<>();
+    private final Map<String, Set<String>> referencedTagValues = new LinkedHashMap<>();
+
+    @Override
+    public Node visitSelectorExpression(PolicySelectorParser.SelectorExpressionContext ctx) {
+      return visit(ctx.expression());
     }
 
-    private Node parseHasTag() {
-      incrementPredicateCount();
-      advance(); // consume has_tag
-      expect(TokenType.LPAREN, "'('");
-      String tagName = expectNonBlankString("tag name");
-      expect(TokenType.RPAREN, "')'");
+    @Override
+    public Node visitExpression(PolicySelectorParser.ExpressionContext ctx) {
+      List<PolicySelectorParser.ConjunctionContext> terms = ctx.conjunction();
+      Node node = visit(terms.get(0));
+      for (int i = 1; i < terms.size(); i++) {
+        node = new OrNode(node, visit(terms.get(i)));
+      }
+      return node;
+    }
+
+    @Override
+    public Node visitConjunction(PolicySelectorParser.ConjunctionContext ctx) {
+      List<PolicySelectorParser.PrimaryContext> factors = ctx.primary();
+      Node node = visit(factors.get(0));
+      for (int i = 1; i < factors.size(); i++) {
+        node = new AndNode(node, visit(factors.get(i)));
+      }
+      return node;
+    }
+
+    @Override
+    public Node visitGroupedExpression(PolicySelectorParser.GroupedExpressionContext ctx) {
+      return visit(ctx.expression());
+    }
+
+    @Override
+    public Node visitPredicateExpression(PolicySelectorParser.PredicateExpressionContext ctx) {
+      return visit(ctx.predicate());
+    }
+
+    @Override
+    public Node visitUnsupportedNotExpression(
+        PolicySelectorParser.UnsupportedNotExpressionContext ctx) {
+      throw syntaxError(
+          ctx.NOT().getSymbol(), "NOT operator is not supported in policy selector expressions");
+    }
+
+    @Override
+    public Node visitHasTagPredicate(PolicySelectorParser.HasTagPredicateContext ctx) {
+      String tagName = decodeNonBlankString(ctx.STRING().getSymbol(), "tag name");
       referencedTags.add(tagName);
       return new HasTagNode(tagName);
     }
 
-    private Node parseHasTagValue() {
-      incrementPredicateCount();
-      advance(); // consume has_tag_value
-      expect(TokenType.LPAREN, "'('");
-      String tagName = expectNonBlankString("tag name");
-      expect(TokenType.COMMA, "','");
-      String value = expectNonBlankString("tag value");
-      expect(TokenType.RPAREN, "')'");
+    @Override
+    public Node visitHasTagValuePredicate(PolicySelectorParser.HasTagValuePredicateContext ctx) {
+      String tagName = decodeNonBlankString(ctx.STRING(0).getSymbol(), "tag name");
+      String value = decodeNonBlankString(ctx.STRING(1).getSymbol(), "tag value");
       referencedTags.add(tagName);
       referencedTagValues.computeIfAbsent(tagName, ignored -> new LinkedHashSet<>()).add(value);
       return new HasTagValueNode(tagName, value);
-    }
-
-    private void incrementPredicateCount() {
-      predicateCount++;
-      if (predicateCount > MAX_PREDICATES) {
-        throw new IllegalArgumentException(
-            String.format(
-                "Selector expression exceeds maximum allowed predicate count %d", MAX_PREDICATES));
-      }
-    }
-
-    private String expectNonBlankString(String label) {
-      Token token = peek();
-      if (token.type != TokenType.STRING) {
-        throw new IllegalArgumentException(
-            String.format(
-                "Expected single-quoted %s at position %d in selector expression",
-                label, token.position));
-      }
-      advance();
-      if (StringUtils.isBlank(token.text)) {
-        throw new IllegalArgumentException(
-            String.format(
-                "Selector expression %s at position %d cannot be blank", label, token.position));
-      }
-      return token.text;
-    }
-
-    private void expect(TokenType expected, String description) {
-      Token token = peek();
-      if (token.type != expected) {
-        throw new IllegalArgumentException(
-            String.format(
-                "Expected %s at position %d in selector expression, found '%s'",
-                description,
-                token.position,
-                token.type == TokenType.EOF ? "<end of input>" : token.text));
-      }
-      advance();
-    }
-
-    private boolean matchKeyword(String keyword) {
-      Token token = peek();
-      if (token.type == TokenType.WORD && keyword.equalsIgnoreCase(token.text)) {
-        advance();
-        return true;
-      }
-      return false;
-    }
-
-    private Token peek() {
-      return tokens.get(index);
-    }
-
-    private void advance() {
-      if (index < tokens.size() - 1) {
-        index++;
-      }
-    }
-
-    private boolean isAtEnd() {
-      return peek().type == TokenType.EOF;
     }
   }
 

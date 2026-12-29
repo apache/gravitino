@@ -33,6 +33,9 @@ public final class ExpressionSelector implements PolicyAssociationSelector {
   /** The selector type for boolean expression matching over effective tags. */
   public static final String TYPE = "EXPRESSION";
 
+  /** Maximum allowed expression length in UTF-16 code units. */
+  public static final int MAX_EXPRESSION_LENGTH = 4096;
+
   private final String expression;
 
   private ExpressionSelector(String expression) {

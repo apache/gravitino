@@ -114,22 +114,13 @@ public class TestPolicyAssociationSelectorDTO {
     deserialized.validate();
     Assertions.assertEquals(ExpressionSelector.of(expression), deserialized.selector());
 
-    // Rejects invalid expression syntax, NOT operator, and invalid tag values on write
-    for (String badExpr :
-        new String[] {
-          "NOT has_tag('exempt')",
-          "has_tag_value('domain', 'finance ')",
-          "has_tag_value('domain', '" + "x".repeat(257) + "')",
-          "invalid("
-        }) {
-      PolicyAssociationSelectorDTO bad =
-          new PolicyAssociationSelectorDTO(ExpressionSelector.TYPE, null, null, badExpr);
-      // Structural validation preserves stored expressions for listing
-      bad.validate();
-      Assertions.assertEquals(ExpressionSelector.of(badExpr), bad.toSelector());
-      // Write validation rejects them
-      Assertions.assertThrows(IllegalArgumentException.class, bad::validateForWrite);
-    }
+    // Rejects expressions exceeding max length on write while preserving stored structure on read
+    String tooLong = "has_tag('" + "x".repeat(ExpressionSelector.MAX_EXPRESSION_LENGTH) + "')";
+    PolicyAssociationSelectorDTO oversized =
+        new PolicyAssociationSelectorDTO(ExpressionSelector.TYPE, null, null, tooLong);
+    oversized.validate();
+    Assertions.assertEquals(ExpressionSelector.of(tooLong), oversized.toSelector());
+    Assertions.assertThrows(IllegalArgumentException.class, oversized::validateForWrite);
 
     // Rejects contradictory fields across selector types
     Assertions.assertThrows(
