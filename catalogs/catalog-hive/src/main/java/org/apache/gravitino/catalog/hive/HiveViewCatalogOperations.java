@@ -182,13 +182,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
               });
 
       LOG.info("Created Hive view {} in Hive Metastore", ident.name());
-      return toHiveView(
-          ident,
-          hiveTable.comment(),
-          hiveTable.properties(),
-          hiveTable.viewOriginalText(),
-          hiveTable.columns(),
-          hiveTable.auditInfo());
+      return toHiveView(ident, hiveTable);
     } catch (TableAlreadyExistsException e) {
       throw new ViewAlreadyExistsException(e, "View %s already exists in Hive Metastore", ident);
     } catch (InterruptedException e) {
@@ -378,13 +372,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
 
       LOG.info("Altered Hive view {} (now {})", ident.name(), newViewName);
       NameIdentifier updatedIdent = NameIdentifier.of(ident.namespace(), newViewName);
-      return toHiveView(
-          updatedIdent,
-          updatedHiveTable.comment(),
-          updatedHiveTable.properties(),
-          updatedHiveTable.viewOriginalText(),
-          updatedHiveTable.columns(),
-          updatedHiveTable.auditInfo());
+      return toHiveView(updatedIdent, updatedHiveTable);
     } catch (NoSuchTableException e) {
       throw new NoSuchViewException(e, "View %s does not exist in Hive Metastore", ident);
     } catch (TableAlreadyExistsException e) {
@@ -498,13 +486,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
         throw new NoSuchViewException("No view named %s (it is a table, not a view)", ident);
       }
 
-      return toHiveView(
-          ident,
-          hiveTable.comment(),
-          hiveTable.properties(),
-          hiveTable.viewOriginalText(),
-          hiveTable.columns(),
-          hiveTable.auditInfo());
+      return toHiveView(ident, hiveTable);
 
     } catch (NoSuchViewException | UnsupportedOperationException e) {
       throw e;
@@ -517,13 +499,10 @@ class HiveViewCatalogOperations implements ViewCatalog {
     }
   }
 
-  private HiveView toHiveView(
-      NameIdentifier ident,
-      String comment,
-      Map<String, String> properties,
-      String viewOriginalText,
-      Column[] columns,
-      AuditInfo auditInfo) {
+  private HiveView toHiveView(NameIdentifier ident, HiveTable table) {
+    AuditInfo auditInfo = table.auditInfo();
+    String viewOriginalText = table.viewOriginalText();
+    Map<String, String> properties = table.properties();
     Map<String, String> params =
         Maps.newHashMap(properties != null ? properties : ImmutableMap.of());
     String detectedDialect = HiveView.detectDialect(params);
@@ -587,14 +566,21 @@ class HiveViewCatalogOperations implements ViewCatalog {
               .toArray(Column[]::new);
     } else {
       representationSql = viewOriginalText;
-      resolvedComment = comment;
-      resolvedColumns = copyColumns(columns);
+      resolvedComment = table.comment();
+      resolvedColumns = copyColumns(table.columns());
     }
 
+    String expanded = table.viewExpandedText();
     SQLRepresentation rep =
         SQLRepresentation.builder()
             .withDialect(detectedDialect)
             .withSql(StringUtils.defaultString(representationSql))
+            .withExpandedSql(
+                Dialects.HIVE.equalsIgnoreCase(detectedDialect)
+                        && StringUtils.isNotBlank(expanded)
+                        && !expanded.equals(representationSql)
+                    ? expanded
+                    : null)
             .build();
 
     return HiveView.builder()

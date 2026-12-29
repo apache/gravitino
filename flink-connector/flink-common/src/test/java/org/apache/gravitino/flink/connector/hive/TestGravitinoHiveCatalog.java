@@ -55,20 +55,21 @@ import org.mockito.Mockito;
 public abstract class TestGravitinoHiveCatalog {
 
   private static final ObjectPath VIEW_PATH = new ObjectPath("db", "v");
-  private static final String ORIGINAL = "SELECT id, value FROM db.src";
+  private static final String ORIGINAL = "SELECT id, value FROM src";
   private static final String EXPANDED = "SELECT `src`.`id`, `src`.`value` FROM `db`.`src`";
 
   protected abstract CatalogCompat catalogCompat();
 
   @Test
   void testHiveViewKeepsOriginalAndExpandedQueries() throws Exception {
-    TestableGravitinoHiveCatalog catalog = viewCatalog(sql(Dialects.HIVE, ORIGINAL));
+    TestableGravitinoHiveCatalog catalog = viewCatalog(hiveSql(EXPANDED));
     Mockito.when(catalog.realCatalog().getTable(VIEW_PATH))
-        .thenReturn(nativeView(ORIGINAL, EXPANDED));
+        .thenReturn(nativeView(ORIGINAL, "SELECT id, value FROM other.src"));
 
     CatalogView result = (CatalogView) catalog.getTable(VIEW_PATH);
     Assertions.assertEquals(ORIGINAL, result.getOriginalQuery());
     Assertions.assertEquals(EXPANDED, result.getExpandedQuery());
+    Mockito.verifyNoInteractions(catalog.realCatalog());
     Assertions.assertEquals(2, result.getUnresolvedSchema().getColumns().size());
     Assertions.assertEquals("Gravitino comment", result.getComment());
     Assertions.assertEquals(Collections.singletonMap("key", "value"), result.getOptions());
@@ -77,7 +78,7 @@ public abstract class TestGravitinoHiveCatalog {
   @Test
   void testFlinkDialectSkipsNativeLookup() throws Exception {
     TestableGravitinoHiveCatalog catalog =
-        viewCatalog(sql(Dialects.HIVE, ORIGINAL), sql(Dialects.FLINK, EXPANDED));
+        viewCatalog(hiveSql("SELECT id, value FROM other.src"), sql(Dialects.FLINK, EXPANDED));
     CatalogView result = (CatalogView) catalog.getTable(VIEW_PATH);
     Assertions.assertEquals(EXPANDED, result.getOriginalQuery());
     Assertions.assertEquals(EXPANDED, result.getExpandedQuery());
@@ -97,28 +98,10 @@ public abstract class TestGravitinoHiveCatalog {
   }
 
   @Test
-  void testMissingOrStaleExpandedQueryKeepsGravitinoQuery() throws Exception {
-    TestableGravitinoHiveCatalog catalog = viewCatalog(sql(Dialects.HIVE, ORIGINAL));
-    Mockito.when(catalog.realCatalog().getTable(VIEW_PATH)).thenReturn(nativeView(ORIGINAL, "  "));
-    assertOriginalQuery(catalog);
-
-    Mockito.when(catalog.realCatalog().getTable(VIEW_PATH))
-        .thenReturn(nativeView("SELECT id FROM db.other", EXPANDED));
-    assertOriginalQuery(catalog);
-
-    Mockito.when(catalog.realCatalog().getTable(VIEW_PATH))
-        .thenReturn(Mockito.mock(CatalogTable.class));
-    assertOriginalQuery(catalog);
-  }
-
-  @Test
-  void testUnavailableHiveMetadataKeepsGravitinoQuery() throws Exception {
-    TestableGravitinoHiveCatalog catalog = viewCatalog(sql(Dialects.HIVE, ORIGINAL));
-    Mockito.when(catalog.realCatalog().getTable(VIEW_PATH))
-        .thenThrow(new TableNotExistException("test", VIEW_PATH))
-        .thenThrow(new CatalogException("HMS unavailable"));
-    assertOriginalQuery(catalog);
-    assertOriginalQuery(catalog);
+  void testLegacyResponseAndMissingExpandedTextUseOriginalQuery() throws Exception {
+    assertOriginalQuery(viewCatalog(sql(Dialects.HIVE, ORIGINAL)));
+    assertOriginalQuery(viewCatalog(hiveSql("")));
+    assertOriginalQuery(viewCatalog(hiveSql("  ")));
   }
 
   @Test
@@ -214,6 +197,7 @@ public abstract class TestGravitinoHiveCatalog {
     CatalogView result = (CatalogView) catalog.getTable(VIEW_PATH);
     Assertions.assertEquals(ORIGINAL, result.getOriginalQuery());
     Assertions.assertEquals(ORIGINAL, result.getExpandedQuery());
+    Mockito.verifyNoInteractions(catalog.realCatalog());
   }
 
   private TestableGravitinoHiveCatalog viewCatalog(Representation... representations) {
@@ -239,6 +223,14 @@ public abstract class TestGravitinoHiveCatalog {
 
   private static SQLRepresentation sql(String dialect, String query) {
     return SQLRepresentation.builder().withDialect(dialect).withSql(query).build();
+  }
+
+  private static SQLRepresentation hiveSql(String expanded) {
+    return SQLRepresentation.builder()
+        .withDialect(Dialects.HIVE)
+        .withSql(ORIGINAL)
+        .withExpandedSql(expanded)
+        .build();
   }
 
   private static CatalogView nativeView(String original, String expanded) {

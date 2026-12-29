@@ -19,6 +19,7 @@
 package org.apache.gravitino.dto.rel;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.google.common.base.Preconditions;
 import java.util.Objects;
@@ -44,14 +45,20 @@ public final class SQLRepresentationDTO extends RepresentationDTO {
   @JsonProperty("sql")
   private String sql;
 
+  @JsonProperty("expandedSql")
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  @Nullable
+  private String expandedSql;
+
   private SQLRepresentationDTO() {
     super();
   }
 
-  private SQLRepresentationDTO(String dialect, String sql) {
+  private SQLRepresentationDTO(String dialect, String sql, @Nullable String expandedSql) {
     this.type = Representation.TYPE_SQL;
     this.dialect = dialect;
     this.sql = sql;
+    this.expandedSql = expandedSql;
   }
 
   /**
@@ -96,6 +103,16 @@ public final class SQLRepresentationDTO extends RepresentationDTO {
     return sql;
   }
 
+  /**
+   * Returns the expanded SQL supplied by the catalog for this definition.
+   *
+   * @return The expanded SQL, or null when unavailable.
+   */
+  @Nullable
+  public String expandedSql() {
+    return expandedSql;
+  }
+
   @Override
   public void validate() throws IllegalArgumentException {
     Preconditions.checkArgument(Representation.TYPE_SQL.equals(type), "\"type\" must be \"sql\"");
@@ -110,12 +127,14 @@ public final class SQLRepresentationDTO extends RepresentationDTO {
     if (this == o) return true;
     if (!(o instanceof SQLRepresentationDTO)) return false;
     SQLRepresentationDTO that = (SQLRepresentationDTO) o;
-    return Objects.equals(dialect, that.dialect) && Objects.equals(sql, that.sql);
+    return Objects.equals(dialect, that.dialect)
+        && Objects.equals(sql, that.sql)
+        && Objects.equals(expandedSql, that.expandedSql);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(dialect, sql);
+    return Objects.hash(dialect, sql, expandedSql);
   }
 
   @Override
@@ -128,6 +147,7 @@ public final class SQLRepresentationDTO extends RepresentationDTO {
 
     private String dialect;
     private String sql;
+    @Nullable private String expandedSql;
 
     private Builder() {}
 
@@ -154,12 +174,23 @@ public final class SQLRepresentationDTO extends RepresentationDTO {
     }
 
     /**
+     * Sets the catalog-provided expansion of the SQL text.
+     *
+     * @param expandedSql The expanded SQL, or null when unavailable.
+     * @return This builder.
+     */
+    public Builder withExpandedSql(@Nullable String expandedSql) {
+      this.expandedSql = expandedSql;
+      return this;
+    }
+
+    /**
      * Builds a new {@link SQLRepresentationDTO}.
      *
      * @return The constructed instance.
      */
     public SQLRepresentationDTO build() {
-      SQLRepresentationDTO representation = new SQLRepresentationDTO(dialect, sql);
+      SQLRepresentationDTO representation = new SQLRepresentationDTO(dialect, sql, expandedSql);
       representation.validate();
       return representation;
     }

@@ -1123,7 +1123,7 @@ public abstract class BaseCatalog extends AbstractCatalog {
         NameIdentifier.of(tablePath.getDatabaseName(), tablePath.getObjectName());
     try {
       View view = catalog().asViewCatalog().loadView(ident);
-      return toFlinkView(tablePath, view);
+      return toFlinkView(view);
     } catch (NoSuchViewException | NoSuchSchemaException e) {
       throw new TableNotExistException(catalogName(), tablePath, e);
     } catch (UnsupportedOperationException e) {
@@ -1148,18 +1148,6 @@ public abstract class BaseCatalog extends AbstractCatalog {
   }
 
   /**
-   * Converts a view after Gravitino has authorized the load. Catalogs that need native view
-   * metadata can use the path to look it up.
-   *
-   * @param tablePath the requested view path
-   * @param view the authorized Gravitino view
-   * @return the corresponding Flink view
-   */
-  protected CatalogView toFlinkView(ObjectPath tablePath, View view) {
-    return toFlinkView(view);
-  }
-
-  /**
    * Converts a Gravitino {@link View} to a Flink {@link CatalogView}.
    *
    * @param view The Gravitino view to convert.
@@ -1168,9 +1156,9 @@ public abstract class BaseCatalog extends AbstractCatalog {
   protected CatalogView toFlinkView(View view) {
     org.apache.flink.table.api.Schema.Builder builder = buildSchemaFromColumns(view.columns());
     List<String> dialects = viewDialectFallbackOrder();
-    String sql =
+    SQLRepresentation representation =
         dialects.stream()
-            .map(d -> view.sqlFor(d).map(SQLRepresentation::sql))
+            .map(view::sqlFor)
             .filter(Optional::isPresent)
             .map(Optional::get)
             .findFirst()
@@ -1182,7 +1170,18 @@ public abstract class BaseCatalog extends AbstractCatalog {
                             view.name(), catalogName(), dialects)));
 
     Map<String, String> properties = viewPropertiesWithSecrets(view);
-    return CatalogView.of(builder.build(), view.comment(), sql, sql, properties);
+    String sql = representation.sql();
+    String expanded = representation.expandedSql();
+    return CatalogView.of(
+        builder.build(),
+        view.comment(),
+        sql,
+        Dialects.HIVE.equalsIgnoreCase(representation.dialect())
+                && expanded != null
+                && !expanded.trim().isEmpty()
+            ? expanded
+            : sql,
+        properties);
   }
 
   private static Map<String, String> viewPropertiesWithSecrets(View view) {

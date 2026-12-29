@@ -1157,13 +1157,14 @@ class TestHiveCatalogOperations {
 
     View loaded = op.loadView(NameIdentifier.of("db", "v_hive"));
 
+    Assertions.assertNull(((SQLRepresentation) loaded.representations()[0]).expandedSql());
     Assertions.assertEquals(2, loaded.columns().length);
     Assertions.assertEquals("id", loaded.columns()[0].name());
     Assertions.assertEquals("name", loaded.columns()[1].name());
   }
 
   @Test
-  void testLoadViewUsesOriginalText() throws Exception {
+  void testLoadViewReturnsBothTextsFromOneLookup() throws Exception {
     HiveCatalogOperations op = new HiveCatalogOperations();
     op.initialize(Maps.newHashMap(), null, HIVE_PROPERTIES_METADATA);
 
@@ -1180,6 +1181,7 @@ class TestHiveCatalogOperations {
                     Maps.newHashMap(
                         ImmutableMap.of(HiveConstants.TABLE_TYPE, TableType.VIRTUAL_VIEW.name())))
                 .withViewOriginalText("SELECT id, name FROM t")
+                .withViewExpandedText("SELECT id, name FROM db.t")
                 .build());
     when(clientPool.run(any()))
         .thenAnswer(
@@ -1193,6 +1195,8 @@ class TestHiveCatalogOperations {
 
     SQLRepresentation representation = (SQLRepresentation) loaded.representations()[0];
     Assertions.assertEquals("SELECT id, name FROM t", representation.sql());
+    Assertions.assertEquals("SELECT id, name FROM db.t", representation.expandedSql());
+    verify(hiveClient).getTable(anyString(), anyString(), anyString());
   }
 
   @Test

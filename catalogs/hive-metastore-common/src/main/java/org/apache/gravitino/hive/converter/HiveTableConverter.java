@@ -119,6 +119,7 @@ public class HiveTableConverter {
             .withCatalogName(catalogName)
             .withDatabaseName(table.getDbName())
             .withViewOriginalText(viewOriginalText)
+            .withViewExpandedText(table.getViewExpandedText())
             .build();
     return hiveTable;
   }
