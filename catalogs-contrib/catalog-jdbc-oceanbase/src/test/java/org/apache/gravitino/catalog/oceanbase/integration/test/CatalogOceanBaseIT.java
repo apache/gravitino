@@ -25,7 +25,10 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import java.io.IOException;
+import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -170,7 +173,7 @@ public class CatalogOceanBaseIT extends BaseIT {
     metalake = loadMetalake;
   }
 
-  private void createCatalog() throws SQLException {
+  private Map<String, String> catalogProperties() throws SQLException {
     Map<String, String> catalogProperties = Maps.newHashMap();
 
     catalogProperties.put(
@@ -183,7 +186,11 @@ public class CatalogOceanBaseIT extends BaseIT {
         JdbcConfig.JDBC_DRIVER.getKey(), OCEANBASE_CONTAINER.getDriverClassName(TEST_DB_NAME));
     catalogProperties.put(JdbcConfig.USERNAME.getKey(), OCEANBASE_CONTAINER.getUsername());
     catalogProperties.put(JdbcConfig.PASSWORD.getKey(), OCEANBASE_CONTAINER.getPassword());
+    return catalogProperties;
+  }
 
+  private void createCatalog() throws SQLException {
+    Map<String, String> catalogProperties = catalogProperties();
     Catalog createdCatalog =
         metalake.createCatalog(
             catalogName, Catalog.Type.RELATIONAL, provider, "comment", catalogProperties);
@@ -1433,6 +1440,42 @@ public class CatalogOceanBaseIT extends BaseIT {
   }
 
   @Test
+  void testPurgeTable() throws SQLException {
+    String name = GravitinoITUtils.genRandomName("purge_catalog");
+    Map<String, String> properties = catalogProperties();
+    properties.put(
+        JdbcConfig.JDBC_URL.getKey(),
+        OCEANBASE_CONTAINER.getJdbcUrl() + "/?sessionVariables=recyclebin=ON");
+    properties.put(JdbcConfig.POOL_MIN_SIZE.getKey(), "1");
+    properties.put(JdbcConfig.POOL_MAX_SIZE.getKey(), "1");
+    Catalog recycleCatalog =
+        metalake.createCatalog(name, Catalog.Type.RELATIONAL, provider, "comment", properties);
+    try (Connection connection =
+            DriverManager.getConnection(
+                OCEANBASE_CONTAINER.getJdbcUrl(schemaName),
+                OCEANBASE_CONTAINER.getUsername(),
+                OCEANBASE_CONTAINER.getPassword());
+        Statement statement = connection.createStatement()) {
+      NameIdentifier ident = NameIdentifier.of(schemaName, tableName);
+      String flashback = "FLASHBACK TABLE `" + tableName + "` TO BEFORE DROP";
+      statement.execute("CREATE TABLE `" + tableName + "` (id int)");
+      Assertions.assertTrue(recycleCatalog.asTableCatalog().purgeTable(ident));
+      Assertions.assertFalse(recycleCatalog.asTableCatalog().tableExists(ident));
+      SQLException missing = assertThrows(SQLException.class, () -> statement.execute(flashback));
+      Assertions.assertEquals(5270, missing.getErrorCode());
+      Assertions.assertFalse(recycleCatalog.asTableCatalog().purgeTable(ident));
+
+      // A subsequent ordinary drop on the same pooled session must still be recoverable.
+      statement.execute("CREATE TABLE `" + tableName + "` (id int)");
+      Assertions.assertTrue(recycleCatalog.asTableCatalog().dropTable(ident));
+      statement.execute(flashback);
+      Assertions.assertTrue(recycleCatalog.asTableCatalog().tableExists(ident));
+    } finally {
+      metalake.dropCatalog(name, true);
+    }
+  }
+
+  @Test
   void testNameSpec() {
     // test operate illegal schema name from OceanBase
     String testSchemaName = "//";
@@ -1462,13 +1505,9 @@ public class CatalogOceanBaseIT extends BaseIT {
         catalog.asTableCatalog().listTables(Namespace.of(testSchemaName));
     Assertions.assertTrue(Arrays.stream(tableIdents).anyMatch(t -> t.name().equals(testTableName)));
 
-    Assertions.assertThrows(
-        UnsupportedOperationException.class, () -> catalog.asTableCatalog().purgeTable(tableIdent));
-    Assertions.assertTrue(catalog.asTableCatalog().tableExists(tableIdent));
-    Assertions.assertTrue(catalog.asTableCatalog().dropTable(tableIdent));
+    Assertions.assertTrue(catalog.asTableCatalog().purgeTable(tableIdent));
     Assertions.assertFalse(catalog.asTableCatalog().tableExists(tableIdent));
-    Assertions.assertThrows(
-        UnsupportedOperationException.class, () -> catalog.asTableCatalog().purgeTable(tableIdent));
+    Assertions.assertFalse(catalog.asTableCatalog().purgeTable(tableIdent));
     catalog.asSchemas().dropSchema(testSchemaName, true);
 
     // sql injection

@@ -348,8 +348,7 @@ public class StarRocksTableOperations extends MysqlCompatibleTableOperations {
 
   @Override
   protected String generatePurgeTableSql(String tableName) {
-    throw new UnsupportedOperationException(
-        "StarRocks does not support purge table in Gravitino, please use drop table");
+    return generateDropTableSql(tableName) + " FORCE";
   }
 
   @Override

@@ -28,6 +28,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import java.io.IOException;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Arrays;
@@ -319,6 +323,36 @@ public class CatalogStarRocksIT extends BaseIT {
         IllegalArgumentException.class,
         () -> schemas.createSchema(invalidInput, comment, properties));
     assertThrows(IllegalArgumentException.class, () -> schemas.dropSchema(invalidInput, false));
+  }
+
+  @Test
+  void testPurgeTable() throws SQLException {
+    NameIdentifier ident = NameIdentifier.of(schemaName, tableName);
+    TableCatalog tables = catalog.asTableCatalog();
+    tables.createTable(
+        ident,
+        createColumns(),
+        table_comment,
+        createTableProperties(),
+        Transforms.EMPTY_TRANSFORM,
+        createDistribution(),
+        null,
+        null);
+    try (Connection connection =
+            DriverManager.getConnection(jdbcUrl + schemaName, StarRocksContainer.USER_NAME, "");
+        Statement statement = connection.createStatement()) {
+      String recover = "RECOVER TABLE `" + tableName + "`";
+      // Verify that ordinary drops are recoverable with this server configuration.
+      assertTrue(tables.dropTable(ident));
+      statement.execute(recover);
+      assertTrue(tables.tableExists(ident));
+
+      assertTrue(tables.purgeTable(ident));
+      assertFalse(tables.tableExists(ident));
+      SQLException missing = assertThrows(SQLException.class, () -> statement.execute(recover));
+      assertEquals(5502, missing.getErrorCode());
+      assertFalse(tables.purgeTable(ident));
+    }
   }
 
   @Test

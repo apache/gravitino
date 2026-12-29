@@ -187,18 +187,13 @@ public class TestStarRocksTableOperationsSqlGeneration {
   }
 
   @Test
-  void testPurgeIsRejectedWithoutExecutingSql() {
+  void testPurgeForcesDrop() {
     ConnectionCountingDataSource connections = new ConnectionCountingDataSource();
     TestableStarRocksTableOperations ops = new TestableStarRocksTableOperations(connections);
 
-    UnsupportedOperationException exception =
-        Assertions.assertThrows(
-            UnsupportedOperationException.class, () -> ops.purge("database", "test_table"));
+    Assertions.assertTrue(ops.purge("database", "test_table"));
 
-    Assertions.assertEquals(
-        "StarRocks does not support purge table in Gravitino, please use drop table",
-        exception.getMessage());
-    Assertions.assertTrue(connections.executedSql().isEmpty());
+    Assertions.assertEquals(List.of("DROP TABLE `test_table` FORCE"), connections.executedSql());
     Assertions.assertEquals(0, connections.borrowed());
   }
 

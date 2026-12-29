@@ -18,9 +18,14 @@
  */
 package org.apache.gravitino.catalog.oceanbase.operation;
 
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Stream;
+import javax.sql.DataSource;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcColumnDefaultValueConverter;
@@ -29,6 +34,7 @@ import org.apache.gravitino.catalog.jdbc.converter.JdbcTypeConverter;
 import org.apache.gravitino.catalog.jdbc.utils.ConnectionCountingDataSource;
 import org.apache.gravitino.catalog.oceanbase.converter.OceanBaseColumnDefaultValueConverter;
 import org.apache.gravitino.catalog.oceanbase.converter.OceanBaseTypeConverter;
+import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
 import org.apache.gravitino.rel.expressions.literals.Literals;
@@ -41,6 +47,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
+import org.mockito.Mockito;
 
 public class TestOceanBaseTableOperationsSqlGeneration {
 
@@ -175,20 +183,54 @@ public class TestOceanBaseTableOperationsSqlGeneration {
     Assertions.assertTrue(sql.contains("COMMENT '" + escaped + "' "), sql);
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"0", "1"})
+  void testPurgeBypassesRecycleBin(String state) throws SQLException {
+    Connection connection = Mockito.mock(Connection.class);
+    Statement statement = Mockito.mock(Statement.class);
+    OceanBaseTableOperations ops = purgeOperations(connection, statement, state);
+
+    Assertions.assertTrue(ops.purge("database", "test_table"));
+
+    InOrder order = Mockito.inOrder(statement, connection);
+    if ("1".equals(state)) {
+      order.verify(statement).executeUpdate("SET SESSION recyclebin = OFF");
+    }
+    order.verify(statement).executeUpdate("DROP TABLE `test_table`");
+    if ("1".equals(state)) {
+      order.verify(statement).executeUpdate("SET SESSION recyclebin = ON");
+    } else {
+      Mockito.verify(statement, Mockito.times(1)).executeUpdate(Mockito.anyString());
+    }
+    order.verify(connection).close();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"1", "unknown"})
+  void testPurgeRejectsUnavailableBypass(String state) throws SQLException {
+    Connection connection = Mockito.mock(Connection.class);
+    Statement statement = Mockito.mock(Statement.class);
+    OceanBaseTableOperations ops = purgeOperations(connection, statement, state);
+    Mockito.when(statement.executeUpdate("SET SESSION recyclebin = OFF"))
+        .thenThrow(new SQLException());
+
+    Assertions.assertThrows(
+        UnsupportedOperationException.class, () -> ops.purge("database", "test_table"));
+    Mockito.verify(statement, Mockito.never()).executeUpdate("DROP TABLE `test_table`");
+    Mockito.verify(connection).close();
+  }
+
   @Test
-  void testPurgeIsRejectedWithoutExecutingSql() {
-    ConnectionCountingDataSource connections = new ConnectionCountingDataSource();
-    TestableOceanBaseTableOperations ops = new TestableOceanBaseTableOperations(connections);
+  void testPurgeDiscardsSessionOnRestoreFailure() throws SQLException {
+    Connection connection = Mockito.mock(Connection.class);
+    Statement statement = Mockito.mock(Statement.class);
+    OceanBaseTableOperations ops = purgeOperations(connection, statement, "1");
+    Mockito.when(statement.executeUpdate("SET SESSION recyclebin = ON"))
+        .thenThrow(new SQLException("restore failed"));
 
-    UnsupportedOperationException exception =
-        Assertions.assertThrows(
-            UnsupportedOperationException.class, () -> ops.purge("database", "test_table"));
-
-    Assertions.assertEquals(
-        "OceanBase does not support purge table in Gravitino, please use drop table",
-        exception.getMessage());
-    Assertions.assertTrue(connections.executedSql().isEmpty());
-    Assertions.assertEquals(0, connections.borrowed());
+    Assertions.assertThrows(
+        GravitinoRuntimeException.class, () -> ops.purge("database", "test_table"));
+    Mockito.verify(connection).abort(Mockito.any());
   }
 
   @Test
@@ -347,5 +389,24 @@ public class TestOceanBaseTableOperationsSqlGeneration {
         Arguments.of("C:\\new\\trailing\\", "C:\\\\new\\\\trailing\\\\"),
         Arguments.of("backslash\\'quote; --", "backslash\\\\''quote; --"),
         Arguments.of("line1\n中文 \"double\"", "line1\n中文 \"double\""));
+  }
+
+  private static OceanBaseTableOperations purgeOperations(
+      Connection connection, Statement statement, String state) throws SQLException {
+    DataSource source = Mockito.mock(DataSource.class);
+    ResultSet result = Mockito.mock(ResultSet.class);
+    Mockito.when(source.getConnection()).thenReturn(connection);
+    Mockito.when(connection.createStatement()).thenReturn(statement);
+    Mockito.when(statement.executeQuery("SELECT @@SESSION.recyclebin")).thenReturn(result);
+    Mockito.when(result.next()).thenReturn(true);
+    Mockito.when(result.getString(1)).thenReturn(state);
+    OceanBaseTableOperations ops = new OceanBaseTableOperations();
+    ops.initialize(
+        source,
+        new JdbcExceptionConverter(),
+        new OceanBaseTypeConverter(),
+        new JdbcColumnDefaultValueConverter(),
+        Collections.emptyMap());
+    return ops;
   }
 }

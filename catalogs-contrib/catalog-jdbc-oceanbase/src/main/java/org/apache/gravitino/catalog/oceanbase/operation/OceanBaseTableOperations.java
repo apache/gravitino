@@ -26,6 +26,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -197,9 +198,25 @@ public class OceanBaseTableOperations extends MysqlCompatibleTableOperations {
   }
 
   @Override
+  protected void purgeTable(String databaseName, String tableName) {
+    try (Connection connection = getConnection(databaseName);
+        Statement statement = connection.createStatement()) {
+      boolean restore = disableRecycleBin(statement);
+      try {
+        statement.executeUpdate(generatePurgeTableSql(tableName));
+      } finally {
+        if (restore) {
+          restoreRecycleBin(connection, statement);
+        }
+      }
+    } catch (SQLException e) {
+      throw exceptionMapper.toGravitinoException(e);
+    }
+  }
+
+  @Override
   protected String generatePurgeTableSql(String tableName) {
-    throw new UnsupportedOperationException(
-        "OceanBase does not support purge table in Gravitino, please use drop table");
+    return generateDropTableSql(tableName);
   }
 
   /**
@@ -346,6 +363,35 @@ public class OceanBaseTableOperations extends MysqlCompatibleTableOperations {
     String result = "ALTER TABLE `" + tableName + "`\n" + String.join(",\n", alterSql) + ";";
     LOG.info("Generated alter table:{}.{} sql: {}", databaseName, tableName, result);
     return result;
+  }
+
+  // OceanBase MySQL mode controls recovery per session. Only change it for this drop.
+  private static boolean disableRecycleBin(Statement statement) {
+    try {
+      try (ResultSet result = statement.executeQuery("SELECT @@SESSION.recyclebin")) {
+        String state = result.next() ? result.getString(1) : null;
+        if ("0".equals(state)) {
+          return false;
+        }
+        if (!"1".equals(state)) {
+          throw new UnsupportedOperationException("Cannot determine OceanBase recycle bin state");
+        }
+      }
+      statement.executeUpdate("SET SESSION recyclebin = OFF");
+      return true;
+    } catch (SQLException e) {
+      throw new UnsupportedOperationException("Cannot bypass the OceanBase recycle bin", e);
+    }
+  }
+
+  private static void restoreRecycleBin(Connection connection, Statement statement)
+      throws SQLException {
+    try {
+      statement.executeUpdate("SET SESSION recyclebin = ON");
+    } catch (SQLException e) {
+      connection.abort(Runnable::run);
+      throw e;
+    }
   }
 
   private String updateColumnAutoIncrementDefinition(

@@ -179,8 +179,8 @@ Refer to [Manage Relational Metadata Using Gravitino](./manage-relational-metada
 
 - Dropping a table runs `DROP TABLE` in StarRocks. Whether StarRocks keeps the dropped table in its
   recycle bin depends on the StarRocks configuration.
-- Purging a table is not supported. A purge request fails with an unsupported-operation error, and
-  the table and its data stay unchanged. Use drop instead.
+- Purging a table runs `DROP TABLE ... FORCE`. It bypasses the recycle bin, so `RECOVER TABLE`
+  cannot restore the table or its data. Purging a missing table returns `false`.
 
 #### Alter Table Operations
 
