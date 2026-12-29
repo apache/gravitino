@@ -15,6 +15,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import os
+
 from gravitino.name_identifier import NameIdentifier
 from gravitino.audit.fileset_data_operation import FilesetDataOperation
 from gravitino.exceptions.base import GravitinoRuntimeException
@@ -387,20 +389,34 @@ class DefaultGVFSOperations(BaseGVFSOperations):
                 **kwargs,
             )
 
-    def get_file(self, rpath, lpath, callback=None, outfile=None, **kwargs):
+    def get_file(self, rpath, lpath=None, callback=None, outfile=None, **kwargs):
         """Copy single remote file to local.
         :param rpath: Remote file path
-        :param lpath: Local file path
+        :param lpath: Local file path, or a file-like object to write to
         :param callback: The callback class
-        :param outfile: The output file path
+        :param outfile: The output file object to write to. When given,
+            ``lpath`` is ignored, matching fsspec. The caller keeps
+            ownership of ``outfile``; it is not closed here.
         :param kwargs: Extra args
         """
-        if not lpath.startswith(f"{StorageType.LOCAL.value}:") and not lpath.startswith(
-            "/"
-        ):
+        if outfile is None and hasattr(lpath, "write"):
+            outfile = lpath
+            lpath = None
+
+        if outfile is None and lpath is None:
             raise GravitinoRuntimeException(
-                "Doesn't support copy a remote gvfs file to an another remote file."
+                "get_file requires a local path or an outfile."
             )
+
+        if outfile is None:
+            lpath = os.fspath(lpath)
+            if not lpath.startswith(
+                f"{StorageType.LOCAL.value}:"
+            ) and not lpath.startswith("/"):
+                raise GravitinoRuntimeException(
+                    "Doesn't support copy a remote gvfs file to an another "
+                    "remote file."
+                )
 
         with self._open_operation_scope():
             actual_fs = self._get_actual_filesystem(rpath, self.current_location_name)
@@ -408,9 +424,37 @@ class DefaultGVFSOperations(BaseGVFSOperations):
                 rpath, self.current_location_name, FilesetDataOperation.GET_FILE
             )
             storage_handler = get_storage_handler_by_path(actual_file_path)
+            stripped_path = storage_handler.strip_storage_protocol(actual_file_path)
 
-            actual_fs.get_file(
-                storage_handler.strip_storage_protocol(actual_file_path),
-                lpath,
-                **kwargs,
-            )
+            if outfile is not None:
+                # Not every backend accepts outfile (the local one does
+                # not), so stream like fsspec's own get_file does.
+                blocksize = getattr(actual_fs, "blocksize", None) or 2**22
+                with actual_fs.open(stripped_path, "rb", **kwargs) as source:
+                    if callback is not None:
+                        callback.set_size(getattr(source, "size", None))
+                    while True:
+                        data = source.read(blocksize)
+                        if not data:
+                            break
+                        view = memoryview(data)
+                        while view:
+                            # Pass bytes first; only a short write needs
+                            # a memoryview for the remainder.
+                            written = outfile.write(
+                                data if len(view) == len(data) else view
+                            )
+                            if written is None:
+                                written = len(view)
+                            if written == 0:
+                                raise IOError(
+                                    "outfile.write() accepted no bytes "
+                                    "while downloading a gvfs file."
+                                )
+                            if callback is not None:
+                                callback.relative_update(written)
+                            view = view[written:]
+            elif callback is not None:
+                actual_fs.get_file(stripped_path, lpath, callback=callback, **kwargs)
+            else:
+                actual_fs.get_file(stripped_path, lpath, **kwargs)

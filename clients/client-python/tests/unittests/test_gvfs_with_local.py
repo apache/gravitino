@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 import base64
+import io
 import os
 import random
 import shutil
@@ -1101,6 +1102,39 @@ class TestLocalFilesystem(unittest.TestCase):
             fs.get_file(file_virtual_path, local_path)
             self.assertEqual(b"test_get_file", local_fs.cat_file(local_path))
 
+            # test get file into outfile instead of the local path
+            outfile = io.BytesIO()
+            outfile_local_path = self._fileset_dir + "/outfile_local_file.par"
+            fs.get_file(file_virtual_path, outfile_local_path, outfile=outfile)
+            self.assertEqual(b"test_get_file", outfile.getvalue())
+            self.assertFalse(local_fs.exists(outfile_local_path))
+
+            # test get file into outfile with no local path
+            outfile = io.BytesIO()
+            fs.get_file(file_virtual_path, None, outfile=outfile)
+            self.assertEqual(b"test_get_file", outfile.getvalue())
+            self.assertFalse(outfile.closed)
+
+            # test get file with a file-like local path and a callback
+            outfile = io.BytesIO()
+            callback = mock.MagicMock()
+            fs.get_file(file_virtual_path, outfile, callback=callback)
+            self.assertEqual(b"test_get_file", outfile.getvalue())
+            callback.set_size.assert_called_once_with(len(b"test_get_file"))
+            self.assertEqual(
+                len(b"test_get_file"),
+                sum(call.args[0] for call in callback.relative_update.call_args_list),
+            )
+
+            # test get file into an outfile that accepts partial writes
+            class PartialWriter(io.BytesIO):
+                def write(self, data):
+                    return super().write(bytes(data[:3]))
+
+            outfile = PartialWriter()
+            fs.get_file(file_virtual_path, None, outfile=outfile)
+            self.assertEqual(b"test_get_file", outfile.getvalue())
+
         # test get a dir
         dir_virtual_path = fileset_virtual_location + "/sub_dir"
         actual_path2 = fileset_storage_location + "/sub_dir"
@@ -1117,6 +1151,10 @@ class TestLocalFilesystem(unittest.TestCase):
         remote_path = "gvfs://" + fileset_virtual_location + "/test_file_2.par"
         with self.assertRaises(GravitinoRuntimeException):
             fs.get_file(file_virtual_path, remote_path)
+
+        # test get a file with neither a local path nor an outfile
+        with self.assertRaises(GravitinoRuntimeException):
+            fs.get_file(file_virtual_path)
 
     def test_convert_actual_path(self, *mock_methods):
         storage_location = "file:/fileset/test_f1"
