@@ -322,6 +322,7 @@ CREATE TABLE IF NOT EXISTS table_maintenance_action (
     job_id BIGINT,
     table_id BIGINT NOT NULL,
     policy_id BIGINT NOT NULL,
+    policy_type VARCHAR(64) NOT NULL,
     before_metrics_id BIGINT,
     after_metrics_id BIGINT,
     created_at BIGINT NOT NULL,
@@ -347,6 +348,7 @@ CREATE TABLE IF NOT EXISTS table_snapshot_metrics (
     metrics_id BIGSERIAL PRIMARY KEY,
     table_id BIGINT NOT NULL,
     policy_id BIGINT NOT NULL,
+    policy_type VARCHAR(64) NOT NULL,
     snapshot_id BIGINT NOT NULL,
     metrics_value TEXT NOT NULL,
     created_at BIGINT NOT NULL
@@ -993,3 +995,21 @@ WHERE a.deleted_at = 0
       WHERE r.metalake_id = a.metalake_id AND r.member_type = 'KNOWLEDGE_BASE_ARTICLE'
         AND r.member_id = a.article_id AND r.deleted_at = 0
   );
+
+-- Snapshot policy type onto maintenance history so metrics stay interpretable after policy deletion.
+ALTER TABLE table_maintenance_action ADD COLUMN IF NOT EXISTS policy_type VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE table_snapshot_metrics ADD COLUMN IF NOT EXISTS policy_type VARCHAR(64) NOT NULL DEFAULT '';
+COMMENT ON COLUMN table_maintenance_action.policy_type IS 'policy type snapshot, kept after the policy is deleted';
+COMMENT ON COLUMN table_snapshot_metrics.policy_type IS 'policy type snapshot, kept after the policy is deleted';
+
+UPDATE table_maintenance_action a
+SET policy_type = p.policy_type
+FROM policy_meta p
+WHERE a.policy_id = p.policy_id
+  AND a.policy_type = '';
+
+UPDATE table_snapshot_metrics m
+SET policy_type = p.policy_type
+FROM policy_meta p
+WHERE m.policy_id = p.policy_id
+  AND m.policy_type = '';

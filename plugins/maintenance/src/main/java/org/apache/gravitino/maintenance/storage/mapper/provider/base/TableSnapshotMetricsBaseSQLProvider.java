@@ -32,9 +32,9 @@ public class TableSnapshotMetricsBaseSQLProvider {
   public String insertMetrics(@Param("metricsMeta") TableSnapshotMetricsPO metricsMeta) {
     return "INSERT INTO "
         + TableSnapshotMetricsMapper.TABLE_NAME
-        + " (table_id, policy_id, snapshot_id, metrics_value, created_at)"
-        + " VALUES (#{metricsMeta.tableId}, #{metricsMeta.policyId}, #{metricsMeta.snapshotId},"
-        + " #{metricsMeta.metricsValue}, #{metricsMeta.createdAt})";
+        + " (table_id, policy_id, policy_type, snapshot_id, metrics_value, created_at)"
+        + " VALUES (#{metricsMeta.tableId}, #{metricsMeta.policyId}, #{metricsMeta.policyType},"
+        + " #{metricsMeta.snapshotId}, #{metricsMeta.metricsValue}, #{metricsMeta.createdAt})";
   }
 
   /**
@@ -43,7 +43,8 @@ public class TableSnapshotMetricsBaseSQLProvider {
    */
   public String selectById(@Param("metricsId") long metricsId) {
     return "SELECT metrics_id AS metricsId, table_id AS tableId, policy_id AS policyId,"
-        + " snapshot_id AS snapshotId, metrics_value AS metricsValue, created_at AS createdAt FROM "
+        + " policy_type AS policyType, snapshot_id AS snapshotId, metrics_value AS metricsValue,"
+        + " created_at AS createdAt FROM "
         + TableSnapshotMetricsMapper.TABLE_NAME
         + " WHERE metrics_id = #{metricsId}";
   }
