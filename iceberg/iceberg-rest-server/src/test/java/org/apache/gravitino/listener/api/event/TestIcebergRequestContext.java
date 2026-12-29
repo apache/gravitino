@@ -141,7 +141,13 @@ class TestIcebergRequestContext {
     // Content equality, not identity: Event.customInfo() now merges in the request's
     // automatically captured query parameters, so the result is always a freshly built map even
     // when that automatic contribution is empty.
-    Assertions.assertEquals(context.httpHeaders(), event.customInfo());
+    Assertions.assertEquals("req-1", event.customInfo().get("X-Request-Id"));
+    Assertions.assertEquals(
+        context.catalogName(), event.customInfo().get(IcebergEventCustomInfo.CATALOG));
+    Assertions.assertEquals(
+        Boolean.toString(context.requestCredentialVending()),
+        event.customInfo().get(IcebergEventCustomInfo.CREDENTIAL_VENDING));
+    Assertions.assertFalse(event.customInfo().containsKey(IcebergEventCustomInfo.REQUEST));
   }
 
   @Test

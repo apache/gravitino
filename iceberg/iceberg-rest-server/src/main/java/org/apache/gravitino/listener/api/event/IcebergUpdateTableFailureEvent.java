@@ -47,4 +47,10 @@ public class IcebergUpdateTableFailureEvent extends IcebergTableFailureEvent {
   public OperationType operationType() {
     return OperationType.ALTER_TABLE;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object requestPayload() {
+    return updateTableRequest;
+  }
 }

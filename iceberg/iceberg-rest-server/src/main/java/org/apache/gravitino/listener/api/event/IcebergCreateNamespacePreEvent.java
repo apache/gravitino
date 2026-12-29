@@ -45,4 +45,10 @@ public class IcebergCreateNamespacePreEvent extends IcebergNamespacePreEvent
   public OperationType operationType() {
     return OperationType.CREATE_SCHEMA;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object requestPayload() {
+    return createNamespaceRequest;
+  }
 }

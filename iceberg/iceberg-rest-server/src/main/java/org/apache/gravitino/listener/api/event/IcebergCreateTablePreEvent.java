@@ -45,4 +45,10 @@ public class IcebergCreateTablePreEvent extends IcebergTablePreEvent
   public CreateTableRequest createTableRequest() {
     return createTableRequest;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object requestPayload() {
+    return createTableRequest;
+  }
 }

@@ -50,4 +50,10 @@ public class IcebergReplaceViewPreEvent extends IcebergViewPreEvent
   public OperationType operationType() {
     return OperationType.REPLACE_VIEW;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object requestPayload() {
+    return replaceViewRequest;
+  }
 }

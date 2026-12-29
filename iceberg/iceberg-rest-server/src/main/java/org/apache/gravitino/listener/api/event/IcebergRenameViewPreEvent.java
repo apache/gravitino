@@ -44,4 +44,10 @@ public class IcebergRenameViewPreEvent extends IcebergViewPreEvent {
   public OperationType operationType() {
     return OperationType.RENAME_VIEW;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object requestPayload() {
+    return renameViewRequest;
+  }
 }

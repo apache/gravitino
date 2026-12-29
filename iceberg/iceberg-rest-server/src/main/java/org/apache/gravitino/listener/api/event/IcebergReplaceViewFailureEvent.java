@@ -47,4 +47,10 @@ public class IcebergReplaceViewFailureEvent extends IcebergViewFailureEvent {
   public OperationType operationType() {
     return OperationType.REPLACE_VIEW;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object requestPayload() {
+    return replaceViewRequest;
+  }
 }

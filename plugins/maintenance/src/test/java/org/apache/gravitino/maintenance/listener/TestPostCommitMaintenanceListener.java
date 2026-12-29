@@ -25,6 +25,7 @@ import com.google.common.collect.ImmutableMap;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Map;
 import javax.servlet.http.HttpServletRequest;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.listener.api.event.Event;
@@ -52,6 +53,21 @@ class TestPostCommitMaintenanceListener {
     Assertions.assertEquals(
         "org.apache.gravitino.listener.api.event.IcebergUpdateTableEvent",
         PostCommitMaintenanceListener.ICEBERG_UPDATE_TABLE_EVENT);
+    Assertions.assertEquals(
+        "iceberg.request", PostCommitMaintenanceListener.ICEBERG_REQUEST_INFO_KEY);
+  }
+
+  @Test
+  void testParsesGenericRequestJsonWithoutIcebergTypes() {
+    String requestJson =
+        "{\"updates\":[{\"action\":\"add-snapshot\",\"snapshot\":{"
+            + "\"operation\":\"append\",\"summary\":{\"added-data-files\":\"1\"}}}]}";
+    Assertions.assertTrue(
+        PostCommitMaintenanceListener.isDataChangingCommit(new RequestJsonEvent(requestJson)));
+    Assertions.assertFalse(
+        PostCommitMaintenanceListener.isDataChangingCommit(
+            new RequestJsonEvent(
+                "{\"updates\":[{\"action\":\"set-properties\",\"updated\":{\"k\":\"v\"}}]}")));
   }
 
   @Test
@@ -153,6 +169,30 @@ class TestPostCommitMaintenanceListener {
     @Override
     public OperationType operationType() {
       return OperationType.CREATE_TABLE;
+    }
+
+    @Override
+    public OperationStatus operationStatus() {
+      return OperationStatus.SUCCESS;
+    }
+  }
+
+  private static final class RequestJsonEvent extends Event {
+    private final String requestJson;
+
+    RequestJsonEvent(String requestJson) {
+      super("u", TABLE);
+      this.requestJson = requestJson;
+    }
+
+    @Override
+    protected Map<String, String> ownCustomInfo() {
+      return ImmutableMap.of(PostCommitMaintenanceListener.ICEBERG_REQUEST_INFO_KEY, requestJson);
+    }
+
+    @Override
+    public OperationType operationType() {
+      return OperationType.ALTER_TABLE;
     }
 
     @Override

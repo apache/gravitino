@@ -47,4 +47,10 @@ public class IcebergCreateTableFailureEvent extends IcebergTableFailureEvent {
   public CreateTableRequest createTableRequest() {
     return createTableRequest;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object requestPayload() {
+    return createTableRequest;
+  }
 }

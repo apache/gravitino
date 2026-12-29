@@ -56,4 +56,10 @@ public class IcebergCreateTableEvent extends IcebergTableEvent {
   public LoadTableResponse loadTableResponse() {
     return loadTableResponse;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object requestPayload() {
+    return createTableRequest;
+  }
 }
