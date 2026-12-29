@@ -19,6 +19,7 @@
 package org.apache.gravitino.json;
 
 import org.apache.gravitino.policy.AllValuesSelector;
+import org.apache.gravitino.policy.ExpressionSelector;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.TagValueSelector;
 import org.junit.jupiter.api.Assertions;
@@ -76,5 +77,44 @@ public class TestPolicyAssociationSelectorSerde {
         IllegalArgumentException.class,
         () ->
             PolicyAssociationSelectorSerde.deserialize("{\"type\":\"TAG_VALUE\",\"value\":null}"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> PolicyAssociationSelectorSerde.deserialize("{\"type\":\"EXPRESSION\"}"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            PolicyAssociationSelectorSerde.deserialize(
+                "{\"type\":\"EXPRESSION\",\"expression\":null}"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            PolicyAssociationSelectorSerde.deserialize(
+                "{\"type\":\"EXPRESSION\",\"expression\":123}"));
+  }
+
+  @Test
+  void testExpressionRoundTripAndWriteExclusivity() {
+    String expr = "has_tag_value('owner', 'O''Brien') AND has_tag('pii')";
+    PolicyAssociationSelector selector = ExpressionSelector.of(expr);
+
+    String json = PolicyAssociationSelectorSerde.serialize(selector);
+    Assertions.assertEquals(
+        "{\"type\":\"EXPRESSION\",\"expression\":\"has_tag_value('owner', 'O''Brien') AND has_tag('pii')\"}",
+        json);
+    Assertions.assertEquals(selector, PolicyAssociationSelectorSerde.deserialize(json));
+    Assertions.assertEquals(selector, PolicyAssociationSelectorSerde.deserializeForWrite(json));
+
+    for (String contradictory :
+        new String[] {
+          "{\"type\":\"EXPRESSION\",\"expression\":\"has_tag('a')\",\"value\":\"x\"}",
+          "{\"type\":\"EXPRESSION\",\"expression\":\"has_tag('a')\",\"values\":[\"x\"]}",
+          "{\"type\":\"ALL_VALUES\",\"expression\":\"has_tag('a')\"}",
+          "{\"type\":\"TAG_VALUE\",\"value\":\"x\",\"expression\":\"has_tag('a')\"}",
+          "{\"type\":\"TAG_VALUES\",\"values\":[\"x\"],\"expression\":\"has_tag('a')\"}"
+        }) {
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> PolicyAssociationSelectorSerde.deserializeForWrite(contradictory));
+    }
   }
 }

@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
@@ -46,9 +47,12 @@ import org.apache.gravitino.json.PolicyAssociationSelectorSerde;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
+import org.apache.gravitino.policy.ExpressionSelector;
+import org.apache.gravitino.policy.HiddenPolicyTag;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.TagValueSelector;
 import org.apache.gravitino.policy.TagValuesSelector;
+import org.apache.gravitino.policy.selector.PolicySelectorExpression;
 import org.apache.gravitino.storage.relational.mapper.PolicyMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.PolicyTagRelMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetaMapper;
@@ -183,24 +187,37 @@ public class PolicyTagRelService {
       @Nullable Audit auditInfo)
       throws IOException {
     String metalake = tagIdentifier.namespace().level(0);
+    List<ParsedTargetSelector> parsedTargets = new ArrayList<>(targetsToAdd.length);
+    Set<String> expressionReferencedTags = new LinkedHashSet<>();
+    for (RelationEdgeTarget target : targetsToAdd) {
+      ParsedTargetSelector parsed = parseTargetSelector(target.relationValue().orElse(null));
+      parsedTargets.add(parsed);
+      if (parsed.expression != null) {
+        for (String refTagName : parsed.expression.referencedTags()) {
+          Preconditions.checkArgument(
+              !HiddenPolicyTag.isReservedName(refTagName),
+              "Selector expression cannot reference reserved tag %s",
+              refTagName);
+          expressionReferencedTags.add(refTagName);
+        }
+      }
+    }
+
     NameIdentifier metalakeIdentifier = NameIdentifier.of(metalake);
     LiveEndpointService.lockLiveEndpoint(
         metalakeIdentifier,
         Entity.EntityType.METALAKE,
         EntityIdService.getEntityIds(metalakeIdentifier, Entity.EntityType.METALAKE));
-    TagPO tagPO = lockTag(tagIdentifier);
+    Map<String, TagPO> lockedTagsByName =
+        lockBoundAndReferencedTags(tagIdentifier, expressionReferencedTags);
+    TagPO tagPO = lockedTagsByName.get(tagIdentifier.name());
     long tagId = tagPO.getTagId();
     Map<String, Long> policyIds = resolvePolicyIds(metalake, targetsToAdd, targetsToRemove);
-    // Validate the locked row in the same transaction as the relation write. Do not carry a
+    // Validate the locked tag rows in the same transaction as the relation write. Do not carry a
     // constraint read by REST or a dispatcher across this transaction boundary.
-    String[] allowedValues =
-        targetsToAdd.length == 0 || tagPO.getAllowedValues() == null
-            ? null
-            : JsonUtils.anyFieldMapper().readValue(tagPO.getAllowedValues(), String[].class);
-    Set<String> allowedValueSet =
-        allowedValues == null ? null : new LinkedHashSet<>(Arrays.asList(allowedValues));
-    for (RelationEdgeTarget target : targetsToAdd) {
-      validateSelector(tagPO, allowedValueSet, target.relationValue().orElse(null));
+    Map<Long, Optional<Set<String>>> allowedValuesByTagId = new LinkedHashMap<>();
+    for (ParsedTargetSelector parsed : parsedTargets) {
+      validateSelector(tagPO, lockedTagsByName, allowedValuesByTagId, parsed);
     }
 
     for (RelationEdgeTarget target : targetsToRemove) {
@@ -234,21 +251,71 @@ public class PolicyTagRelService {
         .collect(Collectors.toList());
   }
 
-  private static void validateSelector(
-      TagPO tagPO, @Nullable Set<String> allowedValues, @Nullable String selectorJson) {
+  private static ParsedTargetSelector parseTargetSelector(@Nullable String selectorJson) {
     if (selectorJson == null) {
-      return;
+      return new ParsedTargetSelector(null, null);
     }
     PolicyAssociationSelector selector =
         PolicyAssociationSelectorSerde.deserializeForWrite(selectorJson);
-    String[] values;
-    if (selector instanceof TagValueSelector) {
-      values = new String[] {((TagValueSelector) selector).value()};
-    } else if (selector instanceof TagValuesSelector) {
-      values = ((TagValuesSelector) selector).values();
-    } else {
+    if (selector instanceof ExpressionSelector) {
+      return new ParsedTargetSelector(
+          selector, PolicySelectorExpression.parse(((ExpressionSelector) selector).expression()));
+    }
+    return new ParsedTargetSelector(selector, null);
+  }
+
+  private static void validateSelector(
+      TagPO boundTagPO,
+      Map<String, TagPO> lockedTagsByName,
+      Map<Long, Optional<Set<String>>> allowedValuesByTagId,
+      ParsedTargetSelector parsed)
+      throws IOException {
+    if (parsed.selector == null) {
       return;
     }
+    if (parsed.selector instanceof TagValueSelector) {
+      validateValuesAgainstTag(
+          boundTagPO,
+          allowedValuesByTagId,
+          Collections.singletonList(((TagValueSelector) parsed.selector).value()));
+      return;
+    }
+    if (parsed.selector instanceof TagValuesSelector) {
+      validateValuesAgainstTag(
+          boundTagPO,
+          allowedValuesByTagId,
+          Arrays.asList(((TagValuesSelector) parsed.selector).values()));
+      return;
+    }
+    if (parsed.expression != null) {
+      for (Map.Entry<String, Set<String>> entry :
+          parsed.expression.referencedTagValues().entrySet()) {
+        TagPO referencedTag = lockedTagsByName.get(entry.getKey());
+        Preconditions.checkArgument(
+            referencedTag != null,
+            "Tag %s referenced in selector expression does not exist",
+            entry.getKey());
+        validateValuesAgainstTag(referencedTag, allowedValuesByTagId, entry.getValue());
+      }
+    }
+  }
+
+  private static void validateValuesAgainstTag(
+      TagPO tagPO, Map<Long, Optional<Set<String>>> allowedValuesByTagId, Iterable<String> values)
+      throws IOException {
+    Optional<Set<String>> allowedValuesOpt = allowedValuesByTagId.get(tagPO.getTagId());
+    if (allowedValuesOpt == null) {
+      String[] decoded =
+          tagPO.getAllowedValues() == null
+              ? null
+              : JsonUtils.anyFieldMapper().readValue(tagPO.getAllowedValues(), String[].class);
+      allowedValuesOpt =
+          decoded == null
+              ? Optional.empty()
+              : Optional.of(new LinkedHashSet<>(Arrays.asList(decoded)));
+      allowedValuesByTagId.put(tagPO.getTagId(), allowedValuesOpt);
+    }
+    Set<String> allowedValues = allowedValuesOpt.orElse(null);
     for (String value : values) {
       TagValue.validateValue(value);
       if (allowedValues != null) {
@@ -263,6 +330,18 @@ public class PolicyTagRelService {
             value,
             allowedValues);
       }
+    }
+  }
+
+  private static final class ParsedTargetSelector {
+    @Nullable private final PolicyAssociationSelector selector;
+    @Nullable private final PolicySelectorExpression expression;
+
+    private ParsedTargetSelector(
+        @Nullable PolicyAssociationSelector selector,
+        @Nullable PolicySelectorExpression expression) {
+      this.selector = selector;
+      this.expression = expression;
     }
   }
 
@@ -417,18 +496,51 @@ public class PolicyTagRelService {
     }
   }
 
-  private static TagPO lockTag(NameIdentifier tagIdentifier) {
-    String metalake = tagIdentifier.namespace().level(0);
-    TagPO observed =
+  private static Map<String, TagPO> lockBoundAndReferencedTags(
+      NameIdentifier boundTagIdentifier, Set<String> expressionReferencedTags) {
+    String metalake = boundTagIdentifier.namespace().level(0);
+    TagPO observedBound =
         SessionUtils.getWithoutCommit(
             TagMetaMapper.class,
-            mapper -> mapper.selectTagMetaByMetalakeAndName(metalake, tagIdentifier.name()));
-    if (observed == null) {
-      throw noSuchEntity(Entity.EntityType.TAG, tagIdentifier.name());
+            mapper -> mapper.selectTagMetaByMetalakeAndName(metalake, boundTagIdentifier.name()));
+    if (observedBound == null) {
+      throw noSuchEntity(Entity.EntityType.TAG, boundTagIdentifier.name());
     }
-    // The tag row is locked before any policy row, so every path through this service takes its
-    // locks in the same tag-then-policy order.
-    return TagMetaService.lockTags(Collections.singletonList(observed)).get(observed.getTagId());
+
+    List<TagPO> observedTags = new ArrayList<>();
+    observedTags.add(observedBound);
+
+    List<String> extraTagNames =
+        expressionReferencedTags.stream()
+            .filter(name -> !boundTagIdentifier.name().equals(name))
+            .collect(Collectors.toList());
+    if (!extraTagNames.isEmpty()) {
+      List<TagPO> extraObserved =
+          SessionUtils.getWithoutCommit(
+              TagMetaMapper.class,
+              mapper -> mapper.listTagPOsByMetalakeAndTagNames(metalake, extraTagNames));
+      Map<String, TagPO> extraByExactName = new LinkedHashMap<>();
+      for (TagPO extra : extraObserved) {
+        extraByExactName.putIfAbsent(extra.getTagName(), extra);
+      }
+      for (String refTagName : extraTagNames) {
+        TagPO extra = extraByExactName.get(refTagName);
+        // Require an exact tag name match so collations that ignore trailing spaces do not match a
+        // different tag.
+        Preconditions.checkArgument(
+            extra != null && refTagName.equals(extra.getTagName()),
+            "Tag %s referenced in selector expression does not exist",
+            refTagName);
+        observedTags.add(extra);
+      }
+    }
+
+    // All tag rows (bound and expression-referenced) are locked before any policy row, so every
+    // path through this service takes its locks in the same tag-then-policy order.
+    Map<Long, TagPO> lockedById = TagMetaService.lockTags(observedTags);
+    Map<String, TagPO> lockedByName = new LinkedHashMap<>();
+    lockedById.values().forEach(locked -> lockedByName.put(locked.getTagName(), locked));
+    return lockedByName;
   }
 
   private static Map<String, Long> resolvePolicyIds(

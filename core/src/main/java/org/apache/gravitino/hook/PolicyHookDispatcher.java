@@ -30,6 +30,7 @@ import org.apache.gravitino.authorization.OwnerDispatcher;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.exceptions.PolicyAlreadyExistsException;
 import org.apache.gravitino.meta.PolicyEntity;
+import org.apache.gravitino.policy.ObjectPolicyResolver;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyChange;
 import org.apache.gravitino.policy.PolicyContent;
@@ -130,5 +131,11 @@ public class PolicyHookDispatcher implements PolicyDispatcher {
   public Map<MetadataObject, PolicyEntity[]> listPolicyInfosForMetadataObjects(
       String metalake, List<MetadataObject> metadataObjects) {
     return dispatcher.listPolicyInfosForMetadataObjects(metalake, metadataObjects);
+  }
+
+  @Override
+  public Map<MetadataObject, ObjectPolicyResolver.ResolutionResult>
+      resolvePoliciesForMetadataObjects(String metalake, List<MetadataObject> metadataObjects) {
+    return dispatcher.resolvePoliciesForMetadataObjects(metalake, metadataObjects);
   }
 }

@@ -31,6 +31,7 @@ import com.fasterxml.jackson.databind.SerializerProvider;
 import com.fasterxml.jackson.databind.module.SimpleModule;
 import java.io.IOException;
 import org.apache.gravitino.policy.AllValuesSelector;
+import org.apache.gravitino.policy.ExpressionSelector;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.TagValueSelector;
 import org.apache.gravitino.policy.TagValuesSelector;
@@ -41,6 +42,7 @@ public final class PolicyAssociationSelectorSerde {
   private static final String TYPE = "type";
   private static final String VALUE = "value";
   private static final String VALUES = "values";
+  private static final String EXPRESSION = "expression";
 
   private static final ObjectMapper MAPPER =
       JsonUtils.anyFieldMapper()
@@ -104,10 +106,13 @@ public final class PolicyAssociationSelectorSerde {
       }
       boolean hasValue = node.hasNonNull(VALUE);
       boolean hasValues = node.hasNonNull(VALUES);
-      if ((selector instanceof AllValuesSelector && (hasValue || hasValues))
-          || (selector instanceof TagValueSelector && hasValues)
-          || (selector instanceof TagValuesSelector && hasValue)) {
-        throw new IllegalArgumentException("Selector value and values fields must match its type");
+      boolean hasExpression = node.hasNonNull(EXPRESSION);
+      if ((selector instanceof AllValuesSelector && (hasValue || hasValues || hasExpression))
+          || (selector instanceof TagValueSelector && (hasValues || hasExpression))
+          || (selector instanceof TagValuesSelector && (hasValue || hasExpression))
+          || (selector instanceof ExpressionSelector && (hasValue || hasValues))) {
+        throw new IllegalArgumentException(
+            "Selector value, values, and expression fields must match its type");
       }
       return selector;
     } catch (JsonProcessingException e) {
@@ -126,7 +131,8 @@ public final class PolicyAssociationSelectorSerde {
         throws IOException {
       if (!(selector instanceof AllValuesSelector)
           && !(selector instanceof TagValueSelector)
-          && !(selector instanceof TagValuesSelector)) {
+          && !(selector instanceof TagValuesSelector)
+          && !(selector instanceof ExpressionSelector)) {
         throw JsonMappingException.from(
             generator, "Unsupported policy association selector: " + selector);
       }
@@ -141,6 +147,8 @@ public final class PolicyAssociationSelectorSerde {
           generator.writeString(value);
         }
         generator.writeEndArray();
+      } else if (selector instanceof ExpressionSelector) {
+        generator.writeStringField(EXPRESSION, ((ExpressionSelector) selector).expression());
       }
       generator.writeEndObject();
     }
@@ -173,6 +181,9 @@ public final class PolicyAssociationSelectorSerde {
           values[i] = valuesNode.get(i).asText();
         }
         return TagValuesSelector.of(values);
+      }
+      if (ExpressionSelector.TYPE.equals(type)) {
+        return ExpressionSelector.of(requiredTextField(parser, node, EXPRESSION));
       }
       throw JsonMappingException.from(
           parser, "Unsupported policy association selector type: " + type);

@@ -373,6 +373,7 @@ whether that association contributes the policy to an object's lookup result.
 | `ALL_VALUES` | The effective tag is present, including an assignment without a value.      |
 | `TAG_VALUE`  | One of the effective tag assignment values equals the specified value.      |
 | `TAG_VALUES` | Any effective assignment value equals any listed value (case-sensitive OR). |
+| `EXPRESSION` | The bound tag is present and the boolean expression evaluates to true over the object's effective tags. |
 
 A policy may be associated with multiple tags. Association listings show those direct relations
 and their selectors, even if no object currently matches them. An object policy lookup returns each
@@ -382,6 +383,16 @@ When adding a `TAG_VALUE` or `TAG_VALUES` association, Gravitino validates every
 tag's constraint in the same storage transaction as the association write. `NO_VALUE` tags reject
 both named selector types; `ALLOWED_VALUES` tags accept only an exact, case-sensitive match.
 Invalid values return HTTP 400. `ALL_VALUES` is valid for every constraint.
+
+An `EXPRESSION` selector combines `has_tag('tag')` and `has_tag_value('tag', 'value')` predicates
+with `AND`, `OR`, and parentheses (case-insensitive operators/functions; exact, case-sensitive tag
+names and values; escape single quotes inside literals by doubling them as `''`). The bound tag
+must still be present on the object for the association to match, and only the bound tag determines
+the match source and `inherited` flag. When adding an `EXPRESSION` association, Gravitino validates
+every referenced tag and every value in `has_tag_value` against that tag's constraint in the same
+storage transaction. At resolution time, parse/evaluation errors or missing tag definitions are
+isolated per association: access control grants nothing for a broken association, whereas row
+filters and column masks fail closed and reject the affected read.
 
 Tag value constraints are fixed at creation; the tag alteration API does not change them. This
 validation applies when creating associations and does not rewrite existing associations.

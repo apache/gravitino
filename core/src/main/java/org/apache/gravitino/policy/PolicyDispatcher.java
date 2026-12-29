@@ -181,4 +181,25 @@ public interface PolicyDispatcher {
         object -> result.put(object, listPolicyInfosForMetadataObject(metalake, object)));
     return result;
   }
+
+  /**
+   * Resolves effective policies together with per-association selector errors for several metadata
+   * objects in the same metalake.
+   *
+   * <p>Consumers that must fail closed when a specific policy type's selector cannot be parsed or
+   * evaluated (such as row filters and column masks) should use this method.
+   *
+   * @param metalake the metalake name
+   * @param metadataObjects the objects to resolve
+   * @return resolution results keyed by metadata object
+   */
+  default Map<MetadataObject, ObjectPolicyResolver.ResolutionResult>
+      resolvePoliciesForMetadataObjects(String metalake, List<MetadataObject> metadataObjects) {
+    Map<MetadataObject, ObjectPolicyResolver.ResolutionResult> results = new LinkedHashMap<>();
+    listPolicyInfosForMetadataObjects(metalake, metadataObjects)
+        .forEach(
+            (object, policies) ->
+                results.put(object, ObjectPolicyResolver.ResolutionResult.ofPolicies(policies)));
+    return results;
+  }
 }

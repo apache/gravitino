@@ -361,7 +361,7 @@ components:
   schemas:
 
     PolicyAssociationSelector:
-      description: The selector type determines which value field is required. Other value fields must be omitted or null.
+      description: The selector type determines which field is required. Other selector fields must be omitted or null.
       oneOf:
         - properties:
             type:
@@ -374,6 +374,10 @@ components:
               type: array
               items:
                 type: string
+              nullable: true
+              enum: [null]
+            expression:
+              type: string
               nullable: true
               enum: [null]
         - required: [value]
@@ -390,6 +394,10 @@ components:
                 type: string
               nullable: true
               enum: [null]
+            expression:
+              type: string
+              nullable: true
+              enum: [null]
         - required: [values]
           properties:
             type:
@@ -403,6 +411,28 @@ components:
               nullable: false
               items:
                 type: string
+            expression:
+              type: string
+              nullable: true
+              enum: [null]
+        - required: [expression]
+          properties:
+            type:
+              enum: ["EXPRESSION"]
+            value:
+              type: string
+              nullable: true
+              enum: [null]
+            values:
+              type: array
+              items:
+                type: string
+              nullable: true
+              enum: [null]
+            expression:
+              type: string
+              nullable: false
+              minLength: 1
       type: object
       required:
         - type
@@ -410,7 +440,7 @@ components:
         type:
           type: string
           description: The selector type used to match tag assignments
-          enum: ["ALL_VALUES", "TAG_VALUE", "TAG_VALUES"]
+          enum: ["ALL_VALUES", "TAG_VALUE", "TAG_VALUES", "EXPRESSION"]
         value:
           type: string
           description: The assignment value required by TAG_VALUE; omit for other selector types
@@ -426,6 +456,13 @@ components:
             type: string
             minLength: 1
             maxLength: 256
+
+        expression:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 4096
+          description: Required only for EXPRESSION. Boolean expression combining has_tag('tag') and has_tag_value('tag', 'value') predicates with AND, OR, and parentheses. Every referenced tag and value is validated against tag constraints when adding the association.
 
     TagForPolicyAssociation:
       type: object
