@@ -23,6 +23,40 @@ from gravitino.constants.timeout import TIMEOUT
 from tests.unittests import mock_base
 
 
+class TestClientConstruction(unittest.TestCase):
+    def test_invalid_pool_size_releases_provider_before_authentication(self):
+        provider = Mock()
+        with self.assertRaisesRegex(ValueError, "pool_size"):
+            GravitinoAdminClient(
+                "http://localhost",
+                auth_data_provider=provider,
+                client_config={"gravitino_client_connection_pool_size": False},
+            )
+        provider.get_token_data.assert_not_called()
+        provider.close.assert_called_once_with()
+
+    def test_initialization_error_survives_cleanup_failure(self):
+        for method in ("check_version", "check_metalake_name", "load_metalake"):
+            with (
+                self.subTest(method=method),
+                patch(
+                    "gravitino.client.gravitino_client_base.GravitinoClientBase."
+                    + method,
+                    side_effect=ValueError("initialization failed"),
+                ),
+            ):
+                provider = Mock()
+                provider.close.side_effect = RuntimeError("cleanup failed")
+                with self.assertRaisesRegex(ValueError, "initialization failed"):
+                    GravitinoClient(
+                        "http://localhost",
+                        "test",
+                        check_version=method == "check_version",
+                        auth_data_provider=provider,
+                    )
+                provider.close.assert_called_once_with()
+
+
 @mock_base.mock_data
 class TestMetalake(unittest.TestCase):
     # pylint: disable=W0212

@@ -29,7 +29,16 @@ install it in your local.
 pip install apache-gravitino
 ```
 
-The base installation provides the Gravitino metadata client. For GVFS with local `file://` paths
+The base installation provides the Gravitino metadata client. To reuse HTTP connections
+across metadata calls, install the optional transport and set
+[`gravitino_client_connection_pool_size`](./how-to-use-gravitino-client.md#reuse-python-http-connections)
+when creating the client.
+
+```shell
+pip install "apache-gravitino[http]"
+```
+
+For GVFS with local `file://` paths
 and no remote backend, install only the shared GVFS dependencies:
 
 ```shell
@@ -77,11 +86,13 @@ HTTP and decoding exception chain. Existing domain error messages are unchanged.
 This replaces the decoding or validation exceptions previously exposed for invalid HTTP
 error responses, and bypasses custom error handlers for empty or invalid error responses.
 
-By default, the client makes one attempt. With [retries enabled](./how-to-use-gravitino-client.md#python-client-configuration),
+By default, the client makes one attempt. With [retries enabled](./how-to-use-gravitino-client.md#python-client-configuration)
+on the default `urllib` transport,
 only `get_server_version`, `load_metalake`, `list_catalogs` and `load_catalog` can retry.
 Each read has its own budget, including the version check and metalake lookup during
 client construction. Writes, token requests, job polling and Fileset location requests
-remain single-attempt. Applications still handle optimistic lock conflicts.
+remain single-attempt. Pooled requests also use a single attempt, even when retries
+are enabled. Applications still handle optimistic lock conflicts.
 
 The client retries connection refusals, connection resets and network timeouts during
 these reads. When using a proxy, the client does not retry connection failures or
@@ -104,12 +115,13 @@ client raises `TimeoutError`.
 
 ### Runtime dependency ranges
 
-The metadata client and optional storage or Lance integrations use these runtime
+The metadata client and optional HTTP, storage or Lance integrations use these runtime
 requirements. Development and standard integration-test dependencies are pinned separately.
 
 | Installation | Runtime requirements |
 | --- | --- |
 | Core | `dataclasses-json>=0.6.7,<0.7`, `simplejson>=3.20.1,<5` |
+| HTTP connection pooling | `urllib3>=2.8.1,<3` |
 | GVFS shared | `cachetools>=7.1.4,<8`, `fsspec>=2023.12.1`, `readerwriterlock>=1.0.9,<2` |
 | HDFS | `pyarrow>=17.0.0,<27` |
 | S3 | `s3fs>=2023.12.1` |

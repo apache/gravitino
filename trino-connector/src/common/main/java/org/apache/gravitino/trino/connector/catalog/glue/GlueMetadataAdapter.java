@@ -212,9 +212,7 @@ public class GlueMetadataAdapter extends HiveMetadataAdapter {
             ? (List<String>) tableMetadata.getProperties().get(HivePropertyMeta.HIVE_SORT_ORDER_KEY)
             : Collections.emptyList();
 
-    Object type = tableMetadata.getProperties().get(LAKEHOUSE_TABLE_TYPE);
-    String tableType = type == null ? defaultTableType : type.toString();
-    boolean icebergTable = GlueConstants.TABLE_FORMAT_ICEBERG.equalsIgnoreCase(tableType);
+    boolean icebergTable = createsIcebergTable(tableMetadata.getProperties());
 
     GravitinoTable table = super.createTable(withHiveSortColumns(tableMetadata, icebergTable));
 
@@ -234,6 +232,19 @@ public class GlueMetadataAdapter extends HiveMetadataAdapter {
     }
 
     return table;
+  }
+
+  @Override
+  protected boolean isAvroTable(Map<String, Object> properties) {
+    // Iceberg tables with Avro data files do not use the Hive Avro SerDe.
+    return !createsIcebergTable(properties) && super.isAvroTable(properties);
+  }
+
+  /** Returns whether a table created with the given Trino table properties is an Iceberg table. */
+  private boolean createsIcebergTable(Map<String, Object> properties) {
+    Object type = properties.get(LAKEHOUSE_TABLE_TYPE);
+    String tableType = type == null ? defaultTableType : type.toString();
+    return GlueConstants.TABLE_FORMAT_ICEBERG.equalsIgnoreCase(tableType);
   }
 
   /**

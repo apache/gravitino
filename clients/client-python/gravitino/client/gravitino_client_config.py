@@ -41,11 +41,15 @@ class GravitinoClientConfig:
     CLIENT_REQUEST_TIMEOUT: str = "gravitino_client_request_timeout"
     """Configuration key for request timeout"""
 
+    CLIENT_CONNECTION_POOL_SIZE = "gravitino_client_connection_pool_size"
+    """Maximum simultaneous connections to the configured origin, if enabled."""
+
     CLIENT_MAX_ATTEMPTS = "gravitino_client_max_attempts"
     CLIENT_RETRY_TIMEOUT = "gravitino_client_retry_timeout"
 
     SUPPORT_CLIENT_CONFIG_KEYS: set = {
         CLIENT_REQUEST_TIMEOUT,
+        CLIENT_CONNECTION_POOL_SIZE,
         CLIENT_MAX_ATTEMPTS,
         CLIENT_RETRY_TIMEOUT,
     }
@@ -58,7 +62,9 @@ class GravitinoClientConfig:
             properties: Key-value pairs of configuration parameters
         """
         self._properties = properties
-        self.max_attempts = self._get_max_attempts()
+        self.max_attempts = self._positive_integer(
+            self.CLIENT_MAX_ATTEMPTS, properties.get(self.CLIENT_MAX_ATTEMPTS, 1)
+        )
         self.retry_timeout = self._get_retry_timeout()
 
     @classmethod
@@ -81,6 +87,21 @@ class GravitinoClientConfig:
                 raise ValueError(f"Invalid property for client: {key}")
         return cls({key: properties[key] for key in properties})
 
+    def get_connection_pool_size(self) -> int | None:
+        """Return the opt-in pool size without truncating fractional values."""
+        key = self.CLIENT_CONNECTION_POOL_SIZE
+        if key not in self._properties:
+            return None
+        return self._positive_integer(key, self._properties[key])
+
+    @staticmethod
+    def _positive_integer(key: str, value: object) -> int:
+        if isinstance(value, str) and value.isdecimal():
+            value = int(value)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"{key} must be a positive integer")
+        return value
+
     def get_client_request_timeout(self) -> int:
         """Retrieves and validates HTTP request timeout
 
@@ -100,15 +121,6 @@ class GravitinoClientConfig:
             self.POSITIVE_NUMBER_ERROR_MSG,
         )
         return timeout
-
-    def _get_max_attempts(self) -> int:
-        """Return the attempt limit, including the initial request."""
-        value = self._properties.get(self.CLIENT_MAX_ATTEMPTS, 1)
-        if isinstance(value, str) and value.isdecimal():
-            value = int(value)
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-            raise ValueError(f"{self.CLIENT_MAX_ATTEMPTS} must be a positive integer")
-        return value
 
     def _get_retry_timeout(self) -> float | None:
         """Return the explicit budget, or use the effective timeout of each call."""
