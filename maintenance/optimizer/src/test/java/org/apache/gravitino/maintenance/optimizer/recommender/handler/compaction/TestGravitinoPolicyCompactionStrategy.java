@@ -171,6 +171,10 @@ class TestGravitinoPolicyCompactionStrategy {
             + IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
             + "\":\""
             + IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD
+            + "\",\""
+            + IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION
+            + "\":\""
+            + IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES
             + "\",\"target-file-size-bytes\":\"1048576\"}",
         jobConfig.get("options"));
   }

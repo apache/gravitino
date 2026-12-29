@@ -92,6 +92,8 @@ class TestMaintenanceJobSpecFactory {
     Assertions.assertTrue(tasksJson.contains("\"options\""));
     Assertions.assertTrue(
         tasksJson.contains(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION));
+    Assertions.assertTrue(
+        tasksJson.contains(IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION));
     Assertions.assertTrue(perTable.containsKey("updater_options"));
     Assertions.assertFalse(perTable.containsKey("catalog_name"));
     Assertions.assertFalse(perTable.containsKey("spark_executor_memory"));
@@ -171,6 +173,8 @@ class TestMaintenanceJobSpecFactory {
     Assertions.assertFalse(restoredOptions.isBlank());
     Assertions.assertTrue(
         restoredOptions.contains(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION));
+    Assertions.assertTrue(
+        restoredOptions.contains(IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION));
     Assertions.assertTrue(json.contains("updater_options"));
     Assertions.assertTrue(json.contains("spark_conf"));
   }

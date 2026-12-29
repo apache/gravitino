@@ -219,10 +219,22 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   public static final String REWRITE_ALL_OPTION = "rewrite-all";
 
   /**
+   * Iceberg {@code rewrite_data_files} option that removes delete files made dangling by the
+   * rewrite.
+   */
+  public static final String REMOVE_DANGLING_DELETES_OPTION = "remove-dangling-deletes";
+
+  /**
    * Default {@value DELETE_FILE_THRESHOLD_OPTION}. Rewrite any data file that has at least one
    * matching delete file so delete-based triggers actually clear deletes.
    */
   public static final String DEFAULT_DELETE_FILE_THRESHOLD = "1";
+
+  /**
+   * Default {@value REMOVE_DANGLING_DELETES_OPTION}. Rewrite applies matching deletes, then removes
+   * the position-delete files that no longer match any live data file.
+   */
+  public static final String DEFAULT_REMOVE_DANGLING_DELETES = "true";
 
   /**
    * Default rewrite options for Iceberg rewrite data files.
@@ -230,11 +242,18 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
    * <p>{@value DELETE_FILE_THRESHOLD_OPTION} defaults to {@value DEFAULT_DELETE_FILE_THRESHOLD}.
    * Leaving it unset would fall through to Iceberg's procedure default, which often leaves most
    * delete files in place when deletes are sparse per data file, so the same tables keep
-   * re-triggering compaction. Policies created with target file size also fill {@value
+   * re-triggering compaction. {@value REMOVE_DANGLING_DELETES_OPTION} defaults to {@value
+   * DEFAULT_REMOVE_DANGLING_DELETES} so those rewritten deletes are removed in the same run.
+   * Otherwise the dangling delete files still count toward {@value DELETE_FILE_NUMBER_METRIC} and
+   * the table stays due. Policies created with target file size also fill {@value
    * TARGET_FILE_SIZE_OPTION} from that target.
    */
   public static final Map<String, String> DEFAULT_REWRITE_OPTIONS =
-      ImmutableMap.of(DELETE_FILE_THRESHOLD_OPTION, DEFAULT_DELETE_FILE_THRESHOLD);
+      ImmutableMap.of(
+          DELETE_FILE_THRESHOLD_OPTION,
+          DEFAULT_DELETE_FILE_THRESHOLD,
+          REMOVE_DANGLING_DELETES_OPTION,
+          DEFAULT_REMOVE_DANGLING_DELETES);
 
   /** Iceberg rewrite strategy value for binpack. */
   public static final String REWRITE_STRATEGY_BINPACK = "binpack";
@@ -272,7 +291,6 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   private static final String OUTPUT_SPEC_ID_OPTION = "output-spec-id";
   private static final String PARTIAL_PROGRESS_ENABLED_OPTION = "partial-progress.enabled";
   private static final String USE_STARTING_SEQUENCE_NUMBER_OPTION = "use-starting-sequence-number";
-  private static final String REMOVE_DANGLING_DELETES_OPTION = "remove-dangling-deletes";
   private static final String REWRITE_JOB_ORDER_OPTION = "rewrite-job-order";
   private static final String DELETE_RATIO_THRESHOLD_OPTION = "delete-ratio-threshold";
   private static final Map<String, RewriteOptionValueKind> SUPPORTED_REWRITE_OPTIONS =
@@ -445,9 +463,10 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   /**
    * Fills missing rewrite options from {@link #DEFAULT_REWRITE_OPTIONS}.
    *
-   * <p>Caller entries win. Defaults (today only {@value DELETE_FILE_THRESHOLD_OPTION}) are applied
-   * with {@code putIfAbsent} so persisted policies that omit them still submit an explicit value
-   * instead of falling through to Iceberg's procedure default.
+   * <p>Caller entries win. Defaults ({@value DELETE_FILE_THRESHOLD_OPTION} and {@value
+   * REMOVE_DANGLING_DELETES_OPTION}) are applied with {@code putIfAbsent} so persisted policies
+   * that omit them still submit an explicit value instead of falling through to Iceberg's procedure
+   * default.
    *
    * @param rewriteOptions caller options, or null/empty for defaults only
    * @return unmodifiable options with defaults filled in

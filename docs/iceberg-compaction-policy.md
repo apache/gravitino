@@ -37,7 +37,11 @@ The typed content for `system_iceberg_compaction` supports the following fields:
 
 When `rewriteOptions` omits `delete-file-threshold` (including an empty map), Gravitino fills
 `delete-file-threshold = 1` so delete-based triggers rewrite data files that have matching delete
-files. Explicit values are kept as provided.
+files. When `rewriteOptions` omits `remove-dangling-deletes`, Gravitino fills
+`remove-dangling-deletes = true` so the rewrite also removes position-delete files that no longer
+match any live data file. Those dangling delete files would otherwise still count toward
+`custom-delete-file-number`, and the table would stay due after a successful compaction.
+Explicit values are kept as provided.
 
 Gravitino fills `rewriteOptions.target-file-size-bytes` from `targetFileSizeBytes`. If both
 are set, they must be equal. `builtin-iceberg-rewrite-data-files` and
@@ -151,7 +155,8 @@ Score is computed as:
 - `maxPartitionNum = 50`
 
 Recommended additional `rewriteOptions` for production start (beyond the built-in
-`delete-file-threshold = 1` and `target-file-size-bytes = 134217728` defaults):
+`delete-file-threshold = 1`, `remove-dangling-deletes = true`, and
+`target-file-size-bytes = 134217728` defaults):
 
 - `min-input-files = 5`
 

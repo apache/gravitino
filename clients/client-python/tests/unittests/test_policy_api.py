@@ -181,6 +181,10 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
             content.rewrite_options()["delete-file-threshold"],
         )
         self.assertEqual(
+            "true",
+            content.rewrite_options()["remove-dangling-deletes"],
+        )
+        self.assertEqual(
             "134217728", content.rewrite_options()["target-file-size-bytes"]
         )
         self.assertEqual(PolicyExecutionSpec.empty(), content.execution_spec())
@@ -214,6 +218,10 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
             rules["job.options.delete-file-threshold"],
         )
         self.assertEqual(
+            IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES,
+            rules["job.options.remove-dangling-deletes"],
+        )
+        self.assertEqual(
             {
                 MetadataObject.Type.CATALOG,
                 MetadataObject.Type.SCHEMA,
@@ -237,6 +245,31 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
         )
         self.assertEqual(
             "5",
+            content.rewrite_options()[
+                IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
+            ],
+        )
+        self.assertEqual(
+            IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES,
+            content.rewrite_options()[
+                IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION
+            ],
+        )
+
+    def test_preserves_explicit_remove_dangling_deletes(self) -> None:
+        content = PolicyContents.iceberg_data_compaction(
+            rewrite_options={
+                IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION: "false"
+            }
+        )
+        self.assertEqual(
+            "false",
+            content.rewrite_options()[
+                IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION
+            ],
+        )
+        self.assertEqual(
+            IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
             content.rewrite_options()[
                 IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
             ],

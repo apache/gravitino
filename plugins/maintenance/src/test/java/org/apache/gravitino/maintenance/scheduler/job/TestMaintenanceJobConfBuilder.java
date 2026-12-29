@@ -99,6 +99,14 @@ class TestMaintenanceJobConfBuilder {
                     + "\":\""
                     + IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD
                     + "\""));
+    Assertions.assertTrue(
+        conf.get("options")
+            .contains(
+                "\""
+                    + IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION
+                    + "\":\""
+                    + IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES
+                    + "\""));
     Assertions.assertNull(conf.get("where_clause"));
     Assertions.assertFalse(conf.containsKey("catalog_type"));
     Assertions.assertTrue(
@@ -184,6 +192,14 @@ class TestMaintenanceJobConfBuilder {
                     + IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
                     + "\":\""
                     + IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD
+                    + "\""));
+    Assertions.assertTrue(
+        conf.get("options")
+            .contains(
+                "\""
+                    + IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION
+                    + "\":\""
+                    + IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES
                     + "\""));
   }
 

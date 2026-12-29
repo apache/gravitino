@@ -502,11 +502,14 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     TARGET_FILE_SIZE_OPTION: ClassVar[str] = "target-file-size-bytes"
     MIN_INPUT_FILES_OPTION: ClassVar[str] = "min-input-files"
     REWRITE_ALL_OPTION: ClassVar[str] = "rewrite-all"
+    REMOVE_DANGLING_DELETES_OPTION: ClassVar[str] = "remove-dangling-deletes"
     DEFAULT_DELETE_FILE_THRESHOLD: ClassVar[str] = "1"
-    # Align with Java: rewrite deletes that triggered the policy instead of
-    # falling through to Iceberg's procedure default.
+    DEFAULT_REMOVE_DANGLING_DELETES: ClassVar[str] = "true"
+    # Align with Java: rewrite deletes that triggered the policy and remove the
+    # position-delete files that the rewrite leaves dangling.
     DEFAULT_REWRITE_OPTIONS: ClassVar[dict] = {
-        DELETE_FILE_THRESHOLD_OPTION: DEFAULT_DELETE_FILE_THRESHOLD
+        DELETE_FILE_THRESHOLD_OPTION: DEFAULT_DELETE_FILE_THRESHOLD,
+        REMOVE_DANGLING_DELETES_OPTION: DEFAULT_REMOVE_DANGLING_DELETES,
     }
 
     STRATEGY_TYPE_VALUE: ClassVar[str] = "iceberg-data-compaction"
@@ -642,17 +645,14 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     ) -> dict[str, str]:
         """Merge caller options with built-in defaults.
 
-        Caller entries win. ``delete-file-threshold`` defaults to ``1`` when
-        absent (including empty maps) so rewrite jobs clear sparse deletes.
+        Caller entries win. ``delete-file-threshold`` defaults to ``1`` and
+        ``remove-dangling-deletes`` defaults to ``true`` when absent (including
+        empty maps) so rewrite jobs clear sparse deletes and drop the
+        position-delete files that the rewrite leaves dangling.
         """
-        options = (
-            dict(cls.DEFAULT_REWRITE_OPTIONS)
-            if rewrite_options is None
-            else dict(rewrite_options)
-        )
-        options.setdefault(
-            cls.DELETE_FILE_THRESHOLD_OPTION, cls.DEFAULT_DELETE_FILE_THRESHOLD
-        )
+        options = {} if rewrite_options is None else dict(rewrite_options)
+        for key, value in cls.DEFAULT_REWRITE_OPTIONS.items():
+            options.setdefault(key, value)
         return options
 
     @classmethod

@@ -182,6 +182,11 @@ public class TestPolicyDTO {
         IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
         contentDTO.rewriteOptions().get(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION));
     Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES,
+        contentDTO
+            .rewriteOptions()
+            .get(IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION));
+    Assertions.assertEquals(
         Long.toString(IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES),
         contentDTO.rewriteOptions().get(IcebergDataCompactionContent.TARGET_FILE_SIZE_OPTION));
     Assertions.assertEquals(

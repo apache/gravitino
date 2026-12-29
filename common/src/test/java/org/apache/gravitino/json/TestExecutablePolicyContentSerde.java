@@ -112,6 +112,9 @@ public class TestExecutablePolicyContentSerde {
     expectedRewriteOptions.put(
         IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION,
         IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD);
+    expectedRewriteOptions.put(
+        IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION,
+        IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES);
 
     Assertions.assertEquals(content, deserialized);
     Assertions.assertEquals(expectedRewriteOptions, deserialized.rewriteOptions());
@@ -119,7 +122,8 @@ public class TestExecutablePolicyContentSerde {
         ImmutableList.of(
             "target-file-size-bytes",
             "min-input-files",
-            IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION),
+            IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION,
+            IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION),
         ImmutableList.copyOf(deserialized.rewriteOptions().keySet()));
     Assertions.assertEquals(
         ImmutableMap.of("spark.executor.memory", "4g"), deserialized.executionSpec().jobOptions());

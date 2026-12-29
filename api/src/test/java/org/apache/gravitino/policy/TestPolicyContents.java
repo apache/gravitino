@@ -67,6 +67,9 @@ public class TestPolicyContents {
         IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
         content.rules().get("job.options.delete-file-threshold"));
     Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES,
+        content.rules().get("job.options.remove-dangling-deletes"));
+    Assertions.assertEquals(
         Long.toString(IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES),
         content.rewriteOptions().get(IcebergDataCompactionContent.TARGET_FILE_SIZE_OPTION));
     Assertions.assertDoesNotThrow(content::validate);
@@ -138,6 +141,30 @@ public class TestPolicyContents {
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
         content.rules().get("job.options.delete-file-threshold"));
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES,
+        content.rewriteOptions().get(IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION));
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES,
+        content.rules().get("job.options.remove-dangling-deletes"));
+  }
+
+  @Test
+  void testIcebergCompactionContentPreservesExplicitRemoveDanglingDeletes() {
+    IcebergDataCompactionContent content =
+        (IcebergDataCompactionContent)
+            PolicyContents.icebergDataCompaction(
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                1L,
+                mapOf(IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION, "false"));
+
+    Assertions.assertEquals(
+        "false",
+        content.rewriteOptions().get(IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION));
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
+        content.rewriteOptions().get(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION));
   }
 
   @Test
@@ -191,6 +218,9 @@ public class TestPolicyContents {
     Assertions.assertEquals(
         IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
         content.rules().get("job.options.delete-file-threshold"));
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES,
+        content.rules().get("job.options.remove-dangling-deletes"));
     Assertions.assertEquals("binpack", content.rules().get("rewriteStrategy"));
     Assertions.assertEquals("", content.rules().get("sortOrder"));
     Assertions.assertEquals(
