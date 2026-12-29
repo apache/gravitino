@@ -1275,17 +1275,20 @@ public class TestFilesetCatalogOperations {
           ImmutableMap.of(LOCATION, catalogPath),
           randomCatalogInfo("m1", "c1"),
           FILESET_PROPERTIES_METADATA);
+      AtomicBoolean interleavedCreateDone = new AtomicBoolean(false);
       Mockito.doAnswer(
               invocation -> {
                 List<FilesetEntity> listed =
                     store.list(filesetNs, FilesetEntity.class, Entity.EntityType.FILESET);
                 // Simulate another writer creating a fileset after the deletion snapshot is read.
-                ops.createFileset(
-                    remainingIdent,
-                    "comment",
-                    Fileset.Type.MANAGED,
-                    remainingPath.toString(),
-                    remainingProperties);
+                if (interleavedCreateDone.compareAndSet(false, true)) {
+                  ops.createFileset(
+                      remainingIdent,
+                      "comment",
+                      Fileset.Type.MANAGED,
+                      remainingPath.toString(),
+                      remainingProperties);
+                }
                 return listed;
               })
           .when(interleavedStore)
@@ -1605,6 +1608,55 @@ public class TestFilesetCatalogOperations {
             catalogPath,
             existingLocation.toURI().toString());
     Assertions.assertEquals(Fileset.Type.MANAGED, fileset.type());
+  }
+
+  @Test
+  public void testCreateManagedFilesetRejectsRenamedFilesetLocation() throws IOException {
+    String schemaName = "schema_managed_rename_reuse";
+    String catalogPath = TEST_ROOT_PATH + "/catalog_managed_rename_reuse";
+    createSchema(schemaName, "comment", catalogPath, null);
+    createFileset("orders", schemaName, "comment", Fileset.Type.MANAGED, catalogPath, null);
+
+    NameIdentifier ordersIdent = NameIdentifier.of("m1", "c1", schemaName, "orders");
+    try (FilesetCatalogOperations ops = new FilesetCatalogOperations(store, secretManager)) {
+      ops.initialize(
+          ImmutableMap.of(LOCATION, catalogPath),
+          randomCatalogInfo("m1", "c1"),
+          FILESET_PROPERTIES_METADATA);
+      ops.alterFileset(ordersIdent, FilesetChange.rename("orders_archive"));
+    }
+
+    IllegalArgumentException exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                createFileset(
+                    "orders", schemaName, "comment", Fileset.Type.MANAGED, catalogPath, null));
+    Assertions.assertTrue(exception.getMessage().contains("overlaps the location"));
+  }
+
+  @Test
+  public void testConvertExternalFilesetToManagedRejectsSharedLocation() throws IOException {
+    String schemaName = "schema_external_convert_shared";
+    String catalogPath = TEST_ROOT_PATH + "/catalog_external_convert_shared";
+    createSchema(schemaName, "comment", catalogPath, null);
+    String sharedLocation = catalogPath + "/" + schemaName + "/shared";
+    createFileset(
+        "external_one", schemaName, "comment", Fileset.Type.EXTERNAL, catalogPath, sharedLocation);
+    createFileset(
+        "external_two", schemaName, "comment", Fileset.Type.EXTERNAL, catalogPath, sharedLocation);
+
+    NameIdentifier ident = NameIdentifier.of("m1", "c1", schemaName, "external_one");
+    try (FilesetCatalogOperations ops = new FilesetCatalogOperations(store, secretManager)) {
+      ops.initialize(
+          ImmutableMap.of(LOCATION, catalogPath),
+          randomCatalogInfo("m1", "c1"),
+          FILESET_PROPERTIES_METADATA);
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> ops.alterFileset(ident, FilesetChange.updateType(Fileset.Type.MANAGED)));
+      Assertions.assertEquals(Fileset.Type.EXTERNAL, ops.loadFileset(ident).type());
+    }
   }
 
   /**

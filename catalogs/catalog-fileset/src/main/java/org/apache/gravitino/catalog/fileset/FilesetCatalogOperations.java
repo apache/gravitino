@@ -679,6 +679,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
 
             filesetPathsBuilder.put(locationName, location);
           });
+      validateNoManagedLocationOverlap(ident, type, filesetPaths);
     } else {
       try {
         boolean allowExistingLocationAsManaged =
@@ -728,6 +729,8 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
             }
           }
         }
+
+        validateNoManagedLocationOverlap(ident, type, filesetPathsBuilder.build());
 
         for (Map.Entry<String, Path> entry : filesetPathsBuilder.build().entrySet()) {
           Path formalizePath = entry.getValue();
@@ -865,6 +868,26 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       }
     } catch (IOException ioe) {
       throw ExceptionMessages.wrap("Failed to load fileset " + ident, ioe);
+    }
+
+    Fileset.Type newType = null;
+    for (FilesetChange change : changes) {
+      if (change instanceof FilesetChange.UpdateFilesetType) {
+        newType = ((FilesetChange.UpdateFilesetType) change).getNewType();
+      }
+    }
+    if (newType == Fileset.Type.MANAGED) {
+      try {
+        FilesetEntity existing = store.get(ident, Entity.EntityType.FILESET, FilesetEntity.class);
+        if (existing.filesetType() != Fileset.Type.MANAGED) {
+          validateNoManagedLocationOverlap(
+              ident,
+              Fileset.Type.MANAGED,
+              Maps.transformValues(existing.storageLocations(), Path::new));
+        }
+      } catch (IOException ioe) {
+        throw ExceptionMessages.wrap("Failed to load fileset " + ident, ioe);
+      }
     }
 
     SecretVersionChangesHolder stagedSecrets = new SecretVersionChangesHolder();
@@ -1251,6 +1274,48 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       throw ExceptionMessages.wrap("Failed to delete fileset " + ident, uioe.getCause());
     } catch (IOException ioe) {
       throw ExceptionMessages.wrap("Failed to delete fileset " + ident, ioe);
+    }
+  }
+
+  private void validateNoManagedLocationOverlap(
+      NameIdentifier ident, Fileset.Type type, Map<String, Path> filesetPaths) {
+    List<Path> normalizedLocations =
+        filesetPaths.values().stream()
+            .map(location -> normalizeLocationPath(location.toString()))
+            .collect(Collectors.toList());
+    try {
+      Namespace catalogNamespace =
+          Namespace.of(ident.namespace().level(0), ident.namespace().level(1));
+      for (SchemaEntity schema :
+          store.list(catalogNamespace, SchemaEntity.class, Entity.EntityType.SCHEMA)) {
+        Namespace filesetNamespace =
+            Namespace.of(ident.namespace().level(0), ident.namespace().level(1), schema.name());
+        for (FilesetEntity existing :
+            store.list(filesetNamespace, FilesetEntity.class, Entity.EntityType.FILESET)) {
+          if (existing.nameIdentifier().equals(ident)
+              || (type != Fileset.Type.MANAGED && existing.filesetType() != Fileset.Type.MANAGED)) {
+            continue;
+          }
+          for (Path normalizedLocation : normalizedLocations) {
+            for (String existingLocation : existing.storageLocations().values()) {
+              Path normalizedExisting = normalizeLocationPath(existingLocation);
+              if (isWithinStorageLocation(normalizedLocation, normalizedExisting)
+                  || isWithinStorageLocation(normalizedExisting, normalizedLocation)) {
+                throw new IllegalArgumentException(
+                    "Location "
+                        + normalizedLocation
+                        + " for fileset "
+                        + ident
+                        + " overlaps the location of an existing fileset in this catalog."
+                        + " A managed fileset deletes its storage on drop, so its location"
+                        + " must not be shared with another fileset");
+              }
+            }
+          }
+        }
+      }
+    } catch (IOException ioe) {
+      throw ExceptionMessages.wrap("Failed to check fileset locations for " + ident, ioe);
     }
   }
 
