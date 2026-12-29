@@ -31,54 +31,42 @@ import io.jsonwebtoken.SignatureAlgorithm;
 import io.jsonwebtoken.security.Keys;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.security.KeyPair;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
-import org.apache.gravitino.Config;
-import org.apache.gravitino.Configs;
 import org.apache.gravitino.client.DefaultOAuth2TokenProvider;
 import org.apache.gravitino.client.ErrorHandlers;
 import org.apache.gravitino.client.HTTPClient;
-import org.apache.gravitino.config.ConfigBuilder;
 import org.apache.gravitino.dto.responses.OAuth2ErrorResponse;
 import org.apache.gravitino.dto.responses.OAuth2TokenResponse;
 import org.apache.gravitino.exceptions.BadRequestException;
-import org.apache.gravitino.exceptions.RESTException;
+import org.apache.gravitino.exceptions.TokenExpiredException;
 import org.apache.gravitino.exceptions.UnauthorizedException;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.rest.RESTUtils;
-import org.apache.gravitino.server.authentication.OAuthConfig;
-import org.apache.gravitino.server.authentication.ServerAuthenticator;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.Path;
 import org.apache.hc.core5.http.HttpStatus;
-import org.apache.hc.core5.http.Method;
 import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockserver.matchers.Times;
 import org.mockserver.model.ClearType;
-import org.mockserver.model.Header;
 import org.mockserver.model.HttpRequest;
 import org.mockserver.model.HttpResponse;
+import org.mockserver.verify.VerificationTimes;
 
 public class TestOauth2Client extends TestGvfsBase {
   private static final String normal_path = "token/test";
   private static final String invalid_path = "token/invalid";
   private static final String credential = "xx:xx";
   private static final String scope = "test";
-  private static final KeyPair keyPair = Keys.keyPairFor(SignatureAlgorithm.RS256);
-  private static final String publicKey =
-      new String(
-          Base64.getEncoder().encode(keyPair.getPublic().getEncoded()), StandardCharsets.UTF_8);
 
   private static String accessToken;
 
@@ -292,20 +280,7 @@ public class TestOauth2Client extends TestGvfsBase {
       throw new RuntimeException(e);
     }
 
-    // 3. test expired token
-    Config config = new Config(false) {};
-    config.set(
-        new ConfigBuilder(Configs.AUTHENTICATORS.getKey()).stringConf().createWithDefault("simple"),
-        "oauth");
-    config.set(OAuthConfig.SERVICE_AUDIENCE, "service1");
-    config.set(OAuthConfig.DEFAULT_SIGN_KEY, publicKey);
-    config.set(OAuthConfig.ALLOW_SKEW_SECONDS, 0L);
-    config.set(OAuthConfig.DEFAULT_TOKEN_PATH, invalid_path);
-    config.set(OAuthConfig.DEFAULT_SERVER_URI, Oauth2MockServerBase.serverUri());
-    ServerAuthenticator authenticator = ServerAuthenticator.getInstance();
-    authenticator.initialize(config);
-
-    // set the expired time
+    // Reject an expired JWT locally even when the endpoint reports a positive expires_in.
     String dateString = "2010-01-02 12:30:45";
     String pattern = "yyyy-MM-dd HH:mm:ss";
     SimpleDateFormat dateFormat = new SimpleDateFormat(pattern);
@@ -331,47 +306,18 @@ public class TestOauth2Client extends TestGvfsBase {
       throw new RuntimeException(e);
     }
 
-    // mock load metalake with expired token
-    String testMetalake = "test_token";
-    HttpRequest mockRequest =
-        HttpRequest.request("/api/metalakes/" + testMetalake)
-            .withMethod(Method.GET.name())
-            .withQueryStringParameters(Collections.emptyMap());
-
-    mockServer()
-        .when(mockRequest, Times.unlimited())
-        .respond(
-            httpRequest -> {
-              List<Header> headers = httpRequest.getHeaders().getEntries();
-              for (Header header : headers) {
-                if (header.getName().equalsIgnoreCase("Authorization")) {
-                  byte[] tokenValue =
-                      header.getValues().get(0).getValue().getBytes(StandardCharsets.UTF_8);
-                  // should throw an UnauthorizedException here
-                  try {
-                    authenticator.authenticators().stream()
-                        .filter(i -> i.supportsToken(tokenValue))
-                        .forEach(i -> i.authenticateToken(tokenValue));
-                  } catch (UnauthorizedException e) {
-                    assertTrue(e.getMessage().contains("JWT parse error"));
-                    throw e;
-                  }
-                }
-              }
-              return response().withStatusCode(HttpStatus.SC_OK);
-            });
+    String testMetalake = "expired_token_metalake";
     Path newPath = new Path(managedFilesetPath.toString().replace(metalakeName, testMetalake));
-    Configuration config1 = new Configuration(configuration);
-    config1.set(
+    configuration.set(
         GravitinoVirtualFileSystemConfiguration.FS_GRAVITINO_CLIENT_METALAKE_KEY, testMetalake);
-    // UnauthorizedException will be caught by the client, and the RESTException will be thrown
     assertThrows(
-        RESTException.class,
+        TokenExpiredException.class,
         () -> {
-          FileSystem fs = newPath.getFileSystem(config1);
-          // Trigger lazy initialization
+          FileSystem fs = newPath.getFileSystem(configuration);
           fs.exists(newPath);
         });
+    mockServer()
+        .verify(request().withPath("/api/metalakes/" + testMetalake), VerificationTimes.exactly(0));
   }
 
   @Test
