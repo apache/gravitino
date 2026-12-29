@@ -44,7 +44,7 @@ import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec.Task;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpecFactory;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceSchedulerPools;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceTaskIds;
-import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobShareConsistency;
+import org.apache.gravitino.maintenance.scheduler.job.MaintenanceAuthConsistency;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobTemplates;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.policy.Policy;
@@ -284,18 +284,34 @@ public class CronJobPlanner {
       List<QueuedExpireJob> candidates,
       int batchCapacity) {
     if (scheduleSpec != null
-        && !MaintenanceJobShareConsistency.canShare(gravitinoConfig, target.spec, scheduleSpec)) {
+        && !MaintenanceAuthConsistency.hasSameAuth(gravitinoConfig, target.spec, scheduleSpec)) {
       LOG.debug(
-          "Skipping snapshot-expiry merge into {}: schedule auth or spark_conf mismatch with target",
+          "Skipping snapshot-expiry merge into {}: schedule auth mismatch with target",
+          target.instanceId.getId());
+      return false;
+    }
+    if (scheduleSpec != null
+        && !MaintenanceJobSpecFactory.compatibleSparkConf(
+            target.spec.getSparkConf(), scheduleSpec.getSparkConf())) {
+      LOG.debug(
+          "Skipping snapshot-expiry merge into {}: schedule spark_conf mismatch with target",
           target.instanceId.getId());
       return false;
     }
 
     List<QueuedExpireJob> mergeCandidates = new ArrayList<>();
     for (QueuedExpireJob candidate : candidates) {
-      if (!MaintenanceJobShareConsistency.canShare(gravitinoConfig, target.spec, candidate.spec)) {
+      if (!MaintenanceAuthConsistency.hasSameAuth(gravitinoConfig, target.spec, candidate.spec)) {
         LOG.debug(
-            "Skipping merge candidate {} for snapshot-expiry merge: auth or spark_conf mismatch with target {}",
+            "Skipping merge candidate {} for snapshot-expiry merge: auth mismatch with target {}",
+            candidate.instanceId.getId(),
+            target.instanceId.getId());
+        continue;
+      }
+      if (!MaintenanceJobSpecFactory.compatibleSparkConf(
+          target.spec.getSparkConf(), candidate.spec.getSparkConf())) {
+        LOG.debug(
+            "Skipping merge candidate {} for snapshot-expiry merge: spark_conf mismatch with target {}",
             candidate.instanceId.getId(),
             target.instanceId.getId());
         continue;
@@ -333,8 +349,10 @@ public class CronJobPlanner {
               if (claimedSpec.isEmpty()) {
                 continue;
               }
-              if (!MaintenanceJobShareConsistency.canShare(
-                  gravitinoConfig, target.spec, claimedSpec.get())) {
+              if (!MaintenanceAuthConsistency.hasSameAuth(
+                      gravitinoConfig, target.spec, claimedSpec.get())
+                  || !MaintenanceJobSpecFactory.compatibleSparkConf(
+                      target.spec.getSparkConf(), claimedSpec.get().getSparkConf())) {
                 throw new MergeTransactionAborted();
               }
               claimedTasks.addAll(claimedSpec.get().getTasks());
