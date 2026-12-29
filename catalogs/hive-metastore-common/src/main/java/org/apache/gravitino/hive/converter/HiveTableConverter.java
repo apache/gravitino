@@ -175,7 +175,8 @@ public class HiveTableConverter {
       String viewOriginalText = hiveTable.viewOriginalText();
       if (viewOriginalText != null) {
         table.setViewOriginalText(viewOriginalText);
-        table.setViewExpandedText(viewOriginalText);
+        table.setViewExpandedText(
+            StringUtils.defaultIfBlank(hiveTable.viewExpandedText(), viewOriginalText));
       }
     } else {
       List<FieldSchema> partitionFields =

@@ -1966,6 +1966,37 @@ class TestHiveCatalogOperations {
   }
 
   @Test
+  void testPropertyChangePreservesExpandedSql() throws Exception {
+    HiveTable written = alterHiveViewWithExpansion(ViewChange.setProperty("key", "value"));
+    Assertions.assertEquals("value", written.properties().get("key"));
+    Assertions.assertEquals("SELECT id FROM db.src", written.viewExpandedText());
+  }
+
+  @Test
+  void testRenamePreservesExpandedSql() throws Exception {
+    HiveTable written = alterHiveViewWithExpansion(ViewChange.rename("renamed"));
+    Assertions.assertEquals("renamed", written.name());
+    Assertions.assertEquals("SELECT id FROM db.src", written.viewExpandedText());
+  }
+
+  @Test
+  void testReplaceDropsExpansionEvenWhenOriginalSqlMatches() throws Exception {
+    // Identical unqualified SQL can resolve to another database in a new definition.
+    SQLRepresentation replacement =
+        SQLRepresentation.builder().withDialect("hive").withSql("SELECT id FROM src").build();
+    HiveTable written =
+        alterHiveViewWithExpansion(
+            ViewChange.replaceView(
+                new Column[] {Column.of("id", Types.LongType.get())},
+                new SQLRepresentation[] {replacement},
+                null,
+                null,
+                null),
+            ViewChange.setProperty("key", "value"));
+    Assertions.assertNull(written.viewExpandedText());
+  }
+
+  @Test
   void testAlterViewReplacePassesReplacementColumnsToHiveMetastore() throws Exception {
     HiveCatalogOperations op = new HiveCatalogOperations();
     op.initialize(Maps.newHashMap(), null, HIVE_PROPERTIES_METADATA);
@@ -2457,6 +2488,33 @@ class TestHiveCatalogOperations {
         .withViewOriginalText(encoded)
         .withAuditInfo(AuditInfo.builder().withCreator(hmsOwner).build())
         .build();
+  }
+
+  private static HiveTable alterHiveViewWithExpansion(ViewChange... changes) throws Exception {
+    HiveClient client = mock(HiveClient.class);
+    HiveTable current =
+        HiveTable.builder()
+            .withName("v")
+            .withCatalogName("hive")
+            .withDatabaseName("db")
+            .withColumns(new Column[] {Column.of("id", Types.LongType.get())})
+            .withProperties(
+                Maps.newHashMap(Map.of(HiveConstants.TABLE_TYPE, TableType.VIRTUAL_VIEW.name())))
+            .withViewOriginalText("SELECT id FROM src")
+            .withViewExpandedText("SELECT id FROM db.src")
+            .build();
+    when(client.getTable(anyString(), anyString(), eq("v"))).thenReturn(current);
+    when(client.getTable(anyString(), anyString(), eq("renamed")))
+        .thenThrow(new NoSuchTableException("Missing rename target"));
+
+    View updated =
+        newHiveCatalogOperationsBackedBy(client).alterView(NameIdentifier.of("db", "v"), changes);
+    ArgumentCaptor<HiveTable> captured = ArgumentCaptor.forClass(HiveTable.class);
+    verify(client).alterTable(anyString(), eq("db"), eq("v"), captured.capture());
+    HiveTable written = captured.getValue();
+    Assertions.assertEquals("SELECT id FROM src", written.viewOriginalText());
+    Assertions.assertEquals(written.viewExpandedText(), updated.sqlFor("hive").get().expandedSql());
+    return written;
   }
 
   /**
