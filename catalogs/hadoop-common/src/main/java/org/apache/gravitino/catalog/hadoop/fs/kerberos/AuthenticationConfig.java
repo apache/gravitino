@@ -21,6 +21,7 @@ package org.apache.gravitino.catalog.hadoop.fs.kerberos;
 
 import static org.apache.hadoop.fs.CommonConfigurationKeysPublic.HADOOP_SECURITY_AUTHENTICATION;
 
+import java.util.Locale;
 import java.util.Map;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.config.ConfigBuilder;
@@ -40,7 +41,7 @@ public class AuthenticationConfig extends Config {
     KERBEROS;
 
     public static AuthenticationType fromString(String type) {
-      return AuthenticationType.valueOf(type.toUpperCase());
+      return AuthenticationType.valueOf(type.toUpperCase(Locale.ROOT));
     }
   }
 

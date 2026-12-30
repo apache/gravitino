@@ -38,6 +38,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.Config;
@@ -73,6 +75,7 @@ import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.meta.AuditInfo;
+import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.DomainEntity;
 import org.apache.gravitino.meta.GenericEntity;
 import org.apache.gravitino.meta.RoleEntity;
@@ -85,6 +88,7 @@ import org.apache.gravitino.metrics.source.EntityChangeLogMetricsSource;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.storage.relational.service.CatalogMetaService;
 import org.apache.gravitino.storage.relational.service.EntityIdService;
 import org.apache.gravitino.storage.relational.service.RoleMetaService;
 import org.apache.gravitino.storage.relational.session.SqlSessions;
@@ -538,6 +542,12 @@ public class RelationalEntityStore
     return entity;
   }
 
+  /** {@inheritDoc} */
+  @Override
+  public TableEntity getTableForReconciliation(NameIdentifier ident) throws IOException {
+    return backend.get(ident, Entity.EntityType.TABLE);
+  }
+
   @Override
   public long getTableId(NameIdentifier ident) throws IOException {
     Entity.EntityType entityType = Entity.EntityType.TABLE;
@@ -601,19 +611,71 @@ public class RelationalEntityStore
   }
 
   @Override
+  public <T> T withWarehouseChange(CatalogEntity catalog, Supplier<T> change) {
+    return CatalogMetaService.getInstance().withWarehouseChange(catalog, change, false);
+  }
+
+  @Override
+  public <T> T withWarehouseSchemaChange(CatalogEntity catalog, Supplier<T> mutation) {
+    return CatalogMetaService.getInstance().withWarehouseChange(catalog, mutation, true);
+  }
+
+  @Override
+  public boolean deleteCatalogIfUnchanged(
+      NameIdentifier ident, List<CatalogEntity> local, Runnable cleanup) throws IOException {
+    return deleteLockedCatalog(
+        ident,
+        () -> {
+          CatalogMetaService.getInstance().lockLocalCatalogSnapshot(ident, local);
+          cleanup.run();
+        });
+  }
+
+  @Override
+  public boolean deleteCatalogWithCleanup(
+      NameIdentifier ident, List<CatalogEntity> snapshot, Runnable cleanup) throws IOException {
+    return deleteLockedCatalog(
+        ident,
+        () -> {
+          CatalogMetaService.getInstance().lockCatalogSnapshot(ident, snapshot);
+          cleanup.run();
+        });
+  }
+
+  private boolean deleteLockedCatalog(NameIdentifier ident, Runnable beforeDelete)
+      throws IOException {
+    SessionUtils.beginTransaction();
+    boolean committed = false;
+    try {
+      beforeDelete.run();
+      if (!delete(ident, Entity.EntityType.CATALOG, true)) {
+        throw new OptimisticLockException("Catalog %s changed during cleanup", ident);
+      }
+      SessionUtils.commitTransaction();
+      committed = true;
+      return true;
+    } catch (RuntimeException e) {
+      throw ExceptionUtils.lockWaitTimeoutAsConflict(e, Entity.EntityType.CATALOG, ident);
+    } finally {
+      if (!committed) {
+        SessionUtils.rollbackTransaction();
+      }
+    }
+  }
+
+  @Override
   public boolean delete(NameIdentifier ident, Entity.EntityType entityType, boolean cascade)
       throws IOException {
-    boolean deferRelease = shouldDeferCacheRelease();
-    beginOrDeferWrite(ident, entityType, deferRelease);
-    try {
-      return backend.delete(ident, entityType, cascade);
-    } catch (NoSuchEntityException e) {
-      return false;
-    } catch (RuntimeException re) {
-      throw ExceptionUtils.lockWaitTimeoutAsConflict(re, entityType, ident);
-    } finally {
-      endOrDeferWrite(ident, entityType, deferRelease);
-    }
+    return deleteWithCacheInvalidation(
+        ident, entityType, () -> backend.delete(ident, entityType, cascade));
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public boolean deleteTableIfMatches(NameIdentifier ident, Predicate<TableEntity> matches)
+      throws IOException {
+    return deleteWithCacheInvalidation(
+        ident, Entity.EntityType.TABLE, () -> backend.deleteTableIfMatches(ident, matches));
   }
 
   @Override
@@ -1197,6 +1259,22 @@ public class RelationalEntityStore
   private boolean shouldDeferCacheRelease() {
     // An uncached store has nothing to fence across the caller's commit.
     return SessionUtils.isInTransaction() && cache.coherence() != Coherence.NONE;
+  }
+
+  private boolean deleteWithCacheInvalidation(
+      NameIdentifier ident, Entity.EntityType entityType, Executable<Boolean, IOException> delete)
+      throws IOException {
+    boolean deferRelease = shouldDeferCacheRelease();
+    beginOrDeferWrite(ident, entityType, deferRelease);
+    try {
+      return delete.execute();
+    } catch (NoSuchEntityException e) {
+      return false;
+    } catch (RuntimeException re) {
+      throw ExceptionUtils.lockWaitTimeoutAsConflict(re, entityType, ident);
+    } finally {
+      endOrDeferWrite(ident, entityType, deferRelease);
+    }
   }
 
   /**

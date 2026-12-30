@@ -12,11 +12,11 @@ license: "This software is licensed under the Apache License version 2."
 
 The table maintenance service runs inside the Gravitino server. Associate a policy with a tag and assign that tag to a catalog, schema, or table. The service keeps the nearest policy of each built-in type and submits a Spark job. A table tag beats a schema tag, and a schema tag beats a catalog tag. Two policies of the same type on the same object are a conflict, and that table is skipped.
 
-`timeTrigger` is a six-field Quartz cron (`second minute hour day-of-month month day-of-week`) on the policy. When it is due, the expand pool lists matching tables and inserts one cron-job per table. The cron pool then submits Spark. Operators do not create cron-job rows.
+A non-blank `timeTrigger` is a six-field Quartz cron (`second minute hour day-of-month month day-of-week`) and schedules the policy in `timeZone` (IANA zone id such as `Asia/Shanghai`). When it is due, the expand pool lists matching tables and inserts one cron-job per table. The cron pool then submits Spark. Operators do not create cron-job rows.
 
 `commitTrigger=true` enables commit-triggered maintenance. A successful Iceberg REST table update enqueues one chained job and does not pass through the expand pool. See [Commit Trigger](#commit-trigger).
 
-A policy may set **at most one** of a non-blank `timeTrigger` or `commitTrigger=true`. Create and alter reject both together. `minIntervalMs` is allowed only with `commitTrigger=true`.
+A policy may set **at most one** of a non-blank `timeTrigger` or `commitTrigger=true`. Create and alter reject both together. `minIntervalMs` is allowed only with `commitTrigger=true`. `timeZone` is required when `timeTrigger` is set, and rejected otherwise.
 
 Passwords, OAuth secrets, and keytab paths belong in `gravitino.conf`, not in policy content.
 
@@ -42,6 +42,7 @@ curl -s -X POST -H "Accept: application/vnd.gravitino.v1+json" \
     "enabled": true,
     "content": {
       "timeTrigger": "0 */5 * * * ?",
+      "timeZone": "UTC",
       "jobOptions": {
         "catalog_type": "rest",
         "catalog_uri": "http://localhost:9001/iceberg",
@@ -108,15 +109,15 @@ Create that user under every metalake that runs maintenance jobs. Grant the user
 
 ## Time Trigger
 
-`timeTrigger` stores the cron string on the policy. `0 */5 * * * ?` runs at second 0 of every fifth minute. A five-field Unix cron is not accepted.
+`timeTrigger` stores the Quartz cron on the policy, and `timeZone` names the zone. `0 */5 * * * ?` runs at second 0 of every fifth minute in that zone. A five-field Unix cron is not accepted. `timeZone` is an IANA zone id such as `Asia/Shanghai`. Offset ids such as `+08:00` and `SystemV/*` names are rejected. The schedule must fire at most once a minute; `* * * * * ?` is rejected when the policy is created, altered, or enabled, and on startup reconcile. Disable, rename, and comment do not fail on a stored cron.
 
 Three objects decide which tables run:
 
-| Object          | What to set                                                                                              |
-| --------------- | -------------------------------------------------------------------------------------------------------- |
-| Policy          | `policyType`, `enabled`, and exactly one trigger: `timeTrigger` **or** `commitTrigger=true` (optional `minIntervalMs` only with commitTrigger=true). |
-| Tag association | `POST /api/metalakes/{metalake}/tags/{tag}/policies/{policy}` with selector `ALL_VALUES` or `TAG_VALUE`. |
-| Tag assignment  | Assign the tag to the table, or to a catalog or schema ancestor.                                         |
+| Object          | What to set                                                                                                                                                                               |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Policy          | `policyType`, `enabled`, and exactly one trigger: a non-blank `timeTrigger` (with `timeZone`) **or** `commitTrigger=true` (optional `minIntervalMs` only with commitTrigger=true).        |
+| Tag association | `POST /api/metalakes/{metalake}/tags/{tag}/policies/{policy}` with selector `ALL_VALUES` or `TAG_VALUE`.                                                                                  |
+| Tag assignment  | Assign the tag to the table, or to a catalog or schema ancestor.                                                                                                                          |
 
 `minIntervalMs` is the cooldown after a finished run of that policy on that table. It is valid only when `commitTrigger` is `true`. When a `commitTrigger=true` policy omits it, the server uses the per-type default in [Table maintenance cooldowns](../gravitino-server-config.md#table-maintenance-cooldowns). Scheduled (`timeTrigger`) runs do not use `minIntervalMs`; overlap is blocked only by the in-flight check.
 
@@ -167,8 +168,10 @@ These endpoints are for the Spark job, not for operators. Schemas are in the [ma
 ### Validation before and after metrics
 
 Cron and commit paths submit `builtin-iceberg-maintenance-task`, which posts before and after
-metrics through the callbacks above. The UI can show Before, After, and Change (After minus
-Before when both exist). Standalone procedure templates used by the CLI or optimizer
+metrics through the callbacks above. Each stored metrics row keeps the policy type from the
+action, so the sample stays interpretable after the policy is deleted. The UI can show Before,
+After, and Change (After minus Before when both exist). Standalone procedure templates used by
+the CLI or optimizer
 (`builtin-iceberg-rewrite-data-files`, `builtin-iceberg-rewrite-manifests`,
 `builtin-iceberg-expire-snapshots`, `builtin-iceberg-remove-orphan-files`) do not report these
 metrics.

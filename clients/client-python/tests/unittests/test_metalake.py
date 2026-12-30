@@ -17,6 +17,7 @@
 
 import json
 import unittest
+from typing import Optional, get_type_hints
 from unittest.mock import MagicMock
 
 from gravitino.api.catalog import Catalog
@@ -38,6 +39,27 @@ from gravitino.exceptions.handlers.catalog_error_handler import CATALOG_ERROR_HA
 
 
 class TestMetalake(unittest.TestCase):
+    def test_catalog_method_annotations(self):
+        for api in (GravitinoClient, GravitinoMetalake):
+            with self.subTest(api=api):
+                self.assertEqual(
+                    Optional[str], get_type_hints(api.create_catalog)["provider"]
+                )
+                self.assertIs(Catalog, get_type_hints(api.alter_catalog)["return"])
+
+    def test_create_catalog_without_provider(self):
+        for catalog_type in (Catalog.Type.FILESET, Catalog.Type.MODEL):
+            with self.subTest(catalog_type=catalog_type):
+                CatalogCreateRequest(
+                    name="managed", catalog_type=catalog_type, provider=None
+                ).validate()
+
+        rest_client = MagicMock()
+        metalake = GravitinoMetalake(MetalakeDTO("test", None, {}, None), rest_client)
+        with self.assertRaisesRegex(ValueError, "provider"):
+            metalake.create_catalog("external", Catalog.Type.RELATIONAL, None, "", {})
+        rest_client.post.assert_not_called()
+
     def test_list_catalogs_info_properties(self):
         for include_properties in (None, True, False):
             with self.subTest(include_properties=include_properties):

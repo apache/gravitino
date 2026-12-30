@@ -59,12 +59,12 @@ public class TableMaintenanceActionSQLProviderFactory {
 
   /**
    * @param tableId table entity id
-   * @param policyIds policy entity ids
+   * @param actions claim rows in chain order
    * @return multi-row INSERT statement
    */
   public static String insertActions(
-      @Param("tableId") long tableId, @Param("policyIds") List<Long> policyIds) {
-    return getProvider().insertActions(tableId, policyIds);
+      @Param("tableId") long tableId, @Param("actions") List<TableMaintenanceActionPO> actions) {
+    return getProvider().insertActions(tableId, actions);
   }
 
   /**

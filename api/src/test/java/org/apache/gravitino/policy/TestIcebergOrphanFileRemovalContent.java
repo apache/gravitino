@@ -70,7 +70,7 @@ class TestIcebergOrphanFileRemovalContent {
     IcebergOrphanFileRemovalContent forced =
         (IcebergOrphanFileRemovalContent)
             PolicyContents.icebergOrphanFileRemoval(
-                3, null, false, true, null, null, null, null, null);
+                3, null, false, true, null, null, null, null, null, null);
     Assertions.assertEquals(Boolean.TRUE, forced.prefixListing());
     Assertions.assertEquals(Boolean.TRUE, forced.rules().get("job.options.prefixListing"));
   }
