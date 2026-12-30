@@ -18,6 +18,11 @@
 import unittest
 
 from gravitino import NameIdentifier
+from gravitino.exceptions.base import (
+    IllegalNameIdentifierException,
+    IllegalNamespaceException,
+)
+from gravitino.namespace import Namespace
 from tests.unittests.mock_base import mock_name_identifier_json
 
 
@@ -44,3 +49,22 @@ class TestNameIdentifier(unittest.TestCase):
 
         self.assertEqual(test_name, name_identifier.name())
         self.assertEqual(test_namespace_levels, name_identifier.namespace().levels())
+
+    def test_empty_or_null_name_rejected(self):
+        for create in (
+            lambda: NameIdentifier.parse("catalog."),
+            lambda: NameIdentifier.of("catalog", ""),
+            lambda: NameIdentifier.of(None),
+            lambda: NameIdentifier.builder(Namespace.empty(), None),
+            lambda: NameIdentifier.builder(None, "catalog"),
+        ):
+            with self.assertRaises(IllegalNameIdentifierException):
+                create()
+
+    def test_namespace_levels_validated_and_copied(self):
+        for levels in ([""], [None], [123], None):
+            with self.assertRaises(IllegalNamespaceException):
+                Namespace.from_json(levels)
+        namespace = Namespace.of("catalog", "schema")
+        namespace.levels().clear()
+        self.assertEqual(["catalog", "schema"], namespace.levels())

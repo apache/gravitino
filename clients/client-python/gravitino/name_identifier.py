@@ -46,6 +46,16 @@ class NameIdentifier(DataClassJsonMixin):
         )
     )
 
+    def __post_init__(self):
+        NameIdentifier.check(
+            isinstance(self._namespace, Namespace),
+            "Cannot create a NameIdentifier with null namespace",
+        )
+        NameIdentifier.check(
+            isinstance(self._name, str) and self._name != "",
+            "Cannot create a NameIdentifier with null or empty name",
+        )
+
     @classmethod
     def builder(cls, namespace: Namespace, name: str):
         return NameIdentifier(_namespace=namespace, _name=name)

@@ -236,7 +236,7 @@ class TestSemanticModelMetricDiscovery(unittest.TestCase):
         with self.assertRaises(IllegalArgumentException) as error:
             self.models.list_metrics(self.namespace)
         self.assertEqual(
-            "Expected metric namespace with 4 levels (metalake/catalog/schema/model), got None",
+            "Cannot create a NameIdentifier with null namespace",
             str(error.exception),
         )
 

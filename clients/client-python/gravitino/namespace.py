@@ -30,10 +30,19 @@ class Namespace:
     _levels: List[str]
 
     def __init__(self, levels: List[str]):
-        self._levels = levels
+        Namespace.check(
+            isinstance(levels, (list, tuple)),
+            "Cannot create a namespace with null levels",
+        )
+        for level in levels:
+            Namespace.check(
+                isinstance(level, str) and level != "",
+                "Cannot create a namespace with null or empty level",
+            )
+        self._levels = list(levels)
 
     def to_json(self):
-        return self._levels
+        return list(self._levels)
 
     @classmethod
     def from_json(cls, levels):
@@ -82,7 +91,7 @@ class Namespace:
         Returns:
             The levels of the namespace
         """
-        return self._levels
+        return list(self._levels)
 
     def level(self, pos: int) -> str:
         """Get the level at the given position.
