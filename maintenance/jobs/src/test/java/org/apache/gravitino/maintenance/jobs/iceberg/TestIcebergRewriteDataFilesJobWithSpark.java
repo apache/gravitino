@@ -26,13 +26,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.dto.rel.ColumnDTO;
@@ -46,6 +50,10 @@ import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.types.Types;
+import org.apache.iceberg.RewriteFiles;
+import org.apache.iceberg.Table;
+import org.apache.iceberg.Transaction;
+import org.apache.iceberg.exceptions.CommitFailedException;
 import org.apache.spark.sql.Dataset;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.RowFactory;
@@ -1006,6 +1014,221 @@ public class TestIcebergRewriteDataFilesJobWithSpark {
 
   private static String ansiModeLabel(boolean ansiEnabled, boolean doubleQuotedIdentifiers) {
     return "ansi.enabled=" + ansiEnabled + ", doubleQuotedIdentifiers=" + doubleQuotedIdentifiers;
+  }
+
+  @Test
+  public void testPartialProgressFailsWhenAllCommitsConflictAfterRewrite() {
+    String tableName = catalogName + ".db.pp_all_commits_fail";
+    try {
+      spark.sql("DROP TABLE IF EXISTS " + tableName);
+      spark.sql("CREATE TABLE " + tableName + " (id INT, data STRING) USING iceberg");
+      spark.sql("INSERT INTO " + tableName + " VALUES (1, 'a')");
+      spark.sql("INSERT INTO " + tableName + " VALUES (2, 'b')");
+
+      Table realTable =
+          IcebergJobUtils.loadIcebergTable(spark, catalogName, "db.pp_all_commits_fail");
+      AtomicInteger injectedFailures = new AtomicInteger(0);
+      Table failingTable =
+          tableWithFailingRewriteCommits(
+              realTable, new AtomicInteger(Integer.MAX_VALUE), injectedFailures);
+
+      Map<String, String> options = new HashMap<>();
+      options.put("rewrite-all", "true");
+      options.put("partial-progress.enabled", "true");
+      options.put("partial-progress.max-commits", "10");
+
+      IllegalStateException ex =
+          assertThrows(
+              IllegalStateException.class,
+              () ->
+                  IcebergRewriteDataFilesJob.executeRewriteWithCommitTracking(
+                      spark,
+                      catalogName,
+                      "db.pp_all_commits_fail",
+                      failingTable,
+                      "binpack",
+                      null,
+                      null,
+                      options));
+      assertTrue(
+          injectedFailures.get() > 0, "Expected at least one rewrite commit attempt to fail");
+      assertTrue(ex.getMessage().contains("0 data files rewritten"));
+      assertTrue(ex.getMessage().contains("rewrite commits failed"));
+    } finally {
+      spark.sql("DROP TABLE IF EXISTS " + tableName);
+    }
+  }
+
+  @Test
+  public void testPartialProgressAllowsPartialSuccessOnCommitConflict() {
+    String tableName = catalogName + ".db.pp_partial_success";
+    try {
+      spark.sql("DROP TABLE IF EXISTS " + tableName);
+      spark.sql(
+          "CREATE TABLE " + tableName + " (id INT, p STRING) USING iceberg PARTITIONED BY (p)");
+      spark.sql("INSERT INTO " + tableName + " VALUES (1, 'a')");
+      spark.sql("INSERT INTO " + tableName + " VALUES (2, 'a')");
+      spark.sql("INSERT INTO " + tableName + " VALUES (3, 'b')");
+      spark.sql("INSERT INTO " + tableName + " VALUES (4, 'b')");
+
+      Table realTable =
+          IcebergJobUtils.loadIcebergTable(spark, catalogName, "db.pp_partial_success");
+      AtomicInteger injectedFailures = new AtomicInteger(0);
+      Table failingTable =
+          tableWithFailingRewriteCommits(realTable, new AtomicInteger(1), injectedFailures);
+
+      Map<String, String> options = new HashMap<>();
+      options.put("rewrite-all", "true");
+      options.put("partial-progress.enabled", "true");
+      options.put("partial-progress.max-commits", "10");
+
+      List<Row> results =
+          IcebergRewriteDataFilesJob.executeRewriteWithCommitTracking(
+              spark,
+              catalogName,
+              "db.pp_partial_success",
+              failingTable,
+              "binpack",
+              null,
+              null,
+              options);
+      assertEquals(1, injectedFailures.get(), "Expected first commit attempt to fail");
+      assertEquals(1, results.size());
+      assertTrue(results.get(0).getInt(0) > 0, "Expected remaining commit to rewrite data files");
+    } finally {
+      spark.sql("DROP TABLE IF EXISTS " + tableName);
+    }
+  }
+
+  @Test
+  public void testPartialProgressAllowsGenuineNoOp() {
+    String tableName = catalogName + ".db.pp_noop";
+    try {
+      spark.sql("DROP TABLE IF EXISTS " + tableName);
+      spark.sql("CREATE TABLE " + tableName + " (id INT, data STRING) USING iceberg");
+      spark.sql("INSERT INTO " + tableName + " VALUES (1, 'only_one_file')");
+
+      Table realTable = IcebergJobUtils.loadIcebergTable(spark, catalogName, "db.pp_noop");
+      Map<String, String> options = new HashMap<>();
+      options.put("partial-progress.enabled", "true");
+      options.put("partial-progress.max-commits", "10");
+      options.put("min-input-files", "2");
+
+      List<Row> results =
+          IcebergRewriteDataFilesJob.executeRewriteWithCommitTracking(
+              spark, catalogName, "db.pp_noop", realTable, "binpack", null, null, options);
+      assertEquals(1, results.size());
+      assertEquals(0, results.get(0).getInt(0));
+      assertEquals(0, results.get(0).getInt(3));
+    } finally {
+      spark.sql("DROP TABLE IF EXISTS " + tableName);
+    }
+  }
+
+  private static Table tableWithFailingRewriteCommits(
+      Table delegate, AtomicInteger remainingFailures, AtomicInteger injectedFailures) {
+    Set<Class<?>> interfaces = new LinkedHashSet<>();
+    for (Class<?> c = delegate.getClass(); c != null; c = c.getSuperclass()) {
+      Collections.addAll(interfaces, c.getInterfaces());
+    }
+    return (Table)
+        Proxy.newProxyInstance(
+            delegate.getClass().getClassLoader(),
+            interfaces.toArray(new Class<?>[0]),
+            (proxy, method, args) -> {
+              if (method.getDeclaringClass() == Object.class) {
+                switch (method.getName()) {
+                  case "equals":
+                    return proxy == args[0] || delegate.equals(args[0]);
+                  case "hashCode":
+                    return delegate.hashCode();
+                  case "toString":
+                    return delegate.toString();
+                  default:
+                    throw new IllegalStateException(
+                        "Unexpected Object method: " + method.getName());
+                }
+              }
+              Object result;
+              try {
+                result = method.invoke(delegate, args);
+              } catch (InvocationTargetException e) {
+                throw e.getCause();
+              }
+              if ("newRewrite".equals(method.getName())
+                  && method.getParameterCount() == 0
+                  && result instanceof RewriteFiles) {
+                return wrapFailingRewriteFiles(
+                    (RewriteFiles) result, remainingFailures, injectedFailures);
+              }
+              if ("newTransaction".equals(method.getName())
+                  && method.getParameterCount() == 0
+                  && result instanceof Transaction) {
+                Transaction tx = (Transaction) result;
+                Set<Class<?>> txInterfaces = new LinkedHashSet<>();
+                for (Class<?> c = tx.getClass(); c != null; c = c.getSuperclass()) {
+                  Collections.addAll(txInterfaces, c.getInterfaces());
+                }
+                return Proxy.newProxyInstance(
+                    tx.getClass().getClassLoader(),
+                    txInterfaces.toArray(new Class<?>[0]),
+                    (tProxy, tMethod, tArgs) -> {
+                      if (tMethod.getDeclaringClass() == Object.class) {
+                        switch (tMethod.getName()) {
+                          case "equals":
+                            return tProxy == tArgs[0] || tx.equals(tArgs[0]);
+                          case "hashCode":
+                            return tx.hashCode();
+                          case "toString":
+                            return tx.toString();
+                          default:
+                            throw new IllegalStateException(
+                                "Unexpected Object method: " + tMethod.getName());
+                        }
+                      }
+                      Object txResult;
+                      try {
+                        txResult = tMethod.invoke(tx, tArgs);
+                      } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                      }
+                      if ("newRewrite".equals(tMethod.getName())
+                          && tMethod.getParameterCount() == 0
+                          && txResult instanceof RewriteFiles) {
+                        return wrapFailingRewriteFiles(
+                            (RewriteFiles) txResult, remainingFailures, injectedFailures);
+                      }
+                      return txResult;
+                    });
+              }
+              return result;
+            });
+  }
+
+  private static RewriteFiles wrapFailingRewriteFiles(
+      RewriteFiles rewrite, AtomicInteger remainingFailures, AtomicInteger injectedFailures) {
+    Set<Class<?>> rewriteInterfaces = new LinkedHashSet<>();
+    for (Class<?> c = rewrite.getClass(); c != null; c = c.getSuperclass()) {
+      Collections.addAll(rewriteInterfaces, c.getInterfaces());
+    }
+    return (RewriteFiles)
+        Proxy.newProxyInstance(
+            rewrite.getClass().getClassLoader(),
+            rewriteInterfaces.toArray(new Class<?>[0]),
+            (rProxy, rMethod, rArgs) -> {
+              if ("commit".equals(rMethod.getName()) && rMethod.getParameterCount() == 0) {
+                if (remainingFailures.getAndUpdate(v -> v > 0 ? v - 1 : 0) > 0) {
+                  injectedFailures.incrementAndGet();
+                  throw new CommitFailedException("Simulated concurrent commit conflict");
+                }
+              }
+              try {
+                Object result = rMethod.invoke(rewrite, rArgs);
+                return result == rewrite ? rProxy : result;
+              } catch (InvocationTargetException e) {
+                throw e.getCause();
+              }
+            });
   }
 
   private static Column column(String name, org.apache.gravitino.rel.types.Type type) {

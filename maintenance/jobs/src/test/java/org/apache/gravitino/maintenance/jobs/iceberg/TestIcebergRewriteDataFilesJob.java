@@ -18,13 +18,16 @@
  */
 package org.apache.gravitino.maintenance.jobs.iceberg;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Map;
 import org.apache.gravitino.job.JobTemplateProvider;
 import org.apache.gravitino.job.SparkJobTemplate;
@@ -605,5 +608,72 @@ public class TestIcebergRewriteDataFilesJob {
         3L,
         ((Number) metrics.get(IcebergDataCompactionContent.SMALL_FILE_NUMBER_METRIC)).longValue());
     assertFalse(metrics.containsKey(IcebergDataCompactionContent.DATA_MSE_RATIO_METRIC));
+  }
+
+  @Test
+  public void testValidateRewriteResultsFailsWhenAllCommitsFailed() {
+    StructType schema =
+        new StructType()
+            .add("rewritten_data_files_count", DataTypes.IntegerType)
+            .add("added_data_files_count", DataTypes.IntegerType)
+            .add("rewritten_bytes_count", DataTypes.LongType)
+            .add("failed_data_files_count", DataTypes.IntegerType);
+    Row row = new GenericRowWithSchema(new Object[] {0, 0, 0L, 5}, schema);
+
+    IllegalStateException ex =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                IcebergRewriteDataFilesJob.validateRewriteResults(Collections.singletonList(row)));
+    assertTrue(ex.getMessage().contains("0 data files rewritten"));
+    assertTrue(ex.getMessage().contains("5 data files failed"));
+  }
+
+  @Test
+  public void testValidateRewriteResultsAllowsPartialSuccessAndNoOp() {
+    StructType schema =
+        new StructType()
+            .add("rewritten_data_files_count", DataTypes.IntegerType)
+            .add("added_data_files_count", DataTypes.IntegerType)
+            .add("rewritten_bytes_count", DataTypes.LongType)
+            .add("failed_data_files_count", DataTypes.IntegerType);
+
+    // Nothing to rewrite
+    Row noOp = new GenericRowWithSchema(new Object[] {0, 0, 0L, 0}, schema);
+    assertDoesNotThrow(
+        () -> IcebergRewriteDataFilesJob.validateRewriteResults(Collections.singletonList(noOp)));
+
+    // Partial progress: some files rewritten, some failed
+    Row partial = new GenericRowWithSchema(new Object[] {3, 1, 1024L, 2}, schema);
+    assertDoesNotThrow(
+        () ->
+            IcebergRewriteDataFilesJob.validateRewriteResults(Collections.singletonList(partial)));
+
+    // Full success
+    Row success = new GenericRowWithSchema(new Object[] {4, 1, 2048L, 0}, schema);
+    assertDoesNotThrow(
+        () ->
+            IcebergRewriteDataFilesJob.validateRewriteResults(Collections.singletonList(success)));
+
+    // Empty / null results
+    assertDoesNotThrow(
+        () -> IcebergRewriteDataFilesJob.validateRewriteResults(Collections.emptyList()));
+    assertDoesNotThrow(() -> IcebergRewriteDataFilesJob.validateRewriteResults(null));
+  }
+
+  @Test
+  public void testValidateRewriteResultsFailsWhenCommitsFailedWithZeroFileCounts() {
+    IllegalStateException ex =
+        assertThrows(
+            IllegalStateException.class,
+            () -> IcebergRewriteDataFilesJob.validateRewriteResults(0, 0, 2));
+    assertTrue(ex.getMessage().contains("0 data files rewritten"));
+    assertTrue(ex.getMessage().contains("2 rewrite commits failed"));
+
+    // Partial success with failed commits still succeeds
+    assertDoesNotThrow(() -> IcebergRewriteDataFilesJob.validateRewriteResults(3, 0, 2));
+
+    // Genuine no-op succeeds
+    assertDoesNotThrow(() -> IcebergRewriteDataFilesJob.validateRewriteResults(0, 0, 0));
   }
 }
