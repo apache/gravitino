@@ -240,11 +240,13 @@ resolved partition spec, not from Spark SQL.
 
 #### Orphan file removal (`system_iceberg_orphan_file_removal`)
 
-| Phase  | Key                          | Source                                       |
-| ------ | ---------------------------- | -------------------------------------------- |
-| Before | —                            | Not collected                                |
-| After  | `custom-removed-file-number` | Removed-file count from the procedure result |
-| After  | `custom-removed-file-size`   | Removed-file bytes measured with FileIO      |
+| Phase  | Key                          | Source                                                                                          |
+| ------ | ---------------------------- | ----------------------------------------------------------------------------------------------- |
+| Before | —                            | Not collected                                                                                   |
+| After  | `custom-removed-file-number` | Files deleted by this run. Dry-run reports `0`.                                                 |
+| After  | `custom-removed-file-size`   | Bytes of files deleted by this run, measured with FileIO before delete. Dry-run reports `0`.    |
+| After  | `custom-found-file-number`   | Dry-run only: orphan files found by the scan. Omitted when the run deletes files.               |
+| After  | `custom-found-file-size`     | Dry-run only: bytes of those found files, measured with FileIO. Omitted when the run deletes.   |
 
 ## Commit Trigger
 

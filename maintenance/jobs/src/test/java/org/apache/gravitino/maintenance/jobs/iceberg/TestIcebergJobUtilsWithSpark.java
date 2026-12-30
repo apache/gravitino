@@ -105,7 +105,7 @@ public class TestIcebergJobUtilsWithSpark {
           () -> IcebergExpireSnapshotsJob.execute(spark, catalogName, table, null, null, false));
       assertDoesNotThrow(
           () ->
-              IcebergRemoveOrphanFilesJob.execute(
+              IcebergRemoveOrphanFilesJob.executeWithMetrics(
                   spark, catalogName, table, null, null, true, null));
     }
   }
