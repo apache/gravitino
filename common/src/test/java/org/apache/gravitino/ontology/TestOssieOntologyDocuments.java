@@ -365,6 +365,59 @@ class TestOssieOntologyDocuments {
   }
 
   @Test
+  void testUnnamedLinkRetainsTheParentTuple() {
+    String ontology =
+        """
+        version: dev
+        name: Sales
+        ontology:
+          - {concept: Code, type: ValueType, extends: [String]}
+          - concept: Order
+            type: EntityType
+            identify_by: [code]
+            relationships:
+              - {name: code, roles: [{concept: Code}], verbalizes: [code]}
+              - name: audit
+                roles: [{concept: %s}, {concept: Decimal}, {concept: String}]
+                verbalizes: [audit]
+        """;
+    String mapping =
+        """
+        version: dev
+        name: orders
+        ontology_ref: {name: Sales}
+        semantic_model_ref: {name: shop}
+        concept_mappings:
+          - concept: Order
+            link_mappings:
+              - object_mapping: {expression: orders.code}
+                children:
+                  - relationship: code
+                    object_mapping: {expression: orders.code}
+                    children:
+                      - object_mapping: {expression: orders.amount}
+                        children:
+                          - relationship: audit
+                            object_mapping: {expression: orders.note}
+        """;
+    OntologyMappingDefinition links =
+        OssieOntologyDocuments.importMapping(OssieDocument.yaml(mapping), "shop").definition();
+    OntologyDefinition compatible =
+        OssieOntologyDocuments.importOntology(OssieDocument.yaml(ontology.formatted("Code")))
+            .definition();
+    OntologyReferences.of(compatible).validateMapping(links);
+    OntologyDefinition incompatible =
+        OssieOntologyDocuments.importOntology(OssieDocument.yaml(ontology.formatted("Integer")))
+            .definition();
+    OntologyReferences references = OntologyReferences.of(incompatible);
+    IllegalOntologyMappingException error =
+        Assertions.assertThrows(
+            IllegalOntologyMappingException.class, () -> references.validateMapping(links));
+    Assertions.assertTrue(
+        error.getMessage().contains(".children[0].children[0].children[0].relationship"));
+  }
+
+  @Test
   void testIdentifyByUsesTheDeclaredRelationshipName() {
     String ontology =
         """
