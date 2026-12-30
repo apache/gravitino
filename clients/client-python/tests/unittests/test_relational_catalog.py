@@ -213,7 +213,7 @@ class TestRelationalCatalog(unittest.TestCase):
             )
         self.assertEqual(table.name(), self.table_dto.name())
         send.assert_called_once()
-        method, url, data, headers, _timeout, _attempts = send.call_args.args
+        method, url, data, headers = send.call_args.args[:4]
         self.assertEqual(method, "POST")
         self.assertEqual(
             urlsplit(url).path,
@@ -312,7 +312,7 @@ class TestRelationalCatalog(unittest.TestCase):
         self.assertEqual(table.name(), name)
         self.assertEqual(table.properties()["format"], "ORC")
         send.assert_called_once()
-        method, url, _data, _headers, _timeout, _attempts = send.call_args.args
+        method, url = send.call_args.args[:2]
         self.assertEqual(method, "GET")
         url = urlsplit(url)
         self.assertEqual(
