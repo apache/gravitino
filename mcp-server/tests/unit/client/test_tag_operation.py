@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 import httpx
 from fastmcp import Client
+from fastmcp.exceptions import ToolError
 
 from mcp_server.client.factory import RESTClientFactory
 from mcp_server.client.plain.exception import GravitinoException
@@ -104,6 +105,60 @@ class TestTagOperation(unittest.IsolatedAsyncioTestCase):
                 await operation.list_tags_for_metadata(
                     "iceberg_s3.sales.orders", "table"
                 )
+
+    async def test_associate_missing_tags_reports_error(self):
+        requests = []
+
+        def respond(request):
+            requests.append((request.method, json.loads(request.content)))
+            return httpx.Response(
+                404,
+                json={
+                    "code": 1003,
+                    "type": "NoSuchTagException",
+                    "message": "Tags [missing1, missing2] do not exist",
+                },
+            )
+
+        async with httpx.AsyncClient(
+            base_url="http://localhost:8090",
+            transport=httpx.MockTransport(respond),
+        ) as rest_client:
+            operation = PlainRESTClientTagOperation("acme", rest_client)
+            with (
+                patch.object(
+                    RESTClientFactory, "_rest_client_class", MockOperation
+                ),
+                patch.object(
+                    MockOperation, "as_tag_operation", return_value=operation
+                ),
+            ):
+                server = GravitinoMCPServer(Setting("acme"))
+                async with Client(server.mcp) as client:
+                    with self.assertRaises(ToolError) as context:
+                        await client.call_tool(
+                            "associate_tag_with_metadata",
+                            {
+                                "metadata_full_name": "iceberg_s3.sales.orders",
+                                "metadata_type": "table",
+                                "tags_to_associate": ["missing1", "missing2"],
+                            },
+                        )
+
+        self.assertIn("NoSuchTagException", str(context.exception))
+        self.assertIn("[missing1, missing2]", str(context.exception))
+        self.assertEqual(
+            requests,
+            [
+                (
+                    "POST",
+                    {
+                        "tagsToAdd": ["missing1", "missing2"],
+                        "tagsToRemove": [],
+                    },
+                )
+            ],
+        )
 
     async def test_mcp_tool_returns_rest_tag_details(self):
         async with self._client({"code": 0, "tags": self.tags}) as rest_client:

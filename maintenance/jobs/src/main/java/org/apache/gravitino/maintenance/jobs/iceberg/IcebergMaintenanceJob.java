@@ -73,7 +73,7 @@ public class IcebergMaintenanceJob implements BuiltInJob {
       JobTemplateProvider.BUILTIN_NAME_PREFIX + "iceberg-maintenance-task";
 
   /** Bump when template behavior / args / class wiring changes. */
-  private static final String VERSION = "v1";
+  private static final String VERSION = "v2";
 
   /**
    * Maps schedule/jobConf underscore param keys onto the hyphenated names {@link
@@ -248,6 +248,30 @@ public class IcebergMaintenanceJob implements BuiltInJob {
     }
   }
 
+  private static boolean shouldMaintainTask(
+      SparkSession spark, MaintenanceTask task, @Nullable TableSnapshotMetrics before) {
+    if (task.policyType == Policy.BuiltInType.ICEBERG_COMPACTION
+        && IcebergUpdateStatsAndMetricsJob.isPartitionedTable(
+            spark, task.catalogName, task.tableIdentifier)) {
+      IcebergRewriteDataFilesJob.CompactionRewriteScope scope =
+          IcebergRewriteDataFilesJob.resolvePartitionedCompactionScope(
+              spark, task.catalogName, task.tableIdentifier, task.procedureArgs, task.rules);
+      if (!scope.maintain()) {
+        return false;
+      }
+      if (scope.partitionWhere() != null) {
+        task.procedureArgs.put("where", scope.partitionWhere());
+        LOG.info(
+            "TMS compaction rewrite scoped to matching partitions for table {}: {}",
+            task.tableIdentifier,
+            scope.partitionWhere());
+      }
+      return true;
+    }
+    String metricsJson = before == null ? null : before.metricsJson();
+    return MaintenanceTriggerGate.shouldMaintain(task.policyType, task.rules, metricsJson);
+  }
+
   /**
    * Shared S0 → gate → procedure → S1 pipeline. Types without S0 (orphan cleanup) skip the before
    * half; expiry / orphan always pass the in-job gate, then report after-metrics when the procedure
@@ -372,8 +396,7 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         }
       }
 
-      String metricsJson = beforeMetrics == null ? null : beforeMetrics.metricsJson();
-      if (!MaintenanceTriggerGate.shouldMaintain(task.policyType, task.rules, metricsJson)) {
+      if (!shouldMaintainTask(spark, task, beforeMetrics)) {
         LOG.info(
             "TMS type {} skipped for action_id {} table {} policy {}: trigger-expr skip",
             task.policyType.policyType(),
