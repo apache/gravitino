@@ -169,7 +169,7 @@ public final class MaintenanceCronSubmitPipeline {
     for (Task task : spec.getTasks()) {
       Optional<OccupancyClaim> claim =
           actionMetaService.tryAcquireInFlight(
-              task.getTableId(), task.getPolicyId(), claimTimeoutMs);
+              task.getTableId(), task.getPolicyId(), task.getPolicyType(), claimTimeoutMs);
       if (claim.isEmpty()) {
         if (!claims.isEmpty()) {
           actionMetaService.deleteClaims(claims);

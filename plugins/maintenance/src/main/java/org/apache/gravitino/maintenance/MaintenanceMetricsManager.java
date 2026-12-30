@@ -191,7 +191,12 @@ public class MaintenanceMetricsManager {
       TableMaintenanceActionPO action, long snapshotId, String metricsJson, long actionId) {
     OptionalLong metricsId =
         METRICS_SERVICE.insertMetricsIfWritable(
-            action.tableId(), action.policyId(), snapshotId, metricsJson, actionId);
+            action.tableId(),
+            action.policyId(),
+            action.policyType(),
+            snapshotId,
+            metricsJson,
+            actionId);
     if (metricsId.isEmpty()) {
       throw refusedWrites(actionId);
     }

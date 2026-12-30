@@ -48,6 +48,15 @@ public class TestSQLRepresentation {
     assertEquals(representation1, representation2);
     assertEquals(representation1.hashCode(), representation2.hashCode());
     assertNotEquals(representation1, representation3);
+    SQLRepresentation expanded =
+        SQLRepresentation.builder()
+            .withDialect("trino")
+            .withSql("select 1")
+            .withExpandedSql("SELECT 1")
+            .build();
+    assertNotEquals(representation1, expanded);
+    assertEquals("select 1", expanded.sql());
+    assertEquals("SELECT 1", expanded.expandedSql());
   }
 
   @Test

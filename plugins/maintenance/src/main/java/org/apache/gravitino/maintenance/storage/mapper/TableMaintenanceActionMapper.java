@@ -62,10 +62,11 @@ public interface TableMaintenanceActionMapper {
    * Inserts unbound occupancy claims for a commit chain in one statement.
    *
    * @param tableId table entity id
-   * @param policyIds policy entity ids in chain order
+   * @param actions claim rows in chain order
    */
   @InsertProvider(type = TableMaintenanceActionSQLProviderFactory.class, method = "insertActions")
-  void insertActions(@Param("tableId") long tableId, @Param("policyIds") List<Long> policyIds);
+  void insertActions(
+      @Param("tableId") long tableId, @Param("actions") List<TableMaintenanceActionPO> actions);
 
   /**
    * Closes an unbound claim older than the claim timeout.

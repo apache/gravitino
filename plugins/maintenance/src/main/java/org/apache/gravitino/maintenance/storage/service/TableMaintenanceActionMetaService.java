@@ -24,13 +24,15 @@ import com.google.common.base.Preconditions;
 import java.sql.SQLIntegrityConstraintViolationException;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
 import org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper;
@@ -83,6 +85,7 @@ public class TableMaintenanceActionMetaService {
    *
    * @param tableId table entity id
    * @param policyId policy entity id
+   * @param policyType policy type snapshot stored on the claim
    * @param claimTimeoutMs unbound claim TTL
    * @return claim ({@code action_id} + DB {@code created_at}) when acquired, empty when another
    *     live claim or open run holds the slot
@@ -91,8 +94,9 @@ public class TableMaintenanceActionMetaService {
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "tryAcquireTableMaintenanceAction")
   public Optional<OccupancyClaim> tryAcquireInFlight(
-      long tableId, long policyId, long claimTimeoutMs) {
+      long tableId, long policyId, String policyType, long claimTimeoutMs) {
     Preconditions.checkArgument(claimTimeoutMs > 0, "claimTimeoutMs must be positive");
+    Preconditions.checkArgument(StringUtils.isNotBlank(policyType), "policyType must not be blank");
     try {
       retryOnFinishedAtCollision(
           () -> {
@@ -124,6 +128,7 @@ public class TableMaintenanceActionMetaService {
         TableMaintenanceActionPO.builder()
             .withTableId(tableId)
             .withPolicyId(policyId)
+            .withPolicyType(policyType.trim())
             .withFinishedAt(0L)
             .build();
     try {
@@ -142,28 +147,29 @@ public class TableMaintenanceActionMetaService {
   }
 
   /**
-   * Tries to acquire unbound soft slots for every entry in {@code policyIds} in one transaction
+   * Tries to acquire unbound soft slots for every entry in {@code policyTypes} in one transaction
    * (commit-chain submit).
    *
    * <p>Expired unbound rows are abandoned ({@code finished_at = now}) first; every policy is then
    * inserted with a single multi-row {@code INSERT} (new {@code action_id}s). Any live slot or
    * unique conflict aborts the transaction so the caller never holds a partial chain.
    *
+   * <p>Claim order follows {@code policyTypes} iteration order. Pass a {@link LinkedHashMap} when
+   * that order must match the commit-chain task order.
+   *
    * @param tableId table entity id
-   * @param policyIds chain member policy ids (duplicates collapsed, order preserved)
+   * @param policyTypes policy id to policy type snapshot
    * @param claimTimeoutMs unbound claim TTL
-   * @return one {@link OccupancyClaim} per distinct policy id, or empty when the chain cannot be
-   *     claimed atomically
+   * @return one {@link OccupancyClaim} per map entry, or empty when the chain cannot be claimed
+   *     atomically
    */
   @Monitored(
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "tryAcquireTableMaintenanceActionBatch")
   public Optional<List<OccupancyClaim>> tryAcquireInFlightBatch(
-      long tableId, List<Long> policyIds, long claimTimeoutMs) {
+      long tableId, Map<Long, String> policyTypes, long claimTimeoutMs) {
     Preconditions.checkArgument(claimTimeoutMs > 0, "claimTimeoutMs must be positive");
-    Preconditions.checkArgument(
-        policyIds != null && !policyIds.isEmpty(), "policyIds must not be empty");
-    List<Long> distinct = new ArrayList<>(new LinkedHashSet<>(policyIds));
+    Map<Long, String> normalized = normalizePolicyTypes(policyTypes);
     try {
       return Optional.of(
           retryOnFinishedAtCollision(
@@ -171,7 +177,7 @@ public class TableMaintenanceActionMetaService {
                   SessionUtils.doWithCommitAndFetchResult(
                       TableMaintenanceActionMapper.class,
                       mapper ->
-                          acquireBatchInTransaction(mapper, tableId, distinct, claimTimeoutMs))));
+                          acquireBatchInTransaction(mapper, tableId, normalized, claimTimeoutMs))));
     } catch (SoftSlotBusyException e) {
       return Optional.empty();
     } catch (RuntimeException e) {
@@ -185,9 +191,11 @@ public class TableMaintenanceActionMetaService {
   private static List<OccupancyClaim> acquireBatchInTransaction(
       TableMaintenanceActionMapper mapper,
       long tableId,
-      List<Long> policyIds,
+      Map<Long, String> policyTypes,
       long claimTimeoutMs) {
-    for (long policyId : policyIds) {
+    List<TableMaintenanceActionPO> actions = new ArrayList<>(policyTypes.size());
+    for (Map.Entry<Long, String> entry : policyTypes.entrySet()) {
+      long policyId = entry.getKey();
       mapper.reclaimTerminalJobAction(tableId, policyId, claimTimeoutMs);
       mapper.reclaimExpiredUnbound(tableId, policyId, claimTimeoutMs);
       TableMaintenanceActionPO live =
@@ -195,14 +203,36 @@ public class TableMaintenanceActionMetaService {
       if (live != null) {
         throw new SoftSlotBusyException();
       }
+      actions.add(
+          TableMaintenanceActionPO.builder()
+              .withTableId(tableId)
+              .withPolicyId(policyId)
+              .withPolicyType(entry.getValue())
+              .withFinishedAt(0L)
+              .build());
     }
-    mapper.insertActions(tableId, policyIds);
-    List<OccupancyClaim> claims = new ArrayList<>(policyIds.size());
-    for (long policyId : policyIds) {
+    mapper.insertActions(tableId, actions);
+    List<OccupancyClaim> claims = new ArrayList<>(policyTypes.size());
+    for (long policyId : policyTypes.keySet()) {
       TableMaintenanceActionPO unbound = mapper.selectUnboundByTableAndPolicy(tableId, policyId);
       claims.add(new OccupancyClaim(unbound.actionId(), unbound.createdAt()));
     }
     return claims;
+  }
+
+  private static Map<Long, String> normalizePolicyTypes(Map<Long, String> policyTypes) {
+    Preconditions.checkArgument(
+        policyTypes != null && !policyTypes.isEmpty(), "policyTypes must not be empty");
+    Map<Long, String> normalized = new LinkedHashMap<>();
+    for (Map.Entry<Long, String> entry : policyTypes.entrySet()) {
+      Long policyId = entry.getKey();
+      String policyType = entry.getValue();
+      Preconditions.checkArgument(policyId != null, "policyId must not be null");
+      Preconditions.checkArgument(
+          StringUtils.isNotBlank(policyType), "policyType must not be blank");
+      normalized.put(policyId, policyType.trim());
+    }
+    return normalized;
   }
 
   /**

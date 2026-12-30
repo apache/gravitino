@@ -916,10 +916,11 @@ public class ExceptionHandlers {
 
     @Override
     public Response handle(OperationType op, String name, String metalake, Exception e) {
+      String formatted = StringUtil.isBlank(name) ? "" : " on [" + name + "]";
       String message =
           String.format(
-              "Failed to execute domain operation [%s] on [%s] under metalake [%s], reason [%s]",
-              op, name, metalake, getErrorMsg(e));
+              "Failed to execute domain operation [%s]%s under metalake [%s], reason [%s]",
+              op, formatted, metalake, getErrorMsg(e));
       LOG.warn(message, e);
       if (e instanceof IllegalArgumentException) {
         return Utils.illegalArguments(message, e);

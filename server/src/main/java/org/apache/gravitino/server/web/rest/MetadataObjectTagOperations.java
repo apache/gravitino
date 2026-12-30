@@ -115,7 +115,7 @@ public class MetadataObjectTagOperations {
       return Utils.doAs(
           httpRequest,
           () -> {
-            MetadataObject object = parseMetadataObject(metalake, type, fullName);
+            MetadataObject object = parseLookupTarget(type, fullName);
             TagOperations.checkVisibleTag(metalake, tagName);
             Optional<Tag> tag = getTagForObject(metalake, object, tagName);
             Optional<TagDTO> tagDTO = tag.map(t -> DTOConverters.toDTO(t, Optional.of(false)));
@@ -184,7 +184,7 @@ public class MetadataObjectTagOperations {
       return Utils.doAs(
           httpRequest,
           () -> {
-            MetadataObject object = parseMetadataObject(metalake, type, fullName);
+            MetadataObject object = parseLookupTarget(type, fullName);
 
             Map<String, TagDTO> tags = new LinkedHashMap<>();
             Tag[] nonInheritedTags = tagDispatcher.listTagsInfoForMetadataObject(metalake, object);
@@ -283,6 +283,13 @@ public class MetadataObjectTagOperations {
       @AuthorizationRequest(type = AuthorizationRequest.RequestType.ASSOCIATE_TAG)
           TagValuesAssociateRequest request) {
     return associateTagValuesForObjectInternal(metalake, type, fullName, request);
+  }
+
+  static MetadataObject parseLookupTarget(String type, String fullName) {
+    MetadataObject object =
+        MetadataObjects.parse(fullName, MetadataObject.Type.valueOf(type.toUpperCase(Locale.ROOT)));
+    MetadataObjectUtil.checkTagLookupTarget(object);
+    return object;
   }
 
   private Response associateTagsForObjectInternal(

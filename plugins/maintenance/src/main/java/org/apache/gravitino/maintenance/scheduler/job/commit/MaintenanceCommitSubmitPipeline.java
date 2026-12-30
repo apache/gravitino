@@ -162,15 +162,17 @@ public final class MaintenanceCommitSubmitPipeline {
       return;
     }
 
-    List<Long> policyIds =
-        spec.getTasks().stream().map(Task::getPolicyId).collect(Collectors.toList());
+    Map<Long, String> policyTypes = new LinkedHashMap<>();
+    for (Task task : spec.getTasks()) {
+      policyTypes.put(task.getPolicyId(), task.getPolicyType());
+    }
     Optional<List<OccupancyClaim>> claims =
-        actionMetaService.tryAcquireInFlightBatch(tableId, policyIds, claimTimeoutMs);
+        actionMetaService.tryAcquireInFlightBatch(tableId, policyTypes, claimTimeoutMs);
     if (claims.isEmpty()) {
       LOG.info(
           "Skipping commit-job submit for table {} (lost soft-slot race on chain policies {})",
           tableId,
-          policyIds);
+          policyTypes.keySet());
       return;
     }
 
@@ -191,7 +193,7 @@ public final class MaintenanceCommitSubmitPipeline {
           tableId,
           jobId.get(),
           spec.getTasks().stream().map(Task::getPolicyType).collect(Collectors.toList()),
-          policyIds);
+          policyTypes.keySet());
     }
   }
 

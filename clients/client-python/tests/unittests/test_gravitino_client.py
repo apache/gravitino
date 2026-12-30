@@ -23,6 +23,40 @@ from gravitino.constants.timeout import TIMEOUT
 from tests.unittests import mock_base
 
 
+class TestClientConstruction(unittest.TestCase):
+    def test_invalid_pool_size_releases_provider_before_authentication(self):
+        provider = Mock()
+        with self.assertRaisesRegex(ValueError, "pool_size"):
+            GravitinoAdminClient(
+                "http://localhost",
+                auth_data_provider=provider,
+                client_config={"gravitino_client_connection_pool_size": False},
+            )
+        provider.get_token_data.assert_not_called()
+        provider.close.assert_called_once_with()
+
+    def test_initialization_error_survives_cleanup_failure(self):
+        for method in ("check_version", "check_metalake_name", "load_metalake"):
+            with (
+                self.subTest(method=method),
+                patch(
+                    "gravitino.client.gravitino_client_base.GravitinoClientBase."
+                    + method,
+                    side_effect=ValueError("initialization failed"),
+                ),
+            ):
+                provider = Mock()
+                provider.close.side_effect = RuntimeError("cleanup failed")
+                with self.assertRaisesRegex(ValueError, "initialization failed"):
+                    GravitinoClient(
+                        "http://localhost",
+                        "test",
+                        check_version=method == "check_version",
+                        auth_data_provider=provider,
+                    )
+                provider.close.assert_called_once_with()
+
+
 @mock_base.mock_data
 class TestMetalake(unittest.TestCase):
     # pylint: disable=W0212
@@ -109,3 +143,32 @@ class TestMetalake(unittest.TestCase):
             "Value 'a' for key 'gravitino_client_request_timeout' must be an integer",
             client_config.get_client_request_timeout,
         )
+
+    def test_retry_config_is_validated_before_io(self, *mock_methods):
+        attempts = "gravitino_client_max_attempts"
+        budget = "gravitino_client_retry_timeout"
+        invalid = [
+            {attempts: value} for value in (0, -1, True, False, 1.5, "2.5", None)
+        ] + [{budget: value} for value in (0, -1, True, "nan", "inf", "invalid", None)]
+        invalid.append({attempts: 2, "gravitino_client_request_timeout": 0})
+        with patch("gravitino.utils.http_client.build_opener") as opener:
+            for config in invalid:
+                with self.subTest(config=config), self.assertRaises(ValueError):
+                    GravitinoAdminClient("http://localhost", client_config=config)
+            opener.assert_not_called()
+
+    def test_retry_settings_preserve_legacy_zero_timeout(self, *mock_methods):
+        client = GravitinoClient(
+            uri="http://localhost",
+            metalake_name="test",
+            client_config={
+                "gravitino_client_request_timeout": 0,
+                "gravitino_client_retry_timeout": 5,
+            },
+        )
+        with patch("gravitino.utils.http_client.build_opener") as opener:
+            opener.return_value.open.side_effect = TimeoutError
+            with self.assertRaises(TimeoutError):
+                client.get_server_version()
+            opener.return_value.open.assert_called_once()
+            self.assertEqual(0, opener.return_value.open.call_args.kwargs["timeout"])

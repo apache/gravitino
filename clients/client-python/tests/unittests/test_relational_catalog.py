@@ -224,6 +224,28 @@ class TestRelationalCatalog(unittest.TestCase):
             table = self.catalog.load_table(self.table_identifier)
             self.assertEqual(table.name(), self.table_dto.name())
 
+    def test_loaded_generated_column_cannot_be_used_to_create_table(self):
+        response = json.loads(TableResponse(0, self.table_dto).to_json())
+        column = response["table"]["columns"][0]
+        self.assertNotIn("generated", column)
+        column["generated"] = True
+        with patch(
+            "gravitino.utils.http_client.HTTPClient.get",
+            return_value=self._get_mock_http_resp(json.dumps(response)),
+        ):
+            columns = self.catalog.load_table(self.table_identifier).columns()
+
+        with patch("gravitino.utils.http_client.HTTPClient.post") as post:
+            with self.assertRaisesRegex(
+                IllegalArgumentException, "Column id .*read-only"
+            ):
+                self.catalog.create_table(NameIdentifier.of("schema", "copy"), columns)
+            post.assert_not_called()
+        self.assertTrue(columns[0].generated())
+        self.assertTrue(
+            json.loads(DTOConverters.to_dto(columns[0]).to_json())["generated"]
+        )
+
     def test_load_table_with_vector_similarity_index(self):
         response_json = json.loads(TableResponse(0, self.table_dto).to_json())
         response_json["table"]["indexes"] = [

@@ -119,6 +119,7 @@ public class HiveTableConverter {
             .withCatalogName(catalogName)
             .withDatabaseName(table.getDbName())
             .withViewOriginalText(viewOriginalText)
+            .withViewExpandedText(table.getViewExpandedText())
             .build();
     return hiveTable;
   }
@@ -174,7 +175,8 @@ public class HiveTableConverter {
       String viewOriginalText = hiveTable.viewOriginalText();
       if (viewOriginalText != null) {
         table.setViewOriginalText(viewOriginalText);
-        table.setViewExpandedText(viewOriginalText);
+        table.setViewExpandedText(
+            StringUtils.defaultIfBlank(hiveTable.viewExpandedText(), viewOriginalText));
       }
     } else {
       List<FieldSchema> partitionFields =

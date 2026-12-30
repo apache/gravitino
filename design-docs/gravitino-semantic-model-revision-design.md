@@ -350,15 +350,21 @@ Identity paths stay independent of publication so that owner, tag, grant, policy
 and drop operations work on a model that has not published anything yet. The rule is that
 relations follow identity and content follows the active revision:
 
-- A never-published model accepts every governance action, and governance views list it: Domain
-  members through both the direct and the inherited path, and objects by tag, policy, or owner.
-  These views carry only the object identity, so no draft content is exposed. This is an accepted
-  trade-off: governance views reveal that a never-published model exists, by name, to anyone who
-  may list them, but not its content. They carry no publication state, because they list generic
-  metadata objects; a client that needs to know whether an entry is loadable calls
-  `semanticModelExists`, which returns `false` until the model is published.
-- Content reads and the catalog model list follow `ACTIVE`. A consumer that reaches a
-  never-published model through a governance view gets `404` on load until it is published.
+- A never-published model accepts every governance action, and governance views list it for callers
+  who can read its draft: Domain members through both the direct and the inherited path, and objects
+  by tag, policy, or owner. Callers who have read access but cannot see drafts (by default, callers
+  who cannot modify the model) do not see never-published models in these listings, matching catalog
+  model listings and loads. The `CAN_ACCESS_METADATA` Semantic Model branch requires read access
+  (including `USE_SEMANTIC_MODEL` granted through tag access-control policies for published models)
+  and either a published revision or draft visibility; deployments that gate publication can plug in
+  additional draft viewers via `SemanticModelDraftVisibilityPolicy` (loaded through
+  `ServiceLoader`), which the revision endpoints in `SemanticModelOperations` also honor.
+- Single-object owner, tag, and policy endpoints share `CAN_ACCESS_METADATA`, so callers who cannot
+  see a draft cannot read its owner, tags, or policies, or change its tags. Tags inherited from the
+  schema or catalog are not affected. A draft still reserves its name, so creating a model with the
+  same name still fails.
+- Content reads and the catalog model list follow `ACTIVE`. A caller that can see a draft through a
+  governance view still gets `404` on default load until it is published.
 - Publication changes no model-level relation, so Domain membership and model tag listings are the
   same before and after it, and a newer draft on a published model changes none of them.
   Metric-level relations are the exception: publishing a revision that removes a metric retires its

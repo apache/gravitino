@@ -20,8 +20,10 @@ package org.apache.gravitino.maintenance.storage.service;
 
 import static org.apache.gravitino.metrics.source.MetricsSource.GRAVITINO_RELATIONAL_STORE_METRIC_NAME;
 
+import com.google.common.base.Preconditions;
 import java.util.OptionalLong;
 import javax.annotation.Nullable;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.maintenance.storage.mapper.TableSnapshotMetricsMapper;
 import org.apache.gravitino.maintenance.storage.po.TableSnapshotMetricsPO;
 import org.apache.gravitino.metrics.Monitored;
@@ -48,6 +50,7 @@ public class TableSnapshotMetricsMetaService {
    *
    * @param tableId table id
    * @param policyId policy id
+   * @param policyType policy type snapshot stored with these metrics
    * @param snapshotId Iceberg snapshot id sampled with these metrics
    * @param metricsJson serialized metrics payload
    * @return generated {@code table_snapshot_metrics.metrics_id}
@@ -55,11 +58,14 @@ public class TableSnapshotMetricsMetaService {
   @Monitored(
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "insertTableSnapshotMetrics")
-  public long insertMetrics(long tableId, long policyId, long snapshotId, String metricsJson) {
+  public long insertMetrics(
+      long tableId, long policyId, String policyType, long snapshotId, String metricsJson) {
+    Preconditions.checkArgument(StringUtils.isNotBlank(policyType), "policyType must not be blank");
     TableSnapshotMetricsPO metricsMeta =
         TableSnapshotMetricsPO.builder()
             .withTableId(tableId)
             .withPolicyId(policyId)
+            .withPolicyType(policyType.trim())
             .withSnapshotId(snapshotId)
             .withMetricsValue(metricsJson)
             .withCreatedAt(System.currentTimeMillis())
@@ -74,6 +80,7 @@ public class TableSnapshotMetricsMetaService {
    *
    * @param tableId table id
    * @param policyId policy id
+   * @param policyType policy type snapshot stored with these metrics
    * @param snapshotId Iceberg snapshot id sampled with these metrics
    * @param metricsJson serialized metrics payload
    * @param actionId maintenance action id that must still be writable
@@ -84,11 +91,18 @@ public class TableSnapshotMetricsMetaService {
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "insertTableSnapshotMetricsIfWritable")
   public OptionalLong insertMetricsIfWritable(
-      long tableId, long policyId, long snapshotId, String metricsJson, long actionId) {
+      long tableId,
+      long policyId,
+      String policyType,
+      long snapshotId,
+      String metricsJson,
+      long actionId) {
+    Preconditions.checkArgument(StringUtils.isNotBlank(policyType), "policyType must not be blank");
     TableSnapshotMetricsPO metricsMeta =
         TableSnapshotMetricsPO.builder()
             .withTableId(tableId)
             .withPolicyId(policyId)
+            .withPolicyType(policyType.trim())
             .withSnapshotId(snapshotId)
             .withMetricsValue(metricsJson)
             .withCreatedAt(System.currentTimeMillis())

@@ -626,6 +626,7 @@ public class IcebergCatalogOperations
                   IcebergCatalogWrapperHelper.getIcebergNamespace(schemaIdent.name()),
                   createdTable.toCreateTableRequest());
       loadTableResponse.validate();
+      createdTable.bindCreatedTable(loadTableResponse.tableMetadata(), icebergColumns);
 
       LOG.info("Created Iceberg table {}", tableIdent.name());
       // Copy the effective format version and partition specs from Iceberg while preserving

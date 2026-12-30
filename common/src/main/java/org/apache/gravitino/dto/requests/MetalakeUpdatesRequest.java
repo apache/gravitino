@@ -57,6 +57,7 @@ public class MetalakeUpdatesRequest implements RESTRequest {
   @Override
   public void validate() throws IllegalArgumentException {
     Preconditions.checkArgument(updates != null, "updates must not be null");
+    RequestValidation.elements(updates.toArray(), "updates");
     updates.forEach(RESTRequest::validate);
   }
 }
