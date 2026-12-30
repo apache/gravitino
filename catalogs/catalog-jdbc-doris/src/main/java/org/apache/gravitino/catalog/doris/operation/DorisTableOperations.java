@@ -73,6 +73,7 @@ import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.distributions.Distribution;
 import org.apache.gravitino.rel.expressions.distributions.Strategy;
 import org.apache.gravitino.rel.expressions.literals.Literal;
+import org.apache.gravitino.rel.expressions.literals.Literals;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.expressions.transforms.Transforms;
@@ -80,6 +81,7 @@ import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.indexes.Indexes;
 import org.apache.gravitino.rel.partitions.ListPartition;
 import org.apache.gravitino.rel.partitions.RangePartition;
+import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.utils.ExceptionMessages;
 
@@ -170,6 +172,9 @@ public class DorisTableOperations extends MysqlCompatibleTableOperations {
 
     validateIncrementCol(columns, indexes);
     validateDistribution(distribution, columns);
+    for (JdbcColumn column : columns) {
+      validateJsonDefault(column.name(), column.dataType(), column.defaultValue());
+    }
 
     // Doris auto-increment requires 2.1.0+. Validate before delegating to base class.
     Optional<String> createTableDorisVersion = validateAutoIncrementVersion(columns);
@@ -297,21 +302,38 @@ public class DorisTableOperations extends MysqlCompatibleTableOperations {
         "Doris only supports HASH or EVEN(RANDOM) distribution strategy");
 
     if (distribution.strategy() == Strategy.HASH) {
-      // Check if the distribution column exists
-      Arrays.stream(distribution.expressions())
-          .forEach(
-              expression ->
-                  Preconditions.checkArgument(
-                      Arrays.stream(columns)
-                          .anyMatch(
-                              column -> column.name().equalsIgnoreCase(expression.toString())),
-                      "Distribution column "
-                          + expression
-                          + " does not exist in the table columns"));
+      for (Expression expression : distribution.expressions()) {
+        String columnName = expression.toString();
+        JdbcColumn column =
+            Arrays.stream(columns)
+                .filter(candidate -> candidate.name().equalsIgnoreCase(columnName))
+                .findFirst()
+                .orElseThrow(
+                    () ->
+                        new IllegalArgumentException(
+                            "Distribution column "
+                                + columnName
+                                + " does not exist in the table columns"));
+        // Doris 3.0 can accept JSON hash keys but route distinct JSON values to one bucket.
+        Preconditions.checkArgument(
+            !(column.dataType() instanceof Types.VariantType),
+            "Doris does not support JSON column '%s' as a hash distribution key",
+            column.name());
+      }
     } else if (distribution.strategy() == Strategy.EVEN) {
       Preconditions.checkArgument(
           distribution.expressions().length == 0,
           "Doris does not support distribution column in EVEN distribution strategy");
+    }
+  }
+
+  private static void validateJsonDefault(
+      String columnName, Type dataType, Expression defaultValue) {
+    if (dataType instanceof Types.VariantType
+        && !DEFAULT_VALUE_NOT_SET.equals(defaultValue)
+        && !Literals.NULL.equals(defaultValue)) {
+      throw new IllegalArgumentException(
+          "Doris JSON column '" + columnName + "' only supports NULL as a default value");
     }
   }
 
@@ -1137,6 +1159,7 @@ public class DorisTableOperations extends MysqlCompatibleTableOperations {
       throw new IllegalArgumentException("Doris does not support nested column names.");
     }
     String col = addColumn.fieldName()[0];
+    validateJsonDefault(col, addColumn.getDataType(), addColumn.getDefaultValue());
     // Doris 2.1.5+ and 3.0.1+ reject ADD COLUMN ... AUTO_INCREMENT. Earlier 2.1.x and 3.0.0 accept
     // it and record the flag, but never generate values for the added column.
     if (addColumn.isAutoIncrement()) {
@@ -1310,6 +1333,7 @@ public class DorisTableOperations extends MysqlCompatibleTableOperations {
 
   private StringBuilder appendColumnDefinitionForModify(
       JdbcColumn column, StringBuilder sqlBuilder, Optional<String> dorisVersion) {
+    validateJsonDefault(column.name(), column.dataType(), column.defaultValue());
     sqlBuilder.append(SPACE).append(typeConverter.fromGravitino(column.dataType())).append(SPACE);
 
     if (column.nullable()) {

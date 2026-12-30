@@ -89,6 +89,8 @@ public class StarRocksTypeConverter extends JdbcTypeConverter {
         return Types.DateType.get();
       case DATETIME:
         return Types.TimestampType.withoutTimeZone();
+      case JSON:
+        return Types.VariantType.get();
       default:
         if (typeBean.getTypeName().equals("BIT")
             && typeBean.getColumnSize() == 1
@@ -152,6 +154,8 @@ public class StarRocksTypeConverter extends JdbcTypeConverter {
           && (!timestamp.hasPrecisionSet() || timestamp.precision() == 0)) {
         return DATETIME;
       }
+    } else if (type instanceof Types.VariantType) {
+      return JSON;
     }
     throw new IllegalArgumentException(
         String.format("Couldn't convert Gravitino type %s to StarRocks type", type.simpleString()));

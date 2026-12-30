@@ -52,6 +52,7 @@ import org.apache.gravitino.exceptions.NoSuchColumnException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
+import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.UnparsedExpression;
 import org.apache.gravitino.rel.expressions.distributions.Distribution;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
@@ -63,6 +64,7 @@ import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.indexes.Indexes;
 import org.apache.gravitino.rel.partitions.ListPartition;
 import org.apache.gravitino.rel.partitions.RangePartition;
+import org.apache.gravitino.rel.types.Types;
 
 /** Table operations for StarRocks. */
 public class StarRocksTableOperations extends MysqlCompatibleTableOperations {
@@ -138,7 +140,7 @@ public class StarRocksTableOperations extends MysqlCompatibleTableOperations {
     }
 
     appendPartitionSql(partitioning, columns, sqlBuilder);
-    addDistributionSql(distribution, sqlBuilder);
+    addDistributionSql(distribution, columns, sqlBuilder);
     addPropertiesSql(properties, sqlBuilder);
 
     // Return the generated SQL statement
@@ -506,11 +508,23 @@ public class StarRocksTableOperations extends MysqlCompatibleTableOperations {
     return partitionSqlBuilder;
   }
 
-  private static void addDistributionSql(Distribution distribution, StringBuilder sqlBuilder) {
+  private static void addDistributionSql(
+      Distribution distribution, JdbcColumn[] columns, StringBuilder sqlBuilder) {
     if (distribution == null || distribution.strategy() == Strategy.NONE) {
       return;
     }
     if (distribution.strategy() == Strategy.HASH) {
+      for (Expression expression : distribution.expressions()) {
+        String columnName = expression.toString();
+        Preconditions.checkArgument(
+            Arrays.stream(columns)
+                .noneMatch(
+                    column ->
+                        column.name().equalsIgnoreCase(columnName)
+                            && column.dataType() instanceof Types.VariantType),
+            "StarRocks does not support JSON column '%s' as a hash distribution key",
+            columnName);
+      }
       sqlBuilder.append(NEW_LINE).append(" DISTRIBUTED BY HASH(");
       sqlBuilder.append(
           Arrays.stream(distribution.expressions())

@@ -1133,21 +1133,13 @@ public class CatalogDoris3xIT extends BaseIT {
   }
 
   @Test
-  void testExternalTypeRoundTrip() {
-    // Verify ExternalType columns survive the create → Doris 3.0 → load round-trip.
-    //
-    // Only "json" is tested here because the MySQL JDBC driver returns TYPE_NAME = "UNKNOWN"
-    // for Doris-specific types (ipv4, ipv6, variant, bitmap, hll, largeint) that have no
-    // standard JDBC type mapping. The toGravitino() fallback produces ExternalType("unknown")
-    // for those, so they cannot round-trip through the standard JDBC metadata path.
-    // The DDL generation (fromGravitino) and type parsing (toGravitino) for all these types
-    // are covered by unit tests in TestDorisTypeConverter.
+  void testJsonTypeRoundTrip() {
     TableCatalog tc = catalog.asTableCatalog();
-    NameIdentifier tid = NameIdentifier.of(schemaName, "t_external_types");
+    NameIdentifier tid = NameIdentifier.of(schemaName, "t_json_type");
 
     Column[] columns =
         ArrayUtils.addAll(
-            basicColumns(), Column.of("json_col", Types.ExternalType.of("json"), "json column"));
+            basicColumns(), Column.of("json_col", Types.VariantType.get(), "json column"));
 
     tc.createTable(
         tid,
@@ -1162,7 +1154,7 @@ public class CatalogDoris3xIT extends BaseIT {
     Table t = tc.loadTable(tid);
     assertEquals(3, t.columns().length);
 
-    assertEquals(Types.ExternalType.of("json"), findColumn(t, "json_col").dataType());
+    assertEquals(Types.VariantType.get(), findColumn(t, "json_col").dataType());
   }
 
   @Test

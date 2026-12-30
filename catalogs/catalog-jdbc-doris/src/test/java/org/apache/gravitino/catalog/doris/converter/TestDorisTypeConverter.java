@@ -76,7 +76,6 @@ public class TestDorisTypeConverter {
     // New type mappings for Doris 3.0+ / 4.0+
     checkJdbcTypeToGravitinoType(Types.BinaryType.get(), "binary", null, null, 0);
     checkJdbcTypeToGravitinoType(Types.BinaryType.get(), "varbinary", null, null, 0);
-    checkJdbcTypeToGravitinoType(Types.ExternalType.of("json"), "json", null, null, 0);
     checkJdbcTypeToGravitinoType(Types.ExternalType.of("variant"), "variant", null, null, 0);
     checkJdbcTypeToGravitinoType(Types.ExternalType.of("ipv4"), "ipv4", null, null, 0);
     checkJdbcTypeToGravitinoType(Types.ExternalType.of("ipv6"), "ipv6", null, null, 0);
@@ -119,10 +118,18 @@ public class TestDorisTypeConverter {
   }
 
   @Test
+  void testJsonTypeMapping() {
+    checkJdbcTypeToGravitinoType(Types.VariantType.get(), "json", null, null, null);
+    checkJdbcTypeToGravitinoType(Types.VariantType.get(), "JSON", null, null, null);
+    checkGravitinoTypeToJdbcType("json", Types.VariantType.get());
+    checkGravitinoTypeToJdbcType("json", Types.ExternalType.of("json"));
+  }
+
+  @Test
   public void testExternalTypeRoundTrip() {
     // ExternalType round-trip: fromGravitino(ExternalType) → toGravitino
     String[] externalTypes = {
-      "json", "variant", "ipv4", "ipv6", "largeint", "bitmap", "hll", "bigint unsigned"
+      "variant", "ipv4", "ipv6", "largeint", "bitmap", "hll", "bigint unsigned"
     };
     for (String typeName : externalTypes) {
       Type externalType = Types.ExternalType.of(typeName);
