@@ -24,6 +24,7 @@ from gravitino.api.rel.expressions.distributions.distributions import (
 )
 from gravitino.api.rel.expressions.distributions.strategy import Strategy
 from gravitino.api.rel.expressions.expression import Expression
+from gravitino.exceptions.base import IllegalArgumentException
 
 
 class MockExpression(Expression):
@@ -111,3 +112,10 @@ class TestDistributions(unittest.TestCase):
         self.assertNotEqual(
             hash(distribution1), hash(distribution3)
         )  # Should be different for different strategy
+
+    def test_distribution_invalid_strategy_rejected(self):
+        for strategy in ("range", "bogus", 123):
+            with self.assertRaises(IllegalArgumentException):
+                Distributions.of(strategy, 5)
+            with self.assertRaises(IllegalArgumentException):
+                Distributions.fields(strategy, 5, ["a"])

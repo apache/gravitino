@@ -20,6 +20,7 @@ from gravitino.api.rel.expressions.distributions.distribution import Distributio
 from gravitino.api.rel.expressions.distributions.strategy import Strategy
 from gravitino.api.rel.expressions.expression import Expression
 from gravitino.api.rel.expressions.named_reference import NamedReference
+from gravitino.utils.precondition import Precondition
 
 
 class DistributionImpl(Distribution):
@@ -28,6 +29,10 @@ class DistributionImpl(Distribution):
     _expressions: List[Expression]
 
     def __init__(self, strategy: Strategy, number: int, expressions: List[Expression]):
+        Precondition.check_argument(
+            strategy is None or isinstance(strategy, Strategy),
+            f"strategy must be a Strategy, not {strategy!r}",
+        )
         self._strategy = strategy
         self._number = number
         self._expressions = expressions
