@@ -211,7 +211,27 @@ class TestRelationalCatalog(unittest.TestCase):
                 indexes=DTOConverters.from_dtos(self.table_dto.index()),
                 properties=self.table_dto.properties(),
             )
+<<<<<<< HEAD
             self.assertEqual(table.name(), self.table_dto.name())
+=======
+        self.assertEqual(table.name(), self.table_dto.name())
+        send.assert_called_once()
+        method, url, data, headers = send.call_args.args[:4]
+        self.assertEqual(method, "POST")
+        self.assertEqual(
+            urlsplit(url).path,
+            "/api/metalakes/test_metalake/catalogs/test_catalog/schemas/test_schema/tables",
+        )
+        media_type = headers["Content-Type"].split(";", 1)[0]
+        self.assertEqual(media_type, "application/json")
+        body = json.loads(data)
+        self.assertEqual(body["name"], self.table_name)
+        column = body["columns"][0]
+        self.assertEqual(column["name"], "id")
+        self.assertEqual(column["type"], "integer")
+        self.assertIs(column["nullable"], False)
+        self.assertEqual(body["properties"]["format"], "ORC")
+>>>>>>> e2c20410a ([MINOR] test(client-python): Fix relational catalog tests broken by the HTTP client change (#16259))
 
     def test_load_table(self):
         resp_body = TableResponse(0, self.table_dto)
@@ -295,6 +315,24 @@ class TestRelationalCatalog(unittest.TestCase):
             self.assertEqual(
                 call_args.kwargs["params"]["privileges"], "MODIFY_TABLE,SELECT_TABLE"
             )
+<<<<<<< HEAD
+=======
+        self.assertEqual(table.name(), name)
+        self.assertEqual(table.properties()["format"], "ORC")
+        send.assert_called_once()
+        method, url = send.call_args.args[:2]
+        self.assertEqual(method, "GET")
+        url = urlsplit(url)
+        self.assertEqual(
+            url.path,
+            "/api/metalakes/test_metalake/catalogs/test_catalog/schemas/test_schema"
+            "/tables/report%20%3F%23%25",
+        )
+        self.assertEqual(
+            parse_qs(url.query, keep_blank_values=True),
+            {"privileges": ["MODIFY_TABLE,SELECT_TABLE"]},
+        )
+>>>>>>> e2c20410a ([MINOR] test(client-python): Fix relational catalog tests broken by the HTTP client change (#16259))
 
     def test_list_tables(self):
         resp_body = EntityListResponse(
