@@ -250,6 +250,7 @@ class TestMaintenanceJobSpecFactory {
                 "",
                 Map.of(),
                 null,
+                null,
                 true,
                 null,
                 Map.of(

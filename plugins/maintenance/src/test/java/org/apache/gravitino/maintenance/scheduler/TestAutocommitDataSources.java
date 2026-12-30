@@ -158,6 +158,7 @@ class TestAutocommitDataSources extends TestJDBCBackend {
                 null,
                 null,
                 null,
+                null,
                 Map.of(
                     "catalog_type",
                     "rest",
