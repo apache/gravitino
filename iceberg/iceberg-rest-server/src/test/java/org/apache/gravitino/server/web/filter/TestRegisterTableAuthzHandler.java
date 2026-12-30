@@ -31,6 +31,7 @@ import static org.mockito.Mockito.when;
 import java.lang.reflect.Method;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import javax.ws.rs.core.Response;
@@ -59,6 +60,7 @@ import org.apache.iceberg.MetadataUpdate;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.TableMetadata;
+import org.apache.iceberg.TableProperties;
 import org.apache.iceberg.UpdateRequirement;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
@@ -409,10 +411,122 @@ class TestRegisterTableAuthzHandler {
     verify(catalogWrapper).loadTableMetadataFromLocation(META_LOC);
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testCreateAndStageRequireLoadAccessForWriteDataAndMetadataPaths(boolean staged)
+      throws Throwable {
+    stubCatalogWithSource(TableIdentifier.of("other", "secret"));
+    allow(Privilege.Name.USE_CATALOG, Privilege.Name.USE_SCHEMA, Privilege.Name.CREATE_TABLE);
+
+    for (Map<String, String> props :
+        List.of(
+            Map.of(TableProperties.WRITE_DATA_LOCATION, TABLE_LOC),
+            Map.of(TableProperties.WRITE_DATA_LOCATION, TABLE_LOC + "/data"),
+            Map.of(TableProperties.WRITE_METADATA_LOCATION, TABLE_LOC + "/metadata"))) {
+      MethodInvocation invocation = createInvocation(staged, null, props);
+      assertForbidden(interceptor.invoke(invocation));
+      verify(invocation, never()).proceed();
+    }
+
+    allow(
+        Privilege.Name.USE_CATALOG,
+        Privilege.Name.USE_SCHEMA,
+        Privilege.Name.CREATE_TABLE,
+        Privilege.Name.SELECT_TABLE);
+    for (Map<String, String> props :
+        List.of(
+            Map.of(TableProperties.WRITE_DATA_LOCATION, TABLE_LOC + "/data"),
+            Map.of(TableProperties.WRITE_METADATA_LOCATION, TABLE_LOC + "/metadata"))) {
+      assertEquals(PROCEEDED, interceptor.invoke(createInvocation(staged, null, props)));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testSetPropertiesWritePathsRequireLoadAccessForOrdinaryAndStagedCommits(boolean staged)
+      throws Throwable {
+    stubCatalogWithSource(TableIdentifier.of("other", "secret"));
+    doAnswer(
+            call -> {
+              Privilege.Name privilege = call.getArgument(3);
+              if (privilege == Privilege.Name.MODIFY_TABLE) {
+                MetadataObject object = call.getArgument(2);
+                return object != null
+                    && object.type() == MetadataObject.Type.TABLE
+                    && object.name().equals("copy");
+              }
+              return Set.of(
+                      Privilege.Name.USE_CATALOG,
+                      Privilege.Name.USE_SCHEMA,
+                      Privilege.Name.CREATE_TABLE)
+                  .contains(privilege);
+            })
+        .when(authorizer)
+        .authorize(any(), any(), any(), any(), any());
+
+    for (Map<String, String> props :
+        List.of(
+            Map.of(TableProperties.WRITE_DATA_LOCATION, TABLE_LOC),
+            Map.of(TableProperties.WRITE_DATA_LOCATION, TABLE_LOC + "/data"),
+            Map.of(TableProperties.WRITE_METADATA_LOCATION, TABLE_LOC + "/metadata"))) {
+      MethodInvocation invocation = propertiesUpdateInvocation(staged, props);
+      assertForbidden(interceptor.invoke(invocation));
+      verify(invocation, never()).proceed();
+    }
+
+    allow(
+        Privilege.Name.USE_CATALOG,
+        Privilege.Name.USE_SCHEMA,
+        Privilege.Name.MODIFY_TABLE,
+        Privilege.Name.CREATE_TABLE,
+        Privilege.Name.SELECT_TABLE);
+    for (Map<String, String> props :
+        List.of(
+            Map.of(TableProperties.WRITE_DATA_LOCATION, TABLE_LOC + "/data"),
+            Map.of(TableProperties.WRITE_METADATA_LOCATION, TABLE_LOC + "/metadata"))) {
+      assertEquals(PROCEEDED, interceptor.invoke(propertiesUpdateInvocation(staged, props)));
+    }
+  }
+
+  @Test
+  void testRegisterChecksWritePathsInMetadataProperties() throws Throwable {
+    stubCatalogWithSource(TableIdentifier.of("other", "secret"));
+    String attackerMeta = "file:/warehouse/attacker/t1/metadata/v1.metadata.json";
+    Schema schema = new Schema(Types.NestedField.optional(1, "id", Types.LongType.get()));
+    TableMetadata metadataWithVictimWritePath =
+        TableMetadata.newTableMetadata(
+            schema,
+            PartitionSpec.unpartitioned(),
+            "file:/warehouse/attacker/t1",
+            Map.of(TableProperties.WRITE_DATA_LOCATION, TABLE_LOC + "/data"));
+    when(catalogWrapper.loadTableMetadataFromLocation(attackerMeta))
+        .thenReturn(metadataWithVictimWritePath);
+
+    allow(Privilege.Name.USE_CATALOG, Privilege.Name.USE_SCHEMA, Privilege.Name.CREATE_TABLE);
+    MethodInvocation invocation = registerInvocation(false, "copy", attackerMeta);
+    assertForbidden(interceptor.invoke(invocation));
+    verify(invocation, never()).proceed();
+
+    allow(
+        Privilege.Name.USE_CATALOG,
+        Privilege.Name.USE_SCHEMA,
+        Privilege.Name.CREATE_TABLE,
+        Privilege.Name.SELECT_TABLE);
+    assertEquals(PROCEEDED, interceptor.invoke(registerInvocation(false, "copy", attackerMeta)));
+  }
+
   private MethodInvocation createInvocation(boolean staged, String location) throws Throwable {
+    return createInvocation(staged, location, Collections.emptyMap());
+  }
+
+  private MethodInvocation createInvocation(
+      boolean staged, String location, Map<String, String> properties) throws Throwable {
     CreateTableRequest.Builder builder =
         CreateTableRequest.builder().withName("copy").withSchema(tableMetadata().schema());
     if (location != null) builder.withLocation(location);
+    if (properties != null && !properties.isEmpty()) {
+      properties.forEach(builder::setProperty);
+    }
     if (staged) builder.stageCreate();
     Method method =
         IcebergTableOperations.class.getMethod(
@@ -436,6 +550,29 @@ class TestRegisterTableAuthzHandler {
         new UpdateTableRequest(
             staged ? List.of(new UpdateRequirement.AssertTableDoesNotExist()) : List.of(),
             List.of(new MetadataUpdate.SetLocation(TABLE_LOC + "/data")));
+    Method method =
+        IcebergTableOperations.class.getMethod(
+            "updateTable",
+            String.class,
+            String.class,
+            String.class,
+            UpdateTableRequest.class,
+            String.class,
+            UriInfo.class);
+    MethodInvocation invocation = mock(MethodInvocation.class);
+    when(invocation.getMethod()).thenReturn(method);
+    when(invocation.getArguments())
+        .thenReturn(new Object[] {CATALOG + "/", SCHEMA, "copy", request, null, null});
+    when(invocation.proceed()).thenReturn(PROCEEDED);
+    return invocation;
+  }
+
+  private MethodInvocation propertiesUpdateInvocation(
+      boolean staged, Map<String, String> properties) throws Throwable {
+    UpdateTableRequest request =
+        new UpdateTableRequest(
+            staged ? List.of(new UpdateRequirement.AssertTableDoesNotExist()) : List.of(),
+            List.of(new MetadataUpdate.SetProperties(properties)));
     Method method =
         IcebergTableOperations.class.getMethod(
             "updateTable",

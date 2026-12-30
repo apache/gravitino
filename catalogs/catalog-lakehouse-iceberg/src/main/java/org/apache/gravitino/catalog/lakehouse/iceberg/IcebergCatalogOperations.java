@@ -44,6 +44,7 @@ import org.apache.gravitino.connector.CatalogInfo;
 import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.connector.SupportsSchemas;
+import org.apache.gravitino.connector.SupportsTableLocationOverlap;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
@@ -55,6 +56,7 @@ import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.exceptions.ViewAlreadyExistsException;
 import org.apache.gravitino.iceberg.common.utils.IcebergCatalogUtil;
 import org.apache.gravitino.iceberg.common.utils.IcebergIdentifierUtils;
+import org.apache.gravitino.iceberg.common.utils.IcebergTableLocationResolver;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Representation;
@@ -71,6 +73,7 @@ import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.utils.HierarchicalSchemaUtil;
 import org.apache.gravitino.utils.MapUtils;
+import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.exceptions.AlreadyExistsException;
@@ -91,7 +94,12 @@ import org.slf4j.LoggerFactory;
 
 /** Operations for interacting with an Apache Iceberg catalog in Apache Gravitino. */
 public class IcebergCatalogOperations
-    implements CatalogOperations, SupportsSchemas, TableCatalog, ViewCatalog, CatalogDropAware {
+    implements CatalogOperations,
+        SupportsSchemas,
+        TableCatalog,
+        ViewCatalog,
+        CatalogDropAware,
+        SupportsTableLocationOverlap {
 
   private static final String ICEBERG_TABLE_DOES_NOT_EXIST_MSG = "Iceberg table does not exist: %s";
 
@@ -668,6 +676,41 @@ public class IcebergCatalogOperations
     } catch (Exception e) {
       throw new RuntimeException(e);
     }
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public List<NameIdentifier> findOverlappingTables(
+      NameIdentifier targetTable, Map<String, String> properties) {
+    if (properties == null || properties.isEmpty()) {
+      return List.of();
+    }
+    List<String> locations =
+        IcebergTableLocationResolver.extractStorageLocations(
+            properties.get(IcebergTable.PROP_LOCATION), properties);
+    if (locations.isEmpty()) {
+      return List.of();
+    }
+    TableIdentifier target = IcebergCatalogWrapperHelper.buildIcebergTableIdentifier(targetTable);
+    List<TableIdentifier> overlapping =
+        IcebergTableLocationResolver.findOverlappingTables(
+            backend.wrapper(), target, locations, null);
+    if (overlapping.isEmpty()) {
+      return List.of();
+    }
+    String metalake = targetTable.namespace().level(0);
+    String catalog = targetTable.namespace().level(1);
+    String separator = HierarchicalSchemaUtil.schemaSeparator();
+    return overlapping.stream()
+        .map(
+            source ->
+                NameIdentifierUtil.ofTable(
+                    metalake,
+                    catalog,
+                    IcebergIdentifierUtils.icebergNamespaceToSchemaName(
+                        source.namespace(), separator),
+                    source.name()))
+        .toList();
   }
 
   /**

@@ -21,10 +21,13 @@ package org.apache.gravitino.server.web.filter;
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.CREATE_TABLE_AUTHORIZATION_EXPRESSION;
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.ForbiddenException;
+import org.apache.gravitino.iceberg.common.utils.IcebergTableLocationResolver;
 import org.apache.gravitino.iceberg.service.IcebergRESTUtils;
 import org.apache.gravitino.server.web.filter.BaseMetadataAuthorizationMethodInterceptor.AuthorizationHandler;
 import org.apache.iceberg.MetadataUpdate;
@@ -68,13 +71,19 @@ public class UpdateTableAuthzHandler implements AuthorizationHandler {
               ? "Not authorized to create table in the requested schema"
               : "Not authorized to modify the requested table");
     }
+    List<String> locations = new ArrayList<>();
     for (MetadataUpdate update : request.updates()) {
       if (update instanceof MetadataUpdate.SetLocation) {
-        IcebergTableLocationAuthzHelper.authorizeLocation(
-            nameIdentifierMap,
-            nameIdentifierMap.get(EntityType.TABLE).name(),
-            ((MetadataUpdate.SetLocation) update).location());
+        locations.add(((MetadataUpdate.SetLocation) update).location());
+      } else if (update instanceof MetadataUpdate.SetProperties) {
+        locations.addAll(
+            IcebergTableLocationResolver.extractStorageLocations(
+                null, ((MetadataUpdate.SetProperties) update).updated()));
       }
+    }
+    if (!locations.isEmpty()) {
+      IcebergTableLocationAuthzHelper.authorizeLocations(
+          nameIdentifierMap, nameIdentifierMap.get(EntityType.TABLE).name(), locations);
     }
   }
 

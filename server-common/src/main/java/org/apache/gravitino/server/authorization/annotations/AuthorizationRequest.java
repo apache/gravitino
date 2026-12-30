@@ -39,6 +39,14 @@ public @interface AuthorizationRequest {
     RUN_JOB,
     LINEAGE,
     LOAD_TABLE,
+    /** Creates a table, also checking overlapping table locations when supported by the catalog. */
+    CREATE_TABLE,
+    /**
+     * Alters a table, resolving system tables to base tables and checking overlapping locations.
+     */
+    ALTER_TABLE,
+    /** Drops a table, resolving system tables to base tables for authorization. */
+    DROP_TABLE,
     /** Loads a view with authorized existence probing. */
     LOAD_VIEW,
     CREATE_SCHEMA,

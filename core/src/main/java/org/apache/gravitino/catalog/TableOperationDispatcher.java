@@ -54,9 +54,11 @@ import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.StringIdentifier;
+import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.connector.MaskAndOmitKeys;
 import org.apache.gravitino.connector.SupportsExternalId;
+import org.apache.gravitino.connector.SupportsSystemTable;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.dto.rel.expressions.FunctionArg;
 import org.apache.gravitino.dto.util.DTOConverters;
@@ -150,6 +152,14 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     if (!supportsTables(ident)) {
       return false;
     }
+    if (isSystemTable(ident)) {
+      try {
+        loadSystemTable(ident);
+        return true;
+      } catch (NoSuchTableException | NoSuchSchemaException e) {
+        return false;
+      }
+    }
     try {
       Boolean exists =
           TreeLockUtils.doWithTreeLock(ident, LockType.READ, () -> probeImportedTable(ident));
@@ -197,6 +207,9 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     if (!supportsTables(ident)) {
       throw new NoSuchTableException("Catalog for table %s does not support tables", ident);
     }
+    if (isSystemTable(ident)) {
+      return loadSystemTable(ident);
+    }
     return loadAndImportTable(ident, AuditInfo.EMPTY);
   }
 
@@ -204,6 +217,9 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
   @Override
   public Table importTable(NameIdentifier ident, AuditInfo auditInfo) throws NoSuchTableException {
     Preconditions.checkArgument(auditInfo != null, "auditInfo must not be null");
+    if (isSystemTable(ident)) {
+      return loadSystemTable(ident);
+    }
     return loadAndImportTable(ident, auditInfo);
   }
 
@@ -557,6 +573,32 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
           // cleanup is best-effort and stops as soon as a schema still exists.
           OrphanedSchemaCleanup.cleanUp(this, catalogIdent, schemaIdentifier);
           return droppedFromCatalog;
+        });
+  }
+
+  private boolean isSystemTable(NameIdentifier ident) {
+    return Boolean.TRUE.equals(
+        doWithCatalog(
+            getCatalogIdentifier(ident),
+            wrapper ->
+                wrapper.doWithCatalog(
+                    catalog -> {
+                      CatalogOperations ops = catalog.ops();
+                      return ops instanceof SupportsSystemTable
+                          && ((SupportsSystemTable) ops).resolveBaseTable(ident).isPresent();
+                    }),
+            RuntimeException.class));
+  }
+
+  private Table loadSystemTable(NameIdentifier ident) {
+    return TreeLockUtils.doWithTreeLock(
+        ident,
+        LockType.READ,
+        () -> {
+          TableCatalogResult catalogResult = loadTableFromCatalog(ident);
+          return EntityCombinedTable.of(catalogResult.table)
+              .withHiddenProperties(catalogResult.hiddenProperties)
+              .withImported(true);
         });
   }
 

@@ -18,21 +18,17 @@
  */
 package org.apache.gravitino.iceberg.service.dispatcher;
 
-import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import javax.annotation.Nullable;
 import org.apache.gravitino.iceberg.common.ops.IcebergCatalogWrapper;
+import org.apache.gravitino.iceberg.common.utils.IcebergTableLocationResolver;
 import org.apache.gravitino.iceberg.common.utils.IcebergTableLocationUtils;
 import org.apache.iceberg.TableMetadata;
-import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
-import org.apache.iceberg.exceptions.NoSuchNamespaceException;
-import org.apache.iceberg.exceptions.NoSuchTableException;
 
 /**
- * Resolves live catalog tables that share a register-table metadata file.
+ * Resolves live catalog tables that share a register-table metadata file or overlap requested table
+ * storage paths ({@code location}, {@code write.data.path}, {@code write.metadata.path}).
  *
  * <p>This class only discovers identities. Privilege checks belong in the Iceberg metadata
  * authorization interceptor handlers.
@@ -54,7 +50,8 @@ public final class RegisterTableSourceResolver {
       TableIdentifier target,
       String metadataLocation,
       TableMetadata metadata) {
-    return findOverlappingTables(catalogWrapper, target, metadata.location(), metadataLocation);
+    return IcebergTableLocationResolver.findSourceTables(
+        catalogWrapper, target, metadataLocation, metadata);
   }
 
   /**
@@ -70,101 +67,26 @@ public final class RegisterTableSourceResolver {
    */
   public static List<TableIdentifier> findOverlappingTables(
       IcebergCatalogWrapper catalogWrapper, TableIdentifier target, String location) {
-    return findOverlappingTables(catalogWrapper, target, location, null);
+    return IcebergTableLocationResolver.findOverlappingTables(catalogWrapper, target, location);
+  }
+
+  /**
+   * Finds overlapping tables for multiple requested storage paths (table location, {@code
+   * write.data.path}, {@code write.metadata.path}).
+   *
+   * @param catalogWrapper catalog to query
+   * @param target destination to exclude
+   * @param locations requested storage locations
+   * @return deduplicated overlapping live table identities
+   */
+  public static List<TableIdentifier> findOverlappingTables(
+      IcebergCatalogWrapper catalogWrapper, TableIdentifier target, Collection<String> locations) {
+    return IcebergTableLocationResolver.findOverlappingTables(
+        catalogWrapper, target, locations, null);
   }
 
   /** Normalizes path strings so {@code file:/} and {@code file:///} compare equal. */
   public static String normalizePath(String path) {
     return IcebergTableLocationUtils.normalize(path);
-  }
-
-  private static List<TableIdentifier> findOverlappingTables(
-      IcebergCatalogWrapper catalogWrapper,
-      TableIdentifier target,
-      String location,
-      @Nullable String metadataLocation) {
-    List<TableIdentifier> matches = new ArrayList<>();
-    if (normalizePath(location).isEmpty()) {
-      return matches;
-    }
-    Optional<Map<TableIdentifier, String>> candidates =
-        metadataLocation == null
-            ? catalogWrapper.getTableMetadataLocationCandidates(location)
-            : catalogWrapper.getTableMetadataLocationCandidates(location, metadataLocation);
-    if (candidates.isPresent()) {
-      candidates
-          .get()
-          .forEach(
-              (identifier, pointer) -> {
-                if (!identifier.equals(target)
-                    && matchesPointer(pointer, location, metadataLocation)) {
-                  matches.add(identifier);
-                }
-              });
-      return matches;
-    }
-    collectMatchingTables(
-        catalogWrapper, Namespace.empty(), target, location, metadataLocation, matches);
-    return matches;
-  }
-
-  private static void collectMatchingTables(
-      IcebergCatalogWrapper catalogWrapper,
-      Namespace parent,
-      TableIdentifier target,
-      String tableLocation,
-      @Nullable String metadataLocation,
-      List<TableIdentifier> matches) {
-    List<Namespace> children;
-    List<TableIdentifier> tables;
-    try {
-      children = catalogWrapper.listNamespace(parent).namespaces();
-      // Catalogs such as JDBC reject listing tables in the root namespace, and tables always live
-      // in a named namespace, so only list tables below the root.
-      tables = parent.isEmpty() ? List.of() : catalogWrapper.listTable(parent).identifiers();
-    } catch (NoSuchNamespaceException e) {
-      // The namespace was dropped while scanning.
-      return;
-    }
-    for (Namespace child : children) {
-      collectMatchingTables(
-          catalogWrapper, child, target, tableLocation, metadataLocation, matches);
-    }
-    for (TableIdentifier identifier : tables) {
-      if (identifier.equals(target)) {
-        continue;
-      }
-      if (matchesSource(catalogWrapper, identifier, tableLocation, metadataLocation)) {
-        matches.add(identifier);
-      }
-    }
-  }
-
-  private static boolean matchesSource(
-      IcebergCatalogWrapper catalogWrapper,
-      TableIdentifier identifier,
-      String tableLocation,
-      @Nullable String metadataLocation) {
-    Optional<String> currentMeta = catalogWrapper.getTableMetadataLocation(identifier);
-    if (currentMeta.isPresent()) {
-      return matchesPointer(currentMeta.get(), tableLocation, metadataLocation);
-    }
-    try {
-      TableMetadata existing = catalogWrapper.loadTableMetadata(identifier);
-      return IcebergTableLocationUtils.overlaps(tableLocation, existing.location());
-    } catch (NoSuchTableException e) {
-      return false;
-    }
-  }
-
-  private static boolean matchesPointer(
-      String pointer, String location, @Nullable String metadataLocation) {
-    if (metadataLocation != null
-        && normalizePath(pointer).equals(normalizePath(metadataLocation))) {
-      return true;
-    }
-    return IcebergTableLocationUtils.tableLocation(pointer)
-        .map(root -> IcebergTableLocationUtils.overlaps(root, location))
-        .orElse(false);
   }
 }

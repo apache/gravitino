@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergCatalogBackend;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
+import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.iceberg.common.ClosableJdbcCatalog;
 import org.apache.gravitino.iceberg.common.IcebergConfig;
 import org.apache.gravitino.iceberg.common.authentication.AuthenticationConfig;
@@ -680,6 +681,130 @@ public class TestIcebergCatalogUtil {
     Assertions.assertTrue(
         hasSqlErrorCode(ex, 90096),
         () -> "Expected H2 error 90096 (not enough rights), but got: " + ex);
+  }
+
+  @Test
+  void testIsJdbcConnectionFailureClassifiesConnectionAndMissingDatabaseErrors() {
+    // PostgreSQL / MySQL connection exceptions (SQLSTATE class 08)
+    Assertions.assertTrue(
+        IcebergCatalogUtil.isJdbcConnectionFailure(
+            new UncheckedSQLException(
+                new SQLException("Connection refused", "08001"), "init failed")));
+    Assertions.assertTrue(
+        IcebergCatalogUtil.isJdbcConnectionFailure(
+            new UncheckedSQLException(
+                new SQLException("Communications link failure", "08S01"), "init failed")));
+
+    // Authentication failures (SQLSTATE class 28)
+    Assertions.assertTrue(
+        IcebergCatalogUtil.isJdbcConnectionFailure(
+            new UncheckedSQLException(
+                new SQLException("password authentication failed", "28P01"), "init failed")));
+    Assertions.assertTrue(
+        IcebergCatalogUtil.isJdbcConnectionFailure(
+            new UncheckedSQLException(
+                new SQLException("Access denied for user 'u'", "28000", 1045), "init failed")));
+
+    // Database does not exist / cannot connect now
+    Assertions.assertTrue(
+        IcebergCatalogUtil.isJdbcConnectionFailure(
+            new UncheckedSQLException(
+                new SQLException("FATAL: database \"x\" does not exist", "3D000"), "init failed")));
+    Assertions.assertTrue(
+        IcebergCatalogUtil.isJdbcConnectionFailure(
+            new UncheckedSQLException(
+                new SQLException("Unknown database 'x'", "42000", 1049), "init failed")));
+    Assertions.assertTrue(
+        IcebergCatalogUtil.isJdbcConnectionFailure(
+            new UncheckedSQLException(
+                new SQLException("Access denied for user 'u' to database 'x'", "42000", 1044),
+                "init failed")));
+    Assertions.assertTrue(
+        IcebergCatalogUtil.isJdbcConnectionFailure(
+            new UncheckedSQLException(
+                new SQLException("the database system is starting up", "57P03"), "init failed")));
+
+    // Connection failure from JdbcClientPool.newClient (e.g. PG ALLOW_CONNECTIONS false -> 55000)
+    Assertions.assertTrue(
+        IcebergCatalogUtil.isJdbcConnectionFailure(
+            new UncheckedSQLException(
+                new SQLException("database \"x\" is not currently accepting connections", "55000"),
+                "Failed to connect: jdbc:postgresql://db.internal:5432/x")));
+
+    // Post-connect DDL / schema-init errors must NOT be classified as connection failures
+    Assertions.assertFalse(
+        IcebergCatalogUtil.isJdbcConnectionFailure(
+            new UncheckedSQLException(
+                new SQLException("Not enough rights for object \"ICEBERG_TABLES\"", "90096", 90096),
+                "Cannot check and eventually update SQL schema")));
+    Assertions.assertFalse(
+        IcebergCatalogUtil.isJdbcConnectionFailure(
+            migrationError("Duplicate column name 'iceberg_type'")));
+    Assertions.assertFalse(
+        IcebergCatalogUtil.isJdbcConnectionFailure(
+            new UncheckedSQLException(
+                new SQLSyntaxErrorException("You have an error in your SQL syntax", "42000", 1064),
+                "Failed to create table")));
+  }
+
+  @Test
+  void testJdbcConnectionFailureMessageDoesNotForwardRawJdbcUri() {
+    UncheckedSQLException wrapped =
+        new UncheckedSQLException(
+            new SQLException("FATAL: database \"x\" does not exist", "3D000"),
+            "Failed to connect: jdbc:postgresql://secret-host:5432/x?user=u");
+    String message = IcebergCatalogUtil.jdbcConnectionFailureMessage(wrapped);
+    Assertions.assertEquals("FATAL: database \"x\" does not exist", message);
+    Assertions.assertFalse(message.contains("jdbc:postgresql://"));
+
+    UncheckedSQLException noSqlMessage =
+        new UncheckedSQLException(
+            new SQLException((String) null, "08001"),
+            "Failed to connect: jdbc:postgresql://secret-host:5432/x");
+    String fallback = IcebergCatalogUtil.jdbcConnectionFailureMessage(noSqlMessage);
+    Assertions.assertEquals("Failed to connect to Iceberg JDBC catalog", fallback);
+    Assertions.assertFalse(fallback.contains("jdbc:postgresql://"));
+  }
+
+  @Test
+  void testLoadJdbcCatalogMissingDatabaseThrowsConnectionFailedException() {
+    Path missingDbPath = warehouse.resolve("missing_h2_db_" + UUID.randomUUID());
+    String jdbcUrl = "jdbc:h2:" + missingDbPath.toAbsolutePath() + ";IFEXISTS=TRUE";
+
+    Map<String, String> properties = new HashMap<>();
+    properties.put(CatalogProperties.URI, jdbcUrl);
+    properties.put(CatalogProperties.WAREHOUSE_LOCATION, warehouse.toString());
+    properties.put(IcebergConstants.GRAVITINO_JDBC_DRIVER, "org.h2.Driver");
+    properties.put(IcebergConstants.ICEBERG_JDBC_USER, "sa");
+    properties.put(IcebergConstants.ICEBERG_JDBC_PASSWORD, "");
+    properties.put(IcebergConstants.ICEBERG_JDBC_INITIALIZE, "true");
+
+    ConnectionFailedException ex =
+        Assertions.assertThrows(
+            ConnectionFailedException.class,
+            () ->
+                IcebergCatalogUtil.loadCatalogBackend(
+                    IcebergCatalogBackend.JDBC, new IcebergConfig(properties)));
+    Assertions.assertFalse(ex.getMessage().contains("Failed to connect: jdbc:h2:"));
+  }
+
+  @Test
+  void testLoadJdbcCatalogUnreachableHostThrowsConnectionFailedException() {
+    Map<String, String> properties = new HashMap<>();
+    properties.put(CatalogProperties.URI, "jdbc:h2:tcp://127.0.0.1:1/~/missing");
+    properties.put(CatalogProperties.WAREHOUSE_LOCATION, warehouse.toString());
+    properties.put(IcebergConstants.GRAVITINO_JDBC_DRIVER, "org.h2.Driver");
+    properties.put(IcebergConstants.ICEBERG_JDBC_USER, "sa");
+    properties.put(IcebergConstants.ICEBERG_JDBC_PASSWORD, "");
+    properties.put(IcebergConstants.ICEBERG_JDBC_INITIALIZE, "true");
+
+    ConnectionFailedException ex =
+        Assertions.assertThrows(
+            ConnectionFailedException.class,
+            () ->
+                IcebergCatalogUtil.loadCatalogBackend(
+                    IcebergCatalogBackend.JDBC, new IcebergConfig(properties)));
+    Assertions.assertFalse(ex.getMessage().contains("Failed to connect: jdbc:h2:"));
   }
 
   private static void initH2WithDmlUser(String jdbcUrl, String dmlUser, String dmlPassword)

@@ -129,7 +129,8 @@ public class TableOperations {
           String metalake,
       @PathParam("catalog") @AuthorizationMetadata(type = Entity.EntityType.CATALOG) String catalog,
       @PathParam("schema") @AuthorizationMetadata(type = Entity.EntityType.SCHEMA) String schema,
-      TableCreateRequest request) {
+      @AuthorizationRequest(type = AuthorizationRequest.RequestType.CREATE_TABLE)
+          TableCreateRequest request) {
     if (request == null) {
       LOG.warn("Received create table request with null request body");
       return ExceptionHandlers.handleTableException(
@@ -221,7 +222,8 @@ public class TableOperations {
       @PathParam("catalog") @AuthorizationMetadata(type = Entity.EntityType.CATALOG) String catalog,
       @PathParam("schema") @AuthorizationMetadata(type = Entity.EntityType.SCHEMA) String schema,
       @PathParam("table") @AuthorizationMetadata(type = Entity.EntityType.TABLE) String table,
-      TableUpdatesRequest request) {
+      @AuthorizationRequest(type = AuthorizationRequest.RequestType.ALTER_TABLE)
+          TableUpdatesRequest request) {
     LOG.info("Received alter table request: {}.{}.{}.{}", metalake, catalog, schema, table);
     if (request == null) {
       return ExceptionHandlers.handleTableException(
@@ -265,7 +267,10 @@ public class TableOperations {
           String metalake,
       @PathParam("catalog") @AuthorizationMetadata(type = Entity.EntityType.CATALOG) String catalog,
       @PathParam("schema") @AuthorizationMetadata(type = Entity.EntityType.SCHEMA) String schema,
-      @PathParam("table") @AuthorizationMetadata(type = Entity.EntityType.TABLE) String table,
+      @PathParam("table")
+          @AuthorizationMetadata(type = Entity.EntityType.TABLE)
+          @AuthorizationRequest(type = AuthorizationRequest.RequestType.DROP_TABLE)
+          String table,
       @QueryParam("purge") @DefaultValue("false") boolean purge) {
     LOG.info(
         "Received {} table request: {}.{}.{}.{}",

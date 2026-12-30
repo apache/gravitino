@@ -36,8 +36,10 @@ import java.sql.SQLException;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergCatalogBackend;
@@ -59,6 +61,7 @@ import org.apache.iceberg.inmemory.InMemoryCatalog;
 import org.apache.iceberg.io.ResolvingFileIO;
 import org.apache.iceberg.jdbc.JdbcCatalog;
 import org.apache.iceberg.jdbc.JdbcCatalogWithMetadataLocationSupport;
+import org.apache.iceberg.jdbc.JdbcClientPool;
 import org.apache.iceberg.jdbc.UncheckedSQLException;
 import org.apache.iceberg.memory.MemoryCatalogWithMetadataLocationSupport;
 import org.apache.iceberg.rest.RESTCatalog;
@@ -77,13 +80,39 @@ public class IcebergCatalogUtil {
   private static final String ICEBERG_TYPE_COLUMN = "iceberg_type";
 
   /**
-   * SQLSTATE {@code 28000}: MySQL error 1045 (Access denied), H2 wrong user/password, and
-   * PostgreSQL {@code invalid_authorization_specification} (for example unknown role).
+   * SQLSTATE class {@code 08}: JDBC connection exceptions (for example PostgreSQL {@code 08001}
+   * connection refused / unknown host and MySQL {@code 08S01} communication link failure).
    */
-  private static final String SQLSTATE_INVALID_AUTHORIZATION = "28000";
+  private static final String SQLSTATE_CLASS_CONNECTION = "08";
 
-  /** SQLSTATE {@code 28P01}: PostgreSQL {@code invalid_password}. */
-  private static final String SQLSTATE_INVALID_PASSWORD = "28P01";
+  /**
+   * SQLSTATE class {@code 28}: invalid authorization specification (MySQL error 1045, H2 wrong
+   * user/password, PostgreSQL {@code 28000} invalid authorization and {@code 28P01} invalid
+   * password).
+   */
+  private static final String SQLSTATE_CLASS_INVALID_AUTH = "28";
+
+  /** SQLSTATE {@code 3D000}: PostgreSQL {@code invalid_catalog_name} (database does not exist). */
+  private static final String SQLSTATE_INVALID_CATALOG_NAME = "3D000";
+
+  /** SQLSTATE {@code 57P03}: PostgreSQL {@code cannot_connect_now}. */
+  private static final String SQLSTATE_CANNOT_CONNECT_NOW = "57P03";
+
+  /** MySQL error 1049: unknown database (reported with SQLSTATE {@code 42000}). */
+  private static final int MYSQL_UNKNOWN_DATABASE_ERROR_CODE = 1049;
+
+  /**
+   * MySQL error 1044: access denied for user to database (reported with SQLSTATE {@code 42000}).
+   */
+  private static final int MYSQL_DB_ACCESS_DENIED_ERROR_CODE = 1044;
+
+  /** H2 error 90146 / 90013: database not found (for example with {@code IFEXISTS=TRUE}). */
+  private static final int H2_DATABASE_NOT_FOUND_ERROR_CODE = 90146;
+
+  private static final int H2_DATABASE_NOT_FOUND_LEGACY_ERROR_CODE = 90013;
+
+  /** Prefix used by Iceberg's {@link JdbcClientPool#newClient} when opening a connection fails. */
+  private static final String JDBC_CLIENT_POOL_FAILED_TO_CONNECT_PREFIX = "Failed to connect:";
 
   private static final String GCS_CLOUD_PLATFORM_SCOPE =
       "https://www.googleapis.com/auth/cloud-platform";
@@ -209,13 +238,8 @@ public class IcebergCatalogUtil {
       jdbcCatalog.setConf(hdfsConfiguration);
       jdbcCatalog.initialize(icebergCatalogName, properties);
     } catch (UncheckedSQLException e) {
-      Throwable cause = e.getCause();
-      if (cause instanceof SQLException) {
-        String sqlState = ((SQLException) cause).getSQLState();
-        if (SQLSTATE_INVALID_AUTHORIZATION.equals(sqlState)
-            || SQLSTATE_INVALID_PASSWORD.equals(sqlState)) {
-          throw new ConnectionFailedException(e, e.getMessage());
-        }
+      if (isJdbcConnectionFailure(e)) {
+        throw new ConnectionFailedException(e, "%s", jdbcConnectionFailureMessage(e));
       }
       if (!isConcurrentViewMigrationConflict(e)) {
         throw e;
@@ -234,9 +258,104 @@ public class IcebergCatalogUtil {
           new JdbcCatalogWithMetadataLocationSupport(
               icebergConfig.get(IcebergConfig.JDBC_INIT_TABLES));
       jdbcCatalog.setConf(hdfsConfiguration);
-      jdbcCatalog.initialize(icebergCatalogName, properties);
+      try {
+        jdbcCatalog.initialize(icebergCatalogName, properties);
+      } catch (UncheckedSQLException retryException) {
+        if (isJdbcConnectionFailure(retryException)) {
+          throw new ConnectionFailedException(
+              retryException, "%s", jdbcConnectionFailureMessage(retryException));
+        }
+        throw retryException;
+      }
     }
     return jdbcCatalog;
+  }
+
+  /**
+   * Whether an {@link UncheckedSQLException} from {@code JdbcCatalog.initialize} represents a JDBC
+   * connection, authentication, or missing-database failure rather than a post-connect DDL or
+   * schema initialization error.
+   *
+   * @param e the exception thrown by catalog initialization
+   * @return {@code true} if the failure should be reported as {@link ConnectionFailedException}
+   */
+  @VisibleForTesting
+  static boolean isJdbcConnectionFailure(UncheckedSQLException e) {
+    if (e == null) {
+      return false;
+    }
+    if (isFromJdbcClientPoolConnect(e)) {
+      return true;
+    }
+    Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+    for (Throwable current = e.getCause();
+        current != null && visited.add(current);
+        current = current.getCause()) {
+      if (current instanceof SQLException && isConnectionSqlException((SQLException) current)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Extracts a client-safe failure message for a JDBC connection failure without forwarding
+   * Iceberg's {@code "Failed to connect: <jdbc-uri>"} wrapper message.
+   *
+   * @param e the connection failure
+   * @return the underlying SQL error message if present, or a generic connection failure message
+   */
+  @VisibleForTesting
+  static String jdbcConnectionFailureMessage(UncheckedSQLException e) {
+    if (e != null) {
+      Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+      for (Throwable current = e.getCause();
+          current != null && visited.add(current);
+          current = current.getCause()) {
+        if (current instanceof SQLException && StringUtils.isNotBlank(current.getMessage())) {
+          return current.getMessage();
+        }
+      }
+    }
+    return "Failed to connect to Iceberg JDBC catalog";
+  }
+
+  private static boolean isFromJdbcClientPoolConnect(UncheckedSQLException e) {
+    String message = e.getMessage();
+    if (message != null && message.startsWith(JDBC_CLIENT_POOL_FAILED_TO_CONNECT_PREFIX)) {
+      return true;
+    }
+    for (StackTraceElement frame : e.getStackTrace()) {
+      if (JdbcClientPool.class.getName().equals(frame.getClassName())
+          && "newClient".equals(frame.getMethodName())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean isConnectionSqlException(SQLException sqlException) {
+    Set<SQLException> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+    for (SQLException current = sqlException;
+        current != null && visited.add(current);
+        current = current.getNextException()) {
+      String sqlState = current.getSQLState();
+      if (sqlState != null
+          && (sqlState.startsWith(SQLSTATE_CLASS_CONNECTION)
+              || sqlState.startsWith(SQLSTATE_CLASS_INVALID_AUTH)
+              || SQLSTATE_INVALID_CATALOG_NAME.equals(sqlState)
+              || SQLSTATE_CANNOT_CONNECT_NOW.equals(sqlState))) {
+        return true;
+      }
+      int errorCode = current.getErrorCode();
+      if (errorCode == MYSQL_UNKNOWN_DATABASE_ERROR_CODE
+          || errorCode == MYSQL_DB_ACCESS_DENIED_ERROR_CODE
+          || errorCode == H2_DATABASE_NOT_FOUND_ERROR_CODE
+          || errorCode == H2_DATABASE_NOT_FOUND_LEGACY_ERROR_CODE) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**

@@ -20,10 +20,12 @@ package org.apache.gravitino.server.web.filter;
 
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.CREATE_TABLE_AUTHORIZATION_EXPRESSION;
 
+import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.exceptions.ForbiddenException;
+import org.apache.gravitino.iceberg.common.utils.IcebergTableLocationResolver;
 import org.apache.gravitino.iceberg.service.IcebergRESTUtils;
 import org.apache.gravitino.server.web.filter.BaseMetadataAuthorizationMethodInterceptor.AuthorizationHandler;
 import org.apache.iceberg.rest.requests.CreateTableRequest;
@@ -49,9 +51,11 @@ public class CreateTableAuthzHandler implements AuthorizationHandler {
         identifiers, CREATE_TABLE_AUTHORIZATION_EXPRESSION, EntityType.SCHEMA)) {
       throw new ForbiddenException("Not authorized to create table in the requested schema");
     }
-    if (request.location() != null) {
-      IcebergTableLocationAuthzHelper.authorizeLocation(
-          identifiers, request.name(), request.location());
+    List<String> locations =
+        IcebergTableLocationResolver.extractStorageLocations(
+            request.location(), request.properties());
+    if (!locations.isEmpty()) {
+      IcebergTableLocationAuthzHelper.authorizeLocations(identifiers, request.name(), locations);
     }
   }
 

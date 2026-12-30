@@ -27,6 +27,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ObjectArrays;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.apache.commons.lang3.tuple.Pair;
@@ -35,11 +36,14 @@ import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.connector.CatalogOperations;
+import org.apache.gravitino.connector.SupportsSystemTable;
 import org.apache.gravitino.connector.SupportsTableNameResolution;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.connector.capability.CapabilityResult;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.NotFoundException;
+import org.apache.gravitino.exceptions.NotInUseException;
 import org.apache.gravitino.file.FilesetChange;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.model.ModelChange;
@@ -104,6 +108,38 @@ public class CapabilityHelpers {
     } catch (RuntimeException e) {
       throw new RuntimeException(
           "Failed to resolve physical table name for: " + normalizedIdent, e);
+    }
+  }
+
+  /**
+   * Resolves a system (or branch) table identifier to its owning base table identifier when the
+   * catalog implements {@link SupportsSystemTable}; otherwise returns {@link Optional#empty()}.
+   *
+   * @param tableIdent the requested table identifier ({@code metalake.catalog.schema.table})
+   * @param catalogManager the catalog manager used to reach the catalog operations
+   * @return the owning base table identifier, or {@link Optional#empty()} if the table is a normal
+   *     table or the catalog does not expose system tables
+   */
+  public static Optional<NameIdentifier> resolveSystemTableBase(
+      NameIdentifier tableIdent, CatalogManager catalogManager) {
+    if (tableIdent == null || catalogManager == null) {
+      return Optional.empty();
+    }
+    NameIdentifier catalogIdent = getCatalogIdentifier(tableIdent);
+    try {
+      return Optional.ofNullable(
+              catalogManager.doWithCatalog(
+                  catalogIdent,
+                  catalog -> {
+                    CatalogOperations catalogOps = catalog.ops();
+                    if (catalogOps instanceof SupportsSystemTable) {
+                      return ((SupportsSystemTable) catalogOps).resolveBaseTable(tableIdent);
+                    }
+                    return Optional.<NameIdentifier>empty();
+                  }))
+          .orElse(Optional.empty());
+    } catch (NotFoundException | NotInUseException e) {
+      return Optional.empty();
     }
   }
 

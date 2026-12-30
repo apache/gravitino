@@ -78,13 +78,17 @@ public class LoadTableAuthorizationExecutor extends CommonAuthorizerExecutor {
 
   @Override
   public boolean execute(AuthorizationRequestContext authorizationRequestContext) throws Exception {
-    if (super.execute(authorizationRequestContext)) {
+    Map<Entity.EntityType, NameIdentifier> authzContext =
+        TableAuthorizationHelper.resolveSystemTableContext(metadataContext);
+    authorizationRequestContext.setOriginalAuthorizationExpression(expression);
+    if (authorizationExpressionEvaluator.evaluate(
+        authzContext, pathParams, authorizationRequestContext, entityType)) {
       return true;
     }
 
     if (allowCheckExistenceEvaluator == null
         || !allowCheckExistenceEvaluator.evaluate(
-            metadataContext, pathParams, authorizationRequestContext, entityType)) {
+            authzContext, pathParams, authorizationRequestContext, entityType)) {
       return false;
     }
 

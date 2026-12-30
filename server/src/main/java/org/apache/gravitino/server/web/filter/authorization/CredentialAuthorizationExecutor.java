@@ -61,7 +61,11 @@ public class CredentialAuthorizationExecutor extends CommonAuthorizerExecutor {
 
   @Override
   public boolean execute(AuthorizationRequestContext context) throws Exception {
-    boolean authorized = super.execute(context);
+    Map<Entity.EntityType, NameIdentifier> authzContext =
+        TableAuthorizationHelper.resolveSystemTableContext(metadataContext);
+    context.setOriginalAuthorizationExpression(expression);
+    boolean authorized =
+        authorizationExpressionEvaluator.evaluate(authzContext, pathParams, context, entityType);
     if (!authorized || entityType.filter(Entity.EntityType.CATALOG.name()::equals).isEmpty()) {
       return authorized;
     }
