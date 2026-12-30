@@ -258,6 +258,10 @@ Catalog[] catalogDescriptors = client.listCatalogsInfo(false);
 Use an [initialized Python client](./how-to-use-python-client.md) with read access to the
 metalake and its catalogs. The code that creates the client should close it after use.
 Use `client.list_catalogs()` for names or `client.list_catalogs_info()` for full details.
+
+The Python client currently supports RELATIONAL, FILESET, and MODEL catalogs. If a visible
+catalog has an unsupported type, `list_catalogs_info()` raises `NotImplementedError`.
+
 To resolve properties for just one catalog, load it by name after discovery:
 
 ```python
