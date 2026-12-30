@@ -288,6 +288,7 @@ A direct job submission carries its own `jobConf`. This is `builtin-iceberg-upda
   "table_identifier": "db.t1",
   "update_mode": "all",
   "updater_options": "{\"gravitino_uri\":\"http://localhost:8090\",\"metalake\":\"test\",\"statistics_updater\":\"gravitino-statistics-updater\",\"metrics_updater\":\"gravitino-metrics-updater\",\"gravitino.optimizer.jdbcMetrics.jdbcUrl\":\"jdbc:postgresql://localhost:5432/optimizer\",\"gravitino.optimizer.jdbcMetrics.jdbcUser\":\"postgres\",\"gravitino.optimizer.jdbcMetrics.jdbcPassword\":\"postgres\",\"gravitino.optimizer.jdbcMetrics.jdbcDriver\":\"org.postgresql.Driver\",\"auth_type\":\"basic\",\"username\":\"admin\",\"password\":\"YourSecureGravitinoPassword\"}",
+  "options": "{\"target-file-size-bytes\":\"134217728\"}",
   "spark_conf": "{\"spark.hadoop.fs.defaultFS\":\"file:///\"}",
   "spark_master": "local[2]",
   "spark_executor_instances": "1",
@@ -360,7 +361,7 @@ Create a policy through `POST /api/metalakes/{metalake}/policies`:
 ```
 
 Associate the policy with a tag and attach that tag to the target table, schema, or catalog.
-Threshold fields (`minDataFileMse`, `minDeleteFileNumber`, `rewriteStrategy`, and related options)
+Threshold fields (`targetFileSizeBytes`, `tolerance`, `minDeleteFileNumber`, `rewriteStrategy`, and related options)
 are documented in [Iceberg Compaction Policy](../iceberg-compaction-policy.md). Use
 `submit-strategy-jobs --strategy-name iceberg_compaction_default`. Submission and verification
 examples are under [Rewrite Data Files](./optimizer-cli-reference.md#rewrite-data-files).

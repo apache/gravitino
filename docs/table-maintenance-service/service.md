@@ -180,18 +180,34 @@ metrics.
 
 Before and after inventory comes from Spark SQL on the Iceberg `files` metadata table.
 `custom-data-mse-ratio` is computed in the job as
-`custom-data-file-mse / minDataFileMse` (policy field). It is stored as a JSON number
+`custom-data-file-mse / minDataFileMse`, where `minDataFileMse` is the derived trigger
+threshold from `targetFileSizeBytes` and `tolerance`. It is stored as a JSON number
 (`double`) for display; `minDataFileMse` itself is not stored as a metric.
 
-| Phase            | Key                         | Source                                      |
-| ---------------- | --------------------------- | ------------------------------------------- |
-| Before and After | `custom-data-file-mse`      | File inventory (also drives `trigger-expr`) |
-| Before and After | `custom-delete-file-number` | File inventory                              |
-| Before and After | `custom-avg-file-size`      | File inventory                              |
-| Before and After | `custom-total-file-size`    | File inventory                              |
-| Before and After | `custom-file-number`        | File inventory                              |
-| Before and After | `custom-small-file-number`  | File inventory (files smaller than 32 MiB)  |
-| Before and After | `custom-data-mse-ratio`     | `custom-data-file-mse / minDataFileMse`     |
+After before-metrics are reported, the Spark job evaluates `trigger-expr`.
+An unpartitioned table uses the table-level inventory.
+A partitioned table evaluates each partition separately and rewrites only the matching partitions.
+The rewrite `where` clause is built with the same helper as `builtin-iceberg-rewrite-data-files`.
+A caller-supplied `where` keeps that predicate and does not add matching-partition filters.
+`rewrite-all=true` rewrites the whole table.
+Before and after metrics stay table-level.
+If `trigger-expr` is false, the job skips rewrite and does not report after-metrics.
+
+| Phase            | Key                          | Source                                                    |
+| ---------------- | ---------------------------- | --------------------------------------------------------- |
+| Before and After | `custom-data-file-mse`       | File inventory (also drives `trigger-expr`)               |
+| Before and After | `custom-delete-file-number`  | File inventory (also drives `trigger-expr`)               |
+| Before and After | `custom-data-file-number`    | Data file inventory                                       |
+| Before and After | `custom-data-total-size`     | Data file inventory                                       |
+| Before and After | `custom-data-small-number`   | Data file inventory (data files smaller than 32 MiB)      |
+| Before and After | `custom-data-avg-size`       | Data file inventory                                       |
+| Before and After | `custom-rewrite-file-number` | Rewrite-eligible data files (also drives `trigger-expr`)  |
+| Before and After | `custom-rewrite-total-size`  | Rewrite-eligible data size (also drives `trigger-expr`)   |
+| Before and After | `custom-avg-file-size`       | File inventory                                            |
+| Before and After | `custom-total-file-size`     | File inventory                                            |
+| Before and After | `custom-file-number`         | File inventory                                            |
+| Before and After | `custom-small-file-number`   | File inventory (files smaller than 32 MiB)                |
+| Before and After | `custom-data-mse-ratio`      | `custom-data-file-mse / minDataFileMse`                   |
 
 #### Manifest rewrite (`system_iceberg_rewrite_manifests`)
 

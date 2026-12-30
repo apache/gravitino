@@ -20,6 +20,7 @@
 package org.apache.gravitino.maintenance.optimizer.recommender.handler;
 
 import com.google.common.base.Preconditions;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -107,6 +108,33 @@ public abstract class BaseExpressionStrategyHandler implements StrategyHandler {
   }
 
   /**
+   * Whether evaluation may submit a job without using the score as a gate.
+   *
+   * @return {@code true} to ignore score when deciding whether to submit
+   */
+  protected boolean ignoreScoreForExecution() {
+    return false;
+  }
+
+  /**
+   * Whether partitioned evaluation should rewrite the whole table instead of selected partitions.
+   *
+   * @return {@code true} to submit a whole-table rewrite
+   */
+  protected boolean forceWholeTableRewrite() {
+    return false;
+  }
+
+  /**
+   * Returns the strategy currently being evaluated.
+   *
+   * @return initialized strategy
+   */
+  protected Strategy strategy() {
+    return strategy;
+  }
+
+  /**
    * Build the execution context for the selected partitions.
    *
    * @param nameIdentifier target table identifier
@@ -157,8 +185,8 @@ public abstract class BaseExpressionStrategyHandler implements StrategyHandler {
   }
 
   private StrategyEvaluation evaluateForNonPartitionTable() {
-    long score = evaluateLong(scoreExpression(strategy), List.of());
-    if (score <= 0) {
+    long score = scoreForExecution(evaluateLong(scoreExpression(strategy), List.of()));
+    if (skipForScore(score)) {
       return StrategyEvaluation.NO_EXECUTION;
     }
     JobExecutionContext jobContext =
@@ -196,6 +224,9 @@ public abstract class BaseExpressionStrategyHandler implements StrategyHandler {
   }
 
   private StrategyEvaluation evaluateForPartitionTable() {
+    if (forceWholeTableRewrite()) {
+      return evaluateWholeTableRewrite();
+    }
     List<PartitionScore> partitionScores = getTopPartitionScores(maxPartitionNum());
     if (partitionScores.isEmpty()) {
       return StrategyEvaluation.NO_EXECUTION;
@@ -207,6 +238,33 @@ public abstract class BaseExpressionStrategyHandler implements StrategyHandler {
             nameIdentifier, strategy, tableMetadata, partitions, strategy.jobOptions());
     long tableScore = getTableScoreFromPartitions(partitionScores);
     return new StrategyEvaluationImpl(tableScore, jobContext);
+  }
+
+  private StrategyEvaluation evaluateWholeTableRewrite() {
+    if (partitionStatistics.isEmpty()) {
+      return StrategyEvaluation.NO_EXECUTION;
+    }
+    List<PartitionScore> partitionScores = scoreAllPartitions();
+    long tableScore = scoreForExecution(getTableScoreFromPartitions(partitionScores));
+    if (skipForScore(tableScore)) {
+      return StrategyEvaluation.NO_EXECUTION;
+    }
+    JobExecutionContext jobContext =
+        buildJobExecutionContext(
+            nameIdentifier, strategy, tableMetadata, List.of(), strategy.jobOptions());
+    return new StrategyEvaluationImpl(tableScore, jobContext);
+  }
+
+  private boolean skipForScore(long score) {
+    return !ignoreScoreForExecution() && score <= 0;
+  }
+
+  private long scoreForExecution(long score) {
+    // Recommender drops negative scores. Forced execution still needs a non-negative rank value.
+    if (ignoreScoreForExecution() && score < 0) {
+      return 0L;
+    }
+    return score;
   }
 
   private ScoreMode partitionTableScoreMode() {
@@ -320,6 +378,16 @@ public abstract class BaseExpressionStrategyHandler implements StrategyHandler {
         });
 
     return scoreQueue.stream().sorted(PARTITION_SCORE_ORDER).collect(Collectors.toList());
+  }
+
+  private List<PartitionScore> scoreAllPartitions() {
+    List<PartitionScore> scores = new ArrayList<>();
+    partitionStatistics.forEach(
+        (partitionPath, statistics) ->
+            scores.add(
+                new PartitionScore(
+                    partitionPath, evaluateLong(scoreExpression(strategy), statistics))));
+    return scores;
   }
 
   @Value
