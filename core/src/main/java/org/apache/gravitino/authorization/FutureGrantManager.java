@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.authorization;
 
+import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import java.io.IOException;
@@ -77,6 +78,7 @@ public class FutureGrantManager {
 
       Map<UserEntity, Set<RoleEntity>> userGrantRoles = Maps.newHashMap();
       Map<GroupEntity, Set<RoleEntity>> groupGrantRoles = Maps.newHashMap();
+      List<RoleEntity> futureGrantRoles = Lists.newArrayList();
       List<RoleEntity> roles =
           entityStore
               .relationOperations()
@@ -101,6 +103,8 @@ public class FutureGrantManager {
         if (!supportsFutureGrant) {
           continue;
         }
+
+        futureGrantRoles.add(role);
 
         List<UserEntity> users =
             entityStore
@@ -133,6 +137,14 @@ public class FutureGrantManager {
           Set<RoleEntity> roleSet = groupGrantRoles.computeIfAbsent(group, k -> Sets.newHashSet());
           roleSet.add(role);
         }
+      }
+
+      // Create the role in the new catalog's authorization plugin first, so its privileges
+      // are written there (for example as Ranger policy items) even when the role has no
+      // users or groups yet. Granting the role to members alone does not write them.
+      for (RoleEntity role : futureGrantRoles) {
+        authorizationPlugin.onRoleCreated(
+            AuthorizationUtils.filterSecurableObjects(role, metalake, catalog.name()));
       }
 
       for (Map.Entry<UserEntity, Set<RoleEntity>> entry : userGrantRoles.entrySet()) {
