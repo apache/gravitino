@@ -240,12 +240,18 @@ Lakehouse catalog supports catalog-level schema refresh modes:
 Use `VERSION_CHECK` only when tables may be modified directly through the Lance path outside
 Gravitino. It adds a dataset version check to every `loadTable` call.
 
-:::note Zero-column Lance dataset
-If a Lance dataset genuinely has no columns, `DECLARED_AND_EMPTY` mode records the checked dataset
-version (`lance.version`) on the first `loadTable` call. Subsequent loads skip opening the dataset
-as long as the stored version is unchanged. Before recording a new version, Lance table
-alterations recheck an empty stored schema and abort if it cannot be loaded, so incomplete column
-metadata is not associated with the latest dataset version.
+:::note Empty stored columns
+In `DECLARED_AND_EMPTY` mode, each `loadTable` opens the dataset and reads its schema while
+Gravitino has no stored columns, even if `lance.version` is current. This lets Gravitino recover
+missing column metadata and discover columns added by an external writer. For a non-declared
+table whose dataset still has no columns, Gravitino updates `lance.version` only if it is missing
+or has changed. Repeated loads at the same version still access storage.
+
+In `VERSION_CHECK` mode, ordinary loads of non-declared tables skip the schema read when the
+version matches, even if the stored column list is empty.
+
+In both modes, `alterTable` rechecks an empty stored schema before changing the dataset and
+aborts if it cannot read the schema.
 :::
 
 ### Table Operations
