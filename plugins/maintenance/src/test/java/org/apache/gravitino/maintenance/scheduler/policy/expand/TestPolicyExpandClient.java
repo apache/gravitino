@@ -103,11 +103,11 @@ class TestPolicyExpandClient extends TestJDBCBackend {
 
   @Test
   void testOnceAMinuteAndSlowerCronsAreAccepted() {
-    Assertions.assertDoesNotThrow(() -> PolicyExpandClient.nextExecution("0 * * * * ?"));
-    Assertions.assertDoesNotThrow(() -> PolicyExpandClient.nextExecution("0 */5 * * * ?"));
-    Assertions.assertDoesNotThrow(() -> PolicyExpandClient.nextExecution("15 0 2 * * ?"));
-    Assertions.assertDoesNotThrow(() -> PolicyExpandClient.nextExecution("0-0 * * * * ?"));
-    Instant next = PolicyExpandClient.nextExecution("0 0 2 * * ?");
+    Assertions.assertDoesNotThrow(() -> PolicyExpandClient.nextExecution("0 * * * * ?", "UTC"));
+    Assertions.assertDoesNotThrow(() -> PolicyExpandClient.nextExecution("0 */5 * * * ?", "UTC"));
+    Assertions.assertDoesNotThrow(() -> PolicyExpandClient.nextExecution("15 0 2 * * ?", "UTC"));
+    Assertions.assertDoesNotThrow(() -> PolicyExpandClient.nextExecution("0-0 * * * * ?", "UTC"));
+    Instant next = PolicyExpandClient.nextExecution("0 0 2 * * ?", "UTC");
     Assertions.assertTrue(next.isAfter(Instant.now()));
   }
 
@@ -124,7 +124,7 @@ class TestPolicyExpandClient extends TestJDBCBackend {
   private static void assertRejected(String cron) {
     IllegalArgumentException error =
         Assertions.assertThrows(
-            IllegalArgumentException.class, () -> PolicyExpandClient.nextExecution(cron));
+            IllegalArgumentException.class, () -> PolicyExpandClient.nextExecution(cron, "UTC"));
     Assertions.assertTrue(
         error.getMessage().contains("once a minute"),
         () -> "unexpected message for " + cron + ": " + error.getMessage());
@@ -139,7 +139,7 @@ class TestPolicyExpandClient extends TestJDBCBackend {
   }
 
   private static void schedule(PolicyExpandClient writer, long policyId, String cron) {
-    writer.scheduleAt(policyId, PolicyExpandClient.nextExecution(cron));
+    writer.scheduleAt(policyId, PolicyExpandClient.nextExecution(cron, "UTC"));
   }
 
   private static Instant executionTime(PolicyExpandClient expandClient, long policyId) {

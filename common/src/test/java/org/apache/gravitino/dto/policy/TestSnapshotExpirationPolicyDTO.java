@@ -127,7 +127,9 @@ class TestSnapshotExpirationPolicyDTO {
     "commitTrigger,1",
     "commitTrigger,\"false\"",
     "timeTrigger,1",
-    "timeTrigger,true",
+    "timeTrigger,\"true\"",
+    "cronTab,true",
+    "timeZone,1",
     "jobOptions,1",
     "updaterOptions,true"
   })

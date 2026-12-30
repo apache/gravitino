@@ -1110,6 +1110,8 @@ public class TestPOConverters {
             IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
             ImmutableMap.of("target-file-size-bytes", "134217728"),
             null,
+            null,
+            null,
             true,
             3_600_000L,
             ImmutableMap.of("spark.executor.memory", "4g"),
@@ -1153,7 +1155,9 @@ public class TestPOConverters {
             7L,
             "s3://bucket/table/data",
             true,
+            true,
             "0 0 3 * * ?",
+            "UTC",
             null,
             null,
             ImmutableMap.of("spark.executor.cores", "2"),
@@ -1178,6 +1182,8 @@ public class TestPOConverters {
       throws JsonProcessingException {
     PolicyContent content =
         PolicyContents.icebergRewriteManifests(
+            null,
+            null,
             null,
             null,
             null,
@@ -1230,7 +1236,9 @@ public class TestPOConverters {
             14L,
             5L,
             true,
+            true,
             "0 0 4 * * ?",
+            "UTC",
             null,
             null,
             ImmutableMap.of("spark.driver.memory", "1g"),

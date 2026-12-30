@@ -43,8 +43,8 @@ import org.apache.gravitino.policy.PolicyExecutionSpec;
  *
  * <p>Follows the same idea as {@link JsonUtils.DistributionSerializer}: keep an immutable composed
  * value in memory, and map it to or from the flat wire/persistence keys ({@code timeTrigger},
- * {@code commitTrigger}, {@code minIntervalMs}, {@code jobOptions}, {@code updaterOptions}) without
- * nesting an {@code executionSpec} object.
+ * {@code cronTab}, {@code timeZone}, {@code commitTrigger}, {@code minIntervalMs}, {@code
+ * jobOptions}, {@code updaterOptions}) without nesting an {@code executionSpec} object.
  */
 public final class ExecutablePolicyContentSerde {
 
@@ -88,7 +88,13 @@ public final class ExecutablePolicyContentSerde {
       return;
     }
     if (spec.timeTrigger() != null) {
-      gen.writeStringField("timeTrigger", spec.timeTrigger());
+      gen.writeBooleanField("timeTrigger", spec.timeTrigger());
+    }
+    if (spec.cronTab() != null) {
+      gen.writeStringField("cronTab", spec.cronTab());
+    }
+    if (spec.timeZone() != null) {
+      gen.writeStringField("timeZone", spec.timeZone());
     }
     if (spec.commitTrigger() != null) {
       gen.writeBooleanField("commitTrigger", spec.commitTrigger());
@@ -115,13 +121,15 @@ public final class ExecutablePolicyContentSerde {
         node != null && node.isObject(),
         "Cannot parse execution peers from invalid JSON: %s",
         node);
-    String timeTrigger = textOrNull(node, "timeTrigger");
+    Boolean timeTrigger = booleanOrNull(node, "timeTrigger");
+    String cronTab = textOrNull(node, "cronTab");
+    String timeZone = textOrNull(node, "timeZone");
     Boolean commitTrigger = booleanOrNull(node, "commitTrigger");
     Long minIntervalMs = longOrNull(node, "minIntervalMs");
     Map<String, String> jobOptions = stringMapOrNull(node, "jobOptions");
     Map<String, String> updaterOptions = stringMapOrNull(node, "updaterOptions");
     return PolicyExecutionSpec.of(
-        timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
+        timeTrigger, cronTab, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
   }
 
   /**
@@ -200,7 +208,9 @@ public final class ExecutablePolicyContentSerde {
               textOrNull(node, "rewriteStrategy"),
               textOrNull(node, "sortOrder"),
               stringMapOrNull(node, "rewriteOptions"),
-              textOrNull(node, "timeTrigger"),
+              booleanOrNull(node, "timeTrigger"),
+              textOrNull(node, "cronTab"),
+              textOrNull(node, "timeZone"),
               booleanOrNull(node, "commitTrigger"),
               longOrNull(node, "minIntervalMs"),
               stringMapOrNull(node, "jobOptions"),
@@ -254,7 +264,9 @@ public final class ExecutablePolicyContentSerde {
               textOrNull(node, "location"),
               dryRun,
               booleanOrNull(node, "prefixListing"),
-              textOrNull(node, "timeTrigger"),
+              booleanOrNull(node, "timeTrigger"),
+              textOrNull(node, "cronTab"),
+              textOrNull(node, "timeZone"),
               booleanOrNull(node, "commitTrigger"),
               longOrNull(node, "minIntervalMs"),
               stringMapOrNull(node, "jobOptions"),
@@ -297,7 +309,9 @@ public final class ExecutablePolicyContentSerde {
           longOrNull(node, "manifestCountThreshold"),
           integerOrNull(node, "specId"),
           booleanOrNull(node, "useCaching"),
-          textOrNull(node, "timeTrigger"),
+          booleanOrNull(node, "timeTrigger"),
+          textOrNull(node, "cronTab"),
+          textOrNull(node, "timeZone"),
           booleanOrNull(node, "commitTrigger"),
           longOrNull(node, "minIntervalMs"),
           stringMapOrNull(node, "jobOptions"),
@@ -336,7 +350,9 @@ public final class ExecutablePolicyContentSerde {
           longOrNull(node, "olderThanDays"),
           longOrNull(node, "retainLast"),
           booleanOrNull(node, "streamResults"),
-          textOrNull(node, "timeTrigger"),
+          booleanOrNull(node, "timeTrigger"),
+          textOrNull(node, "cronTab"),
+          textOrNull(node, "timeZone"),
           booleanOrNull(node, "commitTrigger"),
           longOrNull(node, "minIntervalMs"),
           stringMapOrNull(node, "jobOptions"),
@@ -357,7 +373,10 @@ public final class ExecutablePolicyContentSerde {
     if (!node.has(property) || node.get(property).isNull()) {
       return null;
     }
-    return node.get(property).asBoolean();
+    JsonNode value = node.get(property);
+    Preconditions.checkArgument(
+        value.isBoolean(), "Cannot parse boolean property %s from: %s", property, value);
+    return value.asBoolean();
   }
 
   @Nullable

@@ -175,14 +175,15 @@ framework. Read policy first, then scheduling.
 
 TMS reuses the existing metalake Policy APIs and does **not** add
 `/api/maintenance/table/policies`. Each policy covers **one** maintenance type. A policy may
-enable **at most one** trigger mode: a non-blank `timeTrigger` **or** `commitTrigger=true`
+enable **at most one** trigger mode: `timeTrigger=true` **or** `commitTrigger=true`
 (not both). Create/alter and `PolicyExecutionSpec.of` reject the combination.
 
 #### 5.1.1 Evaluate triggers (`commitTrigger` XOR `timeTrigger`)
 
 Triggers are **flat** peers on policy content (same JSON object as `jobOptions` /
-`updaterOptions` / `rewriteOptions` / `minIntervalMs`): `commitTrigger` (boolean) and
-`timeTrigger` (cron string). Operators edit that versioned content through Policy APIs.
+`updaterOptions` / `rewriteOptions` / `minIntervalMs`): `commitTrigger` (boolean),
+`timeTrigger` (boolean), plus `cronTab` and `timeZone` when the time trigger is on.
+Operators edit that versioned content through Policy APIs.
 `policy_meta` only holds identity and attachment. The `scheduled_*_tasks` tables are runtime
 state for db-scheduler — not where operators set triggers.
 
@@ -192,7 +193,7 @@ only one:
 | Wire field             | Runtime path                             | Which types                                     |
 | ---------------------- | ---------------------------------------- | ----------------------------------------------- |
 | `commitTrigger=true`   | IRC → **commit-job** only (skips expand) | Compaction / manifest-rewrite / snapshot-expiry |
-| `timeTrigger`          | **policy-expand** → cron-job             | All four types                                  |
+| `timeTrigger=true`     | **policy-expand** → cron-job             | All four types                                  |
 
 **`commitTrigger`** runs after a successful Iceberg commit through IRC. That fits types that
 rewrite or expire data and metadata from the commit stream. **`orphan-cleanup` does not:**
@@ -203,13 +204,13 @@ too heavy. Create/alter rejects `commitTrigger = true` for orphan-cleanup; that 
 **`minIntervalMs`** is the cooldown for **that policy's type** after `MAX(finished_at)`
 on `table_maintenance_job` for `(table, policy)`. It is allowed only with
 `commitTrigger=true`. Server conf and code defaults are lower-priority fallbacks for
-`commitTrigger=true` policies that omit it. Scheduled (`timeTrigger`) expand/cron paths have **no**
+`commitTrigger=true` policies that omit it. Scheduled (`timeTrigger=true`) expand/cron paths have **no**
 `minIntervalMs` logic; overlap is blocked by in-flight / already-queued checks only.
 
-**`timeTrigger` cron:** the string is stored as-is on the policy API. Syntax and time-zone
-rules are owned by the TMS / db-scheduler registration path (not re-validated with a second
-parser in `api`). Examples below use a typical six-field Quartz-style form; align examples
-with the scheduler contract when registration validation is wired.
+**`cronTab`:** the Quartz string is stored as-is on the policy API. Cron syntax is owned by
+the TMS / db-scheduler registration path (not re-validated with a second parser in `api`).
+**`timeZone`** is an IANA zone id checked as a JDK `ZoneId`. Examples below use a typical
+six-field Quartz-style form.
 
 Example commitTrigger content:
 
@@ -231,17 +232,19 @@ Example scheduled content:
 ```json
 {
   "rewriteOptions": { "target-file-size-bytes": "536870912" },
-  "timeTrigger": "0 0 2 * * ?"
+  "timeTrigger": true,
+  "cronTab": "0 0 2 * * ?",
+  "timeZone": "UTC"
 }
 ```
 
-| Field            | Runtime effect                                                         |
-| ---------------- | ---------------------------------------------------------------------- |
-| `commitTrigger`  | IRC upserts commit-job; commit pool submits one chained Job            |
-| `timeTrigger`    | Sets / refreshes next `policy-expand` due time                         |
+| Field            | Runtime effect                                                              |
+| ---------------- | --------------------------------------------------------------------------- |
+| `commitTrigger`  | IRC upserts commit-job; commit pool submits one chained Job                 |
+| `timeTrigger`    | Enables the time path; `cronTab`/`timeZone` set the next expand due         |
 | `minIntervalMs`  | Cooldown for this policy's type when `commitTrigger=true`; highest when set |
-| `jobOptions`     | Non-sensitive Spark / IRC client props (`uri`, `type`, memory, …)      |
-| `updaterOptions` | Non-sensitive Gravitino updater props (`gravitino_uri`, `metalake`, …) |
+| `jobOptions`     | Non-sensitive Spark / IRC client props (`uri`, `type`, memory, …)           |
+| `updaterOptions` | Non-sensitive Gravitino updater props (`gravitino_uri`, `metalake`, …)      |
 
 #### 5.1.2 Sensitive credentials
 
@@ -384,7 +387,7 @@ flowchart TD
   B --> C[Keep expand row; set next crontab]
 ```
 
-Example with `timeTrigger` `0 0 2 * * ?`: create inserts expand due next 02:00; at 02:00 expand inserts
+Example with `timeTrigger=true` and `cronTab` `0 0 2 * * ?`: create inserts expand due next 02:00 in `timeZone`; at 02:00 expand inserts
 many cron-jobs due now, then schedules itself for the next 02:00. Expand's due time is when
 **schedule** happens — not when Spark runs.
 
@@ -557,7 +560,7 @@ onCommit does not. HTTP / Kafka commit ingress is out of scope.
 `minIntervalMs` may be set on policy content only with `commitTrigger=true`. It
 applies to **that policy’s maintenance type** on the commit-job path. When omitted on a
 `commitTrigger=true` policy, fall back to `gravitino.conf` then the code default. Scheduled
-(`timeTrigger`) paths do not use it. Orphan cleanup cannot set `commitTrigger` and has **no**
+(`timeTrigger=true`) paths do not use it. Orphan cleanup cannot set `commitTrigger` and has **no**
 `minIntervalMs` peer or server cooldown config.
 
 | Task type          | Code-default `minIntervalMs` | Rationale                                         |

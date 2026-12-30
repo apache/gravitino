@@ -89,21 +89,22 @@ public final class PolicyExpandPlanner {
           MaintenancePolicyDefinitions.isMaintenance(policy.content()));
       return Optional.empty();
     }
-    String timeTrigger = MaintenancePolicyDefinitions.timeTrigger(policy.content());
-    if (timeTrigger == null || timeTrigger.isBlank()) {
-      LOG.info("Removing expand row for policy {} with blank timeTrigger", policyId);
+    if (!Boolean.TRUE.equals(MaintenancePolicyDefinitions.timeTrigger(policy.content()))) {
+      LOG.info("Removing expand row for policy {} without timeTrigger=true", policyId);
       return Optional.empty();
     }
 
     // Resolve next due before any cron-job writes so a bad crontab cannot leave orphans.
     final Instant nextDue;
     try {
-      nextDue = PolicyExpandClient.nextExecution(timeTrigger);
+      nextDue =
+          PolicyExpandClient.nextExecution(
+              MaintenancePolicyDefinitions.cronTab(policy.content()),
+              MaintenancePolicyDefinitions.timeZone(policy.content()));
     } catch (RuntimeException e) {
       LOG.warn(
-          "Removing expand row for policy {} with invalid timeTrigger {}: {}",
+          "Removing expand row for policy {} with invalid cronTab or timeZone: {}",
           policyId,
-          timeTrigger,
           e.toString());
       return Optional.empty();
     }

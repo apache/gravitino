@@ -125,7 +125,7 @@ public class IrcToCommitScheduleIT extends BaseIT {
         MaintenanceSchedulerITSupport.seedTaggedCompactionTable(
             client.loadMetalake(metalake),
             metalake,
-            /* timeTrigger= */ null,
+            /* cronTab= */ null,
             /* commitTrigger= */ true);
 
     NameIdentifier tableId =

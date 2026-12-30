@@ -167,12 +167,16 @@ public class TestMaintenanceMinIntervalConfigs {
                 IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
                 IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
                 IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS,
+                true,
                 "0 0 2 * * ?",
+                "UTC",
                 null,
                 null,
                 null,
                 null);
     Assertions.assertTrue(MaintenancePolicyDefinitions.isMaintenance(content));
-    Assertions.assertEquals("0 0 2 * * ?", MaintenancePolicyDefinitions.timeTrigger(content));
+    Assertions.assertEquals(Boolean.TRUE, MaintenancePolicyDefinitions.timeTrigger(content));
+    Assertions.assertEquals("0 0 2 * * ?", MaintenancePolicyDefinitions.cronTab(content));
+    Assertions.assertEquals("UTC", MaintenancePolicyDefinitions.timeZone(content));
   }
 }

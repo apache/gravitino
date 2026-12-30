@@ -46,7 +46,10 @@ class TestCompactionPolicyStrictTypes {
     "sortOrder,2",
     "sortOrder,true",
     "timeTrigger,1",
-    "timeTrigger,true",
+    "timeTrigger,\"true\"",
+    "timeTrigger,\"0 0 2 * * ?\"",
+    "cronTab,true",
+    "timeZone,1",
     "rewriteOptions,1",
     "jobOptions,1",
     "updaterOptions,true"

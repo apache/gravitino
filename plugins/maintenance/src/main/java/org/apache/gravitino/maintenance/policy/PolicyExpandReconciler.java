@@ -38,7 +38,7 @@ import org.slf4j.LoggerFactory;
  * tables. Lifecycle hooks cover later writes; startup must still converge existing state:
  *
  * <ul>
- *   <li><b>missing</b> — enabled maintenance policy with a valid {@code timeTrigger} but no expand
+ *   <li><b>missing</b> — enabled maintenance policy with {@code timeTrigger=true} but no expand
  *       task → insert the next due after now
  *   <li><b>wrong future due</b> — expand due is still in the future but does not match the policy
  *       cron → reschedule; invalid cron → remove that expand task only

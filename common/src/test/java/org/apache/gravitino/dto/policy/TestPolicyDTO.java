@@ -252,6 +252,8 @@ public class TestPolicyDTO {
             .withExecutionSpec(
                 PolicyExecutionSpec.of(
                     null,
+                    null,
+                    null,
                     true,
                     3_600_000L,
                     ImmutableMap.of("spark.executor.memory", "4g"),
@@ -295,6 +297,8 @@ public class TestPolicyDTO {
                     null,
                     null,
                     null,
+                    null,
+                    null,
                     ImmutableMap.of("spark.executor.memory", "4g"),
                     ImmutableMap.of("metalake", "ml")))
             .build();
@@ -313,7 +317,7 @@ public class TestPolicyDTO {
   public void testMaintenancePeerValidateOnDto() {
     PolicyContentDTO.IcebergOrphanFileRemovalContentDTO orphanOnCommit =
         PolicyContentDTO.IcebergOrphanFileRemovalContentDTO.builder()
-            .withExecutionSpec(PolicyExecutionSpec.of(null, true, null, null, null))
+            .withExecutionSpec(PolicyExecutionSpec.of(null, null, null, true, null, null, null))
             .build();
     IllegalArgumentException orphanEx =
         Assertions.assertThrows(IllegalArgumentException.class, orphanOnCommit::validate);
@@ -322,7 +326,8 @@ public class TestPolicyDTO {
     // Cron syntax is not validated on the policy API; scheduler registration parses it.
     PolicyContentDTO.IcebergCompactionContentDTO opaqueCron =
         PolicyContentDTO.IcebergCompactionContentDTO.builder()
-            .withExecutionSpec(PolicyExecutionSpec.of("a a a a a a", null, null, null, null))
+            .withExecutionSpec(
+                PolicyExecutionSpec.of(true, "a a a a a a", "UTC", null, null, null, null))
             .build();
     Assertions.assertDoesNotThrow(opaqueCron::validate);
   }
@@ -331,7 +336,7 @@ public class TestPolicyDTO {
   public void testRejectsExclusiveTriggerPeersOnCreateAndUpdate() throws JsonProcessingException {
     String bothTriggers =
         "{\"name\":\"p\",\"policyType\":\"system_iceberg_compaction\",\"enabled\":true,"
-            + "\"content\":{\"timeTrigger\":\"0 0 2 * * ?\",\"commitTrigger\":true}}";
+            + "\"content\":{\"timeTrigger\":true,\"cronTab\":\"0 0 2 * * ?\",\"timeZone\":\"UTC\",\"commitTrigger\":true}}";
     PolicyCreateRequest createBoth =
         JsonUtils.objectMapper().readValue(bothTriggers, PolicyCreateRequest.class);
     IllegalArgumentException createBothEx =
@@ -340,7 +345,7 @@ public class TestPolicyDTO {
 
     String minWithoutCommit =
         "{\"name\":\"p\",\"policyType\":\"system_iceberg_compaction\",\"enabled\":true,"
-            + "\"content\":{\"timeTrigger\":\"0 0 2 * * ?\",\"minIntervalMs\":1000}}";
+            + "\"content\":{\"timeTrigger\":true,\"cronTab\":\"0 0 2 * * ?\",\"timeZone\":\"UTC\",\"minIntervalMs\":1000}}";
     PolicyCreateRequest createMin =
         JsonUtils.objectMapper().readValue(minWithoutCommit, PolicyCreateRequest.class);
     IllegalArgumentException createMinEx =
@@ -349,7 +354,7 @@ public class TestPolicyDTO {
 
     String updateBoth =
         "{\"@type\":\"updateContent\",\"policyType\":\"system_iceberg_compaction\","
-            + "\"newContent\":{\"timeTrigger\":\"0 0 2 * * ?\",\"commitTrigger\":true}}";
+            + "\"newContent\":{\"timeTrigger\":true,\"cronTab\":\"0 0 2 * * ?\",\"timeZone\":\"UTC\",\"commitTrigger\":true}}";
     PolicyUpdateRequest update =
         JsonUtils.objectMapper().readValue(updateBoth, PolicyUpdateRequest.class);
     IllegalArgumentException updateEx =
@@ -358,7 +363,7 @@ public class TestPolicyDTO {
 
     String updateMinWithoutCommit =
         "{\"@type\":\"updateContent\",\"policyType\":\"system_iceberg_compaction\","
-            + "\"newContent\":{\"timeTrigger\":\"0 0 2 * * ?\",\"minIntervalMs\":1000}}";
+            + "\"newContent\":{\"timeTrigger\":true,\"cronTab\":\"0 0 2 * * ?\",\"timeZone\":\"UTC\",\"minIntervalMs\":1000}}";
     PolicyUpdateRequest updateMin =
         JsonUtils.objectMapper().readValue(updateMinWithoutCommit, PolicyUpdateRequest.class);
     IllegalArgumentException updateMinEx =

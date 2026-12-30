@@ -49,7 +49,7 @@ final class MaintenanceSchedulerITSupport {
   static SeededTable seedTaggedCompactionTable(
       GravitinoMetalake metalake,
       String metalakeName,
-      @Nullable String timeTrigger,
+      @Nullable String cronTab,
       @Nullable Boolean commitTrigger)
       throws Exception {
     String catalogName = "ice_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
@@ -97,7 +97,9 @@ final class MaintenanceSchedulerITSupport {
             IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
             IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
             Map.of(),
-            timeTrigger,
+            cronTab == null ? null : Boolean.TRUE,
+            cronTab,
+            cronTab == null ? null : "UTC",
             commitTrigger,
             /* minIntervalMs= */ null,
             Map.of(

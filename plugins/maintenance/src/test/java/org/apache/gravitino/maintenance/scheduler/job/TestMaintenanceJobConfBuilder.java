@@ -71,6 +71,8 @@ class TestMaintenanceJobConfBuilder {
                     null,
                     null,
                     null,
+                    null,
+                    null,
                     Map.of(
                         "catalog_type",
                         "rest",
@@ -149,6 +151,8 @@ class TestMaintenanceJobConfBuilder {
                     null,
                     null,
                     null,
+                    null,
+                    null,
                     Map.of(
                         "spark.executor.memory",
                         "7g",
@@ -196,7 +200,7 @@ class TestMaintenanceJobConfBuilder {
             .withEnabled(true)
             .withContent(
                 PolicyContents.icebergRewriteManifests(
-                    100L, 0, false, null, null, null, catalogJobOptions(), Map.of()))
+                    100L, 0, false, null, null, null, null, null, catalogJobOptions(), Map.of()))
             .withAuditInfo(
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
             .build();
@@ -224,7 +228,7 @@ class TestMaintenanceJobConfBuilder {
             .withEnabled(true)
             .withContent(
                 PolicyContents.icebergRewriteManifests(
-                    null, null, null, null, null, null, catalogJobOptions(), Map.of()))
+                    null, null, null, null, null, null, null, null, catalogJobOptions(), Map.of()))
             .withAuditInfo(
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
             .build();
@@ -247,7 +251,7 @@ class TestMaintenanceJobConfBuilder {
             .withEnabled(true)
             .withContent(
                 PolicyContents.icebergOrphanFileRemoval(
-                    7L, null, false, null, null, null, catalogJobOptions(), Map.of()))
+                    7L, null, false, null, null, null, null, null, catalogJobOptions(), Map.of()))
             .withAuditInfo(
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
             .build();
@@ -303,6 +307,8 @@ class TestMaintenanceJobConfBuilder {
                     null,
                     null,
                     null,
+                    null,
+                    null,
                     catalogJobOptions(),
                     Map.of("gravitino_uri", "http://policy-uri:8090", "metalake", "policy-ml")))
             .withAuditInfo(
@@ -342,6 +348,8 @@ class TestMaintenanceJobConfBuilder {
                     IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM,
                     IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
                     IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
+                    null,
+                    null,
                     null,
                     null,
                     null,
@@ -412,6 +420,8 @@ class TestMaintenanceJobConfBuilder {
                     IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM,
                     IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
                     IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
+                    null,
+                    null,
                     null,
                     null,
                     null,

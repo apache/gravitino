@@ -127,7 +127,7 @@ class TestPolicyExpandReconciler extends TestJDBCBackend {
     PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
     PolicyExpandClient reader = PolicyExpandClient.forReads(entityStoreDataSource());
     SessionUtils.doMultipleWithCommit(
-        () -> writer.scheduleAt(policy.id(), PolicyExpandClient.nextExecution(LATER_CRON)));
+        () -> writer.scheduleAt(policy.id(), PolicyExpandClient.nextExecution(LATER_CRON, "UTC")));
     Instant staleDue = reader.scheduledExecutionTime(policy.id()).orElseThrow();
 
     new PolicyExpandReconciler(
@@ -161,7 +161,7 @@ class TestPolicyExpandReconciler extends TestJDBCBackend {
 
     PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
     SessionUtils.doMultipleWithCommit(
-        () -> writer.scheduleAt(7L, PolicyExpandClient.nextExecution(CRON)));
+        () -> writer.scheduleAt(7L, PolicyExpandClient.nextExecution(CRON, "UTC")));
     PolicyExpandClient reader = PolicyExpandClient.forReads(entityStoreDataSource());
     Assertions.assertTrue(reader.scheduledExecutionTime(7L).isPresent());
 
@@ -193,7 +193,7 @@ class TestPolicyExpandReconciler extends TestJDBCBackend {
 
     PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
     SessionUtils.doMultipleWithCommit(
-        () -> writer.scheduleAt(8L, PolicyExpandClient.nextExecution(CRON)));
+        () -> writer.scheduleAt(8L, PolicyExpandClient.nextExecution(CRON, "UTC")));
     PolicyExpandClient reader = PolicyExpandClient.forReads(entityStoreDataSource());
     Assertions.assertTrue(reader.scheduledExecutionTime(8L).isPresent());
 
@@ -206,7 +206,7 @@ class TestPolicyExpandReconciler extends TestJDBCBackend {
   void testReconcileRemovesOrphanExpandRow() {
     PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
     SessionUtils.doMultipleWithCommit(
-        () -> writer.scheduleAt(99L, PolicyExpandClient.nextExecution(CRON)));
+        () -> writer.scheduleAt(99L, PolicyExpandClient.nextExecution(CRON, "UTC")));
     PolicyExpandClient reader = PolicyExpandClient.forReads(entityStoreDataSource());
     Assertions.assertTrue(reader.scheduledExecutionTime(99L).isPresent());
 
@@ -226,7 +226,7 @@ class TestPolicyExpandReconciler extends TestJDBCBackend {
         .getDataSource();
   }
 
-  private static PolicyContent compaction(String timeTrigger) {
+  private static PolicyContent compaction(String cronTab) {
     return PolicyContents.icebergDataCompaction(
         IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
         IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
@@ -236,7 +236,9 @@ class TestPolicyExpandReconciler extends TestJDBCBackend {
         IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
         IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
         IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS,
-        timeTrigger,
+        cronTab == null ? null : Boolean.TRUE,
+        cronTab,
+        cronTab == null ? null : "UTC",
         null,
         null,
         null,

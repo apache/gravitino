@@ -50,8 +50,9 @@ import org.slf4j.LoggerFactory;
  * cron-job} rows is {@link PolicyExpandPlanner} on pick (via {@link
  * MaintenanceExpandSubmitPipeline}).
  *
- * <p>{@code timeTrigger} is a six-field Quartz cron. This class decides whether the expression has
- * a next fire time and fires at most once a minute; policy content does not parse cron itself.
+ * <p>{@code timeTrigger=true} schedules from {@code cronTab} in {@code timeZone}. This class
+ * decides whether the expression has a next fire time and fires at most once a minute; policy
+ * content does not parse cron itself.
  *
  * <p>{@link #joiningCurrentTransaction()} writes through the open MyBatis session. The client must
  * not commit or close that connection, so the policy transaction and the expand row commit
@@ -108,9 +109,9 @@ public final class PolicyExpandClient {
   /**
    * Aligns the expand row with a policy write (create / alter).
    *
-   * <p>Enabled maintenance policies with a non-blank {@code timeTrigger} are scheduled at the next
-   * fire. Disable, blank trigger, and non-maintenance content remove the row. An invalid cron
-   * throws so the policy transaction rolls back.
+   * <p>Enabled maintenance policies with {@code timeTrigger=true} are scheduled at the next fire.
+   * Disable, unset time trigger, and non-maintenance content remove the row. An invalid cron or
+   * time zone throws so the policy transaction rolls back.
    *
    * @param policy persisted policy
    */
@@ -120,12 +121,16 @@ public final class PolicyExpandClient {
       remove(policy.id());
       return;
     }
-    String trigger = MaintenancePolicyDefinitions.timeTrigger(policy.content());
-    if (!policy.enabled() || trigger == null || trigger.isBlank()) {
+    if (!policy.enabled()
+        || !Boolean.TRUE.equals(MaintenancePolicyDefinitions.timeTrigger(policy.content()))) {
       remove(policy.id());
       return;
     }
-    scheduleAt(policy.id(), nextExecution(trigger));
+    scheduleAt(
+        policy.id(),
+        nextExecution(
+            MaintenancePolicyDefinitions.cronTab(policy.content()),
+            MaintenancePolicyDefinitions.timeZone(policy.content())));
   }
 
   /**
@@ -143,18 +148,21 @@ public final class PolicyExpandClient {
       remove(policy.id());
       return;
     }
-    String trigger = MaintenancePolicyDefinitions.timeTrigger(policy.content());
-    if (!policy.enabled() || trigger == null || trigger.isBlank()) {
+    if (!policy.enabled()
+        || !Boolean.TRUE.equals(MaintenancePolicyDefinitions.timeTrigger(policy.content()))) {
       remove(policy.id());
       return;
     }
     Instant expectedNext;
     try {
-      expectedNext = nextExecution(trigger);
+      expectedNext =
+          nextExecution(
+              MaintenancePolicyDefinitions.cronTab(policy.content()),
+              MaintenancePolicyDefinitions.timeZone(policy.content()));
     } catch (IllegalArgumentException e) {
       remove(policy.id());
       LOG.error(
-          "Cleared policy-expand task for policy id {} name {} with invalid timeTrigger; fix the policy content",
+          "Cleared policy-expand task for policy id {} name {} with invalid cronTab or timeZone; fix the policy content",
           policy.id(),
           policy.name(),
           e);
@@ -244,23 +252,29 @@ public final class PolicyExpandClient {
    * <p>The expression must fire at most once a minute. Cron such as {@code * * * * * ?} is
    * rejected.
    *
-   * @param timeTrigger six-field Quartz cron expression
-   * @return next execution instant in the system default zone
-   * @throws IllegalArgumentException if the cron is invalid, has no next fire, or fires more often
-   *     than once a minute
+   * @param cronTab six-field Quartz cron expression
+   * @param timeZone IANA time zone used to interpret {@code cronTab}
+   * @return next execution instant
+   * @throws IllegalArgumentException if the cron or time zone is invalid, has no next fire, or
+   *     fires more often than once a minute
    */
-  public static Instant nextExecution(String timeTrigger) {
-    CronSchedule schedule = new CronSchedule(timeTrigger, ZoneId.systemDefault(), CronStyle.QUARTZ);
+  public static Instant nextExecution(String cronTab, String timeZone) {
+    ZoneId zone;
+    try {
+      zone = ZoneId.of(timeZone);
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("timeZone is invalid: " + timeZone, e);
+    }
+    CronSchedule schedule = new CronSchedule(cronTab, zone, CronStyle.QUARTZ);
     Instant next = schedule.getNextExecutionTime(ExecutionComplete.simulatedSuccess(Instant.now()));
     if (next == null || Schedule.NEVER.equals(next)) {
-      throw new IllegalArgumentException("timeTrigger has no next execution: " + timeTrigger);
+      throw new IllegalArgumentException("cronTab has no next execution: " + cronTab);
     }
     Instant following = schedule.getNextExecutionTime(ExecutionComplete.simulatedSuccess(next));
     if (following != null
         && !Schedule.NEVER.equals(following)
         && following.isBefore(next.plusSeconds(60))) {
-      throw new IllegalArgumentException(
-          "timeTrigger fires more often than once a minute: " + timeTrigger);
+      throw new IllegalArgumentException("cronTab fires more often than once a minute: " + cronTab);
     }
     return next;
   }

@@ -63,7 +63,7 @@ class TestPolicyExpandLifecycleHook extends TestJDBCBackend {
     Assertions.assertTrue(reader.scheduledExecutionTime(7L).isEmpty());
 
     SessionUtils.doMultipleWithCommit(
-        () -> writer.scheduleAt(1L, PolicyExpandClient.nextExecution(CRON)));
+        () -> writer.scheduleAt(1L, PolicyExpandClient.nextExecution(CRON, "UTC")));
     Assertions.assertTrue(reader.scheduledExecutionTime(1L).isPresent());
     SessionUtils.doMultipleWithCommit(
         () ->
@@ -99,7 +99,7 @@ class TestPolicyExpandLifecycleHook extends TestJDBCBackend {
     PolicyExpandLifecycleHook hook = new PolicyExpandLifecycleHook(writer);
 
     SessionUtils.doMultipleWithCommit(
-        () -> writer.scheduleAt(11L, PolicyExpandClient.nextExecution(CRON)));
+        () -> writer.scheduleAt(11L, PolicyExpandClient.nextExecution(CRON, "UTC")));
     Assertions.assertTrue(reader.scheduledExecutionTime(11L).isPresent());
 
     SessionUtils.doMultipleWithCommit(() -> hook.beforeRemove(11L));
@@ -131,7 +131,7 @@ class TestPolicyExpandLifecycleHook extends TestJDBCBackend {
         .build();
   }
 
-  private static PolicyContent compaction(String timeTrigger) {
+  private static PolicyContent compaction(String cronTab) {
     return PolicyContents.icebergDataCompaction(
         IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
         IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
@@ -141,7 +141,9 @@ class TestPolicyExpandLifecycleHook extends TestJDBCBackend {
         IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
         IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
         IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS,
-        timeTrigger,
+        cronTab == null ? null : Boolean.TRUE,
+        cronTab,
+        cronTab == null ? null : "UTC",
         null,
         null,
         null,
