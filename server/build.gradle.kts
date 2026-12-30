@@ -81,7 +81,8 @@ tasks {
       rootProject.file("bin/common.sh.template"),
       rootProject.file("bin/gravitino.sh.template"),
       rootProject.file("bin/gravitino-iceberg-rest-server.sh.template"),
-      rootProject.file("bin/gravitino-lance-rest-server.sh.template")
+      rootProject.file("bin/gravitino-lance-rest-server.sh.template"),
+      rootProject.file("bin/gravitino-optimizer.sh.template")
     ).withPropertyName("serverScripts").withPathSensitivity(PathSensitivity.RELATIVE)
     environment("GRAVITINO_HOME", rootDir.path)
     environment("GRAVITINO_TEST", "true")
