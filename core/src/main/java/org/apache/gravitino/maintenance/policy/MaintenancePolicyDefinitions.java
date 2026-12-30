@@ -120,6 +120,18 @@ public final class MaintenancePolicyDefinitions {
     return ((ExecutablePolicyContent) content).executionSpec().timeTrigger();
   }
 
+  /**
+   * @param content policy content, may be null
+   * @return {@code timeZone} from an executable content, or null when absent
+   */
+  @Nullable
+  public static String timeZone(@Nullable PolicyContent content) {
+    if (!(content instanceof ExecutablePolicyContent)) {
+      return null;
+    }
+    return ((ExecutablePolicyContent) content).executionSpec().timeZone();
+  }
+
   private static void register(
       EnumMap<Policy.BuiltInType, MaintenancePolicyDefinition> map,
       Policy.BuiltInType builtInType,

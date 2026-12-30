@@ -33,6 +33,7 @@ import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
 import javax.sql.DataSource;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.maintenance.policy.MaintenancePolicyDefinitions;
 import org.apache.gravitino.maintenance.scheduler.AutocommitDataSources;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceSchedulerPools;
@@ -50,8 +51,10 @@ import org.slf4j.LoggerFactory;
  * cron-job} rows is {@link PolicyExpandPlanner} on pick (via {@link
  * MaintenanceExpandSubmitPipeline}).
  *
- * <p>{@code timeTrigger} is a six-field Quartz cron. This class decides whether the expression has
- * a next fire time; policy content does not parse cron itself.
+ * <p>A non-blank {@code timeTrigger} cron schedules in {@code timeZone}. Create, content alter, and
+ * enable reject a cron that fires more often than once a minute, including disabled policies.
+ * Startup reconcile applies the same check. Disable, rename, and comment do not fail on a stored
+ * cron. Expand picks only compute the next fire time. Policy content does not parse cron itself.
  *
  * <p>{@link #joiningCurrentTransaction()} writes through the open MyBatis session. The client must
  * not commit or close that connection, so the policy transaction and the expand row commit
@@ -66,6 +69,9 @@ public final class PolicyExpandClient {
 
   /** Pause between attempts, so a short pick can finish inside the policy transaction. */
   private static final long EXECUTING_WAIT_MS = 50L;
+
+  private static final int MIN_SECOND = 0;
+  private static final int MAX_SECOND = 59;
 
   private final DataSource dataSource;
 
@@ -108,24 +114,57 @@ public final class PolicyExpandClient {
   /**
    * Aligns the expand row with a policy write (create / alter).
    *
-   * <p>Enabled maintenance policies with a non-blank {@code timeTrigger} are scheduled at the next
-   * fire. Disable, blank trigger, and non-maintenance content remove the row. An invalid cron
-   * throws so the policy transaction rolls back.
+   * <p>A policy with a non-blank {@code timeTrigger} is checked even when disabled. Enabled
+   * maintenance policies with a {@code timeTrigger} are scheduled at the next fire. Disable, unset
+   * time trigger, and non-maintenance content remove the row. An invalid cron or time zone throws
+   * so the policy transaction rolls back. Equivalent to {@link #sync(PolicyEntity, boolean)} with
+   * {@code checkCron=true}.
    *
    * @param policy persisted policy
    */
   public void sync(PolicyEntity policy) {
+    sync(policy, true);
+  }
+
+  /**
+   * Aligns the expand row with a policy write.
+   *
+   * <p>{@code checkCron} is true for create, content alter, and enable. Disable, rename, and
+   * comment pass false so a stored cron that predates this check cannot block those updates. An
+   * enabled policy whose stored cron is too frequent still loses its expand row.
+   *
+   * @param policy persisted policy
+   * @param checkCron whether an invalid or too-frequent cron must fail the write
+   */
+  public void sync(PolicyEntity policy, boolean checkCron) {
     Preconditions.checkNotNull(policy, "policy");
     if (!MaintenancePolicyDefinitions.isMaintenance(policy.content())) {
       remove(policy.id());
       return;
     }
-    String trigger = MaintenancePolicyDefinitions.timeTrigger(policy.content());
-    if (!policy.enabled() || trigger == null || trigger.isBlank()) {
+    String timeTrigger = MaintenancePolicyDefinitions.timeTrigger(policy.content());
+    boolean timeTriggered = StringUtils.isNotBlank(timeTrigger);
+    String timeZone = MaintenancePolicyDefinitions.timeZone(policy.content());
+    if (timeTriggered && checkCron) {
+      checkTimeTriggerOnWrite(timeTrigger, timeZone);
+    }
+    if (!policy.enabled() || !timeTriggered) {
       remove(policy.id());
       return;
     }
-    scheduleAt(policy.id(), nextExecution(trigger));
+    if (!checkCron) {
+      try {
+        checkTimeTriggerOnWrite(timeTrigger, timeZone);
+      } catch (IllegalArgumentException e) {
+        remove(policy.id());
+        LOG.warn(
+            "Removed expand row for policy {} after a non-content update; timeTrigger is not schedulable: {}",
+            policy.id(),
+            e.toString());
+        return;
+      }
+    }
+    scheduleAt(policy.id(), nextExecution(timeTrigger, timeZone));
   }
 
   /**
@@ -133,7 +172,7 @@ public final class PolicyExpandClient {
    *
    * <p>Same keep/remove rules as {@link #sync}, but preserves an overdue due so the expand pool can
    * catch up, skips when a future due already matches the cron, and removes the expand row (never
-   * the policy) when the cron is invalid.
+   * the policy) when the cron is invalid or fires more often than once a minute.
    *
    * @param policy persisted policy
    */
@@ -143,18 +182,21 @@ public final class PolicyExpandClient {
       remove(policy.id());
       return;
     }
-    String trigger = MaintenancePolicyDefinitions.timeTrigger(policy.content());
-    if (!policy.enabled() || trigger == null || trigger.isBlank()) {
+    if (!policy.enabled()
+        || StringUtils.isBlank(MaintenancePolicyDefinitions.timeTrigger(policy.content()))) {
       remove(policy.id());
       return;
     }
     Instant expectedNext;
     try {
-      expectedNext = nextExecution(trigger);
+      String timeTrigger = MaintenancePolicyDefinitions.timeTrigger(policy.content());
+      String timeZone = MaintenancePolicyDefinitions.timeZone(policy.content());
+      checkTimeTriggerOnWrite(timeTrigger, timeZone);
+      expectedNext = nextExecution(timeTrigger, timeZone);
     } catch (IllegalArgumentException e) {
       remove(policy.id());
       LOG.error(
-          "Cleared policy-expand task for policy id {} name {} with invalid timeTrigger; fix the policy content",
+          "Cleared policy-expand task for policy id {} name {} with invalid or too-frequent timeTrigger; fix the policy content",
           policy.id(),
           policy.name(),
           e);
@@ -242,15 +284,97 @@ public final class PolicyExpandClient {
    * Next fire time for a Quartz cron, strictly after now.
    *
    * @param timeTrigger six-field Quartz cron expression
-   * @return next execution instant in the system default zone
+   * @param timeZone IANA time zone used to interpret {@code timeTrigger}
+   * @return next execution instant
+   * @throws IllegalArgumentException if the cron or time zone is invalid, or has no next fire
    */
-  public static Instant nextExecution(String timeTrigger) {
-    CronSchedule schedule = new CronSchedule(timeTrigger, ZoneId.systemDefault(), CronStyle.QUARTZ);
+  public static Instant nextExecution(String timeTrigger, String timeZone) {
+    CronSchedule schedule = cronSchedule(timeTrigger, timeZone);
     Instant next = schedule.getNextExecutionTime(ExecutionComplete.simulatedSuccess(Instant.now()));
     if (next == null || Schedule.NEVER.equals(next)) {
       throw new IllegalArgumentException("timeTrigger has no next execution: " + timeTrigger);
     }
     return next;
+  }
+
+  /**
+   * Rejects a {@code timeTrigger} that fires more often than once a minute.
+   *
+   * <p>Create, alter, and startup reconcile call this. Expand picks do not.
+   *
+   * @param timeTrigger six-field Quartz cron expression
+   * @param timeZone IANA time zone used to interpret {@code timeTrigger}
+   * @throws IllegalArgumentException if the cron or time zone is invalid, has no next fire, or
+   *     fires more often than once a minute
+   */
+  public static void checkTimeTriggerOnWrite(String timeTrigger, String timeZone) {
+    CronSchedule schedule = cronSchedule(timeTrigger, timeZone);
+    Instant next = schedule.getNextExecutionTime(ExecutionComplete.simulatedSuccess(Instant.now()));
+    if (next == null || Schedule.NEVER.equals(next)) {
+      throw new IllegalArgumentException("timeTrigger has no next execution: " + timeTrigger);
+    }
+    Preconditions.checkArgument(
+        countAllowedSeconds(timeTrigger) == 1,
+        "timeTrigger fires more often than once a minute: %s",
+        timeTrigger);
+  }
+
+  private static CronSchedule cronSchedule(String timeTrigger, String timeZone) {
+    ZoneId zone;
+    try {
+      zone = ZoneId.of(timeZone);
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("timeZone is invalid: " + timeZone, e);
+    }
+    return new CronSchedule(timeTrigger, zone, CronStyle.QUARTZ);
+  }
+
+  /**
+   * Counts distinct seconds allowed by the first Quartz field.
+   *
+   * <p>A matching minute fires once per allowed second, so more than one second means the cron
+   * fires more often than once a minute.
+   */
+  private static int countAllowedSeconds(String timeTrigger) {
+    String secondsField = timeTrigger.trim().split("\\s+")[0];
+    boolean[] allowed = new boolean[MAX_SECOND + 1];
+    for (String part : secondsField.split(",", -1)) {
+      fillSecondsPart(part, allowed);
+    }
+    int count = 0;
+    for (boolean secondAllowed : allowed) {
+      if (secondAllowed) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  private static void fillSecondsPart(String part, boolean[] allowed) {
+    int slash = part.indexOf('/');
+    String range = slash >= 0 ? part.substring(0, slash) : part;
+    int step = slash >= 0 ? Integer.parseInt(part.substring(slash + 1)) : 1;
+    Preconditions.checkArgument(step > 0, "timeTrigger seconds step must be positive: %s", part);
+    int start;
+    int end;
+    if ("*".equals(range)) {
+      start = MIN_SECOND;
+      end = MAX_SECOND;
+    } else if (range.contains("-")) {
+      String[] bounds = range.split("-", -1);
+      start = Integer.parseInt(bounds[0]);
+      end = Integer.parseInt(bounds[1]);
+    } else {
+      start = Integer.parseInt(range);
+      end = slash >= 0 ? MAX_SECOND : start;
+    }
+    Preconditions.checkArgument(
+        start >= MIN_SECOND && end <= MAX_SECOND && start <= end,
+        "timeTrigger seconds field is invalid: %s",
+        part);
+    for (int second = start; second <= end; second += step) {
+      allowed[second] = true;
+    }
   }
 
   private static TaskInstanceId instanceId(long policyId) {

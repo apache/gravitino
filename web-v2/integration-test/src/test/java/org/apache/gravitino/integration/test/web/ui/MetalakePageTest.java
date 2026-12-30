@@ -148,36 +148,28 @@ public class MetalakePageTest extends BaseWebIT {
   @Test
   @Order(9)
   public void testCheckLinkGravitino() {
-    String originalWindowHandle = driver.getWindowHandle();
-    metalakePage.footerLinkGravitino.click();
     Assertions.assertTrue(
-        metalakePage.verifyLinkInNewWindow(originalWindowHandle, FOOTER_LINK_GRAVITINO, false));
+        metalakePage.verifyFooterLink(metalakePage.footerLinkGravitino, FOOTER_LINK_GRAVITINO));
   }
 
   @Test
   @Order(10)
   public void testCheckLinkLicense() {
-    String originalWindowHandle = driver.getWindowHandle();
-    metalakePage.footerLinkLicense.click();
     Assertions.assertTrue(
-        metalakePage.verifyLinkInNewWindow(originalWindowHandle, FOOTER_LINK_LICENSE, false));
+        metalakePage.verifyFooterLink(metalakePage.footerLinkLicense, FOOTER_LINK_LICENSE));
   }
 
   @Test
   @Order(11)
   public void testCheckLinkDocs() {
-    String originalWindowHandle = driver.getWindowHandle();
-    metalakePage.footerLinkDocs.click();
     Assertions.assertTrue(
-        metalakePage.verifyLinkInNewWindow(originalWindowHandle, FOOTER_LINK_DOCS, true));
+        metalakePage.verifyFooterLink(metalakePage.footerLinkDocs, FOOTER_LINK_DOCS));
   }
 
   @Test
   @Order(12)
   public void testCheckLinkSupport() {
-    String originalWindowHandle = driver.getWindowHandle();
-    metalakePage.footerLinkSupport.click();
     Assertions.assertTrue(
-        metalakePage.verifyLinkInNewWindow(originalWindowHandle, FOOTER_LINK_SUPPORT, false));
+        metalakePage.verifyFooterLink(metalakePage.footerLinkSupport, FOOTER_LINK_SUPPORT));
   }
 }

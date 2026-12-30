@@ -48,6 +48,25 @@ public class TestMetadataObjects {
     Assertions.assertEquals(MetadataObject.Type.COLUMN, columnObject3.type());
     Assertions.assertEquals("catalog.schema.table.c3", columnObject3.fullName());
 
+    // Test dotted column names (e.g. nested/struct field paths or literal dots in column names)
+    MetadataObject dottedColumn =
+        MetadataObjects.parse("catalog.schema.table.contact.email", MetadataObject.Type.COLUMN);
+    Assertions.assertEquals("catalog.schema.table", dottedColumn.parent());
+    Assertions.assertEquals("contact.email", dottedColumn.name());
+    Assertions.assertEquals(MetadataObject.Type.COLUMN, dottedColumn.type());
+    Assertions.assertEquals("catalog.schema.table.contact.email", dottedColumn.fullName());
+    Assertions.assertEquals(
+        dottedColumn,
+        MetadataObjects.of("catalog.schema.table", "contact.email", MetadataObject.Type.COLUMN));
+    Assertions.assertEquals(
+        dottedColumn,
+        MetadataObjects.of(
+            Lists.newArrayList("catalog", "schema", "table", "contact.email"),
+            MetadataObject.Type.COLUMN));
+    MetadataObject dottedParent = MetadataObjects.parent(dottedColumn);
+    Assertions.assertEquals("catalog.schema.table", dottedParent.fullName());
+    Assertions.assertEquals(MetadataObject.Type.TABLE, dottedParent.type());
+
     // Test parent
     MetadataObject parent = MetadataObjects.parent(columnObject);
     Assertions.assertEquals("catalog.schema.table", parent.fullName());

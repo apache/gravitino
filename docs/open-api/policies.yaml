@@ -312,7 +312,15 @@ components:
       description: >
         Optional six-field Quartz cron (`second minute hour day-of-month month day-of-week`).
         When due, PolicyExpand schedules cron maintenance for matching tables.
+        `timeZone` is required when this is set. The cron must fire at most once a minute.
         Mutually exclusive with `commitTrigger=true`; set at most one trigger mode.
+    timeZone:
+      type: string
+      nullable: true
+      description: >
+        Optional IANA time zone id such as `Asia/Shanghai`. Required when `timeTrigger`
+        is set, and rejected otherwise. Offset ids such as `+08:00` and `SystemV/*`
+        names are rejected.
     commitTrigger:
       type: boolean
       nullable: true
