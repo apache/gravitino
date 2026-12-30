@@ -157,6 +157,20 @@ public class TestPaimonPropertiesConverter {
   }
 
   @Test
+  void testHiveBackendPropertiesForFormatTableUsesBackendDefault() {
+    Assertions.assertEquals(
+        ImmutableMap.of(
+            PaimonPropertiesConstants.PAIMON_TABLE_TYPE,
+            PaimonPropertiesConstants.PAIMON_TABLE_TYPE_FORMAT_TABLE),
+        paimonPropertiesConverter.toHiveBackendTableProperties(
+            ImmutableMap.of(
+                TableCatalog.PROP_PROVIDER,
+                "paimon",
+                PaimonPropertiesConstants.PAIMON_TABLE_TYPE,
+                PaimonPropertiesConstants.PAIMON_TABLE_TYPE_FORMAT_TABLE)));
+  }
+
+  @Test
   void testHiveBackendPropertiesForTextAcrossPaimonVersions() {
     Map<String, String> properties = ImmutableMap.of(TableCatalog.PROP_PROVIDER, "text");
     if (SparkSource.FORMAT_NAMES().contains("text")) {

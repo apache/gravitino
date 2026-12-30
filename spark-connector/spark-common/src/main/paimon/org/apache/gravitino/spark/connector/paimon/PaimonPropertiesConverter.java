@@ -98,9 +98,11 @@ public class PaimonPropertiesConverter implements PropertiesConverter {
           PaimonPropertiesConstants.PAIMON_FILE_FORMAT, provider.toLowerCase(Locale.ROOT));
     }
     String format = tableProperties.get(PaimonPropertiesConstants.PAIMON_FILE_FORMAT);
-    if (PaimonPropertiesConstants.PAIMON_TABLE_TYPE_FORMAT_TABLE.equals(
+    // Let the Hive backend use its default when file.format is absent.
+    if (format != null
+        && PaimonPropertiesConstants.PAIMON_TABLE_TYPE_FORMAT_TABLE.equals(
             tableProperties.get(PaimonPropertiesConstants.PAIMON_TABLE_TYPE))
-        && (format == null || !HIVE_FORMATS.contains(format.toLowerCase(Locale.ROOT)))) {
+        && !HIVE_FORMATS.contains(format.toLowerCase(Locale.ROOT))) {
       throw new UnsupportedOperationException(
           "Gravitino's Paimon Hive backend does not support format " + format);
     }
