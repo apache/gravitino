@@ -194,7 +194,7 @@ public class ToIcebergType extends ToIcebergTypeVisitor<Type> {
       // EdgeAlgorithm.fromName is case-insensitive; the Gravitino algorithm is a validated name.
       return Types.GeographyType.of(geography.crs(), EdgeAlgorithm.fromName(geography.algorithm()));
     }
-    throw new UnsupportedOperationException("Not a supported type: " + primitive.toString());
+    throw new UnsupportedOperationException("Not a supported type: " + primitive.simpleString());
   }
 
   @Override

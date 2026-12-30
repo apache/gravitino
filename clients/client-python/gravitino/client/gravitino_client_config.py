@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+from math import isfinite
 from typing import TypeVar
 
 from gravitino.constants.timeout import TIMEOUT
@@ -43,9 +44,14 @@ class GravitinoClientConfig:
     CLIENT_CONNECTION_POOL_SIZE = "gravitino_client_connection_pool_size"
     """Maximum simultaneous connections to the configured origin, if enabled."""
 
+    CLIENT_MAX_ATTEMPTS = "gravitino_client_max_attempts"
+    CLIENT_RETRY_TIMEOUT = "gravitino_client_retry_timeout"
+
     SUPPORT_CLIENT_CONFIG_KEYS: set = {
         CLIENT_REQUEST_TIMEOUT,
         CLIENT_CONNECTION_POOL_SIZE,
+        CLIENT_MAX_ATTEMPTS,
+        CLIENT_RETRY_TIMEOUT,
     }
     """Set of supported configuration keys"""
 
@@ -56,6 +62,10 @@ class GravitinoClientConfig:
             properties: Key-value pairs of configuration parameters
         """
         self._properties = properties
+        self.max_attempts = self._positive_integer(
+            self.CLIENT_MAX_ATTEMPTS, properties.get(self.CLIENT_MAX_ATTEMPTS, 1)
+        )
+        self.retry_timeout = self._get_retry_timeout()
 
     @classmethod
     def build_from_properties(cls, properties: dict) -> "GravitinoClientConfig":
@@ -82,7 +92,10 @@ class GravitinoClientConfig:
         key = self.CLIENT_CONNECTION_POOL_SIZE
         if key not in self._properties:
             return None
-        value = self._properties[key]
+        return self._positive_integer(key, self._properties[key])
+
+    @staticmethod
+    def _positive_integer(key: str, value: object) -> int:
         if isinstance(value, str) and value.isdecimal():
             value = int(value)
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
@@ -109,6 +122,20 @@ class GravitinoClientConfig:
         )
         return timeout
 
+    def _get_retry_timeout(self) -> float | None:
+        """Return the explicit budget, or use the effective timeout of each call."""
+        if self.CLIENT_RETRY_TIMEOUT not in self._properties:
+            return None
+        value = self._properties[self.CLIENT_RETRY_TIMEOUT]
+        message = f"{self.CLIENT_RETRY_TIMEOUT} must be finite and positive"
+        try:
+            seconds = float(value)
+        except (TypeError, ValueError, OverflowError) as err:
+            raise ValueError(message) from err
+        if isinstance(value, bool) or not isfinite(seconds) or seconds <= 0:
+            raise ValueError(message)
+        return seconds
+
     def _property_as_int(self, key: str, default: int) -> int:
         """Safely converts property value to integer
 
@@ -127,7 +154,7 @@ class GravitinoClientConfig:
             return default
         try:
             return int(value)
-        except (TypeError, ValueError) as err:
+        except (TypeError, ValueError, OverflowError) as err:
             raise ValueError(
                 f"Value '{value}' for key '{key}' must be an integer"
             ) from err
