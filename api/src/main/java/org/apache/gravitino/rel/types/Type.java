@@ -119,7 +119,15 @@ public interface Type {
   }
 
   /** The base type of all primitive types. */
-  abstract class PrimitiveType implements Type {}
+  abstract class PrimitiveType implements Type {
+    /**
+     * @return The simple string representation of this type.
+     */
+    @Override
+    public String toString() {
+      return simpleString();
+    }
+  }
 
   /** The base type of all numeric types. */
   abstract class NumericType extends PrimitiveType {}
@@ -149,7 +157,15 @@ public interface Type {
   abstract class IntervalType extends PrimitiveType {}
 
   /** The base type of all complex types, including struct, list, map, and union. */
-  abstract class ComplexType implements Type {}
+  abstract class ComplexType implements Type {
+    /**
+     * @return The simple string representation of this type.
+     */
+    @Override
+    public String toString() {
+      return simpleString();
+    }
+  }
 
   /** The base type of all integral types. */
   abstract class IntegralType extends NumericType {
