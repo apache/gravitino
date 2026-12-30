@@ -116,6 +116,8 @@ class TestPolicyExpandClient extends TestJDBCBackend {
         () -> PolicyExpandClient.checkCronTabOnWrite("15 0 2 * * ?", "UTC"));
     Assertions.assertDoesNotThrow(
         () -> PolicyExpandClient.checkCronTabOnWrite("0-0 * * * * ?", "UTC"));
+    Assertions.assertDoesNotThrow(
+        () -> PolicyExpandClient.checkCronTabOnWrite("0 0,30 * * * ?", "UTC"));
     Instant next = PolicyExpandClient.nextExecution("0 0 2 * * ?", "UTC");
     Assertions.assertTrue(next.isAfter(Instant.now()));
   }
@@ -131,6 +133,7 @@ class TestPolicyExpandClient extends TestJDBCBackend {
     assertRejected("0/10 * * * * ?");
     assertRejected("*/15 * * * * ?");
     assertRejected("0,30 * * * * ?");
+    assertRejected("0,30 0 * * * ?");
     assertRejected("0-1 0 0 1 1 ?");
     assertRejected("5/15 * * * * ?");
   }

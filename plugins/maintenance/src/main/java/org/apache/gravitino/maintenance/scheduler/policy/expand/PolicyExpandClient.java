@@ -68,6 +68,9 @@ public final class PolicyExpandClient {
   /** Pause between attempts, so a short pick can finish inside the policy transaction. */
   private static final long EXECUTING_WAIT_MS = 50L;
 
+  private static final int MIN_SECOND = 0;
+  private static final int MAX_SECOND = 59;
+
   private final DataSource dataSource;
 
   private PolicyExpandClient(DataSource dataSource) {
@@ -278,12 +281,10 @@ public final class PolicyExpandClient {
     if (next == null || Schedule.NEVER.equals(next)) {
       throw new IllegalArgumentException("cronTab has no next execution: " + cronTab);
     }
-    Instant following = schedule.getNextExecutionTime(ExecutionComplete.simulatedSuccess(next));
-    if (following != null
-        && !Schedule.NEVER.equals(following)
-        && following.isBefore(next.plusSeconds(60))) {
-      throw new IllegalArgumentException("cronTab fires more often than once a minute: " + cronTab);
-    }
+    Preconditions.checkArgument(
+        countAllowedSeconds(cronTab) == 1,
+        "cronTab fires more often than once a minute: %s",
+        cronTab);
   }
 
   private static CronSchedule cronSchedule(String cronTab, String timeZone) {
@@ -294,6 +295,54 @@ public final class PolicyExpandClient {
       throw new IllegalArgumentException("timeZone is invalid: " + timeZone, e);
     }
     return new CronSchedule(cronTab, zone, CronStyle.QUARTZ);
+  }
+
+  /**
+   * Counts distinct seconds allowed by the first Quartz field.
+   *
+   * <p>A matching minute fires once per allowed second, so more than one second means the cron
+   * fires more often than once a minute.
+   */
+  private static int countAllowedSeconds(String cronTab) {
+    String secondsField = cronTab.trim().split("\\s+")[0];
+    boolean[] allowed = new boolean[MAX_SECOND + 1];
+    for (String part : secondsField.split(",", -1)) {
+      fillSecondsPart(part, allowed);
+    }
+    int count = 0;
+    for (boolean secondAllowed : allowed) {
+      if (secondAllowed) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  private static void fillSecondsPart(String part, boolean[] allowed) {
+    int slash = part.indexOf('/');
+    String range = slash >= 0 ? part.substring(0, slash) : part;
+    int step = slash >= 0 ? Integer.parseInt(part.substring(slash + 1)) : 1;
+    Preconditions.checkArgument(step > 0, "cronTab seconds step must be positive: %s", part);
+    int start;
+    int end;
+    if ("*".equals(range)) {
+      start = MIN_SECOND;
+      end = MAX_SECOND;
+    } else if (range.contains("-")) {
+      String[] bounds = range.split("-", -1);
+      start = Integer.parseInt(bounds[0]);
+      end = Integer.parseInt(bounds[1]);
+    } else {
+      start = Integer.parseInt(range);
+      end = slash >= 0 ? MAX_SECOND : start;
+    }
+    Preconditions.checkArgument(
+        start >= MIN_SECOND && end <= MAX_SECOND && start <= end,
+        "cronTab seconds field is invalid: %s",
+        part);
+    for (int second = start; second <= end; second += step) {
+      allowed[second] = true;
+    }
   }
 
   private static TaskInstanceId instanceId(long policyId) {
