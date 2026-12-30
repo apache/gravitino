@@ -50,10 +50,11 @@ import org.slf4j.LoggerFactory;
  * cron-job} rows is {@link PolicyExpandPlanner} on pick (via {@link
  * MaintenanceExpandSubmitPipeline}).
  *
- * <p>{@code timeTrigger=true} schedules from {@code cronTab} in {@code timeZone}. Create and alter
- * reject a {@code cronTab} that fires more often than once a minute, including disabled policies.
- * Startup reconcile applies the same check. Expand picks only compute the next fire time. Policy
- * content does not parse cron itself.
+ * <p>{@code timeTrigger=true} schedules from {@code cronTab} in {@code timeZone}. Create, content
+ * alter, and enable reject a {@code cronTab} that fires more often than once a minute, including
+ * disabled policies. Startup reconcile applies the same check. Disable, rename, and comment do not
+ * fail on a stored cron. Expand picks only compute the next fire time. Policy content does not
+ * parse cron itself.
  *
  * <p>{@link #joiningCurrentTransaction()} writes through the open MyBatis session. The client must
  * not commit or close that connection, so the policy transaction and the expand row commit
@@ -116,11 +117,26 @@ public final class PolicyExpandClient {
    * <p>A {@code timeTrigger=true} policy is checked even when disabled. Enabled maintenance
    * policies with {@code timeTrigger=true} are scheduled at the next fire. Disable, unset time
    * trigger, and non-maintenance content remove the row. An invalid cron or time zone throws so the
-   * policy transaction rolls back.
+   * policy transaction rolls back. Equivalent to {@link #sync(PolicyEntity, boolean)} with {@code
+   * checkCron=true}.
    *
    * @param policy persisted policy
    */
   public void sync(PolicyEntity policy) {
+    sync(policy, true);
+  }
+
+  /**
+   * Aligns the expand row with a policy write.
+   *
+   * <p>{@code checkCron} is true for create, content alter, and enable. Disable, rename, and
+   * comment pass false so a stored cron that predates this check cannot block those updates. An
+   * enabled policy whose stored cron is too frequent still loses its expand row.
+   *
+   * @param policy persisted policy
+   * @param checkCron whether an invalid or too-frequent cron must fail the write
+   */
+  public void sync(PolicyEntity policy, boolean checkCron) {
     Preconditions.checkNotNull(policy, "policy");
     if (!MaintenancePolicyDefinitions.isMaintenance(policy.content())) {
       remove(policy.id());
@@ -128,7 +144,7 @@ public final class PolicyExpandClient {
     }
     boolean timeTriggered =
         Boolean.TRUE.equals(MaintenancePolicyDefinitions.timeTrigger(policy.content()));
-    if (timeTriggered) {
+    if (timeTriggered && checkCron) {
       checkCronTabOnWrite(
           MaintenancePolicyDefinitions.cronTab(policy.content()),
           MaintenancePolicyDefinitions.timeZone(policy.content()));
@@ -139,6 +155,18 @@ public final class PolicyExpandClient {
     }
     String cronTab = MaintenancePolicyDefinitions.cronTab(policy.content());
     String timeZone = MaintenancePolicyDefinitions.timeZone(policy.content());
+    if (!checkCron) {
+      try {
+        checkCronTabOnWrite(cronTab, timeZone);
+      } catch (IllegalArgumentException e) {
+        remove(policy.id());
+        LOG.warn(
+            "Removed expand row for policy {} after a non-content update; cronTab is not schedulable: {}",
+            policy.id(),
+            e.toString());
+        return;
+      }
+    }
     scheduleAt(policy.id(), nextExecution(cronTab, timeZone));
   }
 

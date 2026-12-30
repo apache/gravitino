@@ -125,6 +125,11 @@ class TestPolicyExecutionSpec(unittest.TestCase):
                 time_trigger=True, cron_tab="0 0 * * * ?", time_zone="+08:00"
             )
         self.assertIn("timeZone", str(offset_ctx.exception))
+        with self.assertRaises(IllegalArgumentException) as system_v_ctx:
+            PolicyExecutionSpec.of(
+                time_trigger=True, cron_tab="0 0 * * * ?", time_zone="SystemV/EST5EDT"
+            )
+        self.assertIn("timeZone", str(system_v_ctx.exception))
 
     def test_accepts_iana_time_zone(self) -> None:
         spec = PolicyExecutionSpec.of(

@@ -85,11 +85,13 @@ class TestInstalledCoreMetadata(unittest.TestCase):
         """The installed distribution retains only the declared core dependencies."""
         distribution = importlib.metadata.distribution("apache-gravitino")
         core = [value for value in distribution.requires or [] if ";" not in value]
-        self.assertEqual(len(core), 2)
+        self.assertEqual(len(core), 3)
         self.assertTrue(any(value.startswith("dataclasses-json") for value in core))
         simplejson = next(value for value in core if value.startswith("simplejson"))
         self.assertIn(">=3.20.1", simplejson)
         self.assertIn("<5", simplejson)
+        tzdata = next(value for value in core if value.startswith("tzdata"))
+        self.assertIn(">=2024.1", tzdata)
 
     def test_catalog_schema_table_round_trip(self):
         """Real metadata retains names, columns, properties and logical identifiers."""

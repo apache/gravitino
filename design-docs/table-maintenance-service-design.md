@@ -209,8 +209,9 @@ on `table_maintenance_job` for `(table, policy)`. It is allowed only with
 
 **`cronTab`:** the Quartz string is stored as-is on the policy API. Cron syntax is owned by
 the TMS / db-scheduler registration path (not re-validated with a second parser in `api`).
-**`timeZone`** is an IANA zone id checked as a JDK `ZoneId`. Examples below use a typical
-six-field Quartz-style form.
+**`timeZone`** is an IANA zone id. The server accepts JDK `ZoneId.getAvailableZoneIds()`
+except `SystemV/*` and offset ids such as `+08:00`, so a stored zone can be read back
+with Python `ZoneInfo`. Examples below use a typical six-field Quartz-style form.
 
 Example commitTrigger content:
 

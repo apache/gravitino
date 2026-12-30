@@ -169,6 +169,12 @@ public class TestPolicyExecutionSpec {
             IllegalArgumentException.class,
             () -> PolicyExecutionSpec.of(true, CRON, "+08:00", null, null, null, null));
     Assertions.assertTrue(offset.getMessage().contains("timeZone"));
+
+    IllegalArgumentException systemV =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> PolicyExecutionSpec.of(true, CRON, "SystemV/EST5EDT", null, null, null, null));
+    Assertions.assertTrue(systemV.getMessage().contains("timeZone"));
   }
 
   @Test

@@ -22,6 +22,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
 import java.time.DateTimeException;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.Objects;
 import javax.annotation.Nullable;
@@ -48,7 +49,7 @@ import org.apache.gravitino.annotation.Evolving;
  * (db-scheduler / runtime cron parser) is the source of truth; validating with a regex or a second
  * library in {@code api} would drift from that runtime and pull scheduler dependencies into the
  * public API module. {@code timeZone} must be an IANA zone id from {@link
- * ZoneId#getAvailableZoneIds()}, so offset ids such as {@code +08:00} are rejected.
+ * ZoneId#getAvailableZoneIds()}, excluding {@code SystemV/*} and offset ids such as {@code +08:00}.
  */
 @Evolving
 public final class PolicyExecutionSpec {
@@ -124,13 +125,14 @@ public final class PolicyExecutionSpec {
           normalizedCronTab != null, "cronTab is required when timeTrigger is true");
       Preconditions.checkArgument(
           normalizedTimeZone != null, "timeZone is required when timeTrigger is true");
+      ZoneId zone;
       try {
-        ZoneId.of(normalizedTimeZone);
+        zone = ZoneId.of(normalizedTimeZone);
       } catch (DateTimeException e) {
         throw new IllegalArgumentException("timeZone is invalid: " + normalizedTimeZone, e);
       }
       Preconditions.checkArgument(
-          ZoneId.getAvailableZoneIds().contains(normalizedTimeZone),
+          isSupportedTimeZone(normalizedTimeZone, zone),
           "timeZone is invalid: %s",
           normalizedTimeZone);
     } else {
@@ -306,6 +308,17 @@ public final class PolicyExecutionSpec {
         || minIntervalMs != null
         || !jobOptions.isEmpty()
         || !updaterOptions.isEmpty();
+  }
+
+  /**
+   * Whether {@code timeZone} is a loadable IANA region id rather than an offset or {@code
+   * SystemV/*}.
+   */
+  private static boolean isSupportedTimeZone(String timeZone, ZoneId zone) {
+    return !(zone instanceof ZoneOffset)
+        && timeZone.equals(zone.getId())
+        && ZoneId.getAvailableZoneIds().contains(timeZone)
+        && !timeZone.startsWith("SystemV/");
   }
 
   private static Map<String, String> copyOptions(@Nullable Map<String, String> options) {

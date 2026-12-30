@@ -86,7 +86,7 @@ requirements. Development and standard integration-test dependencies are pinned 
 
 | Installation | Runtime requirements |
 | --- | --- |
-| Core | `dataclasses-json>=0.6.7,<0.7`, `simplejson>=3.20.1,<5` |
+| Core | `dataclasses-json>=0.6.7,<0.7`, `simplejson>=3.20.1,<5`, `tzdata>=2024.1` |
 | GVFS shared | `cachetools>=7.1.4,<8`, `fsspec>=2023.12.1`, `readerwriterlock>=1.0.9,<2` |
 | HDFS | `pyarrow>=17.0.0,<27` |
 | S3 | `s3fs>=2023.12.1` |

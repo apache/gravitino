@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.maintenance.policy;
 
+import java.io.IOException;
 import java.util.Map;
 import java.util.Set;
 import javax.sql.DataSource;
@@ -29,7 +30,9 @@ import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyContent;
 import org.apache.gravitino.policy.PolicyContents;
+import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
+import org.apache.gravitino.storage.relational.service.PolicyMetaService;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.utils.NamespaceUtil;
@@ -109,6 +112,92 @@ class TestPolicyExpandLifecycleHook extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testDisableDoesNotFailOnStoredEverySecondCron() throws IOException {
+    String metalake = "metalake_for_expand_hook_disable";
+    createAndInsertMakeLake(metalake);
+    PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
+    PolicyExpandClient reader = PolicyExpandClient.forReads(entityStoreDataSource());
+    PolicyExpandLifecycleHook hook = new PolicyExpandLifecycleHook(writer);
+    PolicyEntity stored = storedPolicy(metalake, "every-second", true, "* * * * * ?");
+    PolicyMetaService.getInstance().insertPolicy(stored, false);
+    PolicyEntity disabled =
+        PolicyEntity.builder()
+            .withId(stored.id())
+            .withName(stored.name())
+            .withNamespace(stored.namespace())
+            .withPolicyType(stored.policyType())
+            .withContent(stored.content())
+            .withEnabled(false)
+            .withAuditInfo(AuditInfo.EMPTY)
+            .build();
+
+    SessionUtils.doMultipleWithCommit(
+        () -> writer.scheduleAt(stored.id(), PolicyExpandClient.nextExecution(CRON, "UTC")));
+    Assertions.assertDoesNotThrow(
+        () ->
+            SessionUtils.doMultipleWithCommit(
+                () -> hook.beforeUpdate(disabled), () -> hook.afterUpdate(disabled)));
+    Assertions.assertTrue(reader.scheduledExecutionTime(stored.id()).isEmpty());
+  }
+
+  @TestTemplate
+  void testRenameDoesNotFailOnStoredEverySecondCron() throws IOException {
+    String metalake = "metalake_for_expand_hook_rename";
+    createAndInsertMakeLake(metalake);
+    PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
+    PolicyExpandClient reader = PolicyExpandClient.forReads(entityStoreDataSource());
+    PolicyExpandLifecycleHook hook = new PolicyExpandLifecycleHook(writer);
+    PolicyEntity stored = storedPolicy(metalake, "every-second", true, "* * * * * ?");
+    PolicyMetaService.getInstance().insertPolicy(stored, false);
+    PolicyEntity renamed =
+        PolicyEntity.builder()
+            .withId(stored.id())
+            .withName("renamed-every-second")
+            .withNamespace(stored.namespace())
+            .withPolicyType(stored.policyType())
+            .withContent(stored.content())
+            .withEnabled(true)
+            .withAuditInfo(AuditInfo.EMPTY)
+            .build();
+
+    SessionUtils.doMultipleWithCommit(
+        () -> writer.scheduleAt(stored.id(), PolicyExpandClient.nextExecution(CRON, "UTC")));
+    Assertions.assertDoesNotThrow(
+        () ->
+            SessionUtils.doMultipleWithCommit(
+                () -> hook.beforeUpdate(renamed), () -> hook.afterUpdate(renamed)));
+    Assertions.assertTrue(reader.scheduledExecutionTime(stored.id()).isEmpty());
+  }
+
+  @TestTemplate
+  void testEnableRejectsStoredEverySecondCron() throws IOException {
+    String metalake = "metalake_for_expand_hook_enable";
+    createAndInsertMakeLake(metalake);
+    PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
+    PolicyExpandLifecycleHook hook = new PolicyExpandLifecycleHook(writer);
+    PolicyEntity stored = storedPolicy(metalake, "every-second", false, "* * * * * ?");
+    PolicyMetaService.getInstance().insertPolicy(stored, false);
+    PolicyEntity enabled =
+        PolicyEntity.builder()
+            .withId(stored.id())
+            .withName(stored.name())
+            .withNamespace(stored.namespace())
+            .withPolicyType(stored.policyType())
+            .withContent(stored.content())
+            .withEnabled(true)
+            .withAuditInfo(AuditInfo.EMPTY)
+            .build();
+
+    IllegalArgumentException error =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                SessionUtils.doMultipleWithCommit(
+                    () -> hook.beforeUpdate(enabled), () -> hook.afterUpdate(enabled)));
+    Assertions.assertTrue(error.getMessage().contains("once a minute"));
+  }
+
+  @TestTemplate
   void testDeleteRemovesByPolicyId() {
     PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
     PolicyExpandClient reader = PolicyExpandClient.forReads(entityStoreDataSource());
@@ -128,6 +217,19 @@ class TestPolicyExpandLifecycleHook extends TestJDBCBackend {
         .getConfiguration()
         .getEnvironment()
         .getDataSource();
+  }
+
+  private static PolicyEntity storedPolicy(
+      String metalake, String name, boolean enabled, String cronTab) {
+    return PolicyEntity.builder()
+        .withId(RandomIdGenerator.INSTANCE.nextId())
+        .withName(name)
+        .withNamespace(NamespaceUtil.ofPolicy(metalake))
+        .withPolicyType(Policy.BuiltInType.ICEBERG_COMPACTION)
+        .withContent(compaction(cronTab))
+        .withEnabled(enabled)
+        .withAuditInfo(AuditInfo.EMPTY)
+        .build();
   }
 
   private static PolicyEntity policy(long id, boolean enabled, PolicyContent content) {

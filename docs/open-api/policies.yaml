@@ -326,6 +326,7 @@ components:
       nullable: true
       description: >
         Optional IANA time zone used to interpret `cronTab`, for example `Asia/Shanghai`.
+        Offset ids such as `+08:00` and `SystemV/*` names are rejected.
         Required when `timeTrigger` is true. Allowed only with `timeTrigger=true`.
     commitTrigger:
       type: boolean
