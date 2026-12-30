@@ -259,6 +259,7 @@ public class TestPolicyContents {
                     null,
                     null,
                     null,
+                    null,
                     -1L,
                     null,
                     null));
@@ -295,6 +296,7 @@ public class TestPolicyContents {
             IcebergOrphanFileRemovalContent.DEFAULT_OLDER_THAN_DAYS,
             null,
             IcebergOrphanFileRemovalContent.DEFAULT_DRY_RUN,
+            null,
             null,
             true,
             null,

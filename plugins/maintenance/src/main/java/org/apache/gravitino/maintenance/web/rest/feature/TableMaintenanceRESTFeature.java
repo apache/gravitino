@@ -61,12 +61,11 @@ import org.slf4j.LoggerFactory;
  * manager singletons and relational meta services, builds the table enumerator, and starts pools.
  *
  * <p>Registers {@link TableMaintenanceActionOperations} for sample/finish callbacks. Cron and
- * commit pools poll. The expand pool stays stopped, and a policy lifecycle hook writes the matching
- * {@code policy-expand} row on the same transaction as create, alter, enable, disable, and delete.
- * On start, existing maintenance policies are reconciled into expand rows so upgrade and
- * first-enable paths do not wait for an edit. Pools stop on Jersey {@code DESTROY_FINISHED}, which
- * runs during Jetty shutdown before {@code GravitinoEnv} closes the entity-store {@code
- * DataSource}.
+ * commit pools poll. A policy lifecycle hook writes the matching {@code policy-expand} row on the
+ * same transaction as create, alter, enable, disable, and delete. On start, existing maintenance
+ * policies are reconciled into expand rows before the pools start, so a leftover too-frequent cron
+ * cannot be picked first. Pools stop on Jersey {@code DESTROY_FINISHED}, which runs during Jetty
+ * shutdown before {@code GravitinoEnv} closes the entity-store {@code DataSource}.
  *
  * <p>After {@link #stopSchedulers()}, a later {@link #configure} may start pools again, re-register
  * the destroy listener, and reconcile again (needed for tests / embedded restarts in the same JVM).
@@ -127,21 +126,7 @@ public class TableMaintenanceRESTFeature implements Feature {
 
     DataSource dataSource = AutocommitDataSources.entityStore();
     MaintenanceSchedulerPools pools = new MaintenanceSchedulerPools();
-    pools.start(
-        dataSource,
-        maintenanceConfig,
-        config,
-        MaintenanceJobManager.getInstance(
-            env.jobOperationDispatcher(),
-            authorizationEnabled,
-            jobSubmitter,
-            authorizationEnabled ? env.gravitinoAuthorizer() : null),
-        MaintenanceActionManager.getInstance(),
-        TableMaintenanceActionMetaService.getInstance(),
-        tableEnumerator,
-        policyMetaService);
     if (!SCHEDULER_POOLS.compareAndSet(null, pools)) {
-      pools.stop();
       LOG.warn("Table maintenance scheduler pools were started concurrently; discarded duplicate");
       return true;
     }
@@ -149,6 +134,19 @@ public class TableMaintenanceRESTFeature implements Feature {
     try {
       registerLifecycleHook();
       reconcileExistingPolicies(metalakeMetaService, policyMetaService);
+      pools.start(
+          dataSource,
+          maintenanceConfig,
+          config,
+          MaintenanceJobManager.getInstance(
+              env.jobOperationDispatcher(),
+              authorizationEnabled,
+              jobSubmitter,
+              authorizationEnabled ? env.gravitinoAuthorizer() : null),
+          MaintenanceActionManager.getInstance(),
+          TableMaintenanceActionMetaService.getInstance(),
+          tableEnumerator,
+          policyMetaService);
     } catch (RuntimeException e) {
       unregisterLifecycleHook();
       SCHEDULER_POOLS.set(null);
