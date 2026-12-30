@@ -19,6 +19,7 @@
 package org.apache.gravitino.maintenance.jobs;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -132,11 +133,8 @@ public class TestMaintenanceActionHttpClient {
     options.put("gravitino_uri", gravitinoUri() + "/refuse");
     try (MaintenanceActionHttpClient client =
         MaintenanceActionHttpClient.fromUpdaterOptions(options)) {
-      assertThrows(
-          MaintenanceActionWritesRefusedException.class,
-          () ->
-              client.reportBeforeMetrics(
-                  1L, new MaintenanceActionMetricsRequest(1L, 20L, 2L, "{}")));
+      assertFalse(
+          client.reportBeforeMetrics(1L, new MaintenanceActionMetricsRequest(1L, 20L, 2L, "{}")));
     }
   }
 

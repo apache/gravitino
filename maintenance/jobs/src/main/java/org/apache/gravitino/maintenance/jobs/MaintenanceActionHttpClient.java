@@ -122,9 +122,10 @@ public final class MaintenanceActionHttpClient implements AutoCloseable {
    *
    * @param actionId maintenance action id
    * @param request metrics payload
+   * @return {@code false} when TMS refuses the callback with HTTP 404
    */
-  public void reportBeforeMetrics(long actionId, MaintenanceActionMetricsRequest request) {
-    postJson(actionId, "metrics/before", request);
+  public boolean reportBeforeMetrics(long actionId, MaintenanceActionMetricsRequest request) {
+    return postJson(actionId, "metrics/before", request);
   }
 
   /**
@@ -132,9 +133,10 @@ public final class MaintenanceActionHttpClient implements AutoCloseable {
    *
    * @param actionId maintenance action id
    * @param request metrics payload
+   * @return {@code false} when TMS refuses the callback with HTTP 404
    */
-  public void reportAfterMetrics(long actionId, MaintenanceActionMetricsRequest request) {
-    postJson(actionId, "metrics/after", request);
+  public boolean reportAfterMetrics(long actionId, MaintenanceActionMetricsRequest request) {
+    return postJson(actionId, "metrics/after", request);
   }
 
   /**
@@ -142,9 +144,10 @@ public final class MaintenanceActionHttpClient implements AutoCloseable {
    *
    * @param actionId maintenance action id
    * @param request finish payload
+   * @return {@code false} when TMS refuses the callback with HTTP 404
    */
-  public void finish(long actionId, MaintenanceActionFinishRequest request) {
-    postJson(actionId, "finish", request);
+  public boolean finish(long actionId, MaintenanceActionFinishRequest request) {
+    return postJson(actionId, "finish", request);
   }
 
   @Override
@@ -153,7 +156,7 @@ public final class MaintenanceActionHttpClient implements AutoCloseable {
     bearerExpiresAtMillis = 0L;
   }
 
-  private void postJson(long actionId, String action, RESTRequest request) {
+  private boolean postJson(long actionId, String action, RESTRequest request) {
     Preconditions.checkArgument(request != null, "request must not be null");
     request.validate();
     String path =
@@ -164,9 +167,7 @@ public final class MaintenanceActionHttpClient implements AutoCloseable {
       HttpResult result =
           post(baseUri + path, JSON, mapper.writeValueAsString(request), authorizationHeader());
       if (result.status == HttpURLConnection.HTTP_NOT_FOUND) {
-        throw new MaintenanceActionWritesRefusedException(
-            String.format(
-                "TMS %s refused: HTTP %d body=%s", action, result.status, truncate(result.body)));
+        return false;
       }
       if (!isSuccess(result.status)) {
         throw new IllegalStateException(
@@ -177,6 +178,7 @@ public final class MaintenanceActionHttpClient implements AutoCloseable {
         BaseResponse parsed = mapper.readValue(result.body, BaseResponse.class);
         parsed.validate();
       }
+      return true;
     } catch (IOException e) {
       throw new IllegalStateException("Failed to post TMS " + action + ": " + e.getMessage(), e);
     }

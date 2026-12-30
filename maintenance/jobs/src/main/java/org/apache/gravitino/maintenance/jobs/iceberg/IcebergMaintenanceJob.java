@@ -40,7 +40,6 @@ import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionFinishRequ
 import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionMetricsRequest;
 import org.apache.gravitino.maintenance.jobs.BuiltInJob;
 import org.apache.gravitino.maintenance.jobs.MaintenanceActionHttpClient;
-import org.apache.gravitino.maintenance.jobs.MaintenanceActionWritesRefusedException;
 import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfigUtils;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.Policy;
@@ -195,17 +194,17 @@ public class IcebergMaintenanceJob implements BuiltInJob {
                 jobStopped = true;
               } else {
                 try {
-                  client.finish(
+                  if (!client.finish(
                       task.actionId,
-                      new MaintenanceActionFinishRequest(task.tableId, task.policyId));
-                } catch (MaintenanceActionWritesRefusedException e) {
-                  control.refused = true;
-                  jobStopped = true;
-                  LOG.info(
-                      "TMS finish refused for action_id {} table {} policy {}: job no longer accepts writes",
-                      task.actionId,
-                      task.tableId,
-                      task.policyId);
+                      new MaintenanceActionFinishRequest(task.tableId, task.policyId))) {
+                    control.refused = true;
+                    jobStopped = true;
+                    LOG.info(
+                        "TMS finish refused for action_id {} table {} policy {}: job no longer accepts writes",
+                        task.actionId,
+                        task.tableId,
+                        task.policyId);
+                  }
                 } catch (Exception e) {
                   LOG.warn(
                       "Best-effort TMS finish failed for action_id {} table {} policy {}",
@@ -223,8 +222,16 @@ public class IcebergMaintenanceJob implements BuiltInJob {
             String key = task.tableId + ":" + task.policyId + ":" + task.actionId;
             if (!finishedKeys.contains(key) && !jobStopped) {
               try {
-                client.finish(
-                    task.actionId, new MaintenanceActionFinishRequest(task.tableId, task.policyId));
+                if (!client.finish(
+                    task.actionId,
+                    new MaintenanceActionFinishRequest(task.tableId, task.policyId))) {
+                  jobStopped = true;
+                  LOG.info(
+                      "TMS finish refused for action_id {} table {} policy {}: job no longer accepts writes",
+                      task.actionId,
+                      task.tableId,
+                      task.policyId);
+                }
               } catch (Exception finishError) {
                 LOG.warn(
                     "Best-effort TMS finish failed for action_id {} table {} policy {}",
@@ -311,22 +318,22 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         }
         beforeMetrics = withCompactionDataMseRatio(beforeMetrics, task.policyType, task.rules);
         try {
-          client.reportBeforeMetrics(
+          if (!client.reportBeforeMetrics(
               task.actionId,
               new MaintenanceActionMetricsRequest(
                   task.tableId,
                   task.policyId,
                   beforeMetrics.snapshotId(),
-                  beforeMetrics.metricsJson()));
-        } catch (MaintenanceActionWritesRefusedException e) {
-          control.refused = true;
-          LOG.info(
-              "TMS type {} stopped for action_id {} table {} policy {}: job no longer accepts writes",
-              task.policyType.policyType(),
-              task.actionId,
-              task.tableId,
-              task.policyId);
-          return;
+                  beforeMetrics.metricsJson()))) {
+            control.refused = true;
+            LOG.info(
+                "TMS type {} stopped for action_id {} table {} policy {}: job no longer accepts writes",
+                task.policyType.policyType(),
+                task.actionId,
+                task.tableId,
+                task.policyId);
+            return;
+          }
         } catch (Exception e) {
           LOG.warn(
               "TMS before metrics failed for action_id {} table {} policy {} snapshot {}: {}",
@@ -406,22 +413,22 @@ public class IcebergMaintenanceJob implements BuiltInJob {
                 + task.tableIdentifier);
       }
       try {
-        client.reportAfterMetrics(
+        if (!client.reportAfterMetrics(
             task.actionId,
             new MaintenanceActionMetricsRequest(
                 task.tableId,
                 task.policyId,
                 afterMetrics.snapshotId(),
-                afterMetrics.metricsJson()));
-      } catch (MaintenanceActionWritesRefusedException e) {
-        control.refused = true;
-        LOG.info(
-            "TMS type {} stopped for action_id {} table {} policy {}: job no longer accepts writes",
-            task.policyType.policyType(),
-            task.actionId,
-            task.tableId,
-            task.policyId);
-        return;
+                afterMetrics.metricsJson()))) {
+          control.refused = true;
+          LOG.info(
+              "TMS type {} stopped for action_id {} table {} policy {}: job no longer accepts writes",
+              task.policyType.policyType(),
+              task.actionId,
+              task.tableId,
+              task.policyId);
+          return;
+        }
       } catch (Exception e) {
         LOG.warn(
             "TMS after metrics failed for action_id {} table {} policy {} snapshot {}: {}",

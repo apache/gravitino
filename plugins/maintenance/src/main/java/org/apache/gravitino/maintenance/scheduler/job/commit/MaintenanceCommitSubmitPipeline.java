@@ -34,7 +34,6 @@ import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec.Task;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpecFactory;
 import org.apache.gravitino.maintenance.scheduler.MaintenanceTaskIds;
-import org.apache.gravitino.maintenance.scheduler.job.IcebergEmptySnapshotSkip;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobConfBuilder;
 import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMetaService;
 import org.slf4j.Logger;
@@ -155,7 +154,7 @@ public final class MaintenanceCommitSubmitPipeline {
       }
     }
 
-    spec = IcebergEmptySnapshotSkip.dropEmptySnapshotTasks(spec, tableDispatcher);
+    spec = MaintenanceJobSpecFactory.dropEmptySnapshotTasks(spec, tableDispatcher);
     if (spec.getTasks().isEmpty()) {
       LOG.info(
           "Skipping commit-job submit for table {} (no current snapshot; nothing to do)", tableId);
