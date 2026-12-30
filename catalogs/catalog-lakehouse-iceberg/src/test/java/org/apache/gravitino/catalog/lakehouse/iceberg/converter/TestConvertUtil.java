@@ -305,6 +305,15 @@ public class TestConvertUtil extends TestBaseConvert {
   }
 
   @Test
+  public void testUnsupportedTypeNamedInError() {
+    UnsupportedOperationException exception =
+        Assertions.assertThrows(
+            UnsupportedOperationException.class,
+            () -> CONVERTER.fromGravitino(org.apache.gravitino.rel.types.Types.VarCharType.of(5)));
+    Assertions.assertEquals("Not a supported type: varchar(5)", exception.getMessage());
+  }
+
+  @Test
   public void testToNestedType() {
     Type listTypeNullable =
         CONVERTER.fromGravitino(
