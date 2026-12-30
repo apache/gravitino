@@ -210,8 +210,9 @@ public interface TagDispatcher {
    * @param metalake The name of the metalake.
    * @param metadataObject The metadata object to update tags for.
    * @param tagsToAdd Tags to associate with the object.
-   * @param tagsToRemove Tags to disassociate from the object.
+   * @param tagsToRemove Tags to disassociate from the object. Missing tags are ignored.
    * @return An array of updated tag names.
+   * @throws NoSuchTagException If any tag to associate does not exist. Nothing is changed then.
    */
   String[] associateTagsForMetadataObject(
       String metalake, MetadataObject metadataObject, String[] tagsToAdd, String[] tagsToRemove);
@@ -222,8 +223,9 @@ public interface TagDispatcher {
    * @param metalake The name of the metalake.
    * @param metadataObject The metadata object to update tags for.
    * @param tagsToAdd Tag values to associate with the object.
-   * @param tagsToRemove Tag values to disassociate from the object.
+   * @param tagsToRemove Tag values to disassociate from the object. Missing tags are ignored.
    * @return An array of updated tag names.
+   * @throws NoSuchTagException If any tag to associate does not exist. Nothing is changed then.
    */
   default String[] associateTagValuesForMetadataObject(
       String metalake,
@@ -250,6 +252,7 @@ public interface TagDispatcher {
    * @param tagsToAdd The requested additions.
    * @param tagsToRemove The requested removals.
    * @return The resulting names and assignment deltas.
+   * @throws NoSuchTagException If any tag to associate does not exist. Nothing is changed then.
    */
   default TagAssociationResult associateTagValuesWithResult(
       String metalake,
