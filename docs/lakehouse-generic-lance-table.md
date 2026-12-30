@@ -180,7 +180,7 @@ Required and optional properties for tables in a Generic Lakehouse Catalog:
 | `external`            | Whether the data directory is an external location. If it's `true`, dropping a table will only remove metadata in Gravitino and will not delete the data directory, and purge is rejected unless the catalog enables `lance.allow-external-table-purge`. For a non-external table, dropping will drop both.                              | false    | No           |
 | `lance.creation-mode` | Create mode: for create table, it can be `CREATE`, `EXIST_OK` or `OVERWRITE`. and it should be `CREATE` or `OVERWRITE` for registering tables                                                                                                                                                                                            | `CREATE` | No           |
 | `lance.register`      | Whether it is a register table operation. If `true`, register an existing, readable Lance dataset without creating data. A missing dataset or plain directory is rejected. Registered tables are external. If `false`, create a dataset.                                                                                                 | false    | No           |
-| `lance.storage.xxxx`  | Any additional storage-specific properties required by Lance format (e.g., S3 credentials, HDFS configs). Replace `xxxx` with actual property names. For example, we can use `lance.storage.aws_access_key_id` to set S3 aws_access_key_id when using a S3 location, for detail, refer to https://lance.org/guide/object_store/ | (none)   | No           |
+| `lance.storage.xxxx`  | Any additional storage-specific properties required by Lance format (e.g., S3 credentials, HDFS configs). Replace `xxxx` with actual property names. For example, we can use `lance.storage.aws_access_key_id` to set S3 aws_access_key_id when using a S3 location, for detail, refer to https://lance.org/guide/object_store/          | (none)   | No           |
 
 - `CREATE`: Create a new table, fail if the table already exists.
 - `EXIST_OK`: Create a new table if it does not exist, otherwise do nothing.
@@ -240,12 +240,18 @@ Lakehouse catalog supports catalog-level schema refresh modes:
 Use `VERSION_CHECK` only when tables may be modified directly through the Lance path outside
 Gravitino. It adds a dataset version check to every `loadTable` call.
 
-:::note Zero-column Lance dataset
-If a Lance dataset genuinely has no columns, `DECLARED_AND_EMPTY` mode records the checked dataset
-version (`lance.version`) on the first `loadTable` call. Subsequent loads skip opening the dataset
-as long as the stored version is unchanged. Before recording a new version, Lance table
-alterations recheck an empty stored schema and abort if it cannot be loaded, so incomplete column
-metadata is not associated with the latest dataset version.
+:::note Empty stored columns
+In `DECLARED_AND_EMPTY` mode, each `loadTable` opens the dataset and reads its schema while
+Gravitino has no stored columns, even if `lance.version` is current. This lets Gravitino recover
+missing column metadata and discover columns added by an external writer. For a non-declared
+table whose dataset still has no columns, Gravitino updates `lance.version` only if it is missing
+or has changed. Repeated loads at the same version still access storage.
+
+In `VERSION_CHECK` mode, ordinary loads of non-declared tables skip the schema read when the
+version matches, even if the stored column list is empty.
+
+In both modes, `alterTable` rechecks an empty stored schema before changing the dataset and
+aborts if it cannot read the schema.
 :::
 
 ### Table Operations

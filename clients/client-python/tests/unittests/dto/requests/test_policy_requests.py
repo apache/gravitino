@@ -114,6 +114,7 @@ class TestPolicyCreateRequest(unittest.TestCase):
                     "enabled": True,
                     "content": {
                         "timeTrigger": "0 0 2 * * ?",
+                        "timeZone": "UTC",
                         "commitTrigger": True,
                     },
                 }
@@ -131,6 +132,7 @@ class TestPolicyCreateRequest(unittest.TestCase):
                     "enabled": True,
                     "content": {
                         "timeTrigger": "0 0 2 * * ?",
+                        "timeZone": "UTC",
                         "minIntervalMs": 1000,
                     },
                 }
@@ -231,6 +233,7 @@ class TestPolicyUpdateRequest(unittest.TestCase):
                     "policyType": "system_iceberg_compaction",
                     "newContent": {
                         "timeTrigger": "0 0 2 * * ?",
+                        "timeZone": "UTC",
                         "commitTrigger": True,
                     },
                 }
@@ -240,18 +243,17 @@ class TestPolicyUpdateRequest(unittest.TestCase):
             both.validate()
         self.assertIn("mutually exclusive", str(both_ctx.exception))
 
-        min_without_commit = (
-            PolicyUpdateRequest.UpdatePolicyContentRequest.from_json(
-                json.dumps(
-                    {
-                        "@type": "updateContent",
-                        "policyType": "system_iceberg_compaction",
-                        "newContent": {
-                            "timeTrigger": "0 0 2 * * ?",
-                            "minIntervalMs": 1000,
-                        },
-                    }
-                )
+        min_without_commit = PolicyUpdateRequest.UpdatePolicyContentRequest.from_json(
+            json.dumps(
+                {
+                    "@type": "updateContent",
+                    "policyType": "system_iceberg_compaction",
+                    "newContent": {
+                        "timeTrigger": "0 0 2 * * ?",
+                        "timeZone": "UTC",
+                        "minIntervalMs": 1000,
+                    },
+                }
             )
         )
         with self.assertRaises(IllegalArgumentException) as min_ctx:
