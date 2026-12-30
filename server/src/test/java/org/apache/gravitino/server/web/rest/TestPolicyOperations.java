@@ -1196,4 +1196,43 @@ public class TestPolicyOperations extends BaseOperationsTest {
     Assertions.assertEquals("1g", content.jobOptions().get("spark.executor.memory"));
     Assertions.assertFalse(content.jobOptions().containsValue("super-secret"));
   }
+
+  @Test
+  public void testGetPolicyKeepsDeclaredNonSecretOptionKeysPlaintext() {
+    PolicyContent content =
+        compactionContentWithOptions(
+            ImmutableMap.of(
+                "s3.path-style-access",
+                "true",
+                "header.X-Iceberg-Access-Delegation",
+                "vended-credentials",
+                "s3.secret-access-key",
+                "super-secret"));
+    PolicyEntity policy =
+        PolicyEntity.builder()
+            .withId(1L)
+            .withName("iceberg-compaction-options")
+            .withPolicyType(Policy.BuiltInType.ICEBERG_COMPACTION)
+            .withEnabled(true)
+            .withContent(content)
+            .withAuditInfo(testAuditInfo1)
+            .build();
+    when(policyManager.getPolicy(metalake, "iceberg-compaction-options")).thenReturn(policy);
+
+    Response getResp =
+        target(policyPath(metalake))
+            .path("iceberg-compaction-options")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .get();
+    Assertions.assertEquals(Response.Status.OK.getStatusCode(), getResp.getStatus());
+    PolicyContentDTO.IcebergCompactionContentDTO dto =
+        (PolicyContentDTO.IcebergCompactionContentDTO)
+            getResp.readEntity(PolicyResponse.class).getPolicy().content();
+    Assertions.assertEquals("true", dto.jobOptions().get("s3.path-style-access"));
+    Assertions.assertEquals(
+        "vended-credentials", dto.jobOptions().get("header.X-Iceberg-Access-Delegation"));
+    Assertions.assertEquals(
+        HiddenPropertyMaskUtils.MASKED_VALUE, dto.jobOptions().get("s3.secret-access-key"));
+  }
 }
