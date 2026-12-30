@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.kb.KnowledgeBaseArticle;
 
 /** The helper class for {@link MetadataObject}. */
 public class MetadataObjects {
@@ -48,7 +49,11 @@ public class MetadataObjects {
           MetadataObject.Type.TAG,
           MetadataObject.Type.JOB,
           MetadataObject.Type.JOB_TEMPLATE,
-          MetadataObject.Type.POLICY);
+          MetadataObject.Type.POLICY,
+          MetadataObject.Type.DOMAIN,
+          MetadataObject.Type.ONTOLOGY,
+          MetadataObject.Type.GLOSSARY_TERM,
+          MetadataObject.Type.KNOWLEDGE_BASE_ARTICLE);
 
   private static final Set<MetadataObject.Type> VALID_TWO_LEVEL_NAME_TYPES =
       Sets.newHashSet(MetadataObject.Type.SCHEMA);
@@ -180,10 +185,14 @@ public class MetadataObjects {
     Preconditions.checkArgument(
         StringUtils.isNotBlank(fullName), "Metadata object full name cannot be blank");
 
-    List<String> parts = DOT_SPLITTER.splitToList(fullName);
     if (VALID_SINGLE_LEVEL_NAME_TYPES.contains(type)) {
       return of(Collections.singletonList(fullName), type);
     }
+
+    List<String> parts =
+        type == MetadataObject.Type.COLUMN
+            ? DOT_SPLITTER.limit(4).splitToList(fullName)
+            : DOT_SPLITTER.splitToList(fullName);
 
     return MetadataObjects.of(parts, type);
   }
@@ -231,7 +240,8 @@ public class MetadataObjects {
      */
     public MetadataObjectImpl(String parent, String name, Type type) {
       this.parent = parent;
-      this.name = name;
+      this.name =
+          type == Type.KNOWLEDGE_BASE_ARTICLE ? KnowledgeBaseArticle.normalizeName(name) : name;
       this.type = type;
     }
 

@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.catalog.lakehouse.iceberg.integration.test;
 
+import static org.apache.gravitino.StringIdentifier.ID_KEY;
 import static org.apache.gravitino.catalog.lakehouse.iceberg.IcebergTable.DEFAULT_ICEBERG_PROVIDER;
 import static org.apache.gravitino.catalog.lakehouse.iceberg.IcebergTable.ICEBERG_AVRO_FILE_FORMAT;
 import static org.apache.gravitino.catalog.lakehouse.iceberg.IcebergTable.ICEBERG_ORC_FILE_FORMAT;
@@ -54,7 +55,6 @@ import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergTable;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergTablePropertiesMetadata;
 import org.apache.gravitino.catalog.lakehouse.iceberg.ops.IcebergCatalogWrapperHelper;
 import org.apache.gravitino.client.GravitinoMetalake;
-import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchViewException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
@@ -103,6 +103,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public abstract class CatalogIcebergBaseIT extends BaseIT {
 
@@ -260,6 +262,44 @@ public abstract class CatalogIcebergBaseIT extends BaseIT {
     Assertions.assertEquals(createdCatalog, loadCatalog);
 
     catalog = loadCatalog;
+  }
+
+  @Test
+  void testRecreateTableAfterExternalDropDoesNotInheritGovernance() {
+    NameIdentifier identifier = NameIdentifier.of(schemaName, tableName);
+    TableIdentifier sourceIdentifier =
+        TableIdentifier.of(IcebergCatalogWrapperHelper.getIcebergNamespace(schemaName), tableName);
+    Column[] columns = new Column[] {Column.of("value", Types.IntegerType.get())};
+    TableCatalog tables = catalog.asTableCatalog();
+    Table original =
+        tables.createTable(
+            identifier, columns, "original", Collections.emptyMap(), new Transform[0]);
+    String oldId = icebergCatalog.loadTable(sourceIdentifier).properties().get(ID_KEY);
+    Assertions.assertNotNull(oldId);
+
+    String tagName = GravitinoITUtils.genRandomName("old_table_tag");
+    metalake.createTag(tagName, "old registration", Collections.emptyMap());
+    try {
+      original.supportsTags().associateTags(new String[] {tagName}, null);
+      Assertions.assertEquals(1, metalake.getTag(tagName).associatedObjects().objects().length);
+
+      // Bypass Gravitino exactly as an external REST client would (issue #14865). Its old
+      // metadata registration remains live when the source table is dropped without purging.
+      Assertions.assertTrue(icebergCatalog.dropTable(sourceIdentifier, false));
+      Assertions.assertDoesNotThrow(
+          () ->
+              tables.createTable(
+                  identifier, columns, "replacement", Collections.emptyMap(), new Transform[0]));
+      String newId = icebergCatalog.loadTable(sourceIdentifier).properties().get(ID_KEY);
+      Assertions.assertNotNull(newId);
+      Assertions.assertNotEquals(oldId, newId);
+      Table loaded = Assertions.assertDoesNotThrow(() -> tables.loadTable(identifier));
+      Assertions.assertEquals("replacement", loaded.comment());
+      Assertions.assertEquals(0, loaded.supportsTags().listTags().length);
+      Assertions.assertEquals(0, metalake.getTag(tagName).associatedObjects().objects().length);
+    } finally {
+      metalake.deleteTag(tagName);
+    }
   }
 
   @Test
@@ -969,9 +1009,9 @@ public abstract class CatalogIcebergBaseIT extends BaseIT {
         };
     TableCatalog tableCatalog = catalog.asTableCatalog();
     // Without format-version=3 the table defaults to v2, which Iceberg rejects for variant columns.
-    Exception exception =
+    IllegalArgumentException exception =
         Assertions.assertThrows(
-            Exception.class,
+            IllegalArgumentException.class,
             () ->
                 tableCatalog.createTable(
                     ident,
@@ -989,39 +1029,34 @@ public abstract class CatalogIcebergBaseIT extends BaseIT {
   @Test
   void testCreateTableDefaultsToFormatVersion2() {
     // Unset format-version: Gravitino stamps its default (version 2).
-    assertLoadedFormatVersion("t_fmt_default", Maps.newHashMap(), "2");
+    assertFormatVersion("t_fmt_default", Maps.newHashMap(), "2");
   }
 
-  @Test
-  void testCreateTableWithExplicitFormatVersion2() {
+  @ParameterizedTest
+  @ValueSource(strings = {"2", "3"})
+  void testCreateTableWithExplicitFormatVersion(String version) {
     Map<String, String> properties = Maps.newHashMap();
-    properties.put(IcebergTablePropertiesMetadata.FORMAT_VERSION, "2");
-    assertLoadedFormatVersion("t_fmt_v2", properties, "2");
+    properties.put(IcebergTablePropertiesMetadata.FORMAT_VERSION, version);
+    assertFormatVersion("t_fmt_v" + version, properties, version);
   }
 
   @Test
   void testCreateTableWithEmptyFormatVersionDefaultsToV2() {
-    // An explicit empty format-version is treated as unset and defers to the backend default.
+    // An empty format-version uses the same default as an unset version.
     Map<String, String> properties = Maps.newHashMap();
     properties.put(IcebergTablePropertiesMetadata.FORMAT_VERSION, "");
-    assertLoadedFormatVersion("t_fmt_empty", properties, "2");
+    assertFormatVersion("t_fmt_empty", properties, "2");
   }
 
-  private void assertLoadedFormatVersion(
+  private void assertFormatVersion(
       String tableName, Map<String, String> createProperties, String expectedVersion) {
     NameIdentifier ident = NameIdentifier.of(schemaName, tableName);
     Column[] columns = new Column[] {Column.of("id", Types.IntegerType.get(), "id")};
     TableCatalog tableCatalog = catalog.asTableCatalog();
-    tableCatalog.createTable(
-        ident,
-        columns,
-        "format-version round-trip",
-        createProperties,
-        Transforms.EMPTY_TRANSFORM,
-        Distributions.NONE,
-        new SortOrder[0]);
-    // Read the version back from the backend; loadTable reflects the actually-stored format
-    // version.
+    Table created =
+        tableCatalog.createTable(ident, columns, "format-version round-trip", createProperties);
+    Assertions.assertEquals(
+        expectedVersion, created.properties().get(IcebergTablePropertiesMetadata.FORMAT_VERSION));
     Table loaded = tableCatalog.loadTable(ident);
     Assertions.assertEquals(
         expectedVersion, loaded.properties().get(IcebergTablePropertiesMetadata.FORMAT_VERSION));
@@ -1541,10 +1576,9 @@ public abstract class CatalogIcebergBaseIT extends BaseIT {
     Schema loadSchema = catalog.asSchemas().loadSchema(ident.name());
     Assertions.assertEquals(AuthConstants.ANONYMOUS_USER, loadSchema.auditInfo().creator());
     Assertions.assertNull(loadSchema.auditInfo().lastModifier());
-    // comment is reserved+hidden: key remains, value is masked
-    Assertions.assertEquals(
-        HiddenPropertyMaskUtils.MASKED_VALUE,
-        loadSchema.properties().get(IcebergSchemaPropertiesMetadata.COMMENT));
+    // comment is reserved+hidden and omitted from API responses
+    Assertions.assertFalse(
+        loadSchema.properties().containsKey(IcebergSchemaPropertiesMetadata.COMMENT));
     prop.forEach((key, value) -> Assertions.assertEquals(loadSchema.properties().get(key), value));
 
     // alter

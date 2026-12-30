@@ -29,7 +29,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.apache.gravitino.Entity;
@@ -42,7 +41,6 @@ import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.meta.RoleEntity;
 import org.apache.gravitino.meta.UserEntity;
 import org.apache.gravitino.metrics.Monitored;
-import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.UserMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.UserRoleRelMapper;
@@ -66,10 +64,17 @@ public class UserMetaService {
   private UserMetaService() {}
 
   private UserPO getUserPOByMetalakeIdAndName(Long metalakeId, String userName) {
+    return getUserPOByMetalakeIdAndName(metalakeId, userName, false);
+  }
+
+  private UserPO getUserPOByMetalakeIdAndName(Long metalakeId, String userName, boolean withRoles) {
     UserPO userPO =
         SessionUtils.getWithoutCommit(
             UserMetaMapper.class,
-            mapper -> mapper.selectUserMetaByMetalakeIdAndName(metalakeId, userName));
+            mapper ->
+                withRoles
+                    ? mapper.selectUserWithRolesByMetalakeIdAndName(metalakeId, userName)
+                    : mapper.selectUserMetaByMetalakeIdAndName(metalakeId, userName));
 
     if (userPO == null) {
       throw new NoSuchEntityException(
@@ -106,8 +111,8 @@ public class UserMetaService {
 
     Long metalakeId =
         MetalakeMetaService.getInstance().getMetalakeIdByName(identifier.namespace().level(0));
-    UserPO userPO = getUserPOByMetalakeIdAndName(metalakeId, identifier.name());
-    List<RolePO> rolePOs = RoleMetaService.getInstance().listRolesByUserId(userPO.getUserId());
+    UserPO userPO = getUserPOByMetalakeIdAndName(metalakeId, identifier.name(), true);
+    List<RolePO> rolePOs = userPO.requireRolePOs();
 
     return POConverters.fromUserPO(userPO, rolePOs, identifier.namespace());
   }
@@ -136,15 +141,7 @@ public class UserMetaService {
       AuthorizationUtils.checkUser(userEntity.nameIdentifier());
 
       String metalakeName = userEntity.namespace().level(0);
-      MetalakePO metalakePO =
-          SessionUtils.getWithoutCommit(
-              MetalakeMetaMapper.class, mapper -> mapper.selectMetalakeMetaByName(metalakeName));
-      if (metalakePO == null) {
-        throw new NoSuchEntityException(
-            NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
-            Entity.EntityType.METALAKE.name().toLowerCase(),
-            metalakeName);
-      }
+      MetalakePO metalakePO = MetalakeMetaService.getInstance().requireMetalakeByName(metalakeName);
 
       UserPO.Builder builder = UserPO.builder().withMetalakeId(metalakePO.getMetalakeId());
       UserPO userPO = POConverters.initializeUserPOWithVersion(userEntity, builder);
@@ -154,7 +151,10 @@ public class UserMetaService {
           POConverters.initializeUserRoleRelsPOWithVersion(userEntity, roleIds);
 
       SessionUtils.doMultipleWithCommit(
-          () -> lockMetalakeForUserCreate(metalakePO),
+          () ->
+              MetalakeMetaService.getInstance()
+                  .lockMetalakeForChildWrite(
+                      metalakePO.getMetalakeName(), metalakePO.getMetalakeId()),
           () ->
               SessionUtils.doWithoutCommit(
                   UserMetaMapper.class,
@@ -165,6 +165,9 @@ public class UserMetaService {
                       mapper.insertUserMeta(userPO);
                     }
                   }),
+          () ->
+              RoleMetaService.getInstance()
+                  .lockRolesForMembership(metalakePO.getMetalakeId(), roleIds),
           () -> {
             SessionUtils.doWithoutCommit(
                 UserRoleRelMapper.class,
@@ -234,8 +237,8 @@ public class UserMetaService {
 
     Long metalakeId =
         MetalakeMetaService.getInstance().getMetalakeIdByName(identifier.namespace().level(0));
-    UserPO oldUserPO = getUserPOByMetalakeIdAndName(metalakeId, identifier.name());
-    List<RolePO> rolePOs = RoleMetaService.getInstance().listRolesByUserId(oldUserPO.getUserId());
+    UserPO oldUserPO = getUserPOByMetalakeIdAndName(metalakeId, identifier.name(), true);
+    List<RolePO> rolePOs = oldUserPO.requireRolePOs();
     UserEntity oldUserEntity = POConverters.fromUserPO(oldUserPO, rolePOs, identifier.namespace());
 
     UserEntity newEntity = (UserEntity) updater.apply((E) oldUserEntity);
@@ -262,6 +265,17 @@ public class UserMetaService {
     try {
       SessionUtils.doMultipleWithCommit(
           () -> {
+            if (!insertRoleIds.isEmpty() || !deleteRoleIds.isEmpty()) {
+              // The cascade writes memberships before principals; this update does the reverse.
+              // Fence grants and revokes before the principal CAS to avoid both orphan grants and
+              // a revoke/cascade deadlock. Metadata-only updates write no membership rows, so they
+              // need no parent lock (which would serialize unrelated updates on H2).
+              MetalakeMetaService.getInstance()
+                  .lockMetalakeForChildWrite(
+                      identifier.namespace().level(0), oldUserPO.getMetalakeId());
+            }
+          },
+          () -> {
             int updated =
                 SessionUtils.getWithoutCommit(
                     UserMetaMapper.class,
@@ -272,6 +286,9 @@ public class UserMetaService {
               throw userWriteFailure(identifier, oldUserPO, UserLookup.NAME);
             }
           },
+          () ->
+              RoleMetaService.getInstance()
+                  .lockRolesForMembership(oldUserPO.getMetalakeId(), insertRoleIds),
           () -> {
             if (insertRoleIds.isEmpty()) {
               return;
@@ -361,186 +378,6 @@ public class UserMetaService {
     return userDeletedCount[0] + userRoleRelDeletedCount[0];
   }
 
-  private UserPO getUserPOByMetalakeNameAndExternalId(String metalakeName, String externalId) {
-    UserPO userPO =
-        SessionUtils.getWithoutCommit(
-            UserMetaMapper.class,
-            mapper -> mapper.selectUserMetaByMetalakeNameAndExternalId(metalakeName, externalId));
-
-    if (userPO == null) {
-      throw new NoSuchEntityException(
-          NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
-          Entity.EntityType.USER.name().toLowerCase(),
-          externalId);
-    }
-    return userPO;
-  }
-
-  @Monitored(
-      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
-      baseMetricName = "getUserByExternalId")
-  public UserEntity getUserByExternalId(NameIdentifier ident) {
-    AuthorizationUtils.checkUserExternalId(ident);
-    String metalake = ident.namespace().level(0);
-    String externalId = ident.name();
-    Namespace userNamespace = AuthorizationUtils.ofUserNamespace(metalake);
-    UserPO userPO = getUserPOByMetalakeNameAndExternalId(metalake, externalId);
-    List<RolePO> rolePOs = RoleMetaService.getInstance().listRolesByUserId(userPO.getUserId());
-    return POConverters.fromUserPO(userPO, rolePOs, userNamespace);
-  }
-
-  @Monitored(
-      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
-      baseMetricName = "updateUserByExternalId")
-  public <E extends Entity & HasIdentifier> UserEntity updateUserByExternalId(
-      NameIdentifier ident, Function<E, E> updater) throws IOException {
-    AuthorizationUtils.checkUserExternalId(ident);
-    String metalake = ident.namespace().level(0);
-    String externalId = ident.name();
-    Namespace userNamespace = AuthorizationUtils.ofUserNamespace(metalake);
-    UserPO oldUserPO = getUserPOByMetalakeNameAndExternalId(metalake, externalId);
-    List<RolePO> rolePOs = RoleMetaService.getInstance().listRolesByUserId(oldUserPO.getUserId());
-    UserEntity oldEntity = POConverters.fromUserPO(oldUserPO, rolePOs, userNamespace);
-    UserEntity newEntity = (UserEntity) updater.apply((E) oldEntity);
-    Preconditions.checkArgument(
-        Objects.equals(oldEntity.id(), newEntity.id()),
-        "The updated user entity id: %s should be same with the user entity id before: %s",
-        newEntity.id(),
-        oldEntity.id());
-
-    try {
-      SessionUtils.doMultipleWithCommit(
-          () -> {
-            int updated =
-                SessionUtils.getWithoutCommit(
-                    UserMetaMapper.class,
-                    mapper ->
-                        mapper.updateUserMetaByExternalId(
-                            POConverters.updateUserPOWithVersion(oldUserPO, newEntity), oldUserPO));
-            if (updated == 0) {
-              throw userWriteFailure(ident, oldUserPO, UserLookup.EXTERNAL_ID);
-            }
-          },
-          () ->
-              SessionUtils.doWithoutCommit(
-                  UserMetaMapper.class,
-                  mapper -> mapper.touchUserUpdatedAt(oldUserPO.getUserId())));
-    } catch (RuntimeException re) {
-      ExceptionUtils.checkSQLException(
-          re, Entity.EntityType.USER, newEntity.nameIdentifier().toString());
-      throw re;
-    }
-    return newEntity;
-  }
-
-  private UserPO getUserPOByMetalakeNameAndId(String metalakeName, Long userId) {
-    UserPO userPO =
-        SessionUtils.getWithoutCommit(
-            UserMetaMapper.class,
-            mapper -> mapper.selectUserMetaByMetalakeNameAndId(metalakeName, userId));
-
-    if (userPO == null) {
-      throw new NoSuchEntityException(
-          NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
-          Entity.EntityType.USER.name().toLowerCase(),
-          String.valueOf(userId));
-    }
-    return userPO;
-  }
-
-  @Monitored(metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME, baseMetricName = "getUserById")
-  public UserEntity getUserById(String metalake, long userId) {
-    Namespace userNamespace = AuthorizationUtils.ofUserNamespace(metalake);
-    UserPO userPO = getUserPOByMetalakeNameAndId(metalake, userId);
-    List<RolePO> rolePOs = RoleMetaService.getInstance().listRolesByUserId(userPO.getUserId());
-    return POConverters.fromUserPO(userPO, rolePOs, userNamespace);
-  }
-
-  @Monitored(
-      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
-      baseMetricName = "updateUserById")
-  public <E extends Entity & HasIdentifier> UserEntity updateUserById(
-      String metalake, long userId, Function<E, E> updater) throws IOException {
-    Namespace userNamespace = AuthorizationUtils.ofUserNamespace(metalake);
-    UserPO oldUserPO = getUserPOByMetalakeNameAndId(metalake, userId);
-    List<RolePO> rolePOs = RoleMetaService.getInstance().listRolesByUserId(oldUserPO.getUserId());
-    UserEntity oldEntity = POConverters.fromUserPO(oldUserPO, rolePOs, userNamespace);
-    UserEntity newEntity = (UserEntity) updater.apply((E) oldEntity);
-    Preconditions.checkArgument(
-        Objects.equals(oldEntity.id(), newEntity.id()),
-        "The updated user entity id: %s should be same with the user entity id before: %s",
-        newEntity.id(),
-        oldEntity.id());
-
-    try {
-      SessionUtils.doMultipleWithCommit(
-          () -> {
-            int updated =
-                SessionUtils.getWithoutCommit(
-                    UserMetaMapper.class,
-                    mapper ->
-                        mapper.updateUserMeta(
-                            POConverters.updateUserPOWithVersion(oldUserPO, newEntity), oldUserPO));
-            if (updated == 0) {
-              NameIdentifier userIdIdentifier =
-                  AuthorizationUtils.ofUser(metalake, String.valueOf(userId));
-              throw userWriteFailure(userIdIdentifier, oldUserPO, UserLookup.ID);
-            }
-          },
-          () ->
-              SessionUtils.doWithoutCommit(
-                  UserMetaMapper.class,
-                  mapper -> mapper.touchUserUpdatedAt(oldUserPO.getUserId())));
-    } catch (RuntimeException re) {
-      ExceptionUtils.checkSQLException(
-          re, Entity.EntityType.USER, newEntity.nameIdentifier().toString());
-      throw re;
-    }
-    return newEntity;
-  }
-
-  @Monitored(
-      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
-      baseMetricName = "deleteUserById")
-  public boolean deleteUserById(String metalake, long userId) {
-    UserPO userPO;
-    try {
-      userPO = getUserPOByMetalakeNameAndId(metalake, userId);
-    } catch (NoSuchEntityException e) {
-      return false;
-    }
-    NameIdentifier identifier = AuthorizationUtils.ofUser(metalake, userPO.getUserName());
-
-    // Starts false so that any path that does not reach the child cleanup reports "nothing was
-    // deleted here" rather than claiming a delete it did not perform.
-    AtomicBoolean deletedUser = new AtomicBoolean(false);
-    SessionUtils.doMultipleWithCommit(
-        () -> {
-          int deleted =
-              SessionUtils.getWithoutCommit(
-                  UserMetaMapper.class,
-                  mapper -> mapper.softDeleteUserMetaByUserId(userId, userPO.getCurrentVersion()));
-          if (deleted == 0) {
-            // The compare-and-set matched no row for one of two reasons. Either the row is already
-            // gone, and a delete that has nothing left to delete is a no-op rather than an error,
-            // or the row is still there under a newer version, which is a genuine conflict.
-            if (getUserPOByIdForUpdate(userId) == null) {
-              return;
-            }
-            throw ExceptionUtils.concurrentModification(Entity.EntityType.USER, identifier);
-          }
-
-          deletedUser.set(true);
-          SessionUtils.doWithoutCommit(
-              UserRoleRelMapper.class, mapper -> mapper.softDeleteUserRoleRelByUserId(userId));
-          SessionUtils.doWithoutCommit(
-              OwnerMetaMapper.class,
-              mapper ->
-                  mapper.softDeleteOwnerRelByOwnerIdAndType(userId, Entity.EntityType.USER.name()));
-        });
-    return deletedUser.get();
-  }
-
   @Monitored(
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "countUsersByMetalake")
@@ -579,37 +416,6 @@ public class UserMetaService {
     return new PagedResult<>(totalCount, users);
   }
 
-  /**
-   * Holds the parent metalake row for the rest of the transaction, so the user cannot be created
-   * under a metalake that is going away.
-   *
-   * <p>The lock is shared, not exclusive: many users can be created under the same metalake at the
-   * same time. Dropping a metalake takes an exclusive lock on this row, so a drop and a create
-   * cannot overlap. Whoever gets the row first wins, and the loser either sees the metalake gone or
-   * inserts under a metalake that is still there.
-   *
-   * <p>The name is compared again because the ID alone cannot tell a rename apart: the caller
-   * looked the metalake up by name, so a renamed row means the name in the request no longer
-   * exists.
-   *
-   * <p>The metalake's version is deliberately not compared, matching {@code CatalogMetaService}.
-   * Holding the row is what makes the create safe. An unrelated metalake edit that commits in
-   * between bumps the version without making this create wrong, so comparing it would reject the
-   * create for no reason.
-   */
-  private void lockMetalakeForUserCreate(MetalakePO observedMetalakePO) {
-    OccWriteSupport.lockParentForChildWrite(
-        observedMetalakePO.getMetalakeName(),
-        Entity.EntityType.METALAKE,
-        () ->
-            SessionUtils.getWithoutCommit(
-                MetalakeMetaMapper.class,
-                mapper ->
-                    mapper.selectMetalakeMetaByIdForShare(observedMetalakePO.getMetalakeId())),
-        null,
-        current -> Objects.equals(current.getMetalakeName(), observedMetalakePO.getMetalakeName()));
-  }
-
   private RuntimeException userWriteFailure(
       NameIdentifier identifier, UserPO observedUserPO, UserLookup lookup) {
     // Sessions run at READ_COMMITTED, so a plain read would already see the latest committed row.
@@ -625,8 +431,7 @@ public class UserMetaService {
             Objects.equals(current.getMetalakeId(), observedUserPO.getMetalakeId())
                 && (lookup != UserLookup.NAME
                     || Objects.equals(current.getUserName(), observedUserPO.getUserName()))
-                && (lookup != UserLookup.EXTERNAL_ID
-                    || Objects.equals(current.getExternalId(), observedUserPO.getExternalId())));
+                && (lookup != UserLookup.EXTERNAL_ID));
   }
 
   private UserPO getUserPOByIdForUpdate(long userId) {

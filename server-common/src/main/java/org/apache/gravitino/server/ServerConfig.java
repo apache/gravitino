@@ -19,6 +19,7 @@
 package org.apache.gravitino.server;
 
 import java.io.File;
+import java.util.Optional;
 import java.util.Properties;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.config.ConfigBuilder;
@@ -44,12 +45,39 @@ public class ServerConfig extends Config {
           .checkValue(value -> value > 0, ConfigConstants.POSITIVE_NUMBER_ERROR_MSG)
           .createWithDefault(2000L);
 
+  /** The key, relative to a service prefix, of a standalone service's shutdown timeout. */
+  public static final String SHUTDOWN_TIMEOUT_KEY = "shutdown.timeout";
+
   public ServerConfig(boolean loadDefaults) {
     super(loadDefaults);
   }
 
   public ServerConfig() {
     this(true);
+  }
+
+  /**
+   * Returns the shutdown timeout of a standalone service, such as the Iceberg or Lance REST server.
+   * The service reads {@code <servicePrefix>shutdown.timeout}, for example {@code
+   * gravitino.iceberg-rest.shutdown.timeout}, and reads {@link #SERVER_SHUTDOWN_TIMEOUT} only when
+   * that key is not set. Call it at startup, so that an invalid value fails there.
+   *
+   * @param config the configuration of the service
+   * @param servicePrefix the prefix of the service's keys, for example {@code
+   *     gravitino.iceberg-rest.}
+   * @return the shutdown timeout in milliseconds
+   * @throws IllegalArgumentException if the effective value is not positive
+   */
+  public static int getServiceShutdownTimeout(Config config, String servicePrefix) {
+    ConfigEntry<Optional<Integer>> entry =
+        new ConfigBuilder(servicePrefix + SHUTDOWN_TIMEOUT_KEY)
+            .doc("The stop idle timeout(millis) of a standalone Gravitino service")
+            .version("0.1.0")
+            .intConf()
+            .checkValue(value -> value > 0, ConfigConstants.POSITIVE_NUMBER_ERROR_MSG)
+            .createWithOptional();
+    Optional<Integer> serviceTimeout = config.get(entry);
+    return serviceTimeout.isPresent() ? serviceTimeout.get() : config.get(SERVER_SHUTDOWN_TIMEOUT);
   }
 
   public static ServerConfig loadConfig(String confPath, String defaultConfigName) {

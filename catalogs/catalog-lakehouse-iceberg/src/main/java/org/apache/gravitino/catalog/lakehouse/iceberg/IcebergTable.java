@@ -23,8 +23,10 @@ import static org.apache.iceberg.TableProperties.DEFAULT_FILE_FORMAT;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Maps;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.ToString;
 import org.apache.commons.lang3.ArrayUtils;
@@ -36,21 +38,23 @@ import org.apache.gravitino.catalog.lakehouse.iceberg.converter.ToIcebergPartiti
 import org.apache.gravitino.catalog.lakehouse.iceberg.converter.ToIcebergSortOrder;
 import org.apache.gravitino.catalog.lakehouse.iceberg.utils.IcebergTablePropertiesUtil;
 import org.apache.gravitino.connector.BaseTable;
+import org.apache.gravitino.connector.SupportsExternalId;
 import org.apache.gravitino.connector.TableOperations;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.rel.expressions.distributions.Distribution;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
+import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.iceberg.DistributionMode;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.TableMetadata;
 import org.apache.iceberg.rest.requests.CreateTableRequest;
+import org.apache.iceberg.types.Types.NestedField;
 
 /** Represents an Apache Iceberg Table entity in the Iceberg table. */
 @ToString
-@Getter
-public class IcebergTable extends BaseTable {
+public class IcebergTable extends BaseTable implements SupportsExternalId {
 
   /**
    * A reserved property to specify the location of the table. The files of the table should be
@@ -66,14 +70,18 @@ public class IcebergTable extends BaseTable {
 
   /** The supported parquet file format for Iceberg tables. */
   public static final String ICEBERG_PARQUET_FILE_FORMAT = "parquet";
+
   /** The supported orc file format for Iceberg tables. */
   public static final String ICEBERG_ORC_FILE_FORMAT = "orc";
+
   /** The supported avro file format for Iceberg tables. */
   public static final String ICEBERG_AVRO_FILE_FORMAT = "avro";
 
   public static final String ICEBERG_COMMENT_FIELD_NAME = "comment";
 
-  private String location;
+  @Getter private String location;
+
+  @ToString.Exclude @Nullable private String uuid;
 
   private IcebergTable() {}
 
@@ -158,24 +166,62 @@ public class IcebergTable extends BaseTable {
    * @return A new IcebergTable instance.
    */
   public static IcebergTable fromIcebergTable(TableMetadata table, String tableName) {
+    return fromIcebergTable(table, tableName, AuditInfo.EMPTY);
+  }
+
+  /**
+   * Creates an {@link IcebergTable} from Iceberg metadata and keeps the supplied audit.
+   *
+   * <p>Iceberg metadata has no Gravitino creator or create time. Callers that already recorded an
+   * audit can pass it. Load paths pass {@link AuditInfo#EMPTY}.
+   *
+   * @param table The inner Table representing the IcebergTable.
+   * @param tableName The name of Table.
+   * @param auditInfo Audit recorded by the caller. Null is stored as {@link AuditInfo#EMPTY}.
+   * @return A new IcebergTable instance.
+   */
+  public static IcebergTable fromIcebergTable(
+      TableMetadata table, String tableName, AuditInfo auditInfo) {
     Map<String, String> properties = new HashMap<>(table.properties());
     properties.putAll(IcebergTablePropertiesUtil.buildReservedProperties(table));
     Schema schema = table.schema();
+    // Active fields are in the current schema. void is omitted, and historical specs stay in the
+    // partition-specs JSON.
     Transform[] partitionSpec = FromIcebergPartitionSpec.fromPartitionSpec(table.spec(), schema);
     SortOrder[] sortOrder = FromIcebergSortOrder.fromSortOrder(table.sortOrder());
     IcebergColumn[] icebergColumns =
         schema.columns().stream().map(ConvertUtil::fromNestedField).toArray(IcebergColumn[]::new);
     return IcebergTable.builder()
+        .withUuid(table.uuid())
         .withComment(table.property(IcebergTablePropertiesMetadata.COMMENT, null))
         .withLocation(table.location())
         .withProperties(properties)
         .withColumns(icebergColumns)
         .withName(tableName)
-        .withAuditInfo(AuditInfo.EMPTY)
+        .withAuditInfo(auditInfo != null ? auditInfo : AuditInfo.EMPTY)
         .withPartitioning(partitionSpec)
         .withSortOrders(sortOrder)
         .withDistribution(getDistribution(properties))
         .build();
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  @Nullable
+  public String externalId() {
+    return uuid;
+  }
+
+  // The create response contains the IDs assigned by Iceberg. Retain the caller's column types
+  // and defaults, which can differ from their representation in the Iceberg schema.
+  void bindCreatedTable(TableMetadata metadata, IcebergColumn[] createdColumns) {
+    uuid = metadata.uuid();
+    for (IcebergColumn column : createdColumns) {
+      NestedField field = metadata.schema().asStruct().field(column.name());
+      if (field != null) {
+        column.setFieldId(field.fieldId());
+      }
+    }
   }
 
   @Override
@@ -190,6 +236,8 @@ public class IcebergTable extends BaseTable {
     private Builder() {}
 
     private String location;
+
+    @Nullable private String uuid;
 
     public Builder withLocation(String location) {
       this.location = location;
@@ -210,12 +258,16 @@ public class IcebergTable extends BaseTable {
           properties != null ? Maps.newHashMap(properties) : Maps.newHashMap();
       icebergTable.auditInfo = auditInfo;
       icebergTable.columns = columns;
+      icebergTable.uuid = uuid;
       if (null != location) {
         icebergTable.location = location;
       } else {
         icebergTable.location = icebergTable.properties.get(PROP_LOCATION);
       }
-      icebergTable.partitioning = partitioning;
+      Transform[] normalizedPartitioning =
+          partitioning != null ? partitioning : Transforms.EMPTY_TRANSFORM;
+      // Copy so a caller who mutates the array passed to the builder cannot change partitioning().
+      icebergTable.partitioning = copyTransforms(normalizedPartitioning);
       icebergTable.distribution = distribution;
       icebergTable.sortOrders = sortOrders;
       if (null != comment) {
@@ -223,7 +275,13 @@ public class IcebergTable extends BaseTable {
       }
       return icebergTable;
     }
+
+    private Builder withUuid(@Nullable String uuid) {
+      this.uuid = uuid;
+      return this;
+    }
   }
+
   /**
    * Creates a new instance of {@link Builder}.
    *
@@ -231,6 +289,13 @@ public class IcebergTable extends BaseTable {
    */
   public static Builder builder() {
     return new Builder();
+  }
+
+  private static Transform[] copyTransforms(Transform[] transforms) {
+    if (transforms == null || transforms.length == 0) {
+      return Transforms.EMPTY_TRANSFORM;
+    }
+    return Arrays.copyOf(transforms, transforms.length);
   }
 
   private static Distribution getDistribution(Map<String, String> properties) {

@@ -22,6 +22,7 @@ env_map = {
     # Catalog
     "GRAVITINO_ICEBERG_REST_HOST": "host",
     "GRAVITINO_ICEBERG_REST_HTTP_PORT": "httpPort",
+    "GRAVITINO_ICEBERG_REST_METRICS_ENABLED": "metrics.enabled",
     "GRAVITINO_ICEBERG_REST_URI": "uri",
     "GRAVITINO_ICEBERG_REST_IO_IMPL": "io-impl",
     "GRAVITINO_ICEBERG_REST_CATALOG_BACKEND": "catalog-backend",
@@ -35,6 +36,7 @@ env_map = {
     "GRAVITINO_ICEBERG_REST_CREDENTIAL_PROVIDERS": "credential-providers",
     # GCS
     "GRAVITINO_ICEBERG_REST_GCS_SERVICE_ACCOUNT_FILE": "gcs-service-account-file",
+    "GRAVITINO_ICEBERG_REST_GCS_IMPERSONATE_SERVICE_ACCOUNT": "gcs-impersonate-service-account",
     # S3
     "GRAVITINO_ICEBERG_REST_S3_ACCESS_KEY": "s3-access-key-id",
     "GRAVITINO_ICEBERG_REST_S3_SECRET_KEY": "s3-secret-access-key",

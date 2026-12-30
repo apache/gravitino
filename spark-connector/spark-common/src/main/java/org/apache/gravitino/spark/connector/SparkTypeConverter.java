@@ -22,6 +22,7 @@ package org.apache.gravitino.spark.connector;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
+import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.rel.types.Types.UUIDType;
@@ -39,17 +40,32 @@ import org.apache.spark.sql.types.FloatType;
 import org.apache.spark.sql.types.IntegerType;
 import org.apache.spark.sql.types.LongType;
 import org.apache.spark.sql.types.MapType;
+import org.apache.spark.sql.types.Metadata;
 import org.apache.spark.sql.types.MetadataBuilder;
 import org.apache.spark.sql.types.NullType;
 import org.apache.spark.sql.types.ShortType;
 import org.apache.spark.sql.types.StringType;
 import org.apache.spark.sql.types.StructField;
 import org.apache.spark.sql.types.StructType;
+import org.apache.spark.sql.types.TimestampNTZType;
 import org.apache.spark.sql.types.TimestampType;
 import org.apache.spark.sql.types.VarcharType;
 
 /** Transform DataTypes between Apache Gravitino and Apache Spark. */
 public class SparkTypeConverter {
+  /**
+   * Converts a table column to a Spark schema field.
+   *
+   * @param column Gravitino column
+   * @return the Spark field including its comment
+   */
+  public StructField toSparkField(Column column) {
+    StructField field =
+        StructField.apply(
+            column.name(), toSparkType(column.dataType()), column.nullable(), Metadata.empty());
+    return column.comment() == null ? field : field.withComment(column.comment());
+  }
+
   public Type toGravitinoType(DataType sparkType) {
     if (sparkType instanceof ByteType) {
       return Types.ByteType.get();
@@ -66,14 +82,17 @@ public class SparkTypeConverter {
     } else if (sparkType instanceof DecimalType) {
       DecimalType decimalType = (DecimalType) sparkType;
       return Types.DecimalType.of(decimalType.precision(), decimalType.scale());
-    } else if (sparkType instanceof StringType) {
-      return Types.StringType.get();
     } else if (sparkType instanceof VarcharType) {
+      // Varchar and Char are checked before StringType because Spark 4 made both extend it; on 3.5
+      // they extend AtomicType, so this order is correct for every supported version. Checking
+      // StringType first would swallow both and silently drop the length.
       VarcharType varcharType = (VarcharType) sparkType;
       return Types.VarCharType.of(varcharType.length());
     } else if (sparkType instanceof CharType) {
       CharType charType = (CharType) sparkType;
       return Types.FixedCharType.of(charType.length());
+    } else if (sparkType instanceof StringType) {
+      return Types.StringType.get();
     } else if (sparkType instanceof BinaryType) {
       return Types.BinaryType.get();
     } else if (sparkType instanceof BooleanType) {
@@ -82,6 +101,8 @@ public class SparkTypeConverter {
       return Types.DateType.get();
     } else if (sparkType instanceof TimestampType) {
       return Types.TimestampType.withTimeZone();
+    } else if (sparkType instanceof TimestampNTZType) {
+      return Types.TimestampType.withoutTimeZone();
     } else if (sparkType instanceof ArrayType) {
       ArrayType arrayType = (ArrayType) sparkType;
       return Types.ListType.of(toGravitinoType(arrayType.elementType()), arrayType.containsNull());
@@ -160,9 +181,10 @@ public class SparkTypeConverter {
       return DataTypes.BooleanType;
     } else if (gravitinoType instanceof Types.DateType) {
       return DataTypes.DateType;
-    } else if (gravitinoType instanceof Types.TimestampType
-        && ((Types.TimestampType) gravitinoType).hasTimeZone()) {
-      return DataTypes.TimestampType;
+    } else if (gravitinoType instanceof Types.TimestampType) {
+      return ((Types.TimestampType) gravitinoType).hasTimeZone()
+          ? DataTypes.TimestampType
+          : DataTypes.TimestampNTZType;
     } else if (gravitinoType instanceof Types.ListType) {
       Types.ListType listType = (Types.ListType) gravitinoType;
       return DataTypes.createArrayType(

@@ -39,9 +39,11 @@ public final class Metric {
   @Nullable private final DataType datatype;
   @Nullable private final AIContext aiContext;
   @Nullable private final CustomExtension[] customExtensions;
+  @Nullable private final String[] glossaryTerms;
 
   private Metric(Builder builder) {
     this.name = builder.name;
+    this.glossaryTerms = SemanticModelDefinition.copyOrNull(builder.glossaryTerms);
     this.expression = builder.expression;
     this.description = builder.description;
     this.datatype = builder.datatype;
@@ -117,6 +119,17 @@ public final class Metric {
   }
 
   /**
+   * Returns the term names saved in this revision. Null leaves live bindings unchanged on
+   * publication, while an empty array clears them.
+   *
+   * @return A defensive copy of the saved names, or null if omitted.
+   */
+  @Nullable
+  public String[] glossaryTerms() {
+    return SemanticModelDefinition.copyOrNull(glossaryTerms);
+  }
+
+  /**
    * Compares this metric with another object for value equality.
    *
    * @param other The object to compare with.
@@ -136,6 +149,7 @@ public final class Metric {
         && Objects.equals(description, that.description)
         && datatype == that.datatype
         && Objects.equals(aiContext, that.aiContext)
+        && Arrays.equals(glossaryTerms, that.glossaryTerms)
         && Arrays.equals(customExtensions, that.customExtensions);
   }
 
@@ -147,7 +161,13 @@ public final class Metric {
   @Override
   public int hashCode() {
     return Objects.hash(
-        name, expression, description, datatype, aiContext, Arrays.hashCode(customExtensions));
+        name,
+        expression,
+        description,
+        datatype,
+        aiContext,
+        Arrays.hashCode(glossaryTerms),
+        Arrays.hashCode(customExtensions));
   }
 
   /**
@@ -170,6 +190,8 @@ public final class Metric {
         + datatype
         + ", aiContext="
         + aiContext
+        + ", glossaryTerms="
+        + Arrays.toString(glossaryTerms)
         + ", customExtensions="
         + Arrays.toString(customExtensions)
         + '}';
@@ -185,6 +207,7 @@ public final class Metric {
     @Nullable private DataType datatype;
     @Nullable private AIContext aiContext;
     @Nullable private CustomExtension[] customExtensions;
+    @Nullable private String[] glossaryTerms;
 
     private Builder() {}
 
@@ -255,6 +278,18 @@ public final class Metric {
     }
 
     /**
+     * Sets the glossary term names to apply when this revision becomes active.
+     *
+     * @param names The desired names, an empty array to clear bindings, or null to leave them
+     *     alone.
+     * @return This builder.
+     */
+    public Builder withGlossaryTerms(@Nullable String[] names) {
+      this.glossaryTerms = SemanticModelDefinition.copyOrNull(names);
+      return this;
+    }
+
+    /**
      * Builds an immutable {@link Metric}.
      *
      * @return The new metric.
@@ -266,6 +301,12 @@ public final class Metric {
           name != null && !name.isEmpty(), "name must not be null or empty");
       Preconditions.checkArgument(expression != null, "expression must not be null");
       SemanticModelDefinition.validateNoNullElements("customExtensions", customExtensions);
+      if (glossaryTerms != null) {
+        for (String term : glossaryTerms) {
+          Preconditions.checkArgument(
+              term != null && !term.trim().isEmpty(), "Glossary term names must not be blank");
+        }
+      }
       return new Metric(this);
     }
   }

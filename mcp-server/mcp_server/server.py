@@ -23,7 +23,6 @@ from urllib.parse import urlparse
 
 import mcp.types as mt
 from fastmcp import FastMCP
-from fastmcp.server.middleware.error_handling import ErrorHandlingMiddleware
 from fastmcp.server.middleware.logging import (
     LoggingMiddleware,
 )
@@ -37,9 +36,19 @@ from fastmcp.tools.base import ToolResult
 
 from mcp_server.core import audit
 from mcp_server.core.context import (
+    METALAKE_ARGUMENT,
     GravitinoContext,
     _get_request_authorization,
+    get_request_metalake,
     service_fallback_authorization,
+)
+from mcp_server.core.errors import (
+    GravitinoErrorHandlingMiddleware,
+    classify_error,
+)
+from mcp_server.core.middleware import (
+    TOOLS_WITHOUT_METALAKE,
+    MetalakeArgumentMiddleware,
 )
 from mcp_server.core.setting import Setting
 from mcp_server.tools import load_tools
@@ -62,9 +71,25 @@ def _get_principal_from_request(fallback_authorization: str = "") -> str:
 class AuditMiddleware(Middleware):
     """Emit a structured audit record for every tool invocation."""
 
-    def __init__(self, fallback_authorization: str = ""):
+    def __init__(
+        self, fallback_authorization: str = "", default_metalake: str = ""
+    ):
         super().__init__()
         self._fallback_authorization = fallback_authorization
+        self._default_metalake = default_metalake
+
+    def _metalake(self, tool_name: str) -> str:
+        """The metalake the call actually used, named or defaulted.
+
+        Recording the resolved value keeps each record self-contained: an
+        auditor can tell which tenant was touched without joining against the
+        server's startup configuration. Tools that are not metalake-scoped
+        record nothing rather than the default, which they never touch - a
+        metalake listing spans every tenant the caller can see.
+        """
+        if tool_name in TOOLS_WITHOUT_METALAKE:
+            return ""
+        return get_request_metalake(self._default_metalake)
 
     async def on_call_tool(
         self,
@@ -72,17 +97,34 @@ class AuditMiddleware(Middleware):
         call_next: CallNext[mt.CallToolRequestParams, ToolResult],
     ) -> ToolResult:
         tool_name = context.message.name if context.message else "unknown"
+        arguments = context.message.arguments if context.message else None
         principal = _get_principal_from_request(self._fallback_authorization)
+        metalake = self._metalake(tool_name)
+        target_type, target_name = audit.extract_write_target(
+            tool_name, arguments, metalake
+        )
         try:
             result = await call_next(context)
-            audit.emit(principal=principal, tool=tool_name, outcome="allow")
-            return result
-        except Exception as exc:
             audit.emit(
                 principal=principal,
                 tool=tool_name,
-                outcome="deny",
-                error_type=type(exc).__name__,
+                outcome="allow",
+                metalake=metalake,
+                target_type=target_type,
+                target_name=target_name,
+            )
+            return result
+        except Exception as exc:
+            classification = classify_error(exc, method=context.method or "")
+            audit.emit(
+                principal=principal,
+                tool=tool_name,
+                outcome=classification.outcome,
+                error_type=classification.error_type,
+                error_category=classification.category,
+                metalake=metalake,
+                target_type=target_type,
+                target_name=target_name,
             )
             raise
 
@@ -106,17 +148,26 @@ def _create_gravitino_mcp(setting: Setting) -> FastMCP:
         # Allowlist mode: disable everything, then re-enable the wanted tags.
         mcp.enable(tags=setting.tags, only=True)
 
-    mcp.add_middleware(AuditMiddleware(service_fallback_authorization(setting)))
+    # Added first so it wraps the others: it must publish the call's metalake
+    # before AuditMiddleware records it.
+    mcp.add_middleware(MetalakeArgumentMiddleware())
+    # Audit the original exception before the error handler returns a tool result.
+    mcp.add_middleware(
+        GravitinoErrorHandlingMiddleware(
+            # The full exception chain adds tens of kilobytes to stderr per failed call.
+            include_traceback=False,
+            transform_errors=True,
+        )
+    )
+    mcp.add_middleware(
+        AuditMiddleware(
+            service_fallback_authorization(setting), setting.metalake
+        )
+    )
     mcp.add_middleware(
         LoggingMiddleware(include_payloads=True, max_payload_length=1000)
     )
     mcp.add_middleware(TimingMiddleware())
-    mcp.add_middleware(
-        ErrorHandlingMiddleware(
-            include_traceback=True,
-            transform_errors=True,
-        )
-    )
     return mcp
 
 
@@ -150,6 +201,29 @@ def log_service_identity_fallback_policy(setting: Setting) -> None:
             "this endpoint to untrusted callers.",
             setting.oauth_client_id.strip(),
         )
+
+
+def log_metalake_policy(setting: Setting) -> None:
+    """Log how the metalake is resolved for tool calls at startup."""
+    if setting.metalake:
+        logging.info(
+            "Default metalake '%s' configured; a tool call may override it "
+            "with the '%s' argument.",
+            setting.metalake,
+            METALAKE_ARGUMENT,
+        )
+        return
+    logging.info(
+        "No default --metalake configured; every tool call must name one "
+        "with the '%s' argument%s.",
+        METALAKE_ARGUMENT,
+        (
+            " (see the 'list_metalakes' tool)"
+            if setting.exposes_metalake_discovery()
+            else ", and --include-tool-tags hides the 'list_metalakes' tool "
+            "that would let an agent discover them"
+        ),
+    )
 
 
 def _parse_mcp_url(url: str) -> tuple[str, int, str]:

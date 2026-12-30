@@ -39,6 +39,9 @@ public final class TagValueSelector implements PolicyAssociationSelector {
   /**
    * Creates a selector that matches one exact tag assignment value.
    *
+   * <p>Preserves stored legacy values. Requests that create an association validate new values at
+   * the write boundary.
+   *
    * @param value The tag assignment value to match.
    * @return The selector.
    */

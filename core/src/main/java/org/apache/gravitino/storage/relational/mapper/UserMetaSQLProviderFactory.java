@@ -61,9 +61,19 @@ public class UserMetaSQLProviderFactory {
     return getProvider().selectUserMetaByMetalakeIdAndName(metalakeId, name);
   }
 
+  /** Returns SQL that selects an active user by ID. */
+  public static String selectUserMetaById(@Param("userId") Long userId) {
+    return getProvider().selectUserMetaById(userId);
+  }
+
   /** Returns SQL that selects and locks an active user by ID. */
   public static String selectUserMetaByIdForUpdate(@Param("userId") Long userId) {
     return getProvider().selectUserMetaByIdForUpdate(userId);
+  }
+
+  /** Returns SQL that selects an active user by ID and locks it for shared access. */
+  public static String selectUserMetaByIdForShare(@Param("userId") Long userId) {
+    return getProvider().selectUserMetaByIdForShare(userId);
   }
 
   public static String insertUserMeta(@Param("userMeta") UserPO userPO) {
@@ -132,18 +142,15 @@ public class UserMetaSQLProviderFactory {
     return getProvider().batchGetAuthSubjectsForUser(metalakeName, userName, groupNames);
   }
 
-  public static String selectUserMetaByMetalakeNameAndExternalId(
-      @Param("metalakeName") String metalakeName, @Param("externalId") String externalId) {
-    return getProvider().selectUserMetaByMetalakeNameAndExternalId(metalakeName, externalId);
-  }
-
-  public static String selectUserMetaByMetalakeNameAndId(
-      @Param("metalakeName") String metalakeName, @Param("userId") Long userId) {
-    return getProvider().selectUserMetaByMetalakeNameAndId(metalakeName, userId);
-  }
-
-  public static String updateUserMetaByExternalId(
-      @Param("newUserMeta") UserPO newUserPO, @Param("oldUserMeta") UserPO oldUserPO) {
-    return getProvider().updateUserMetaByExternalId(newUserPO, oldUserPO);
+  /**
+   * Returns SQL for a principal and membership snapshot.
+   *
+   * @param metalakeId the parent metalake ID
+   * @param userName the principal name
+   * @return the aggregate select SQL
+   */
+  public static String selectUserWithRolesByMetalakeIdAndName(
+      @Param("metalakeId") Long metalakeId, @Param("userName") String userName) {
+    return getProvider().selectUserWithRolesByMetalakeIdAndName(metalakeId, userName);
   }
 }

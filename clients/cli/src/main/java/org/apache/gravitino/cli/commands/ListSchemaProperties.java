@@ -19,7 +19,6 @@
 
 package org.apache.gravitino.cli.commands;
 
-import java.util.Map;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.cli.CommandContext;
 import org.apache.gravitino.cli.ErrorMessages;
@@ -33,8 +32,10 @@ public class ListSchemaProperties extends ListProperties {
 
   /** The name of the metalake. */
   protected final String metalake;
+
   /** The name of the catalog. */
   protected final String catalog;
+
   /** The name of the schema. */
   protected final String schema;
 
@@ -71,7 +72,6 @@ public class ListSchemaProperties extends ListProperties {
       exitWithError(exp.getMessage());
     }
 
-    Map<String, String> properties = gSchema.properties();
-    printProperties(properties);
+    printProperties(propertiesWithSecrets(gSchema.properties(), gSchema.supportsSecrets()));
   }
 }

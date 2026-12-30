@@ -27,7 +27,7 @@ usage() {
   cat << EOF
 Usage:
 
-./build-docker.sh --platform [all|linux/amd64|linux/arm64] --type [gravitino|hive|kerberos-hive|trino|doris|ranger|iceberg-rest-server|lance-rest-server|mcp-server] --image {image_name} --tag {tag_name} --latest
+./build-docker.sh --platform [all|linux/amd64|linux/arm64] --type [gravitino|hive|kerberos-hive|trino|doris|ranger|iceberg-rest-server|lance-rest-server|mcp-server|trino-connectors|flink-connectors|spark-connectors] --image {image_name} --tag {tag_name} --latest
 
 Notice: You shouldn't use 'all' for the platform if you don't use the Github action to publish the Docker image.
 EOF
@@ -119,6 +119,23 @@ elif [ "${component_type}" == "mcp-server" ]; then
   . ${script_dir}/mcp-server/mcp-server-dependency.sh
 elif [ "${component_type}" == "lance-rest-server" ]; then
   . ${script_dir}/lance-rest-server/lance-rest-server-dependency.sh
+elif [ "${component_type}" == "trino-connectors" ] || \
+     [ "${component_type}" == "flink-connectors" ] || \
+     [ "${component_type}" == "spark-connectors" ]; then
+  # Connector init-container images. Read the project version from
+  # gradle.properties so the Red Hat version LABEL is not hard-coded and stays
+  # correct across branches (main, branch-1.3, ...).
+  gravitino_root="$(cd "${script_dir}/../.." >/dev/null; pwd)"
+  image_version="$(grep -E '^version[[:space:]]*=' "${gravitino_root}/gradle.properties" | head -n1 | sed 's/.*=[[:space:]]*//' | tr -d '[:space:]')"
+  if [ -z "${image_version}" ]; then
+    echo "ERROR : cannot read version from ${gravitino_root}/gradle.properties"
+    exit 1
+  fi
+  echo "INFO : IMAGE_VERSION=${image_version} (from gradle.properties)"
+  # Build the connector jars, stage them under packages/, and copy the
+  # repository-root LICENSE/NOTICE into licenses/ (done by the dependency script).
+  . "${script_dir}/${component_type}/${component_type}-dependency.sh"
+  build_args="--build-arg IMAGE_VERSION=${image_version}"
 else
   echo "ERROR : ${component_type} is not a valid component type"
   usage
@@ -126,6 +143,30 @@ else
 fi
 
 build_args="${build_args} --build-arg IMAGE_NAME=${image_name} --build-arg TAG_NAME=${tag_name}"
+
+# Standard OCI labels so a published image points at the commit it was built
+# from. Callers may set OCI_IMAGE_VERSION, OCI_IMAGE_REVISION, and
+# OCI_IMAGE_SOURCE. When unset, version is the image tag, revision is this
+# checkout, and source is apache/gravitino.
+#
+# Keep these as a Bash array and expand with "${oci_labels[@]}" so values that
+# contain whitespace (for example OCI_IMAGE_VERSION='2.0 custom') stay one
+# --label argument instead of splitting into extra buildx positionals.
+oci_version="${OCI_IMAGE_VERSION:-${tag_name:-}}"
+oci_revision="${OCI_IMAGE_REVISION:-}"
+if [ -z "${oci_revision}" ]; then
+  oci_revision="$(git -C "${script_dir}" rev-parse HEAD 2>/dev/null || true)"
+fi
+oci_source="${OCI_IMAGE_SOURCE:-https://github.com/apache/gravitino}"
+oci_labels=()
+if [ -n "${oci_version}" ] && [ -n "${oci_revision}" ]; then
+  oci_labels=(
+    --label "org.opencontainers.image.version=${oci_version}"
+    --label "org.opencontainers.image.revision=${oci_revision}"
+    --label "org.opencontainers.image.source=${oci_source}"
+  )
+  echo "INFO : OCI labels version=${oci_version} revision=${oci_revision} source=${oci_source}"
+fi
 
 # Create multi-arch builder
 BUILDER_NAME="gravitino-builder"
@@ -140,14 +181,14 @@ fi
 cd ${script_dir}/${component_type}
 if [[ "${platform_type}" == "all" ]]; then
   if [ ${build_latest} -eq 1 ]; then
-    docker buildx build --builder ${BUILDER_NAME} --no-cache --pull --platform=linux/amd64,linux/arm64 ${build_args} --push --progress plain -f Dockerfile -t ${image_name}:latest -t ${image_name}:${tag_name} .
+    docker buildx build --builder ${BUILDER_NAME} --no-cache --pull --platform=linux/amd64,linux/arm64 ${build_args} "${oci_labels[@]}" --push --progress plain -f Dockerfile -t ${image_name}:latest -t ${image_name}:${tag_name} .
   else
-    docker buildx build --builder ${BUILDER_NAME} --no-cache --pull --platform=linux/amd64,linux/arm64 ${build_args} --push --progress plain -f Dockerfile -t ${image_name}:${tag_name} .
+    docker buildx build --builder ${BUILDER_NAME} --no-cache --pull --platform=linux/amd64,linux/arm64 ${build_args} "${oci_labels[@]}" --push --progress plain -f Dockerfile -t ${image_name}:${tag_name} .
   fi
 else
   if [ ${build_latest} -eq 1 ]; then
-    docker buildx build --builder ${BUILDER_NAME} --no-cache --pull --platform=${platform_type} ${build_args} --output type=docker --progress plain -f Dockerfile -t ${image_name}:latest -t ${image_name}:${tag_name} .
+    docker buildx build --builder ${BUILDER_NAME} --no-cache --pull --platform=${platform_type} ${build_args} "${oci_labels[@]}" --output type=docker --progress plain -f Dockerfile -t ${image_name}:latest -t ${image_name}:${tag_name} .
   else
-    docker buildx build --builder ${BUILDER_NAME} --no-cache --pull --platform=${platform_type} ${build_args} --output type=docker --progress plain -f Dockerfile -t ${image_name}:${tag_name} .
+    docker buildx build --builder ${BUILDER_NAME} --no-cache --pull --platform=${platform_type} ${build_args} "${oci_labels[@]}" --output type=docker --progress plain -f Dockerfile -t ${image_name}:${tag_name} .
   fi
 fi

@@ -86,7 +86,8 @@ public final class PaimonViewTestCatalogHelper {
       @Override
       public void alterView(
           Identifier identifier, List<ViewChange> changes, boolean ignoreIfNotExists)
-          throws Catalog.ViewNotExistException, Catalog.DialectAlreadyExistException,
+          throws Catalog.ViewNotExistException,
+              Catalog.DialectAlreadyExistException,
               Catalog.DialectNotExistException {
         View storedView = viewStore.get(identifier);
         if (storedView == null) {

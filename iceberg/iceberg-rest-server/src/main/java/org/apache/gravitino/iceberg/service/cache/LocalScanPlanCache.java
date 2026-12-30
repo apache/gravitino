@@ -46,6 +46,7 @@ public class LocalScanPlanCache implements ScanPlanCache {
   private static final Logger LOG = LoggerFactory.getLogger(LocalScanPlanCache.class);
 
   private Cache<ScanPlanCacheKey, PlanTableScanResponse> scanPlanCache;
+
   /**
    * Initializes the scan plan cache with specified configuration.
    *

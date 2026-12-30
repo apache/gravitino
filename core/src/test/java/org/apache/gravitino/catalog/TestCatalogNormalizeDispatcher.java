@@ -29,6 +29,7 @@ import java.time.Instant;
 import java.util.Map;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Catalog;
+import org.apache.gravitino.CatalogChange;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.EntityStore;
@@ -51,6 +52,9 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
 public class TestCatalogNormalizeDispatcher {
+  private static final String NAME_RULE =
+      "It must start with an ASCII letter, digit or underscore, and contain only ASCII letters,"
+          + " digits, underscores and hyphens.";
   private static CatalogNormalizeDispatcher catalogNormalizeDispatcher;
   private static CatalogManager catalogManager;
   private static EntityStore entityStore;
@@ -104,7 +108,7 @@ public class TestCatalogNormalizeDispatcher {
   @Test
   public void testNameSpec() {
     // Test for valid names
-    String[] legalNames = {"catalog", "_catalog", "1_catalog", "_", "1"};
+    String[] legalNames = {"catalog", "_catalog", "1_catalog", "_", "1", "a".repeat(64)};
     for (String legalName : legalNames) {
       NameIdentifier catalogIdent = NameIdentifier.of(metalake, legalName);
       Map<String, String> props =
@@ -161,7 +165,8 @@ public class TestCatalogNormalizeDispatcher {
       "catalog[xxx",
       "catalog]xxx",
       "catalog{xxx",
-      "catalog}xxx"
+      "catalog}xxx",
+      "a".repeat(64) + "?"
     };
     for (String illegalName : illegalNames) {
       NameIdentifier catalogIdent2 = NameIdentifier.of(metalake, illegalName);
@@ -172,7 +177,58 @@ public class TestCatalogNormalizeDispatcher {
                   catalogNormalizeDispatcher.createCatalog(
                       catalogIdent2, RELATIONAL, "test", null, null));
       Assertions.assertEquals(
-          "The catalog name '" + illegalName + "' is illegal.", exception.getMessage());
+          "The catalog name '" + illegalName + "' is illegal. " + NAME_RULE,
+          exception.getMessage());
     }
+  }
+
+  @Test
+  void testCreateAndRenameReportNameLengthLimit() {
+    String longName = "a".repeat(65);
+    IllegalArgumentException createError =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                catalogNormalizeDispatcher.createCatalog(
+                    NameIdentifier.of(metalake, longName), RELATIONAL, "test", null, null));
+    Assertions.assertEquals(
+        "The catalog name must not exceed 64 characters.", createError.getMessage());
+
+    IllegalArgumentException renameError =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                catalogNormalizeDispatcher.alterCatalog(
+                    NameIdentifier.of(metalake, "catalog"), CatalogChange.rename(longName)));
+    Assertions.assertEquals(createError.getMessage(), renameError.getMessage());
+  }
+
+  @Test
+  void testRenameCatalogRejectsDottedName() {
+    NameIdentifier ident = NameIdentifier.of(metalake, "catalog");
+    Mockito.clearInvocations(catalogManager);
+    IllegalArgumentException exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                catalogNormalizeDispatcher.alterCatalog(
+                    ident, CatalogChange.rename("catalog.xxx")));
+    Assertions.assertEquals(
+        "The catalog name 'catalog.xxx' is illegal. " + NAME_RULE, exception.getMessage());
+    Mockito.verify(catalogManager, Mockito.never())
+        .alterCatalog(Mockito.eq(ident), Mockito.any(CatalogChange[].class));
+  }
+
+  @Test
+  void testConnectionChangesValidateRenamedCatalogName() {
+    NameIdentifier catalogIdent = NameIdentifier.of(metalake, "catalog");
+    Mockito.clearInvocations(catalogManager);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            catalogNormalizeDispatcher.testConnection(
+                catalogIdent, CatalogChange.rename("invalid/name")));
+    Mockito.verify(catalogManager, Mockito.never())
+        .testConnection(Mockito.eq(catalogIdent), Mockito.any(CatalogChange[].class));
   }
 }

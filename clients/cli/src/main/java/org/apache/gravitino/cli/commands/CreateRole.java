@@ -31,6 +31,7 @@ import org.apache.gravitino.exceptions.RoleAlreadyExistsException;
 public class CreateRole extends Command {
   /** The name of the metalake. */
   protected String metalake;
+
   /** The array of roles. */
   protected String[] roles;
 

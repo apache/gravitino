@@ -25,12 +25,33 @@ import org.apache.gravitino.connector.BaseColumn;
 @EqualsAndHashCode(callSuper = true)
 public class JdbcColumn extends BaseColumn {
 
+  private boolean generated;
+
   private JdbcColumn() {}
+
+  @Override
+  public boolean generated() {
+    return generated;
+  }
 
   /** A builder class for constructing JdbcColumn instances. */
   public static class Builder extends BaseColumnBuilder<Builder, JdbcColumn> {
+    private boolean generated;
+
     /** Creates a new instance of {@link Builder}. */
     private Builder() {}
+
+    /**
+     * Marks a column computed by the source.
+     *
+     * @param generated whether the source computes this column
+     * @return this builder
+     */
+    public Builder withGenerated(boolean generated) {
+      this.generated = generated;
+      return this;
+    }
+
     /**
      * Internal method to build a JdbcColumn instance using the provided values.
      *
@@ -39,6 +60,7 @@ public class JdbcColumn extends BaseColumn {
     @Override
     protected JdbcColumn internalBuild() {
       JdbcColumn jdbcColumn = new JdbcColumn();
+      jdbcColumn.generated = generated;
       jdbcColumn.name = name;
       jdbcColumn.comment = comment;
       jdbcColumn.dataType = dataType;
@@ -47,6 +69,8 @@ public class JdbcColumn extends BaseColumn {
       // DEFAULT_VALUE_NOT_SET if it is null in JSONSerde. But in case of the JdbcColumn is created
       // by other ways(e.g. integration test), we still need to handle the null case.
       jdbcColumn.defaultValue = defaultValue == null ? DEFAULT_VALUE_NOT_SET : defaultValue;
+      jdbcColumn.initialDefaultValue =
+          initialDefaultValue == null ? INITIAL_DEFAULT_VALUE_NOT_SET : initialDefaultValue;
       jdbcColumn.autoIncrement = autoIncrement;
       return jdbcColumn;
     }

@@ -37,6 +37,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.CatalogChange;
+import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.SchemaChange;
@@ -360,20 +361,23 @@ public class GravitinoLanceNameSpaceOperations implements LanceNamespaceOperatio
 
   private DropNamespaceResponse dropCatalog(
       String catalogName, DropMode mode, DropBehavior behavior) {
+    // Only a lakehouse catalog is a Lance namespace. Check the scope before the drop, as describe
+    // and exists do, so that a Lance request can never drop (or start dropping) another catalog.
+    Catalog catalog;
+    try {
+      catalog = namespaceWrapper.loadCatalog(catalogName);
+    } catch (NoSuchCatalogException e) {
+      return catalogNotFound(catalogName, mode);
+    }
+    namespaceWrapper.validateLakehouseCatalog(catalogName, catalog);
+
     try {
       boolean dropped = namespaceWrapper.dropCatalog(catalogName, behavior == DropBehavior.CASCADE);
       if (dropped) {
         return new DropNamespaceResponse();
-      } else {
-        // Catalog did not exist
-        if (mode == DropMode.FAIL) {
-          throw new NamespaceNotFoundException(
-              "Catalog not found: " + catalogName,
-              CommonUtil.formatCurrentStackTrace(),
-              catalogName);
-        }
-        return new DropNamespaceResponse(); // SKIP mode
       }
+      // Catalog did not exist
+      return catalogNotFound(catalogName, mode);
     } catch (NonEmptyCatalogException e) {
       throw new InvalidInputException(
           String.format("Catalog %s is not empty", catalogName),
@@ -390,6 +394,14 @@ public class GravitinoLanceNameSpaceOperations implements LanceNamespaceOperatio
           CommonUtil.formatCurrentStackTrace(),
           catalogName);
     }
+  }
+
+  private DropNamespaceResponse catalogNotFound(String catalogName, DropMode mode) {
+    if (mode == DropMode.FAIL) {
+      throw new NamespaceNotFoundException(
+          "Catalog not found: " + catalogName, CommonUtil.formatCurrentStackTrace(), catalogName);
+    }
+    return new DropNamespaceResponse(); // SKIP mode
   }
 
   private DropNamespaceResponse dropSchema(
@@ -474,11 +486,17 @@ public class GravitinoLanceNameSpaceOperations implements LanceNamespaceOperatio
     String catalogName = nsId.levelAtListPos(0);
     Catalog catalog = namespaceWrapper.loadAndValidateLakehouseCatalog(catalogName);
     String schemaName = nsId.levelAtListPos(1);
-    List<String> tables =
+    // Unauthorized entries are removed before the page is cut, so pagination stays consistent with
+    // what the caller is allowed to see.
+    LanceMetadataFilter metadataFilter = namespaceWrapper.metadataFilter();
+    List<String> tableNames =
         Arrays.stream(namespaceWrapper.asTableCatalog(catalog).listTables(Namespace.of(schemaName)))
-            .map(ident -> ident.name())
-            .sorted()
+            .map(NameIdentifier::name)
             .collect(Collectors.toList());
+
+    List<String> tables =
+        Lists.newArrayList(metadataFilter.filterTables(catalogName, schemaName, tableNames));
+    Collections.sort(tables);
 
     PageUtil.Page page = PageUtil.splitPage(tables, pageToken, PageUtil.normalizePageSize(limit));
     ListTablesResponse response = new ListTablesResponse();

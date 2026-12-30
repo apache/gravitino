@@ -22,6 +22,7 @@ import static org.junit.Assert.assertThrows;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
 import java.io.IOException;
 import java.sql.SQLException;
@@ -39,7 +40,9 @@ import org.apache.gravitino.auth.AuthConstants;
 import org.apache.gravitino.authorization.Privileges;
 import org.apache.gravitino.authorization.SecurableObject;
 import org.apache.gravitino.authorization.SecurableObjects;
+import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.client.GravitinoMetalake;
+import org.apache.gravitino.credential.JdbcCredential;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.integration.test.util.BaseIT;
 import org.apache.gravitino.integration.test.util.TestDatabaseName;
@@ -92,10 +95,6 @@ public abstract class SparkAuthorizationIT extends BaseIT {
 
   protected final String TIME_ZONE_UTC = "UTC";
 
-  protected SparkSession getSparkSession() {
-    return normalUserSparkSession;
-  }
-
   @BeforeAll
   @Override
   public void startIntegrationTest() throws Exception {
@@ -121,7 +120,8 @@ public abstract class SparkAuthorizationIT extends BaseIT {
   @AfterAll
   @Override
   public void stopIntegrationTest() throws IOException, InterruptedException {
-    containerSuite.close();
+    // Keep the containers for the next test class. CloseContainerExtension closes them when the
+    // test task ends.
     setEnv("SPARK_USER", AuthConstants.ANONYMOUS_USER);
     // HADOOP_USER_NAME will be set by spark auto.
     setEnv("HADOOP_USER_NAME", AuthConstants.ANONYMOUS_USER);
@@ -160,7 +160,10 @@ public abstract class SparkAuthorizationIT extends BaseIT {
                 Privileges.UseCatalog.allow(),
                 Privileges.UseSchema.allow(),
                 Privileges.SelectTable.allow(),
-                Privileges.CreateTable.allow()));
+                Privileges.CreateTable.allow(),
+                // Spark JDBC needs both secret privileges to vend static catalog credentials.
+                Privileges.UseSecrets.allow(),
+                Privileges.IncludeCredentialSecrets.allow()));
     gravitinoMetalake.createRole(ROLE, new HashMap<>(), ImmutableList.of(securableObject));
     gravitinoMetalake.grantRolesToUser(ImmutableList.of(ROLE), NORMAL_USER);
   }
@@ -183,6 +186,46 @@ public abstract class SparkAuthorizationIT extends BaseIT {
             .appName("Spark connector integration test")
             .config(sparkConf)
             .getOrCreate();
+  }
+
+  /**
+   * Catalog {@code getCredentials} omits static JDBC credentials unless the caller holds both
+   * secret privileges (metadata access alone is not forbidden).
+   */
+  @Test
+  @Order(0)
+  public void testCatalogRequiresBothCredentialPrivileges() {
+    GravitinoMetalake metalake = client.loadMetalake(METALAKE);
+    MetadataObject catalogObject =
+        MetadataObjects.of(ImmutableList.of(JDBC_CATALOG), MetadataObject.Type.CATALOG);
+    GravitinoAdminClient normalUserClient =
+        GravitinoAdminClient.builder(gravitinoUri).withSimpleAuth(NORMAL_USER).build();
+    try {
+      metalake.revokePrivilegesFromRole(
+          ROLE, catalogObject, ImmutableSet.of(Privileges.UseSecrets.allow()));
+      Catalog withoutUseSecrets = normalUserClient.loadMetalake(METALAKE).loadCatalog(JDBC_CATALOG);
+      Assertions.assertEquals(0, withoutUseSecrets.supportsCredentials().getCredentials().length);
+
+      metalake.grantPrivilegesToRole(
+          ROLE, catalogObject, ImmutableList.of(Privileges.UseSecrets.allow()));
+      metalake.revokePrivilegesFromRole(
+          ROLE, catalogObject, ImmutableSet.of(Privileges.IncludeCredentialSecrets.allow()));
+      Catalog withoutInclude = normalUserClient.loadMetalake(METALAKE).loadCatalog(JDBC_CATALOG);
+      Assertions.assertEquals(0, withoutInclude.supportsCredentials().getCredentials().length);
+
+      metalake.grantPrivilegesToRole(
+          ROLE, catalogObject, ImmutableList.of(Privileges.IncludeCredentialSecrets.allow()));
+      Catalog withBoth = normalUserClient.loadMetalake(METALAKE).loadCatalog(JDBC_CATALOG);
+      Assertions.assertEquals(1, withBoth.supportsCredentials().getCredentials().length);
+      Assertions.assertInstanceOf(
+          JdbcCredential.class, withBoth.supportsCredentials().getCredentials()[0]);
+    } finally {
+      metalake.grantPrivilegesToRole(
+          ROLE,
+          catalogObject,
+          ImmutableList.of(
+              Privileges.UseSecrets.allow(), Privileges.IncludeCredentialSecrets.allow()));
+    }
   }
 
   @Test
@@ -286,7 +329,12 @@ public abstract class SparkAuthorizationIT extends BaseIT {
 
     // Create role with CREATE_TABLE but without SELECT_TABLE privilege
     SecurableObject catalogObject =
-        SecurableObjects.ofCatalog(JDBC_CATALOG, ImmutableList.of(Privileges.UseCatalog.allow()));
+        SecurableObjects.ofCatalog(
+            JDBC_CATALOG,
+            ImmutableList.of(
+                Privileges.UseCatalog.allow(),
+                Privileges.UseSecrets.allow(),
+                Privileges.IncludeCredentialSecrets.allow()));
     SecurableObject schemaObject =
         SecurableObjects.ofSchema(
             catalogObject,
@@ -335,7 +383,9 @@ public abstract class SparkAuthorizationIT extends BaseIT {
                 Privileges.UseCatalog.allow(),
                 Privileges.UseSchema.allow(),
                 Privileges.SelectTable.allow(),
-                Privileges.CreateTable.allow()));
+                Privileges.CreateTable.allow(),
+                Privileges.UseSecrets.allow(),
+                Privileges.IncludeCredentialSecrets.allow()));
     gravitinoMetalake.createRole(testRole, new HashMap<>(), ImmutableList.of(catalogObject));
     gravitinoMetalake.grantRolesToUser(ImmutableList.of(testRole), NORMAL_USER);
 
@@ -359,9 +409,14 @@ public abstract class SparkAuthorizationIT extends BaseIT {
               ImmutableList.of(JDBC_CATALOG, JDBC_DATABASE, testTable), MetadataObject.Type.TABLE),
           ImmutableList.of(Privileges.ModifyTable.deny()));
 
-      // Assert INSERT behavior - Spark 3.5+ should throw ForbiddenException,
-      // lower versions won't because they don't support TableWritePrivilege
-      assertInsertBehaviorWithoutModifyPrivilege(testTable);
+      // INSERT must be rejected: BaseCatalog implements
+      // loadTable(Identifier, Set<TableWritePrivilege>), so Spark routes the write through the
+      // privilege-checking path.
+      assertThrows(
+          ForbiddenException.class,
+          () ->
+              normalUserSparkSession.sql(
+                  String.format("INSERT INTO %s VALUES (1, 'test')", testTable)));
     } finally {
       // Clean up
       try {
@@ -373,17 +428,6 @@ public abstract class SparkAuthorizationIT extends BaseIT {
       gravitinoMetalake.deleteRole(testRole);
       gravitinoMetalake.grantRolesToUser(ImmutableList.of(ROLE), NORMAL_USER);
     }
-  }
-
-  /**
-   * Assert the behavior when user tries to INSERT without MODIFY_TABLE privilege. Spark 3.3/3.4
-   * don't support TableWritePrivilege, so INSERT will succeed. Spark 3.5+ supports it, so INSERT
-   * should throw ForbiddenException. Subclasses can override this method to assert the expected
-   * behavior.
-   */
-  protected void assertInsertBehaviorWithoutModifyPrivilege(String tableName) {
-    // Spark 3.3/3.4 don't support TableWritePrivilege, so INSERT will succeed
-    normalUserSparkSession.sql(String.format("INSERT INTO %s VALUES (1, 'test')", tableName));
   }
 
   private void assertEqualsRows(List<Row> exceptRows, List<Row> actualRows) {

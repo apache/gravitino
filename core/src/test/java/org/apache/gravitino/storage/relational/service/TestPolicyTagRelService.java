@@ -18,8 +18,10 @@
  */
 package org.apache.gravitino.storage.relational.service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -28,12 +30,15 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.NameIdentifier;
@@ -42,9 +47,11 @@ import org.apache.gravitino.RelationUpdate;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
+import org.apache.gravitino.policy.HiddenPolicyTag;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.mapper.PolicyTagRelMapper;
@@ -56,6 +63,8 @@ import org.apache.gravitino.utils.NamespaceUtil;
 import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.TestTemplate;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
 
 /** Tests policy-to-tag relation persistence and lifecycle behavior. */
 public class TestPolicyTagRelService extends TestJDBCBackend {
@@ -63,6 +72,248 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
   private static final String METALAKE = "policy_tag_relation_metalake";
   private static final String FINANCE_SELECTOR = "{\"type\":\"TAG_VALUE\",\"value\":\"finance\"}";
   private static final String RISK_SELECTOR = "{\"type\":\"TAG_VALUE\",\"value\":\"risk\"}";
+
+  /** Decodes the locked tag's allowed values once across all added policies and selected values. */
+  @TestTemplate
+  public void testAllowedValuesDecodedOncePerUpdate() throws IOException {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints endpoints =
+        createEndpoints(METALAKE, "domain", "retention", new String[] {"finance", "risk", "east"});
+    PolicyEntity other =
+        createPolicy(
+            RandomIdGenerator.INSTANCE.nextId(),
+            NamespaceUtil.ofPolicy(METALAKE),
+            "other",
+            AUDIT_INFO);
+    backend.insert(other, false);
+    String selector = "{\"type\":\"TAG_VALUES\",\"values\":[\"finance\",\"risk\",\"east\"]}";
+    ObjectMapper mapper = Mockito.spy(JsonUtils.anyFieldMapper());
+    try (MockedStatic<JsonUtils> json =
+        Mockito.mockStatic(JsonUtils.class, Mockito.CALLS_REAL_METHODS)) {
+      json.when(JsonUtils::anyFieldMapper).thenReturn(mapper);
+      backend.updateEntityRelations(
+          RelationUpdate.of(
+              SupportsRelationOperations.Type.POLICY_TAG_REL,
+              endpoints.tag.nameIdentifier(),
+              Entity.EntityType.TAG,
+              new RelationEdgeTarget[] {
+                RelationEdgeTarget.of(
+                    endpoints.policy.nameIdentifier(), Entity.EntityType.POLICY, selector),
+                RelationEdgeTarget.of(other.nameIdentifier(), Entity.EntityType.POLICY, selector)
+              },
+              new RelationEdgeTarget[0]));
+      Mockito.verify(mapper, Mockito.times(1))
+          .readValue(Mockito.eq("[\"finance\",\"risk\",\"east\"]"), Mockito.eq(String[].class));
+    }
+  }
+
+  /** Verifies every named value is validated before a policy relation is persisted. */
+  @TestTemplate
+  public void testNamedValuesSelectorConstraints() throws IOException {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints endpoints =
+        createEndpoints(METALAKE, "domain", "retention", new String[] {"finance", "risk"});
+    String valid = "{\"type\":\"TAG_VALUES\",\"values\":[\"finance\",\"risk\"]}";
+    backend.updateEntityRelations(relationUpdate(endpoints, valid, true));
+    Assertions.assertEquals(valid, getRelation(endpoints).getSelector());
+    backend.updateEntityRelations(relationUpdate(endpoints, valid, false));
+    for (String value : new String[] {"engineering", "Finance", "finance ", "x".repeat(257)}) {
+      String invalid = "{\"type\":\"TAG_VALUES\",\"values\":[\"finance\",\"" + value + "\"]}";
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> backend.updateEntityRelations(relationUpdate(endpoints, invalid, true)));
+      Assertions.assertNull(getRelation(endpoints));
+    }
+    RelationEndpoints noValue = createEndpoints(METALAKE, "no_value", "other", new String[0]);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> backend.updateEntityRelations(relationUpdate(noValue, valid, true)));
+    Assertions.assertNull(getRelation(noValue));
+  }
+
+  /** Rejects contradictory selector fields before any relation row is inserted. */
+  @TestTemplate
+  public void testSelectorFieldExclusivityOnWrite() throws IOException {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints endpoints = createEndpoints(METALAKE, "domain", "retention", null);
+    for (String invalid :
+        new String[] {
+          "{\"type\":\"TAG_VALUES\",\"value\":\"west\",\"values\":[\"east\"]}",
+          "{\"type\":\"TAG_VALUE\",\"value\":\"west\",\"values\":[\"east\"]}",
+          "{\"type\":\"ALL_VALUES\",\"values\":[\"east\"]}",
+          "{\"type\":\"ALL_VALUES\",\"value\":\"west\"}"
+        }) {
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> backend.updateEntityRelations(relationUpdate(endpoints, invalid, true)));
+      Assertions.assertNull(getRelation(endpoints));
+    }
+  }
+
+  /** Verifies selector constraints for direct storage callers and rolls back rejected updates. */
+  @TestTemplate
+  public void testSelectorValueConstraints() throws IOException {
+    createAndInsertMakeLake(METALAKE);
+    List<String[]> constraints =
+        Arrays.asList(null, new String[0], new String[] {"finance", "risk"});
+    for (int i = 0; i < constraints.size(); i++) {
+      String[] allowedValues = constraints.get(i);
+      RelationEndpoints endpoints =
+          createEndpoints(METALAKE, "domain_" + i, "retention_" + i, allowedValues);
+      RelationUpdate finance = relationUpdate(endpoints, FINANCE_SELECTOR, true);
+      if (allowedValues != null && allowedValues.length == 0) {
+        IllegalArgumentException error =
+            Assertions.assertThrows(
+                IllegalArgumentException.class, () -> backend.updateEntityRelations(finance));
+        Assertions.assertTrue(error.getMessage().contains("does not allow assignment values"));
+        Assertions.assertNull(getRelation(endpoints));
+      } else {
+        backend.updateEntityRelations(finance);
+        Assertions.assertEquals(FINANCE_SELECTOR, getRelation(endpoints).getSelector());
+        backend.updateEntityRelations(relationUpdate(endpoints, FINANCE_SELECTOR, false));
+      }
+
+      backend.updateEntityRelations(relationUpdate(endpoints, null, true));
+      if (allowedValues != null && allowedValues.length > 0) {
+        PolicyEntity otherPolicy =
+            createPolicy(
+                RandomIdGenerator.INSTANCE.nextId(),
+                NamespaceUtil.ofPolicy(METALAKE),
+                "other_retention",
+                AUDIT_INFO);
+        backend.insert(otherPolicy, false);
+        for (String invalidValue : new String[] {"engineering", "Finance"}) {
+          RelationEdgeTarget invalid =
+              RelationEdgeTarget.of(
+                  otherPolicy.nameIdentifier(),
+                  Entity.EntityType.POLICY,
+                  "{\"type\":\"TAG_VALUE\",\"value\":\"" + invalidValue + "\"}");
+          RelationEdgeTarget existing =
+              RelationEdgeTarget.of(
+                  endpoints.policy.nameIdentifier(), Entity.EntityType.POLICY, null);
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  backend.updateEntityRelations(
+                      RelationUpdate.of(
+                          SupportsRelationOperations.Type.POLICY_TAG_REL,
+                          endpoints.tag.nameIdentifier(),
+                          Entity.EntityType.TAG,
+                          new RelationEdgeTarget[] {invalid},
+                          new RelationEdgeTarget[] {existing})));
+          Assertions.assertNotNull(getRelation(endpoints));
+          Assertions.assertEquals(
+              1,
+              backend
+                  .batchListEntitiesByRelation(
+                      SupportsRelationOperations.Type.POLICY_TAG_REL,
+                      Collections.singletonList(endpoints.tag.nameIdentifier()),
+                      Entity.EntityType.TAG)
+                  .size());
+        }
+      }
+    }
+  }
+
+  /** Verifies that a null JSON constraint is treated as unrestricted without a null dereference. */
+  @TestTemplate
+  public void testNullJsonAllowedValues() throws Exception {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints endpoints = createEndpoints(METALAKE, "domain", "retention");
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(false);
+        PreparedStatement statement =
+            session
+                .getConnection()
+                .prepareStatement("UPDATE tag_meta SET allowed_values = ? WHERE tag_id = ?")) {
+      statement.setString(1, "null");
+      statement.setLong(2, endpoints.tag.id());
+      Assertions.assertEquals(1, statement.executeUpdate());
+      session.commit(true);
+    }
+    backend.updateEntityRelations(relationUpdate(endpoints, FINANCE_SELECTOR, true));
+    Assertions.assertEquals(FINANCE_SELECTOR, getRelation(endpoints).getSelector());
+  }
+
+  /** Reads and removes stored legacy selectors without accepting them in new associations. */
+  @TestTemplate
+  public void testLegacySelectorCanBeListedAndRemoved() throws Exception {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints endpoints = createEndpoints(METALAKE, "legacy_domain", "legacy_policy");
+    String legacy = "{\"type\":\"TAG_VALUE\",\"value\":\"finance \"}";
+    SessionUtils.doWithCommit(
+        PolicyTagRelMapper.class, mapper -> mapper.insertIfAbsent(newRelation(endpoints, legacy)));
+    List<RelationalEntity<?>> relations =
+        PolicyTagRelService.getInstance()
+            .listRelations(List.of(endpoints.tag.nameIdentifier()), Entity.EntityType.TAG);
+    Assertions.assertEquals(1, relations.size());
+    Assertions.assertEquals(legacy, relations.get(0).relationValue().orElseThrow());
+    backend.updateEntityRelations(relationUpdate(endpoints, legacy, false));
+    Assertions.assertNull(getRelation(endpoints));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> backend.updateEntityRelations(relationUpdate(endpoints, legacy, true)));
+    Assertions.assertNull(getRelation(endpoints));
+  }
+
+  /** Verifies validation uses the row locked for writing, including concurrent storage changes. */
+  @TestTemplate
+  public void testSelectorValidationUsesLockedTagConstraint() throws Exception {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints endpoints = createEndpoints(METALAKE, "domain", "retention");
+    CountDownLatch constraintWritten = new CountDownLatch(1);
+    CountDownLatch allowCommit = new CountDownLatch(1);
+    CountDownLatch associationStarted = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      // The public alter API cannot change constraints. Simulate a storage writer to prove that
+      // relation validation reads the committed constraint under the existing tag row lock.
+      Future<?> writer =
+          executor.submit(
+              () -> {
+                try (SqlSession session =
+                        SqlSessionFactoryHelper.getInstance()
+                            .getSqlSessionFactory()
+                            .openSession(false);
+                    PreparedStatement statement =
+                        session
+                            .getConnection()
+                            .prepareStatement(
+                                "UPDATE tag_meta SET allowed_values = ? WHERE tag_id = ?")) {
+                  statement.setString(1, "[\"risk\"]");
+                  statement.setLong(2, endpoints.tag.id());
+                  Assertions.assertEquals(1, statement.executeUpdate());
+                  constraintWritten.countDown();
+                  Assertions.assertTrue(allowCommit.await(30, TimeUnit.SECONDS));
+                  session.commit(true);
+                }
+                return null;
+              });
+      Assertions.assertTrue(constraintWritten.await(30, TimeUnit.SECONDS));
+      Future<Throwable> association =
+          executor.submit(
+              () -> {
+                try {
+                  associationStarted.countDown();
+                  backend.updateEntityRelations(relationUpdate(endpoints, FINANCE_SELECTOR, true));
+                  return null;
+                } catch (Throwable failure) {
+                  return failure;
+                }
+              });
+      Assertions.assertTrue(associationStarted.await(30, TimeUnit.SECONDS));
+      Assertions.assertThrows(
+          TimeoutException.class, () -> association.get(500, TimeUnit.MILLISECONDS));
+      allowCommit.countDown();
+      writer.get(30, TimeUnit.SECONDS);
+      Assertions.assertInstanceOf(
+          IllegalArgumentException.class, association.get(30, TimeUnit.SECONDS));
+      Assertions.assertNull(getRelation(endpoints));
+    } finally {
+      allowCommit.countDown();
+      executor.shutdownNow();
+    }
+  }
 
   @TestTemplate
   public void testSelectorCreateConflictBidirectionalReadAndIdempotentDelete() throws IOException {
@@ -144,6 +395,11 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
             SupportsRelationOperations.Type.POLICY_TAG_REL,
             Collections.singletonList(policy.nameIdentifier()),
             Entity.EntityType.POLICY);
+    Assertions.assertEquals(2, byPolicy.size());
+    byPolicy =
+        byPolicy.stream()
+            .filter(edge -> !HiddenPolicyTag.isReservedName(edge.targetEntity().name()))
+            .collect(Collectors.toList());
     Assertions.assertEquals(1, byPolicy.size());
     Assertions.assertEquals(policy.nameIdentifier(), byPolicy.get(0).source());
     Assertions.assertEquals(Entity.EntityType.POLICY, byPolicy.get(0).sourceType());
@@ -198,7 +454,7 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
                 NameIdentifierUtil.ofPolicy(METALAKE, "retention_b"),
                 NameIdentifierUtil.ofPolicy(METALAKE, "missing_policy")),
             Entity.EntityType.POLICY);
-    Assertions.assertEquals(2, byPolicies.size());
+    Assertions.assertEquals(4, byPolicies.size());
     Assertions.assertEquals(
         Set.of("retention_a", "retention_b"),
         byPolicies.stream().map(relation -> relation.source().name()).collect(Collectors.toSet()));
@@ -302,7 +558,8 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
                 Collections.singletonList(
                     NameIdentifierUtil.ofPolicy(METALAKE, "surviving_policy")),
                 Entity.EntityType.POLICY)
-            .isEmpty());
+            .stream()
+            .allMatch(relation -> HiddenPolicyTag.isReservedName(relation.targetEntity().name())));
   }
 
   @TestTemplate
@@ -499,12 +756,19 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
 
   private RelationEndpoints createEndpoints(String metalake, String tagName, String policyName)
       throws IOException {
+    return createEndpoints(metalake, tagName, policyName, null);
+  }
+
+  private RelationEndpoints createEndpoints(
+      String metalake, String tagName, String policyName, @Nullable String[] allowedValues)
+      throws IOException {
     TagEntity tag =
         TagEntity.builder()
             .withId(RandomIdGenerator.INSTANCE.nextId())
             .withName(tagName)
             .withNamespace(NamespaceUtil.ofTag(metalake))
             .withProperties(Collections.emptyMap())
+            .withAllowedValues(allowedValues)
             .withAuditInfo(AUDIT_INFO)
             .build();
     PolicyEntity policy =

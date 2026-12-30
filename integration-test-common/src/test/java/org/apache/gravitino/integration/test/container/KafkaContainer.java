@@ -94,6 +94,7 @@ public class KafkaContainer extends BaseContainer {
 
     await()
         .atMost(1, TimeUnit.MINUTES)
+        .pollDelay(0, TimeUnit.SECONDS)
         .pollInterval(60 / retryLimit, TimeUnit.SECONDS)
         .until(
             () -> {
@@ -118,6 +119,7 @@ public class KafkaContainer extends BaseContainer {
 
     await()
         .atMost(30, TimeUnit.SECONDS)
+        .pollDelay(0, TimeUnit.SECONDS)
         .until(
             () -> {
               try (Socket socket = new Socket()) {

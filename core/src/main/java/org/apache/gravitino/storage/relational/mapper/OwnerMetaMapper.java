@@ -19,6 +19,8 @@
 package org.apache.gravitino.storage.relational.mapper;
 
 import java.util.List;
+import javax.annotation.Nullable;
+import org.apache.gravitino.Entity;
 import org.apache.gravitino.storage.relational.po.GroupOwnerRelPO;
 import org.apache.gravitino.storage.relational.po.GroupPO;
 import org.apache.gravitino.storage.relational.po.OwnerRelForDeletion;
@@ -29,6 +31,7 @@ import org.apache.gravitino.storage.relational.po.auth.ChangedOwnerInfo;
 import org.apache.gravitino.storage.relational.po.auth.OwnerInfo;
 import org.apache.ibatis.annotations.InsertProvider;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.SelectProvider;
 import org.apache.ibatis.annotations.UpdateProvider;
 
@@ -43,6 +46,20 @@ import org.apache.ibatis.annotations.UpdateProvider;
 public interface OwnerMetaMapper {
 
   String OWNER_TABLE_NAME = "owner_meta";
+
+  /**
+   * Locks an active metadata object before owner assignment.
+   *
+   * @return the object ID, or null if the object is no longer active
+   */
+  @Nullable
+  @SelectProvider(
+      type = OwnerMetaSQLProviderFactory.class,
+      method = "selectMetadataObjectIdForUpdate")
+  Long selectMetadataObjectIdForUpdate(
+      @Param("entityId") Long entityId,
+      @Param("metalakeId") Long metalakeId,
+      @Param("entityType") Entity.EntityType entityType);
 
   @SelectProvider(
       type = OwnerMetaSQLProviderFactory.class,
@@ -112,12 +129,19 @@ public interface OwnerMetaMapper {
   @UpdateProvider(
       type = OwnerMetaSQLProviderFactory.class,
       method = "softDeleteOwnerRelByCatalogId")
-  void softDeleteOwnerRelByCatalogId(@Param("catalogId") Long catalogId);
+  void softDeleteOwnerRelByCatalogId(
+      @Param("metalakeId") Long metalakeId, @Param("catalogId") Long catalogId);
 
   @UpdateProvider(
       type = OwnerMetaSQLProviderFactory.class,
       method = "softDeleteOwnerRelBySchemaIds")
-  void softDeleteOwnerRelBySchemaIds(@Param("schemaIds") List<Long> schemaIds);
+  void softDeleteOwnerRelBySchemaIds(
+      @Param("metalakeId") Long metalakeId, @Param("schemaIds") List<Long> schemaIds);
+
+  @UpdateProvider(
+      type = OwnerMetaSQLProviderFactory.class,
+      method = "softDeleteOwnerRelOfJobsByTemplateId")
+  void softDeleteOwnerRelOfJobsByTemplateId(@Param("jobTemplateId") Long jobTemplateId);
 
   @UpdateProvider(
       type = OwnerMetaSQLProviderFactory.class,
@@ -131,6 +155,31 @@ public interface OwnerMetaMapper {
   OwnerInfo selectOwnerByMetadataObjectIdAndType(
       @Param("metadataObjectId") long metadataObjectId,
       @Param("metadataObjectType") String metadataObjectType);
+
+  /**
+   * Reads live ownership assignments, newest first for each object, matching the single-object
+   * lookup even when multiple assignments are live.
+   *
+   * @param ids stable metadata object IDs
+   * @param type the metadata object type
+   * @return object and owner identities ordered by object and assignment recency
+   */
+  @Select(
+      """
+      <script>
+      SELECT metadata_object_id AS metadataObjectId, owner_id AS ownerId, owner_type AS ownerType
+      FROM owner_meta
+      WHERE metadata_object_type=#{type} AND deleted_at=0 AND metadata_object_id IN
+      <foreach item="id" collection="ids" open="(" separator="," close=")">#{id}</foreach>
+      ORDER BY metadata_object_id, updated_at DESC, id DESC
+      </script>
+      """)
+  List<OwnerRelPO> listCurrentOwnerAssignments(
+      @Param("ids") List<Long> ids, @Param("type") String type);
+
+  /** Resolves the current term identity and owner in one read, including after name reuse. */
+  @SelectProvider(type = OwnerMetaSQLProviderFactory.class, method = "selectGlossaryTermOwner")
+  OwnerInfo selectGlossaryTermOwner(@Param("metalake") String metalake, @Param("key") String key);
 
   @SelectProvider(type = OwnerMetaSQLProviderFactory.class, method = "selectChangedOwners")
   List<ChangedOwnerInfo> selectChangedOwners(

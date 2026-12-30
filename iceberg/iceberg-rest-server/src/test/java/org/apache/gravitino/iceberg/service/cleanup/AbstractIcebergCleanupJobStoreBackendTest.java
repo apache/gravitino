@@ -34,7 +34,8 @@ import org.junit.jupiter.api.TestTemplate;
 /**
  * Shared cleanup-store test logic exercised against the same relational backend matrix as core
  * metadata service tests. {@link TestJDBCBackend} initializes H2 by default, adds MySQL and
- * PostgreSQL when {@code dockerTest=true}, and truncates all backend tables before each invocation.
+ * PostgreSQL when {@code dockerTest=true}, and empties the tables written to before each
+ * invocation.
  */
 abstract class AbstractIcebergCleanupJobStoreBackendTest extends TestJDBCBackend {
 
@@ -148,6 +149,28 @@ abstract class AbstractIcebergCleanupJobStoreBackendTest extends TestJDBCBackend
     // The owner with the current token wins.
     Assertions.assertTrue(store.markSucceeded(id, now));
     Assertions.assertEquals(IcebergCleanupJob.State.SUCCEEDED, store.stateOf(id));
+  }
+
+  @TestTemplate
+  void testReleaseRequiresOwnershipAndPreservesAttempts() {
+    long id = store.addJob(sampleJob());
+    long now = System.currentTimeMillis();
+    store.takePendingJob(now, 300_000L, 1).orElseThrow();
+    Assertions.assertTrue(store.recordFailure(id, "first failure", 3, now));
+    store.takePendingJob(now + 1, 300_000L, 1).orElseThrow();
+    Assertions.assertFalse(store.releaseJob(id, now));
+    Assertions.assertEquals(IcebergCleanupJob.State.RUNNING, store.stateOf(id));
+    Assertions.assertTrue(store.releaseJob(id, now + 1));
+    Assertions.assertFalse(store.releaseJob(id, 0L));
+
+    // A handoff must neither increment nor reset the previous failure count.
+    for (int attempt = 2; attempt <= 3; attempt++) {
+      Assertions.assertEquals(IcebergCleanupJob.State.PENDING, store.stateOf(id));
+      store.takePendingJob(now + attempt, 300_000L, 1).orElseThrow();
+      Assertions.assertTrue(store.recordFailure(id, "retry", 3, now + attempt));
+    }
+    Assertions.assertFalse(store.releaseJob(id, 0L));
+    Assertions.assertEquals(IcebergCleanupJob.State.FAILED, store.stateOf(id));
   }
 
   @TestTemplate

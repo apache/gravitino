@@ -73,6 +73,10 @@ class TestRuntimeJarDependencies {
           "Runtime jar should include the shared catalog-store factory descriptor");
       assertTrue(
           factoryServices.contains(
+              "org.apache.gravitino.flink.connector.store.GravitinoRestEndpointFactory"),
+          "Runtime jar should include the shared REST endpoint factory descriptor");
+      assertTrue(
+          factoryServices.contains(
               "org.apache.gravitino.flink.connector.hive.GravitinoHiveCatalogFactoryFlink120"),
           "Runtime jar should include the version-specific catalog factory descriptor");
     }

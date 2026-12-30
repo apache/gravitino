@@ -37,14 +37,19 @@ public class UpdateColumnDatatype extends Command {
 
   /** The name of the command. */
   protected final String metalake;
+
   /** The name of the catalog. */
   protected final String catalog;
+
   /** The name of the schema. */
   protected final String schema;
+
   /** The name of the table. */
   protected final String table;
+
   /** The name of the column. */
   protected final String column;
+
   /** The new data type name. */
   protected final String datatype;
 
@@ -80,9 +85,9 @@ public class UpdateColumnDatatype extends Command {
   @Override
   public void handle() {
     String[] columns = {column};
-    Type convertedDatatype = ParseType.toType(datatype);
 
     try {
+      Type convertedDatatype = ParseType.toType(datatype);
       NameIdentifier columnName = NameIdentifier.of(schema, table);
       GravitinoClient client = buildClient(metalake);
       TableChange change = TableChange.updateColumnType(columns, convertedDatatype);

@@ -26,6 +26,7 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.Consumer;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.table.api.EnvironmentSettings;
@@ -159,11 +160,14 @@ public abstract class FlinkEnvIT extends BaseIT {
             "thrift://%s:%d",
             CONTAINER_SUITE.getHiveContainer().getContainerIpAddress(),
             HiveContainer.HIVE_METASTORE_PORT);
+    // In CI the Hive container is shared by the test tasks of all Flink versions and modes, and
+    // dropped tables can leave their files behind, so each test task gets its own warehouse.
     warehouse =
         String.format(
-            "hdfs://%s:%d/user/hive/warehouse",
+            "hdfs://%s:%d/user/hive/warehouse/flink-%s",
             CONTAINER_SUITE.getHiveContainer().getContainerIpAddress(),
-            HiveContainer.HDFS_DEFAULTFS_PORT);
+            HiveContainer.HDFS_DEFAULTFS_PORT,
+            UUID.randomUUID().toString().substring(0, 8));
   }
 
   private static void initHdfsEnv() {

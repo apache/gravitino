@@ -94,7 +94,10 @@ dependencies {
   testImplementation(libs.bundles.jersey)
   testImplementation(libs.bundles.jetty)
   testImplementation(libs.bundles.log4j)
-  testImplementation(libs.hadoop3.aws)
+  testImplementation(libs.hadoop3.aws) {
+    exclude("software.amazon.awssdk", "bundle")
+  }
+  testImplementation(libs.bundles.hadoop.aws.sdk)
   testImplementation(libs.hadoop3.common) {
     exclude("*")
   }
@@ -127,6 +130,16 @@ dependencies {
 }
 
 tasks {
+  // HiveClientClassLoader loads the version-specific client and shim jars from these modules at
+  // runtime. Build them together with the Hive catalog so every downstream integration test that
+  // depends on this jar has a complete Hive client runtime.
+  jar {
+    dependsOn(
+      ":catalogs:hive-metastore2-libs:jar",
+      ":catalogs:hive-metastore3-libs:jar"
+    )
+  }
+
   register("runtimeJars", Copy::class) {
     from(configurations.runtimeClasspath)
     into("build/libs")
@@ -173,6 +186,12 @@ tasks {
 }
 
 tasks.test {
+  // Unit tests can create Hive clients without building this project's jar first.
+  dependsOn(
+    ":catalogs:hive-metastore2-libs:jar",
+    ":catalogs:hive-metastore3-libs:jar"
+  )
+
   val skipITs = project.hasProperty("skipITs")
   if (skipITs) {
     // Exclude integration tests
@@ -180,6 +199,15 @@ tasks.test {
   } else {
     dependsOn(tasks.jar)
   }
+
+  // Run the classes that need the same Hive container one after another, so each container
+  // (Hive 3, Hive with cloud storage, Kerberos Hive, Hive 2) starts once. The Hive 2 group runs
+  // last: its container is the one shared with later modules, and a later group here would
+  // replace it.
+  systemProperty(
+    "junit.jupiter.testclass.order.default",
+    "org.apache.gravitino.integration.test.util.ContainerGroupOrderer"
+  )
 }
 
 tasks.getByName("generateMetadataFileForMavenJavaPublication") {

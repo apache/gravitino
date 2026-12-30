@@ -74,7 +74,7 @@ public class LoadViewAuthzHandler implements AuthorizationHandler {
                     "Missing catalog or schema context for view authorization"));
 
     IcebergCatalogWrapper catalogWrapper =
-        IcebergLoadAuthzHandlerHelper.getCatalogWrapper(loadContext.catalog());
+        IcebergLoadAuthzHandlerHelper.getCatalogWrapper(loadContext.catalog(), nameIdentifierMap);
     TableIdentifier viewIdentifier = TableIdentifier.of(namespace, viewName);
 
     NameIdentifier viewId =
@@ -98,6 +98,11 @@ public class LoadViewAuthzHandler implements AuthorizationHandler {
     return true;
   }
 
+  @Override
+  public EntityType entityType() {
+    return EntityType.VIEW;
+  }
+
   /**
    * Perform VIEW-level authorization aligned with {@link
    * org.apache.gravitino.iceberg.service.rest.IcebergViewOperations#loadView}: evaluate the primary
@@ -109,7 +114,7 @@ public class LoadViewAuthzHandler implements AuthorizationHandler {
       IcebergCatalogWrapper catalogWrapper,
       TableIdentifier viewIdentifier,
       NameIdentifier viewId) {
-    IcebergLoadAuthzHandlerHelper.authorizeLoadEntity(
+    IcebergLoadAuthzHandlerHelper.authorizeEntity(
         nameIdentifierMap,
         IcebergLoadAuthzHandlerHelper.resolveExpression(
             authorizationExpression,
@@ -120,7 +125,7 @@ public class LoadViewAuthzHandler implements AuthorizationHandler {
                 .ICEBERG_LOAD_VIEW_EXISTENCE_CHECK_AUTHORIZATION_EXPRESSION),
         () -> catalogWrapper.viewExists(viewIdentifier),
         () -> new NoSuchViewException("View %s not found", viewIdentifier.name()),
-        "view",
+        "load view",
         viewId);
   }
 }

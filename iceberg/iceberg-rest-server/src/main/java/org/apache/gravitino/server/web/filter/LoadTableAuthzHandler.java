@@ -20,6 +20,7 @@
 package org.apache.gravitino.server.web.filter;
 
 import java.lang.reflect.Parameter;
+import java.util.HashMap;
 import java.util.Map;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.NameIdentifier;
@@ -31,10 +32,11 @@ import org.apache.gravitino.server.web.filter.BaseMetadataAuthorizationMethodInt
 import org.apache.gravitino.server.web.filter.IcebergLoadAuthzHandlerHelper.LoadContext;
 import org.apache.gravitino.server.web.filter.IcebergLoadAuthzHandlerHelper.LoadTarget;
 import org.apache.gravitino.utils.NameIdentifierUtil;
-import org.apache.iceberg.MetadataTableType;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.exceptions.NoSuchTableException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Handler for LOAD_TABLE operations. Validates that the requested entity is not a metadata table,
@@ -49,6 +51,8 @@ import org.apache.iceberg.exceptions.NoSuchTableException;
  * clients such as Trino/Spark).
  */
 public class LoadTableAuthzHandler implements AuthorizationHandler {
+
+  private static final Logger LOG = LoggerFactory.getLogger(LoadTableAuthzHandler.class);
   private final AuthorizationExpression authorizationExpression;
   private final Parameter[] parameters;
   private final Object[] args;
@@ -72,11 +76,6 @@ public class LoadTableAuthzHandler implements AuthorizationHandler {
     String tableName = loadTarget.name();
     Namespace namespace = loadTarget.namespace();
 
-    // Validate that this is not a metadata table access
-    if (isMetadataTable(tableName, namespace)) {
-      throw new NoSuchTableException("Table %s not found", tableName);
-    }
-
     LoadContext loadContext =
         IcebergLoadAuthzHandlerHelper.extractLoadContext(
             nameIdentifierMap,
@@ -88,8 +87,12 @@ public class LoadTableAuthzHandler implements AuthorizationHandler {
     // 1. Authorize the table access (see performTableAuthorization) -> 403 if unauthorized
     // 2. Let request proceed - the actual loadTable() call will handle non-existence
     IcebergCatalogWrapper catalogWrapper =
-        IcebergLoadAuthzHandlerHelper.getCatalogWrapper(loadContext.catalog());
+        IcebergLoadAuthzHandlerHelper.getCatalogWrapper(loadContext.catalog(), nameIdentifierMap);
+
     TableIdentifier tableIdentifier = TableIdentifier.of(namespace, tableName);
+    if (isMetadataTable(tableIdentifier, catalogWrapper)) {
+      throw new NoSuchTableException("Table %s not found", tableName);
+    }
 
     NameIdentifier tableId =
         NameIdentifierUtil.ofTable(
@@ -104,25 +107,34 @@ public class LoadTableAuthzHandler implements AuthorizationHandler {
     return true;
   }
 
+  @Override
+  public EntityType entityType() {
+    return EntityType.TABLE;
+  }
+
   /**
    * Perform TABLE-level authorization aligned with {@link
    * org.apache.gravitino.iceberg.service.rest.IcebergTableOperations#loadTable}: evaluate the
    * primary expression first; if it denies, evaluate {@link
-   * AuthorizationExpression#allowCheckExistence()} when non-blank. Before primary expression
-   * evaluation, if the catalog supports views and the identifier resolves to a view, throws {@link
-   * NoSuchTableException} so clients can fall back to {@code /views/} (see Iceberg REST spec for
-   * {@code /tables/}).
+   * AuthorizationExpression#allowCheckExistence()} when non-blank.
+   *
+   * <p>If the identifier resolves to a view, a caller who may load the view or check that it exists
+   * gets {@link NoSuchTableException}, so clients can fall back to {@code /views/} (see Iceberg
+   * REST spec for {@code /tables/}). Anyone else is answered as for a table name that does not
+   * exist, so the response does not reveal that a view has that name.
    */
   private void performTableAuthorization(
       Map<EntityType, NameIdentifier> nameIdentifierMap,
       IcebergCatalogWrapper catalogWrapper,
       TableIdentifier tableIdentifier,
       NameIdentifier tableId) {
-    if (catalogWrapper.supportsViewOperations() && catalogWrapper.viewExists(tableIdentifier)) {
+    boolean isView =
+        catalogWrapper.supportsViewOperations() && catalogWrapper.viewExists(tableIdentifier);
+    if (isView && maySeeView(nameIdentifierMap, tableId)) {
       throw new NoSuchTableException("Table %s not found", tableIdentifier.name());
     }
 
-    IcebergLoadAuthzHandlerHelper.authorizeLoadEntity(
+    IcebergLoadAuthzHandlerHelper.authorizeEntity(
         nameIdentifierMap,
         IcebergLoadAuthzHandlerHelper.resolveExpression(
             authorizationExpression,
@@ -131,29 +143,47 @@ public class LoadTableAuthzHandler implements AuthorizationHandler {
             authorizationExpression,
             AuthorizationExpressionConstants
                 .ICEBERG_TABLE_EXISTS_SECONDARY_AUTHORIZATION_EXPRESSION),
-        () -> catalogWrapper.tableExists(tableIdentifier),
+        () -> !isView && catalogWrapper.tableExists(tableIdentifier),
         () -> new NoSuchTableException("Table %s not found", tableIdentifier.name()),
-        "table",
+        "load table",
         tableId);
   }
 
-  /**
-   * Check if the table is a metadata table. Metadata tables have special names like
-   * `table$snapshots`, `table$files`, etc., and are accessed with longer namespace paths
-   * (catalog.db.table instead of catalog.db).
-   *
-   * @param tableName The table name to check
-   * @param namespace The Iceberg namespace of the table
-   * @return true if this is a metadata table access, false otherwise
-   */
-  private boolean isMetadataTable(String tableName, Namespace namespace) {
-    MetadataTableType metadataTableType = MetadataTableType.from(tableName);
-    if (metadataTableType == null) {
+  private static boolean maySeeView(
+      Map<EntityType, NameIdentifier> nameIdentifierMap, NameIdentifier tableId) {
+    Map<EntityType, NameIdentifier> viewMap = new HashMap<>(nameIdentifierMap);
+    viewMap.remove(EntityType.TABLE);
+    viewMap.put(EntityType.VIEW, NameIdentifier.of(tableId.namespace(), tableId.name()));
+    return IcebergLoadAuthzHandlerHelper.isAllowed(
+            viewMap, AuthorizationExpressionConstants.ICEBERG_LOAD_VIEW_AUTHORIZATION_EXPRESSION)
+        || IcebergLoadAuthzHandlerHelper.isAllowed(
+            viewMap,
+            AuthorizationExpressionConstants
+                .ICEBERG_LOAD_VIEW_EXISTENCE_CHECK_AUTHORIZATION_EXPRESSION);
+  }
+
+  private boolean isMetadataTable(TableIdentifier id, IcebergCatalogWrapper catalogWrapper) {
+    if (!IcebergLoadAuthzHandlerHelper.mayBeMetadataTable(id)) {
       return false;
     }
 
-    // Metadata tables have namespace length > 1 (e.g., catalog.db.table has 3 levels).
-    // Regular tables have namespace length = 1 (e.g., catalog.db has 2 levels, but we get "db").
-    return namespace.levels().length > 1;
+    Namespace namespace = id.namespace();
+    try {
+      if (!catalogWrapper.namespaceExists(namespace)) {
+        return true;
+      }
+    } catch (Exception e) {
+      // Some backends reject multi-level namespaces. Keep the 404 the client falls back on.
+      LOG.debug("Failed to check whether namespace {} exists", namespace, e);
+      return true;
+    }
+
+    try {
+      return !IcebergLoadAuthzHandlerHelper.physicalTableExists(catalogWrapper, id);
+    } catch (RuntimeException e) {
+      // Let the real load report the failure. A 404 here would make the client fall back and
+      // read the metadata table of another table.
+      return false;
+    }
   }
 }

@@ -30,6 +30,16 @@ import org.junit.jupiter.api.Test;
 
 public class TestTagDTO {
 
+  /** Reads legacy definitions without applying current write-time value validation. */
+  @Test
+  public void testLegacyAllowedValuesSerDe() throws JsonProcessingException {
+    String[] values = {" finance", "risk ", "\u00A0audit", "x".repeat(257)};
+    TagDTO legacy = TagDTO.builder().withName("legacy").withAllowedValues(values).build();
+    String json = JsonUtils.objectMapper().writeValueAsString(legacy);
+    TagDTO restored = JsonUtils.objectMapper().readValue(json, TagDTO.class);
+    Assertions.assertArrayEquals(values, restored.valueConstraint().allowedValues());
+  }
+
   @Test
   public void testTagSerDe() throws JsonProcessingException {
     AuditDTO audit = AuditDTO.builder().withCreator("user1").withCreateTime(Instant.now()).build();

@@ -18,9 +18,44 @@
 import unittest
 
 from gravitino.api.tag.tag_change import TagChange
+from gravitino.api.tag.tag_value import TagValue
+from gravitino.client.dto_converters import DTOConverters
+from gravitino.dto.requests.tag_update_request import TagUpdateRequest
+from gravitino.dto.requests.tag_associate_request import TagValuePairRequest
+from gravitino.exceptions.base import IllegalArgumentException
 
 
 class TestTagChange(unittest.TestCase):
+    def test_append_allowed_values(self) -> None:
+        change = TagChange.add_allowed_values("Finance", "finance")
+        request = DTOConverters.to_tag_update_request(change)
+        request.validate()
+        self.assertEqual(change, request.tag_change())
+        self.assertEqual(
+            {"@type": "addAllowedValues", "values": ["Finance", "finance"]},
+            request.to_dict(),
+        )
+        self.assertEqual(
+            change,
+            TagUpdateRequest.AddAllowedValuesRequest.from_json(
+                request.to_json()
+            ).tag_change(),
+        )
+        for values in [(), (" value",), ("value ",), ("x" * 257,), (None,)]:
+            with self.subTest(values=values), self.assertRaises(
+                IllegalArgumentException
+            ):
+                TagChange.add_allowed_values(*values)
+
+    def test_value_boundaries(self) -> None:
+        self.assertEqual("x" * 256, TagValue("tag", "x" * 256).value())
+        self.assertNotEqual(TagValue("tag", "Value"), TagValue("tag", "value"))
+        for value in [" value", "value ", "\tvalue", "value\n", "x" * 257]:
+            with self.assertRaises(ValueError):
+                TagValue.validate_value(value)
+            with self.assertRaises(ValueError):
+                TagValuePairRequest("tag", value).validate()
+
     def test_rename(self) -> None:
         expected_new_name = "new_name"
         tag_change = TagChange.rename(expected_new_name)

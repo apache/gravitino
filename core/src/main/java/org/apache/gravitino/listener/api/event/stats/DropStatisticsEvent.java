@@ -28,6 +28,7 @@ import org.apache.gravitino.listener.api.event.OperationType;
 public class DropStatisticsEvent extends StatisticsEvent {
 
   private final List<String> statisticNames;
+
   /**
    * Constructor for DropStatisticsEvent.
    *

@@ -59,9 +59,19 @@ public class GroupMetaSQLProviderFactory {
     return getProvider().selectGroupMetaByMetalakeIdAndName(metalakeId, name);
   }
 
+  /** Returns SQL that selects an active group by ID. */
+  public static String selectGroupMetaById(@Param("groupId") Long groupId) {
+    return getProvider().selectGroupMetaById(groupId);
+  }
+
   /** Returns SQL that selects and locks an active group by ID. */
   public static String selectGroupMetaByIdForUpdate(@Param("groupId") Long groupId) {
     return getProvider().selectGroupMetaByIdForUpdate(groupId);
+  }
+
+  /** Returns SQL that selects an active group by ID and locks it for shared access. */
+  public static String selectGroupMetaByIdForShare(@Param("groupId") Long groupId) {
+    return getProvider().selectGroupMetaByIdForShare(groupId);
   }
 
   public static String listExtendedGroupPOsByMetalakeIdAndNames(
@@ -128,13 +138,15 @@ public class GroupMetaSQLProviderFactory {
     return getProvider().getGroupUpdatedAt(metalakeName, groupName);
   }
 
-  public static String selectGroupMetaByMetalakeNameAndExternalId(
-      @Param("metalakeName") String metalakeName, @Param("externalId") String externalId) {
-    return getProvider().selectGroupMetaByMetalakeNameAndExternalId(metalakeName, externalId);
-  }
-
-  public static String selectGroupMetaByMetalakeNameAndId(
-      @Param("metalakeName") String metalakeName, @Param("groupId") Long groupId) {
-    return getProvider().selectGroupMetaByMetalakeNameAndId(metalakeName, groupId);
+  /**
+   * Returns SQL for a principal and membership snapshot.
+   *
+   * @param metalakeId the parent metalake ID
+   * @param groupName the principal name
+   * @return the aggregate select SQL
+   */
+  public static String selectGroupWithRolesByMetalakeIdAndName(
+      @Param("metalakeId") Long metalakeId, @Param("groupName") String groupName) {
+    return getProvider().selectGroupWithRolesByMetalakeIdAndName(metalakeId, groupName);
   }
 }

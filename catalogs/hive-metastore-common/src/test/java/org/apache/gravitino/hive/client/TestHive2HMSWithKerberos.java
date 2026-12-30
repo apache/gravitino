@@ -26,6 +26,7 @@ import java.nio.file.Files;
 import java.util.Properties;
 import org.apache.commons.io.FileUtils;
 import org.apache.gravitino.integration.test.container.HiveContainer;
+import org.apache.gravitino.integration.test.util.ContainerGroup;
 import org.apache.hadoop.security.authentication.util.KerberosName;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -34,13 +35,21 @@ import org.junit.jupiter.api.TestInstance;
 
 /** Kerberos-enabled Hive2 HMS tests. */
 @Tag("gravitino-docker-test")
+@ContainerGroup(3)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 public class TestHive2HMSWithKerberos extends TestHive2HMS {
 
   private static final String CLIENT_PRINCIPAL = "cli@HADOOPKRB";
+  private static final String KRB5_CONF_PROPERTY = "java.security.krb5.conf";
+  private static final String HADOOP_AUTHENTICATION_PROPERTY = "hadoop.security.authentication";
+
   private File tempDir;
   private String keytabPath;
   private String krb5ConfPath;
+  // The JVM-wide Kerberos properties before this class set them, restored after it, so the test
+  // classes that run later in the same JVM do not inherit them. Null until right before the first
+  // change, so a setup that fails earlier restores nothing.
+  private SystemPropertySnapshot kerberosProperties;
 
   @BeforeAll
   @Override
@@ -62,7 +71,7 @@ public class TestHive2HMSWithKerberos extends TestHive2HMS {
     prepareKerberosConfig();
 
     // Initialize client with Kerberos-aware properties.
-    hiveClient = new HiveClientFactory(createHiveProperties(), testPrefix).createHiveClient();
+    hiveClient = connectHiveClient();
   }
 
   protected void prepareKerberosConfig() {
@@ -85,14 +94,26 @@ public class TestHive2HMSWithKerberos extends TestHive2HMS {
       content = content.replace("admin_server = localhost", "admin_server = " + ip + ":749");
       FileUtils.write(new File(krb5ConfPath), content, StandardCharsets.UTF_8);
 
-      System.setProperty("java.security.krb5.conf", krb5ConfPath);
-      System.setProperty("hadoop.security.authentication", "kerberos");
+      kerberosProperties =
+          SystemPropertySnapshot.capture(KRB5_CONF_PROPERTY, HADOOP_AUTHENTICATION_PROPERTY);
+      System.setProperty(KRB5_CONF_PROPERTY, krb5ConfPath);
+      System.setProperty(HADOOP_AUTHENTICATION_PROPERTY, "kerberos");
 
       refreshKerberosConfig();
       KerberosName.resetDefaultRealm();
     } catch (Exception e) {
       throw new RuntimeException("Failed to prepare kerberos configuration for Hive2 HMS tests", e);
     }
+  }
+
+  private void restoreKerberosConfig() {
+    if (kerberosProperties == null) {
+      return;
+    }
+    kerberosProperties.restore();
+    kerberosProperties = null;
+    refreshKerberosConfig();
+    KerberosName.resetDefaultRealm();
   }
 
   private static void refreshKerberosConfig() {
@@ -128,7 +149,19 @@ public class TestHive2HMSWithKerberos extends TestHive2HMS {
   @AfterAll
   @Override
   public void stopHiveContainer() throws Exception {
-    super.stopHiveContainer();
+    // Each step runs even if an earlier one fails.
+    try {
+      super.stopHiveContainer();
+    } finally {
+      try {
+        restoreKerberosConfig();
+      } finally {
+        deleteTempDir();
+      }
+    }
+  }
+
+  private void deleteTempDir() {
     try {
       if (tempDir != null && tempDir.exists()) {
         FileUtils.deleteDirectory(tempDir);

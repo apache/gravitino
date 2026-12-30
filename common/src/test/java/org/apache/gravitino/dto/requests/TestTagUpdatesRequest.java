@@ -22,10 +22,29 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.google.common.collect.ImmutableList;
 import java.util.List;
 import org.apache.gravitino.json.JsonUtils;
+import org.apache.gravitino.tag.TagChange;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 public class TestTagUpdatesRequest {
+
+  /** Checks append request round trips and rejects invalid value lists. */
+  @Test
+  public void testAppendAllowedValuesSerDe() throws JsonProcessingException {
+    TagUpdateRequest request =
+        new TagUpdateRequest.AddAllowedValuesRequest(new String[] {"Finance", "finance"});
+    TagUpdateRequest restored =
+        JsonUtils.objectMapper()
+            .readValue(
+                JsonUtils.objectMapper().writeValueAsString(request), TagUpdateRequest.class);
+    restored.validate();
+    Assertions.assertEquals(TagChange.addAllowedValues("Finance", "finance"), restored.tagChange());
+    for (String[] invalid : new String[][] {null, {}, {"bad "}, {"x".repeat(257)}}) {
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> new TagUpdateRequest.AddAllowedValuesRequest(invalid).validate());
+    }
+  }
 
   @Test
   public void testRenameTagRequestSerDe() throws JsonProcessingException {

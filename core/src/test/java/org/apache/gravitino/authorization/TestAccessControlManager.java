@@ -19,17 +19,25 @@
 package org.apache.gravitino.authorization;
 
 import static org.apache.gravitino.Configs.CATALOG_CACHE_EVICTION_INTERVAL_MS;
+import static org.apache.gravitino.Configs.DEFAULT_ENTITY_CHANGE_LOG_POLL_BATCH_SIZE;
+import static org.apache.gravitino.Configs.DEFAULT_ENTITY_CHANGE_LOG_REPLAY_MAX_ENTRIES;
+import static org.apache.gravitino.Configs.DEFAULT_ENTITY_CHANGE_LOG_REPLAY_WINDOW_SECS;
 import static org.apache.gravitino.Configs.DEFAULT_ENTITY_RELATIONAL_STORE;
 import static org.apache.gravitino.Configs.ENTITY_CHANGE_LOG_CLEANUP_INTERVAL_SECS;
+import static org.apache.gravitino.Configs.ENTITY_CHANGE_LOG_POLL_BATCH_SIZE;
 import static org.apache.gravitino.Configs.ENTITY_CHANGE_LOG_POLL_INTERVAL_SECS;
+import static org.apache.gravitino.Configs.ENTITY_CHANGE_LOG_REPLAY_MAX_ENTRIES;
+import static org.apache.gravitino.Configs.ENTITY_CHANGE_LOG_REPLAY_WINDOW_SECS;
 import static org.apache.gravitino.Configs.ENTITY_CHANGE_LOG_RETENTION_SECS;
 import static org.apache.gravitino.Configs.ENTITY_RELATIONAL_JDBC_BACKEND_DRIVER;
 import static org.apache.gravitino.Configs.ENTITY_RELATIONAL_JDBC_BACKEND_MAX_CONNECTIONS;
+import static org.apache.gravitino.Configs.ENTITY_RELATIONAL_JDBC_BACKEND_MAX_IDLE_CONNECTIONS;
 import static org.apache.gravitino.Configs.ENTITY_RELATIONAL_JDBC_BACKEND_URL;
 import static org.apache.gravitino.Configs.ENTITY_RELATIONAL_JDBC_BACKEND_WAIT_MILLISECONDS;
 import static org.apache.gravitino.Configs.ENTITY_RELATIONAL_STORE;
 import static org.apache.gravitino.Configs.ENTITY_STORE;
 import static org.apache.gravitino.Configs.RELATIONAL_ENTITY_STORE;
+import static org.apache.gravitino.Configs.SEMANTIC_MODEL_VERSION_RETENTION_COUNT;
 import static org.apache.gravitino.Configs.SERVICE_ADMINS;
 import static org.apache.gravitino.Configs.STORE_DELETE_AFTER_TIME;
 import static org.apache.gravitino.Configs.STORE_TRANSACTION_MAX_SKEW_TIME;
@@ -38,8 +46,11 @@ import static org.apache.gravitino.Configs.TREE_LOCK_MAX_NODE_IN_MEMORY;
 import static org.apache.gravitino.Configs.TREE_LOCK_MIN_NODE_IN_MEMORY;
 import static org.apache.gravitino.Configs.VERSION_RETENTION_COUNT;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -51,27 +62,44 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
+import org.apache.gravitino.Entity;
+import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.EntityStoreFactory;
 import org.apache.gravitino.GravitinoEnv;
+import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.MetadataObjects;
+import org.apache.gravitino.Metalake;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.bulk.BulkItemResult;
 import org.apache.gravitino.bulk.GroupAdd;
+import org.apache.gravitino.bulk.RoleAdd;
 import org.apache.gravitino.bulk.UserAdd;
 import org.apache.gravitino.catalog.CatalogManager;
+import org.apache.gravitino.catalog.CatalogTestUtils;
 import org.apache.gravitino.connector.BaseCatalog;
-import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
 import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.apache.gravitino.exceptions.GroupAlreadyExistsException;
+import org.apache.gravitino.exceptions.InUseException;
+import org.apache.gravitino.exceptions.MetalakeNotInUseException;
 import org.apache.gravitino.exceptions.NoSuchGroupException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchRoleException;
@@ -79,11 +107,18 @@ import org.apache.gravitino.exceptions.NoSuchUserException;
 import org.apache.gravitino.exceptions.RoleAlreadyExistsException;
 import org.apache.gravitino.exceptions.UserAlreadyExistsException;
 import org.apache.gravitino.lock.LockManager;
+import org.apache.gravitino.lock.LockType;
+import org.apache.gravitino.lock.TreeLock;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.meta.PolicyEntity;
+import org.apache.gravitino.meta.RoleEntity;
 import org.apache.gravitino.meta.SchemaVersion;
+import org.apache.gravitino.policy.Policy;
+import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.storage.RandomIdGenerator;
+import org.apache.gravitino.utils.NamespaceUtil;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
@@ -125,6 +160,16 @@ public class TestAccessControlManager {
           .withVersion(SchemaVersion.V_0_1)
           .build();
 
+  private static BaseMetalake disabledMetalakeEntity =
+      BaseMetalake.builder()
+          .withId(3L)
+          .withName("metalake_disabled")
+          .withProperties(ImmutableMap.of(Metalake.PROPERTY_IN_USE, "false"))
+          .withAuditInfo(
+              AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+          .withVersion(SchemaVersion.V_0_1)
+          .build();
+
   @BeforeAll
   public static void setUp() throws Exception {
     File dbDir = new File(DB_DIR);
@@ -137,13 +182,21 @@ public class TestAccessControlManager {
         .thenReturn(String.format("jdbc:h2:file:%s;DB_CLOSE_DELAY=-1;MODE=MYSQL", DB_DIR));
     Mockito.when(config.get(ENTITY_RELATIONAL_JDBC_BACKEND_DRIVER)).thenReturn("org.h2.Driver");
     Mockito.when(config.get(ENTITY_RELATIONAL_JDBC_BACKEND_MAX_CONNECTIONS)).thenReturn(100);
+    Mockito.when(config.get(ENTITY_RELATIONAL_JDBC_BACKEND_MAX_IDLE_CONNECTIONS)).thenReturn(10);
     Mockito.when(config.get(ENTITY_RELATIONAL_JDBC_BACKEND_WAIT_MILLISECONDS)).thenReturn(1000L);
     Mockito.when(config.get(STORE_TRANSACTION_MAX_SKEW_TIME)).thenReturn(1000L);
     Mockito.when(config.get(STORE_DELETE_AFTER_TIME)).thenReturn(20 * 60 * 1000L);
     Mockito.when(config.get(ENTITY_CHANGE_LOG_POLL_INTERVAL_SECS)).thenReturn(3L);
+    Mockito.when(config.get(ENTITY_CHANGE_LOG_POLL_BATCH_SIZE))
+        .thenReturn(DEFAULT_ENTITY_CHANGE_LOG_POLL_BATCH_SIZE);
+    Mockito.when(config.get(ENTITY_CHANGE_LOG_REPLAY_WINDOW_SECS))
+        .thenReturn(DEFAULT_ENTITY_CHANGE_LOG_REPLAY_WINDOW_SECS);
+    Mockito.when(config.get(ENTITY_CHANGE_LOG_REPLAY_MAX_ENTRIES))
+        .thenReturn(DEFAULT_ENTITY_CHANGE_LOG_REPLAY_MAX_ENTRIES);
     Mockito.when(config.get(ENTITY_CHANGE_LOG_RETENTION_SECS)).thenReturn(24 * 60 * 60L);
     Mockito.when(config.get(ENTITY_CHANGE_LOG_CLEANUP_INTERVAL_SECS)).thenReturn(60 * 60L);
     Mockito.when(config.get(VERSION_RETENTION_COUNT)).thenReturn(1L);
+    Mockito.when(config.get(SEMANTIC_MODEL_VERSION_RETENTION_COUNT)).thenReturn(100L);
     Mockito.when(config.get(CATALOG_CACHE_EVICTION_INTERVAL_MS)).thenReturn(1000L);
     // Fix cache for testing.
     Mockito.when(config.get(Configs.CACHE_ENABLED)).thenReturn(true);
@@ -164,6 +217,7 @@ public class TestAccessControlManager {
 
     entityStore.put(metalakeEntity, true);
     entityStore.put(listMetalakeEntity, true);
+    entityStore.put(disabledMetalakeEntity, true);
 
     CatalogEntity catalogEntity =
         CatalogEntity.builder()
@@ -195,7 +249,7 @@ public class TestAccessControlManager {
         GravitinoEnv.getInstance(), "accessControlDispatcher", accessControlManager, true);
     FieldUtils.writeField(GravitinoEnv.getInstance(), "catalogManager", catalogManager, true);
     BaseCatalog catalog = mock(BaseCatalog.class);
-    when(catalogManager.loadCatalog(any())).thenReturn(catalog);
+    CatalogTestUtils.mockDoWithCatalog(catalogManager, catalog);
     authorizationPlugin = mock(AuthorizationPlugin.class);
     when(catalog.getAuthorizationPlugin()).thenReturn(authorizationPlugin);
   }
@@ -205,6 +259,96 @@ public class TestAccessControlManager {
     if (entityStore != null) {
       entityStore.close();
       entityStore = null;
+    }
+  }
+
+  /** Verifies a single-role grant waits for a committed batch revoke's plugin notification. */
+  @Test
+  public void testBatchRevokeOrdersSingleRoleNotification() throws Exception {
+    testBatchRevokeNotificationOrdering(false);
+  }
+
+  /** Verifies overlapping batches with reversed role order serialize their notifications. */
+  @Test
+  public void testBatchRevokeOrdersBatchNotification() throws Exception {
+    testBatchRevokeNotificationOrdering(true);
+  }
+
+  /** Verifies a failed plugin notification releases every role lock. */
+  @Test
+  public void testBatchNotificationFailureReleasesLocks() throws Exception {
+    String role = "batch_notification_failure";
+    MetadataObject object = MetadataObjects.of(null, "catalog", MetadataObject.Type.CATALOG);
+    Set<Privilege> privileges = Set.of(Privileges.UseCatalog.allow());
+    accessControlManager.createRole(
+        METALAKE,
+        role,
+        Map.of(),
+        List.of(SecurableObjects.ofCatalog("catalog", List.copyOf(privileges))));
+    Mockito.doThrow(new IllegalStateException("Plugin notification failed"))
+        .when(authorizationPlugin)
+        .onRoleUpdated(any(), any());
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      PrivilegeBatchResult result =
+          accessControlManager.batchChangePrivileges(
+              METALAKE, object, Map.of(role, privileges), false);
+      Assertions.assertTrue(result.committed().containsKey(role));
+      Assertions.assertInstanceOf(
+          PrivilegeNotificationException.class, result.failures().get(role));
+      reset(authorizationPlugin);
+      Role granted =
+          executor
+              .submit(
+                  () ->
+                      accessControlManager.grantPrivilegeToRole(METALAKE, role, object, privileges))
+              .get(10, TimeUnit.SECONDS);
+      Assertions.assertEquals(
+          List.copyOf(privileges), granted.securableObjects().get(0).privileges());
+    } finally {
+      executor.shutdownNow();
+      Assertions.assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+      reset(authorizationPlugin);
+    }
+  }
+
+  /** Verifies partial acquisition failure releases earlier locks in reverse order. */
+  @Test
+  public void testBatchLockAcquisitionFailure() throws Exception {
+    LockManager original = GravitinoEnv.getInstance().lockManager();
+    LockManager locks = mock(LockManager.class);
+    TreeLock first = mock(TreeLock.class);
+    TreeLock second = mock(TreeLock.class);
+    TreeLock third = mock(TreeLock.class);
+    when(locks.createTreeLock(AuthorizationUtils.ofRole(METALAKE, "a"))).thenReturn(first);
+    when(locks.createTreeLock(AuthorizationUtils.ofRole(METALAKE, "b"))).thenReturn(second);
+    when(locks.createTreeLock(AuthorizationUtils.ofRole(METALAKE, "c"))).thenReturn(third);
+    Mockito.doThrow(new IllegalStateException("Lock acquisition failed"))
+        .when(third)
+        .lock(LockType.WRITE);
+    Map<String, Set<Privilege>> changes = new LinkedHashMap<>();
+    changes.put("c", Set.of(Privileges.UseCatalog.allow()));
+    changes.put("b", Set.of(Privileges.UseCatalog.allow()));
+    changes.put("a", Set.of(Privileges.UseCatalog.allow()));
+    FieldUtils.writeField(GravitinoEnv.getInstance(), "lockManager", locks, true);
+    try {
+      Assertions.assertThrows(
+          IllegalStateException.class,
+          () ->
+              accessControlManager.batchChangePrivileges(
+                  METALAKE,
+                  MetadataObjects.of(null, "catalog", MetadataObject.Type.CATALOG),
+                  changes,
+                  true));
+      var order = Mockito.inOrder(first, second, third);
+      order.verify(first).lock(LockType.WRITE);
+      order.verify(second).lock(LockType.WRITE);
+      order.verify(third).lock(LockType.WRITE);
+      order.verify(second).unlock();
+      order.verify(first).unlock();
+      Mockito.verify(third, Mockito.never()).unlock();
+    } finally {
+      FieldUtils.writeField(GravitinoEnv.getInstance(), "lockManager", original, true);
     }
   }
 
@@ -257,15 +401,13 @@ public class TestAccessControlManager {
         accessControlManager.addUsers(
             METALAKE,
             Lists.newArrayList(
-                new UserAdd("bulk_user_1", "bulk-user-ext-1", false),
-                new UserAdd("bulk_user_2", null, null),
-                new UserAdd("bulk_user_1", null, null)));
+                new UserAdd("bulk_user_1"),
+                new UserAdd("bulk_user_2"),
+                new UserAdd("bulk_user_1")));
 
     Assertions.assertEquals(3, results.size());
     Assertions.assertTrue(results.get(0).succeeded());
     Assertions.assertEquals("bulk_user_1", results.get(0).value().get().name());
-    Assertions.assertEquals("bulk-user-ext-1", results.get(0).value().get().externalId());
-    Assertions.assertFalse(results.get(0).value().get().enabled());
     Assertions.assertTrue(results.get(1).succeeded());
     Assertions.assertFalse(results.get(2).succeeded());
     Assertions.assertTrue(results.get(2).error().get() instanceof UserAlreadyExistsException);
@@ -307,14 +449,13 @@ public class TestAccessControlManager {
         accessControlManager.addGroups(
             METALAKE,
             Lists.newArrayList(
-                new GroupAdd("bulk_group_1", "bulk-group-ext-1"),
-                new GroupAdd("bulk_group_2", null),
-                new GroupAdd("bulk_group_1", null)));
+                new GroupAdd("bulk_group_1"),
+                new GroupAdd("bulk_group_2"),
+                new GroupAdd("bulk_group_1")));
 
     Assertions.assertEquals(3, results.size());
     Assertions.assertTrue(results.get(0).succeeded());
     Assertions.assertEquals("bulk_group_1", results.get(0).value().get().name());
-    Assertions.assertEquals("bulk-group-ext-1", results.get(0).value().get().externalId());
     Assertions.assertTrue(results.get(1).succeeded());
     Assertions.assertFalse(results.get(2).succeeded());
     Assertions.assertTrue(results.get(2).error().get() instanceof GroupAlreadyExistsException);
@@ -348,6 +489,38 @@ public class TestAccessControlManager {
     Assertions.assertTrue(results.get(1).error().get() instanceof NoSuchGroupException);
     Assertions.assertFalse(results.get(2).succeeded());
     Assertions.assertTrue(results.get(2).error().get() instanceof IllegalArgumentException);
+  }
+
+  @Test
+  public void testAddRemoveUserGroupChecksMetalakeExists() {
+    // add/remove user/group against a nonexistent metalake must surface the
+    // documented NoSuchMetalakeException, not a raw storage error.
+    Assertions.assertThrows(
+        NoSuchMetalakeException.class, () -> accessControlManager.addUser("nope", "u1"));
+    Assertions.assertThrows(
+        NoSuchMetalakeException.class, () -> accessControlManager.addGroup("nope", "g1"));
+    Assertions.assertThrows(
+        NoSuchMetalakeException.class, () -> accessControlManager.removeUser("nope", "u1"));
+    Assertions.assertThrows(
+        NoSuchMetalakeException.class, () -> accessControlManager.removeGroup("nope", "g1"));
+  }
+
+  @Test
+  public void testAddRemoveUserGroupRejectsDisabledMetalake() {
+    // add/remove user/group against a disabled (not-in-use) metalake must surface
+    // MetalakeNotInUseException, consistent with the count/list siblings.
+    Assertions.assertThrows(
+        MetalakeNotInUseException.class,
+        () -> accessControlManager.addUser("metalake_disabled", "u1"));
+    Assertions.assertThrows(
+        MetalakeNotInUseException.class,
+        () -> accessControlManager.addGroup("metalake_disabled", "g1"));
+    Assertions.assertThrows(
+        MetalakeNotInUseException.class,
+        () -> accessControlManager.removeUser("metalake_disabled", "u1"));
+    Assertions.assertThrows(
+        MetalakeNotInUseException.class,
+        () -> accessControlManager.removeGroup("metalake_disabled", "g1"));
   }
 
   @Test
@@ -464,6 +637,30 @@ public class TestAccessControlManager {
   }
 
   @Test
+  public void testBulkCreateRoles() {
+    List<BulkItemResult<Role>> results =
+        accessControlManager.createRoles(
+            METALAKE,
+            Lists.newArrayList(
+                new RoleAdd(
+                    "bulk_role_1",
+                    ImmutableMap.of("key1", "value1"),
+                    Lists.newArrayList(
+                        SecurableObjects.ofCatalog(
+                            "catalog", Lists.newArrayList(Privileges.UseCatalog.allow())))),
+                new RoleAdd("bulk_role_2", null, Collections.emptyList()),
+                new RoleAdd("bulk_role_1", null, Collections.emptyList())));
+
+    Assertions.assertEquals(3, results.size());
+    Assertions.assertTrue(results.get(0).succeeded());
+    Assertions.assertEquals("bulk_role_1", results.get(0).value().get().name());
+    testProperties(ImmutableMap.of("key1", "value1"), results.get(0).value().get().properties());
+    Assertions.assertTrue(results.get(1).succeeded());
+    Assertions.assertFalse(results.get(2).succeeded());
+    Assertions.assertTrue(results.get(2).error().get() instanceof RoleAlreadyExistsException);
+  }
+
+  @Test
   public void testLoadRole() {
     Map<String, String> props = ImmutableMap.of("k1", "v1");
 
@@ -509,6 +706,102 @@ public class TestAccessControlManager {
     // Test drop non-existed role
     boolean dropped1 = accessControlManager.deleteRole(METALAKE, "no-exist");
     Assertions.assertFalse(dropped1);
+  }
+
+  @Test
+  public void testBulkDeleteRoles() {
+    accessControlManager.createRole(METALAKE, "bulk_delete_role", null, Collections.emptyList());
+
+    List<BulkItemResult<String>> results =
+        accessControlManager.deleteRoles(
+            METALAKE, Lists.newArrayList("bulk_delete_role", "missing_bulk_role"));
+
+    Assertions.assertEquals(2, results.size());
+    Assertions.assertTrue(results.get(0).succeeded());
+    Assertions.assertEquals("bulk_delete_role", results.get(0).name());
+    Assertions.assertFalse(results.get(1).succeeded());
+    Assertions.assertTrue(results.get(1).error().get() instanceof NoSuchRoleException);
+  }
+
+  @Test
+  public void testDeleteRoleNamedByPolicyIsRefusedBeforePlugins() throws Exception {
+    accessControlManager.createRole(
+        METALAKE,
+        "policy_role",
+        ImmutableMap.of(),
+        Lists.newArrayList(
+            SecurableObjects.ofCatalog(
+                "catalog", Lists.newArrayList(Privileges.UseCatalog.allow()))));
+    PolicyEntity policy =
+        PolicyEntity.builder()
+            .withId(new RandomIdGenerator().nextId())
+            .withNamespace(NamespaceUtil.ofPolicy(METALAKE))
+            .withName("policy_role_reader")
+            .withPolicyType(Policy.BuiltInType.ACCESS_CONTROL)
+            .withComment("")
+            .withEnabled(true)
+            .withContent(
+                PolicyContents.accessControl(
+                    Collections.singletonList(Privilege.Name.SELECT_TABLE),
+                    Collections.singletonList("policy_role")))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+            .build();
+    // Writing a policy also creates its hidden tag, which takes an ID from the environment.
+    Object previousIdGenerator =
+        FieldUtils.readField(GravitinoEnv.getInstance(), "idGenerator", true);
+    FieldUtils.writeField(GravitinoEnv.getInstance(), "idGenerator", new RandomIdGenerator(), true);
+    try {
+      entityStore.put(policy, false);
+      reset(authorizationPlugin);
+
+      Assertions.assertThrows(
+          InUseException.class, () -> accessControlManager.deleteRole(METALAKE, "policy_role"));
+      BulkItemResult<String> bulkResult =
+          accessControlManager.deleteRoles(METALAKE, Lists.newArrayList("policy_role")).get(0);
+      Assertions.assertFalse(bulkResult.succeeded());
+      Assertions.assertInstanceOf(InUseException.class, bulkResult.error().orElse(null));
+
+      // The reference check refused first, so the plugins must still have the role.
+      verify(authorizationPlugin, never()).onRoleDeleted(any());
+      Assertions.assertEquals(
+          "policy_role", accessControlManager.getRole(METALAKE, "policy_role").name());
+
+      entityStore.delete(policy.nameIdentifier(), Entity.EntityType.POLICY);
+      Assertions.assertTrue(accessControlManager.deleteRole(METALAKE, "policy_role"));
+      verify(authorizationPlugin).onRoleDeleted(any());
+    } finally {
+      FieldUtils.writeField(GravitinoEnv.getInstance(), "idGenerator", previousIdGenerator, true);
+    }
+  }
+
+  @Test
+  public void testRoleDeletionRetriesPluginsAfterAFailure() {
+    accessControlManager.createRole(
+        METALAKE,
+        "plugin_retry_role",
+        ImmutableMap.of(),
+        Lists.newArrayList(
+            SecurableObjects.ofCatalog(
+                "catalog", Lists.newArrayList(Privileges.UseCatalog.allow()))));
+    reset(authorizationPlugin);
+    doThrow(new RuntimeException("plugin unavailable"))
+        .doReturn(true)
+        .when(authorizationPlugin)
+        .onRoleDeleted(any());
+
+    Assertions.assertThrows(
+        RuntimeException.class,
+        () -> accessControlManager.deleteRole(METALAKE, "plugin_retry_role"));
+    // The plugin failed before the store delete, so the role is still there to retry.
+    Assertions.assertEquals(
+        "plugin_retry_role", accessControlManager.getRole(METALAKE, "plugin_retry_role").name());
+
+    Assertions.assertTrue(accessControlManager.deleteRole(METALAKE, "plugin_retry_role"));
+    verify(authorizationPlugin, times(2)).onRoleDeleted(any());
+    Assertions.assertThrows(
+        NoSuchRoleException.class,
+        () -> accessControlManager.getRole(METALAKE, "plugin_retry_role"));
   }
 
   @Test
@@ -560,167 +853,6 @@ public class TestAccessControlManager {
 
     accessControlManager.deleteRole("metalake_list", "testList1");
     accessControlManager.deleteRole("metalake_list", "testList2");
-  }
-
-  @Test
-  public void testUserExtId() {
-    accessControlManager.addUser(METALAKE, "disabled_user", "ext-disabled-user", false);
-    accessControlManager.removeUser(METALAKE, "disabled_user");
-
-    String user = "ext_user";
-    String extId = "ext-user-1";
-    User added = accessControlManager.addUser(METALAKE, user, extId, true);
-    Assertions.assertEquals(extId, added.externalId());
-    Assertions.assertTrue(added.enabled());
-    long userId = added.id();
-
-    createCatalogRole("ext_role");
-    accessControlManager.grantRolesToUser(METALAKE, Lists.newArrayList("ext_role"), user);
-    User disabled =
-        accessControlManager.alterUserById(METALAKE, userId, UserChange.updateEnabled(false));
-    Assertions.assertFalse(disabled.enabled());
-    assertSortedRoles(disabled, "ext_role");
-
-    createCatalogRole("ext_role2");
-    accessControlManager.grantRolesToUser(METALAKE, Lists.newArrayList("ext_role2"), user);
-    assertSortedRoles(accessControlManager.getUser(METALAKE, user), "ext_role", "ext_role2");
-    Assertions.assertFalse(accessControlManager.getUserByExternalId(METALAKE, extId).enabled());
-
-    User enabled =
-        accessControlManager.alterUserById(METALAKE, userId, UserChange.updateEnabled(true));
-    Assertions.assertTrue(enabled.enabled());
-    assertSortedRoles(enabled, "ext_role", "ext_role2");
-
-    accessControlManager.revokeRolesFromUser(
-        METALAKE, Lists.newArrayList("ext_role", "ext_role2"), user);
-    accessControlManager.deleteRole(METALAKE, "ext_role2");
-    accessControlManager.deleteRole(METALAKE, "ext_role");
-    accessControlManager.removeUser(METALAKE, user);
-  }
-
-  @Test
-  public void testMissingExt() {
-    assertInvalidExt(() -> accessControlManager.getUserByExternalId(METALAKE, null));
-    assertInvalidExt(() -> accessControlManager.getUserByExternalId(METALAKE, ""));
-    assertInvalidExt(() -> accessControlManager.getGroupByExternalId(METALAKE, null));
-    assertInvalidExt(() -> accessControlManager.getGroupByExternalId(METALAKE, ""));
-    assertMissingExt(
-        NoSuchUserException.class,
-        () -> accessControlManager.getUserByExternalId(METALAKE, "missing-ext-id"));
-    assertMissingExt(
-        NoSuchGroupException.class,
-        () -> accessControlManager.getGroupByExternalId(METALAKE, "missing-ext-id"));
-    Assertions.assertThrows(
-        NoSuchUserException.class,
-        () -> accessControlManager.alterUserById(METALAKE, -1L, UserChange.updateEnabled(false)));
-  }
-
-  @Test
-  public void testExtDup() {
-    accessControlManager.addUser(METALAKE, "u1", "dup-ext", true);
-    assertThrowsExt(
-        UserAlreadyExistsException.class,
-        () -> accessControlManager.addUser(METALAKE, "u2", "dup-ext", true));
-    accessControlManager.removeUser(METALAKE, "u1");
-
-    accessControlManager.addGroup(METALAKE, "g1", "dup-ext");
-    assertThrowsExt(
-        GroupAlreadyExistsException.class,
-        () -> accessControlManager.addGroup(METALAKE, "g2", "dup-ext"));
-    accessControlManager.removeGroup(METALAKE, "g1");
-  }
-
-  @Test
-  public void testUserExtDel() {
-    String extId = "ext-remove-user";
-    accessControlManager.addUser(METALAKE, "remove_user", extId, true);
-    Assertions.assertTrue(accessControlManager.removeUserByExternalId(METALAKE, extId));
-    assertMissingExt(
-        NoSuchUserException.class, () -> accessControlManager.getUserByExternalId(METALAKE, extId));
-    Assertions.assertThrows(
-        NoSuchUserException.class, () -> accessControlManager.getUser(METALAKE, "remove_user"));
-    Assertions.assertFalse(accessControlManager.removeUserByExternalId(METALAKE, "missing-ext-id"));
-  }
-
-  @Test
-  public void testGroupExtDel() {
-    String extId = "ext-remove-group";
-    accessControlManager.addGroup(METALAKE, "remove_group", extId);
-    Assertions.assertTrue(accessControlManager.removeGroupByExternalId(METALAKE, extId));
-    assertMissingExt(
-        NoSuchGroupException.class,
-        () -> accessControlManager.getGroupByExternalId(METALAKE, extId));
-    Assertions.assertThrows(
-        NoSuchGroupException.class, () -> accessControlManager.getGroup(METALAKE, "remove_group"));
-    Assertions.assertFalse(
-        accessControlManager.removeGroupByExternalId(METALAKE, "missing-ext-id"));
-  }
-
-  @Test
-  public void testUserById() {
-    User added = accessControlManager.addUser(METALAKE, "id_user", "ext-id-user", true);
-    long userId = added.id();
-    Assertions.assertNotNull(userId);
-
-    User loaded = accessControlManager.getUserById(METALAKE, userId);
-    Assertions.assertEquals(userId, loaded.id());
-    Assertions.assertEquals("id_user", loaded.name());
-    Assertions.assertEquals("ext-id-user", loaded.externalId());
-    Assertions.assertTrue(loaded.enabled());
-
-    User disabled =
-        accessControlManager.alterUserById(METALAKE, userId, UserChange.updateEnabled(false));
-    Assertions.assertFalse(disabled.enabled());
-    Assertions.assertEquals(userId, disabled.id());
-    Assertions.assertEquals("ext-id-user", disabled.externalId());
-    Assertions.assertEquals(added.auditInfo().creator(), disabled.auditInfo().creator());
-    Assertions.assertEquals(added.auditInfo().createTime(), disabled.auditInfo().createTime());
-    Assertions.assertNotNull(disabled.auditInfo().lastModifier());
-    Assertions.assertNotNull(disabled.auditInfo().lastModifiedTime());
-    Assertions.assertTrue(
-        !disabled.auditInfo().lastModifiedTime().isBefore(added.auditInfo().createTime()));
-
-    User enabledAndExt =
-        accessControlManager.alterUserById(
-            METALAKE,
-            userId,
-            UserChange.updateEnabled(true),
-            UserChange.updateExternalId("ext-id-user-2"));
-    Assertions.assertTrue(enabledAndExt.enabled());
-    Assertions.assertEquals(userId, enabledAndExt.id());
-    Assertions.assertEquals("ext-id-user-2", enabledAndExt.externalId());
-    User byNewExt = accessControlManager.getUserByExternalId(METALAKE, "ext-id-user-2");
-    Assertions.assertEquals("id_user", byNewExt.name());
-    Assertions.assertEquals(userId, byNewExt.id());
-
-    Assertions.assertTrue(accessControlManager.removeUserById(METALAKE, userId));
-    Assertions.assertThrows(
-        NoSuchUserException.class, () -> accessControlManager.getUserById(METALAKE, userId));
-    Assertions.assertFalse(accessControlManager.removeUserById(METALAKE, userId));
-    Assertions.assertThrows(
-        NoSuchUserException.class,
-        () -> accessControlManager.alterUserById(METALAKE, userId, UserChange.updateEnabled(true)));
-  }
-
-  @Test
-  public void testExtCache() {
-    String extId = "ext-cache-user";
-    User added = accessControlManager.addUser(METALAKE, "cache_user", extId, true);
-    accessControlManager.getUser(METALAKE, "cache_user");
-    accessControlManager.alterUserById(METALAKE, added.id(), UserChange.updateEnabled(false));
-    Assertions.assertFalse(accessControlManager.getUser(METALAKE, "cache_user").enabled());
-    accessControlManager.removeUser(METALAKE, "cache_user");
-  }
-
-  @Test
-  public void testGroupExtId() {
-    String group = "ext_group";
-    String extId = "ext-group-1";
-    Group added = accessControlManager.addGroup(METALAKE, group, extId);
-    Assertions.assertEquals(extId, added.externalId());
-    Assertions.assertEquals(
-        group, accessControlManager.getGroupByExternalId(METALAKE, extId).name());
-    accessControlManager.removeGroup(METALAKE, group);
   }
 
   @Test
@@ -784,6 +916,100 @@ public class TestAccessControlManager {
         () -> accessControlManager.listGroups("no_such_metalake", 0, 10));
   }
 
+  private void testBatchRevokeNotificationOrdering(boolean batchGrant) throws Exception {
+    String prefix = batchGrant ? "batch_overlap_" : "single_overlap_";
+    String first = prefix + "a";
+    String second = prefix + "b";
+    String unrelated = prefix + "unrelated";
+    for (String role : List.of(first, second, unrelated)) {
+      createCatalogRole(role);
+    }
+    MetadataObject object = MetadataObjects.of(null, "catalog", MetadataObject.Type.CATALOG);
+    Set<Privilege> privileges = Set.of(Privileges.UseCatalog.allow());
+    Map<String, Set<Privilege>> revokes = new LinkedHashMap<>();
+    revokes.put(second, privileges);
+    revokes.put(first, privileges);
+    Map<String, Set<Privilege>> grants = new LinkedHashMap<>();
+    grants.put(first, privileges);
+    grants.put(second, privileges);
+    Map<String, Boolean> connectorGrants = new ConcurrentHashMap<>();
+    connectorGrants.put(first, true);
+    connectorGrants.put(second, true);
+    CountDownLatch callbackEntered = new CountDownLatch(1);
+    CountDownLatch releaseCallback = new CountDownLatch(1);
+    CountDownLatch grantStarted = new CountDownLatch(1);
+    Mockito.doAnswer(
+            invocation -> {
+              RoleChange change = invocation.getArgument(1);
+              if (change instanceof RoleChange.RemoveSecurableObject) {
+                String role = ((RoleChange.RemoveSecurableObject) change).getRoleName();
+                if (role.equals(second)) {
+                  callbackEntered.countDown();
+                  Assertions.assertTrue(releaseCallback.await(10, TimeUnit.SECONDS));
+                }
+                connectorGrants.put(role, false);
+              } else if (change instanceof RoleChange.AddSecurableObject) {
+                connectorGrants.put(((RoleChange.AddSecurableObject) change).getRoleName(), true);
+              }
+              return null;
+            })
+        .when(authorizationPlugin)
+        .onRoleUpdated(any(), any());
+    ExecutorService executor = Executors.newFixedThreadPool(3);
+    try {
+      Future<PrivilegeBatchResult> revoke =
+          executor.submit(
+              () -> accessControlManager.batchChangePrivileges(METALAKE, object, revokes, false));
+      Assertions.assertTrue(callbackEntered.await(10, TimeUnit.SECONDS));
+      for (String role : revokes.keySet()) {
+        // Read storage directly: getRole also takes the role lock held by the paused batch.
+        RoleEntity stored =
+            entityStore.get(
+                AuthorizationUtils.ofRole(METALAKE, role), EntityType.ROLE, RoleEntity.class);
+        Assertions.assertTrue(stored.securableObjects().isEmpty());
+      }
+      Future<?> grant =
+          executor.submit(
+              () -> {
+                grantStarted.countDown();
+                if (batchGrant) {
+                  PrivilegeBatchResult result =
+                      accessControlManager.batchChangePrivileges(METALAKE, object, grants, true);
+                  Assertions.assertTrue(result.failures().isEmpty());
+                } else {
+                  accessControlManager.grantPrivilegeToRole(METALAKE, second, object, privileges);
+                }
+              });
+      Assertions.assertTrue(grantStarted.await(10, TimeUnit.SECONDS));
+      Assertions.assertThrows(TimeoutException.class, () -> grant.get(200, TimeUnit.MILLISECONDS));
+      // A blocked callback must not serialize changes to unrelated roles.
+      executor
+          .submit(
+              () ->
+                  accessControlManager.revokePrivilegesFromRole(
+                      METALAKE, unrelated, object, privileges))
+          .get(10, TimeUnit.SECONDS);
+      releaseCallback.countDown();
+      Assertions.assertTrue(revoke.get(10, TimeUnit.SECONDS).failures().isEmpty());
+      grant.get(10, TimeUnit.SECONDS);
+      for (String role : revokes.keySet()) {
+        boolean expected = batchGrant || role.equals(second);
+        Assertions.assertEquals(expected, connectorGrants.get(role));
+        Role stored = accessControlManager.getRole(METALAKE, role);
+        Assertions.assertEquals(expected, !stored.securableObjects().isEmpty());
+        if (expected) {
+          Assertions.assertEquals(
+              List.copyOf(privileges), stored.securableObjects().get(0).privileges());
+        }
+      }
+    } finally {
+      releaseCallback.countDown();
+      executor.shutdownNow();
+      Assertions.assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+      reset(authorizationPlugin);
+    }
+  }
+
   private void createCatalogRole(String role) {
     accessControlManager.createRole(
         METALAKE,
@@ -819,43 +1045,6 @@ public class TestAccessControlManager {
           Assertions.assertEquals(v, testProps.get(k));
         });
 
-    Assertions.assertTrue(
-        !testProps.containsKey(StringIdentifier.ID_KEY)
-            || HiddenPropertyMaskUtils.MASKED_VALUE.equals(testProps.get(StringIdentifier.ID_KEY)));
-  }
-
-  @Test
-  public void testGroupById() {
-    Group added = accessControlManager.addGroup(METALAKE, "id_group", "ext-id-group");
-    long groupId = added.id();
-    Assertions.assertNotNull(groupId);
-
-    Group loaded = accessControlManager.getGroupById(METALAKE, groupId);
-    Assertions.assertEquals(groupId, loaded.id());
-    Assertions.assertEquals("id_group", loaded.name());
-    Assertions.assertEquals("ext-id-group", loaded.externalId());
-
-    Group updated =
-        accessControlManager.alterGroupById(
-            METALAKE, groupId, GroupChange.updateExternalId("ext-id-group-2"));
-    Assertions.assertEquals(groupId, updated.id());
-    Assertions.assertEquals("ext-id-group-2", updated.externalId());
-    Assertions.assertEquals(
-        "id_group", accessControlManager.getGroupByExternalId(METALAKE, "ext-id-group-2").name());
-
-    Assertions.assertThrows(
-        NoSuchGroupException.class,
-        () ->
-            accessControlManager.alterGroupById(METALAKE, -1L, GroupChange.updateExternalId("x")));
-
-    Assertions.assertTrue(accessControlManager.removeGroupById(METALAKE, groupId));
-    Assertions.assertThrows(
-        NoSuchGroupException.class, () -> accessControlManager.getGroupById(METALAKE, groupId));
-    Assertions.assertFalse(accessControlManager.removeGroupById(METALAKE, groupId));
-    Assertions.assertThrows(
-        NoSuchGroupException.class,
-        () ->
-            accessControlManager.alterGroupById(
-                METALAKE, groupId, GroupChange.updateExternalId("x")));
+    Assertions.assertFalse(testProps.containsKey(StringIdentifier.ID_KEY));
   }
 }

@@ -15,10 +15,12 @@
 # specific language governing permissions and limitations
 # under the License.
 
-from typing import Final, Optional, overload
+from typing import Final, List, Optional, overload
 
 from gravitino.api.authorization.privileges import Privilege
 from gravitino.api.catalog import Catalog
+from gravitino.api.credential.credential import Credential
+from gravitino.api.credential.supports_credentials import SupportsCredentials
 from gravitino.api.secret.supports_secrets import SupportsSecrets
 from gravitino.api.rel.column import Column
 from gravitino.api.rel.expressions.distributions.distribution import Distribution
@@ -37,9 +39,13 @@ from gravitino.api.rel.view_change import (
     SetProperty,
     ViewChange,
 )
+from gravitino.api.semantic.semantic_model_catalog import SemanticModelCatalog
 from gravitino.client.base_schema_catalog import BaseSchemaCatalog
 from gravitino.client.generic_view import GenericView
 from gravitino.client.relational_table import RelationalTable
+from gravitino.client.semantic_model_catalog_operations import (
+    SemanticModelCatalogOperations,
+)
 from gravitino.dto.audit_dto import AuditDTO
 from gravitino.dto.rel.distribution_dto import DistributionDTO
 from gravitino.dto.requests.table_create_request import TableCreateRequest
@@ -65,7 +71,11 @@ from gravitino.utils import HTTPClient
 
 
 class RelationalCatalog(
-    BaseSchemaCatalog, TableCatalog, ViewCatalog, SupportsSecrets
+    BaseSchemaCatalog,
+    TableCatalog,
+    ViewCatalog,
+    SupportsSecrets,
+    SupportsCredentials,
 ):  # pylint: disable=too-many-ancestors
     """Relational catalog is a catalog implementation
 
@@ -97,9 +107,26 @@ class RelationalCatalog(
             audit,
             rest_client,
         )
+        self._semantic_model_operations = SemanticModelCatalogOperations(
+            rest_client, catalog_namespace, name
+        )
+
+    def supports_credentials(self) -> SupportsCredentials:
+        return self
+
+    def support_credentials(self) -> SupportsCredentials:
+        """Deprecated alias for supports_credentials."""
+        return self.supports_credentials()
+
+    def get_credentials(self) -> List[Credential]:
+        return self._object_credential_operations.get_credentials()
+
+    def supports_secrets(self) -> SupportsSecrets:
+        return self
 
     def support_secrets(self) -> SupportsSecrets:
-        return self
+        """Deprecated alias for supports_secrets."""
+        return self.supports_secrets()
 
     def as_table_catalog(self) -> TableCatalog:
         """Return this relational catalog as a :class:`TableCatalog`.
@@ -122,6 +149,18 @@ class RelationalCatalog(
             ViewCatalog: The current catalog instance as a ``ViewCatalog``.
         """
         return self
+
+    def as_semantic_model_catalog(self) -> SemanticModelCatalog:
+        """Return this relational catalog as a :class:`SemanticModelCatalog`.
+
+        Semantic Models are always managed by Gravitino, so this support does not
+        depend on whether the underlying connector implements a semantic-model
+        capability.
+
+        Returns:
+            SemanticModelCatalog: The Semantic Model operations of this catalog.
+        """
+        return self._semantic_model_operations
 
     def _get_entity_full_namespace(self, entity_namespace: Namespace) -> Namespace:
         """Get the full namespace of an entity with the given short namespace.
@@ -169,7 +208,19 @@ class RelationalCatalog(
             f"Table namespace must be non-null and have 1 level, the input namespace is {namespace}",
         )
 
+    def _check_full_schema_namespace(
+        self, namespace: Namespace, entity_type: str
+    ) -> None:
+        Namespace.check(
+            namespace is not None and namespace.length() == 3,
+            (
+                f"{entity_type} full namespace must be non-null and have 3 levels "
+                f'in the format "metalake.catalog.schema", the input namespace is {namespace}'
+            ),
+        )
+
     def _format_table_request_path(self, ns: Namespace) -> str:
+        self._check_full_schema_namespace(ns, "Table")
         schema_ns = Namespace.of(ns.level(0), ns.level(1))
         return (
             f"{BaseSchemaCatalog.format_schema_request_path(schema_ns)}"
@@ -209,6 +260,7 @@ class RelationalCatalog(
         )
 
     def _format_view_request_path(self, ns: Namespace) -> str:
+        self._check_full_schema_namespace(ns, "View")
         schema_ns = Namespace.of(ns.level(0), ns.level(1))
         return (
             f"{BaseSchemaCatalog.format_schema_request_path(schema_ns)}"

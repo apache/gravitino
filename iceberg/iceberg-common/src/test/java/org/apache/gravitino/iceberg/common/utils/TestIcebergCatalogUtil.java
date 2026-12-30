@@ -19,27 +19,39 @@
 
 package org.apache.gravitino.iceberg.common.utils;
 
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.SQLSyntaxErrorException;
+import java.sql.Statement;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergCatalogBackend;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.iceberg.common.ClosableJdbcCatalog;
 import org.apache.gravitino.iceberg.common.IcebergConfig;
 import org.apache.gravitino.iceberg.common.authentication.AuthenticationConfig;
+import org.apache.gravitino.iceberg.common.rest.auth.UserPrincipalForwardingAuthManager;
+import org.apache.gravitino.storage.GCSProperties;
+import org.apache.gravitino.utils.jdbc.JdbcSqlScriptUtils;
 import org.apache.iceberg.CatalogProperties;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.Namespace;
+import org.apache.iceberg.catalog.SupportsNamespaces;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.exceptions.NoSuchNamespaceException;
 import org.apache.iceberg.hive.HiveCatalog;
 import org.apache.iceberg.inmemory.InMemoryCatalog;
 import org.apache.iceberg.jdbc.JdbcCatalogWithMetadataLocationSupport;
 import org.apache.iceberg.jdbc.UncheckedSQLException;
+import org.apache.iceberg.rest.auth.AuthProperties;
 import org.apache.iceberg.types.Types;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -47,6 +59,91 @@ import org.junit.jupiter.api.io.TempDir;
 public class TestIcebergCatalogUtil {
 
   @TempDir private Path warehouse;
+
+  @AfterEach
+  void tearDown() {
+    IcebergCatalogUtil.clearMemoryCatalogs();
+  }
+
+  @Test
+  void testMemoryCatalogIsInternedByCatalogUuid() {
+    Map<String, String> properties =
+        Map.of(
+            IcebergConstants.CATALOG_BACKEND, "memory", IcebergConstants.CATALOG_UUID, "catalog-1");
+    IcebergConfig config = new IcebergConfig(properties);
+
+    InMemoryCatalog first =
+        (InMemoryCatalog)
+            IcebergCatalogUtil.loadCatalogBackend(IcebergCatalogBackend.MEMORY, config);
+    Namespace namespace = Namespace.of("shared");
+    first.createNamespace(namespace);
+    InMemoryCatalog second =
+        (InMemoryCatalog)
+            IcebergCatalogUtil.loadCatalogBackend(IcebergCatalogBackend.MEMORY, config);
+
+    Assertions.assertSame(first, second);
+    Assertions.assertTrue(second.namespaceExists(namespace));
+  }
+
+  @Test
+  void testMemoryCatalogsWithDifferentUuidsAreIsolated() {
+    IcebergConfig firstConfig =
+        new IcebergConfig(
+            Map.of(
+                IcebergConstants.CATALOG_BACKEND,
+                "memory",
+                IcebergConstants.CATALOG_UUID,
+                "catalog-1"));
+    IcebergConfig secondConfig =
+        new IcebergConfig(
+            Map.of(
+                IcebergConstants.CATALOG_BACKEND,
+                "memory",
+                IcebergConstants.CATALOG_UUID,
+                "catalog-2"));
+
+    Catalog first =
+        IcebergCatalogUtil.loadCatalogBackend(IcebergCatalogBackend.MEMORY, firstConfig);
+    Catalog second =
+        IcebergCatalogUtil.loadCatalogBackend(IcebergCatalogBackend.MEMORY, secondConfig);
+
+    Assertions.assertNotSame(first, second);
+  }
+
+  @Test
+  void testMemoryCatalogWithoutUuidIsNotInterned() {
+    IcebergConfig config = new IcebergConfig(Map.of(IcebergConstants.CATALOG_BACKEND, "memory"));
+
+    Catalog first = IcebergCatalogUtil.loadCatalogBackend(IcebergCatalogBackend.MEMORY, config);
+    Catalog second = IcebergCatalogUtil.loadCatalogBackend(IcebergCatalogBackend.MEMORY, config);
+
+    Assertions.assertNotSame(first, second);
+  }
+
+  @Test
+  void testDroppedMemoryCatalogIsRemoved() {
+    String catalogUuid = "catalog-1";
+    IcebergConfig config =
+        new IcebergConfig(
+            Map.of(
+                IcebergConstants.CATALOG_BACKEND,
+                "memory",
+                IcebergConstants.CATALOG_UUID,
+                catalogUuid));
+    InMemoryCatalog original =
+        (InMemoryCatalog)
+            IcebergCatalogUtil.loadCatalogBackend(IcebergCatalogBackend.MEMORY, config);
+    Namespace namespace = Namespace.of("removed");
+    original.createNamespace(namespace);
+
+    IcebergCatalogUtil.removeMemoryCatalog(catalogUuid);
+    InMemoryCatalog replacement =
+        (InMemoryCatalog)
+            IcebergCatalogUtil.loadCatalogBackend(IcebergCatalogBackend.MEMORY, config);
+
+    Assertions.assertNotSame(original, replacement);
+    Assertions.assertFalse(replacement.namespaceExists(namespace));
+  }
 
   @Test
   void testLoadCatalog() {
@@ -252,6 +349,74 @@ public class TestIcebergCatalogUtil {
   }
 
   @Test
+  void testApplyGcsServiceAccountCredentialsSkipsWhenTokenAlreadyPresent() {
+    Map<String, String> properties = new HashMap<>();
+    properties.put(GCSProperties.GRAVITINO_GCS_SERVICE_ACCOUNT_FILE, "/tmp/gcs-key.json");
+    properties.put(IcebergConstants.ICEBERG_GCS_OAUTH2_TOKEN, "existing-token");
+
+    IcebergCatalogUtil.applyGcsServiceAccountCredentials(properties);
+
+    Assertions.assertEquals(
+        "existing-token", properties.get(IcebergConstants.ICEBERG_GCS_OAUTH2_TOKEN));
+    Assertions.assertNull(properties.get(IcebergConstants.ICEBERG_GCS_OAUTH2_TOKEN_EXPIRES_AT));
+  }
+
+  @Test
+  void testApplyGcsServiceAccountCredentialsNoOpWithoutServiceAccountFile() {
+    Map<String, String> properties = new HashMap<>();
+    properties.put(IcebergConstants.IO_IMPL, "org.apache.iceberg.gcp.gcs.GCSFileIO");
+
+    IcebergCatalogUtil.applyGcsServiceAccountCredentials(properties);
+
+    Assertions.assertNull(properties.get(IcebergConstants.ICEBERG_GCS_OAUTH2_TOKEN));
+  }
+
+  @Test
+  void testApplyGcsServiceAccountCredentialsFailsWhenFileMissing() {
+    Map<String, String> properties = new HashMap<>();
+    properties.put(
+        GCSProperties.GRAVITINO_GCS_SERVICE_ACCOUNT_FILE, "/tmp/gravitino-missing-gcs-key.json");
+
+    UncheckedIOException thrown =
+        Assertions.assertThrows(
+            UncheckedIOException.class,
+            () -> IcebergCatalogUtil.applyGcsServiceAccountCredentials(properties));
+    Assertions.assertTrue(thrown.getMessage().contains("does not exist"));
+  }
+
+  @Test
+  void testWithGcsServiceAccountCredentialsReturnsSameConfigWhenNoServiceAccountFile() {
+    IcebergConfig config = new IcebergConfig(Map.of(IcebergConstants.CATALOG_BACKEND, "memory"));
+    Assertions.assertSame(config, IcebergCatalogUtil.withGcsServiceAccountCredentials(config));
+  }
+
+  @Test
+  void testWithGcsServiceAccountCredentialsReturnsSameConfigWhenTokenAlreadyPresent() {
+    Map<String, String> properties = new HashMap<>();
+    properties.put(GCSProperties.GRAVITINO_GCS_SERVICE_ACCOUNT_FILE, "/tmp/gcs-key.json");
+    properties.put(IcebergConstants.ICEBERG_GCS_OAUTH2_TOKEN, "existing-token");
+    IcebergConfig config = new IcebergConfig(properties);
+
+    Assertions.assertSame(config, IcebergCatalogUtil.withGcsServiceAccountCredentials(config));
+  }
+
+  @Test
+  void testApplyDefaultResolvingFileIOInjectsGcsToken() {
+    Map<String, String> properties = new HashMap<>();
+    properties.put(IcebergConstants.WAREHOUSE, "gs://bucket/warehouse");
+    properties.put(GCSProperties.GRAVITINO_GCS_SERVICE_ACCOUNT_FILE, "/tmp/gcs-key.json");
+
+    // Pre-set token so applyDefaultResolvingFileIO skips loading a real service account file.
+    properties.put(IcebergConstants.ICEBERG_GCS_OAUTH2_TOKEN, "pre-set");
+    IcebergCatalogUtil.applyDefaultResolvingFileIO(properties);
+
+    Assertions.assertEquals(
+        org.apache.iceberg.io.ResolvingFileIO.class.getName(),
+        properties.get(IcebergConstants.IO_IMPL));
+    Assertions.assertEquals("pre-set", properties.get(IcebergConstants.ICEBERG_GCS_OAUTH2_TOKEN));
+  }
+
+  @Test
   void testApplyRestCatalogHttpTimeoutPropertiesUsesDefaults() {
     Map<String, String> properties = new HashMap<>();
 
@@ -337,5 +502,237 @@ public class TestIcebergCatalogUtil {
   private static UncheckedSQLException migrationError(String causeMessage) {
     return new UncheckedSQLException(
         new SQLSyntaxErrorException(causeMessage), "Cannot check and eventually update SQL schema");
+  }
+
+  @Test
+  void testJdbcRetryableStatusCodes() {
+    Map<String, String> properties = new HashMap<>();
+    properties.put(CatalogProperties.URI, "jdbc:sqlite::memory:");
+    properties.put(CatalogProperties.WAREHOUSE_LOCATION, "test");
+    properties.put(IcebergConstants.GRAVITINO_JDBC_DRIVER, "org.sqlite.JDBC");
+    properties.put(IcebergConstants.ICEBERG_JDBC_USER, "test");
+    properties.put(IcebergConstants.ICEBERG_JDBC_PASSWORD, "test");
+    properties.put(IcebergConstants.ICEBERG_JDBC_INITIALIZE, "true");
+
+    Catalog catalog =
+        IcebergCatalogUtil.loadCatalogBackend(
+            IcebergCatalogBackend.JDBC, new IcebergConfig(properties));
+    Assertions.assertInstanceOf(ClosableJdbcCatalog.class, catalog);
+
+    // Verify that calling loadCatalogBackend again does not throw
+    Catalog catalog2 =
+        IcebergCatalogUtil.loadCatalogBackend(
+            IcebergCatalogBackend.JDBC, new IcebergConfig(properties));
+    Assertions.assertInstanceOf(ClosableJdbcCatalog.class, catalog2);
+  }
+
+  @Test
+  void testRestBackendForwardsUserTokenByDefault() {
+    Map<String, String> properties = new HashMap<>();
+    properties.put(IcebergConstants.REST_BACKEND_TOKEN, "ignored");
+
+    IcebergCatalogUtil.applyRestBackendAuthProperties(
+        new IcebergConfig(new HashMap<>()), properties);
+
+    Assertions.assertEquals(
+        UserPrincipalForwardingAuthManager.class.getName(),
+        properties.get(AuthProperties.AUTH_TYPE));
+    Assertions.assertFalse(properties.containsKey(IcebergConstants.REST_BACKEND_TOKEN));
+    Assertions.assertFalse(properties.containsKey(IcebergConstants.ICEBERG_REST_TOKEN));
+  }
+
+  @Test
+  void testRestBackendServiceAccountWithToken() {
+    Map<String, String> config = serviceAccountConfig();
+    Map<String, String> properties = new HashMap<>();
+    properties.put(IcebergConstants.REST_BACKEND_TOKEN, "cf-token");
+    properties.put(IcebergConstants.REST_BACKEND_AUTH_TYPE, "service-account");
+
+    IcebergCatalogUtil.applyRestBackendAuthProperties(new IcebergConfig(config), properties);
+
+    Assertions.assertEquals(
+        AuthProperties.AUTH_TYPE_OAUTH2, properties.get(AuthProperties.AUTH_TYPE));
+    Assertions.assertEquals("cf-token", properties.get(IcebergConstants.ICEBERG_REST_TOKEN));
+    Assertions.assertFalse(properties.containsKey(IcebergConstants.ICEBERG_REST_CREDENTIAL));
+    Assertions.assertFalse(properties.containsKey(IcebergConstants.REST_BACKEND_TOKEN));
+    Assertions.assertFalse(properties.containsKey(IcebergConstants.REST_BACKEND_AUTH_TYPE));
+  }
+
+  @Test
+  void testRestBackendServiceAccountWithClientCredential() {
+    Map<String, String> properties = new HashMap<>();
+    properties.put(IcebergConstants.REST_BACKEND_CREDENTIAL, "client:secret");
+    properties.put(IcebergConstants.REST_BACKEND_OAUTH2_SERVER_URI, "https://idp/token");
+    properties.put(IcebergConstants.REST_BACKEND_SCOPE, "catalog");
+
+    IcebergCatalogUtil.applyRestBackendAuthProperties(
+        new IcebergConfig(serviceAccountConfig()), properties);
+
+    Assertions.assertEquals(
+        AuthProperties.AUTH_TYPE_OAUTH2, properties.get(AuthProperties.AUTH_TYPE));
+    Assertions.assertEquals(
+        "client:secret", properties.get(IcebergConstants.ICEBERG_REST_CREDENTIAL));
+    Assertions.assertEquals(
+        "https://idp/token", properties.get(IcebergConstants.ICEBERG_REST_OAUTH2_SERVER_URI));
+    Assertions.assertEquals("catalog", properties.get(IcebergConstants.ICEBERG_REST_SCOPE));
+    Assertions.assertFalse(properties.containsKey(IcebergConstants.ICEBERG_REST_TOKEN));
+  }
+
+  @Test
+  void testRestBackendServiceAccountRequiresExactlyOneCredential() {
+    IcebergConfig config = new IcebergConfig(serviceAccountConfig());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> IcebergCatalogUtil.applyRestBackendAuthProperties(config, new HashMap<>()));
+
+    Map<String, String> both = new HashMap<>();
+    both.put(IcebergConstants.REST_BACKEND_TOKEN, "t");
+    both.put(IcebergConstants.REST_BACKEND_CREDENTIAL, "c:s");
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> IcebergCatalogUtil.applyRestBackendAuthProperties(config, both));
+  }
+
+  @Test
+  void testRestBackendAuthTypeRejectsUnknownValue() {
+    Map<String, String> config = new HashMap<>();
+    config.put(IcebergConstants.REST_BACKEND_AUTH_TYPE, "basic");
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> new IcebergConfig(config).isRestBackendServiceAccount());
+  }
+
+  private static Map<String, String> serviceAccountConfig() {
+    Map<String, String> config = new HashMap<>();
+    config.put(
+        IcebergConstants.REST_BACKEND_AUTH_TYPE,
+        IcebergConstants.REST_BACKEND_AUTH_TYPE_SERVICE_ACCOUNT);
+    return config;
+  }
+
+  @Test
+  void testH2ManualInitWithDmlOnlyUser() throws Exception {
+    Path dbPath = warehouse.resolve("iceberg_dml_test_" + UUID.randomUUID());
+    String jdbcUrl = "jdbc:h2:" + dbPath.toAbsolutePath() + ";DATABASE_TO_LOWER=TRUE";
+    String dmlUser = "dml_user";
+    String dmlPassword = "dml_password";
+
+    initH2WithDmlUser(jdbcUrl, dmlUser, dmlPassword);
+
+    Map<String, String> properties = new HashMap<>();
+    properties.put(CatalogProperties.URI, jdbcUrl);
+    properties.put(CatalogProperties.WAREHOUSE_LOCATION, warehouse.toString());
+    properties.put(IcebergConstants.GRAVITINO_JDBC_DRIVER, "org.h2.Driver");
+    properties.put(IcebergConstants.ICEBERG_JDBC_USER, dmlUser);
+    properties.put(IcebergConstants.ICEBERG_JDBC_PASSWORD, dmlPassword);
+    properties.put(IcebergConstants.ICEBERG_JDBC_INITIALIZE, "false");
+
+    Catalog catalog =
+        IcebergCatalogUtil.loadCatalogBackend(
+            IcebergCatalogBackend.JDBC, new IcebergConfig(properties));
+    try {
+      Assertions.assertInstanceOf(SupportsNamespaces.class, catalog);
+      Namespace ns = Namespace.of("test_ns");
+      Assertions.assertDoesNotThrow(() -> ((SupportsNamespaces) catalog).createNamespace(ns));
+      Assertions.assertTrue(((SupportsNamespaces) catalog).namespaceExists(ns));
+
+      // Verify DML operations on iceberg_tables
+      Schema schema = new Schema(Types.NestedField.required(1, "id", Types.IntegerType.get()));
+      TableIdentifier identifier = TableIdentifier.of(ns, "test_table");
+      Assertions.assertNotNull(catalog.createTable(identifier, schema));
+      Assertions.assertTrue(catalog.tableExists(identifier));
+      Assertions.assertEquals(1, catalog.listTables(ns).size());
+    } finally {
+      if (catalog instanceof AutoCloseable) {
+        ((AutoCloseable) catalog).close();
+      }
+    }
+  }
+
+  @Test
+  void testH2ManualInitFailsWithoutDatabaseToLower() throws Exception {
+    // Iceberg's JdbcCatalog (as of 1.11.0) looks up existing columns like 'iceberg_type' using
+    // lowercase metadata names. With H2's default upper-case identifier settings, the column
+    // is stored as uppercase ICEBERG_TYPE and the lookup misses. As a result, Iceberg assumes
+    // view support is missing and attempts an ALTER TABLE ... ADD COLUMN migration, which fails
+    // for a DML-only account with H2 error 90096 (Not enough rights).
+    Path defaultDbPath = warehouse.resolve("iceberg_upper_test_" + UUID.randomUUID());
+    String defaultJdbcUrl = "jdbc:h2:" + defaultDbPath.toAbsolutePath();
+    String dmlUser = "dml_user";
+    String dmlPassword = "dml_password";
+
+    initH2WithDmlUser(defaultJdbcUrl, dmlUser, dmlPassword);
+
+    Map<String, String> properties = new HashMap<>();
+    properties.put(CatalogProperties.URI, defaultJdbcUrl);
+    properties.put(CatalogProperties.WAREHOUSE_LOCATION, warehouse.toString());
+    properties.put(IcebergConstants.GRAVITINO_JDBC_DRIVER, "org.h2.Driver");
+    properties.put(IcebergConstants.ICEBERG_JDBC_USER, dmlUser);
+    properties.put(IcebergConstants.ICEBERG_JDBC_PASSWORD, dmlPassword);
+    properties.put(IcebergConstants.ICEBERG_JDBC_INITIALIZE, "false");
+
+    UncheckedSQLException ex =
+        Assertions.assertThrows(
+            UncheckedSQLException.class,
+            () ->
+                IcebergCatalogUtil.loadCatalogBackend(
+                    IcebergCatalogBackend.JDBC, new IcebergConfig(properties)));
+    Assertions.assertTrue(
+        hasSqlErrorCode(ex, 90096),
+        () -> "Expected H2 error 90096 (not enough rights), but got: " + ex);
+  }
+
+  private static void initH2WithDmlUser(String jdbcUrl, String dmlUser, String dmlPassword)
+      throws Exception {
+    Path scriptPath = findH2ScriptPath();
+    String sqlContent = Files.readString(scriptPath);
+    try (Connection conn = DriverManager.getConnection(jdbcUrl, "sa", "")) {
+      JdbcSqlScriptUtils.executeSqlScript(conn, sqlContent);
+      try (Statement stmt = conn.createStatement()) {
+        stmt.execute(String.format("CREATE USER %s PASSWORD '%s'", dmlUser, dmlPassword));
+        stmt.execute(
+            String.format("GRANT SELECT, INSERT, UPDATE, DELETE ON iceberg_tables TO %s", dmlUser));
+        stmt.execute(
+            String.format(
+                "GRANT SELECT, INSERT, UPDATE, DELETE ON iceberg_namespace_properties TO %s",
+                dmlUser));
+      }
+    }
+  }
+
+  private static boolean hasSqlErrorCode(Throwable t, int expectedCode) {
+    for (Throwable current = t; current != null; current = current.getCause()) {
+      if (current instanceof SQLException
+          && ((SQLException) current).getErrorCode() == expectedCode) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static Path findH2ScriptPath() {
+    String gravitinoHome = System.getenv("GRAVITINO_HOME");
+    if (gravitinoHome != null) {
+      Path p = Path.of(gravitinoHome, "scripts", "h2", "iceberg-jdbc-schema-h2.sql");
+      if (Files.exists(p)) {
+        return p;
+      }
+    }
+    String repoRoot = System.getProperty("gravitino.repositoryRoot");
+    if (repoRoot != null) {
+      Path p = Path.of(repoRoot, "scripts", "h2", "iceberg-jdbc-schema-h2.sql");
+      if (Files.exists(p)) {
+        return p;
+      }
+    }
+    Path current = Path.of("").toAbsolutePath();
+    while (current != null) {
+      Path p = current.resolve("scripts/h2/iceberg-jdbc-schema-h2.sql");
+      if (Files.exists(p)) {
+        return p;
+      }
+      current = current.getParent();
+    }
+    throw new IllegalStateException("Cannot find scripts/h2/iceberg-jdbc-schema-h2.sql");
   }
 }

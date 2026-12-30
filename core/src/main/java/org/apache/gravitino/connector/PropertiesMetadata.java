@@ -164,6 +164,7 @@ public interface PropertiesMetadata {
 
     throw new IllegalArgumentException("Property is not defined: " + propertyName);
   }
+
   /**
    * Get the property prefix entry of the property. If there are multiple property prefix entries
    * matching the property name, the longest prefix entry will be returned.

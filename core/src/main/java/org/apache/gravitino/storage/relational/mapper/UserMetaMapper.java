@@ -20,13 +20,17 @@
 package org.apache.gravitino.storage.relational.mapper;
 
 import java.util.List;
+import javax.annotation.Nullable;
 import org.apache.gravitino.storage.relational.po.ExtendedUserPO;
 import org.apache.gravitino.storage.relational.po.UserPO;
 import org.apache.gravitino.storage.relational.po.auth.AuthPrefetchRow;
 import org.apache.gravitino.storage.relational.po.auth.UserUpdatedAt;
 import org.apache.ibatis.annotations.DeleteProvider;
 import org.apache.ibatis.annotations.InsertProvider;
+import org.apache.ibatis.annotations.Many;
 import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Result;
+import org.apache.ibatis.annotations.Results;
 import org.apache.ibatis.annotations.SelectProvider;
 import org.apache.ibatis.annotations.UpdateProvider;
 
@@ -54,9 +58,25 @@ public interface UserMetaMapper {
   UserPO selectUserMetaByMetalakeIdAndName(
       @Param("metalakeId") Long metalakeId, @Param("userName") String name);
 
+  /** Returns an active user by ID, or null if it does not exist. */
+  @Nullable
+  @SelectProvider(type = UserMetaSQLProviderFactory.class, method = "selectUserMetaById")
+  UserPO selectUserMetaById(@Param("userId") Long userId);
+
   /** Returns and locks an active user by ID for the current transaction. */
   @SelectProvider(type = UserMetaSQLProviderFactory.class, method = "selectUserMetaByIdForUpdate")
   UserPO selectUserMetaByIdForUpdate(@Param("userId") Long userId);
+
+  /**
+   * Returns an active user by ID and holds its lock for the current transaction.
+   *
+   * <p>The lock is shared on MySQL/PostgreSQL and exclusive on H2.
+   *
+   * @return the active user, or null if it does not exist
+   */
+  @Nullable
+  @SelectProvider(type = UserMetaSQLProviderFactory.class, method = "selectUserMetaByIdForShare")
+  UserPO selectUserMetaByIdForShare(@Param("userId") Long userId);
 
   @InsertProvider(type = UserMetaSQLProviderFactory.class, method = "insertUserMeta")
   void insertUserMeta(@Param("userMeta") UserPO userPO);
@@ -119,22 +139,6 @@ public interface UserMetaMapper {
   UserUpdatedAt getUserUpdatedAt(
       @Param("metalakeName") String metalakeName, @Param("userName") String userName);
 
-  @SelectProvider(
-      type = UserMetaSQLProviderFactory.class,
-      method = "selectUserMetaByMetalakeNameAndExternalId")
-  UserPO selectUserMetaByMetalakeNameAndExternalId(
-      @Param("metalakeName") String metalakeName, @Param("externalId") String externalId);
-
-  @SelectProvider(
-      type = UserMetaSQLProviderFactory.class,
-      method = "selectUserMetaByMetalakeNameAndId")
-  UserPO selectUserMetaByMetalakeNameAndId(
-      @Param("metalakeName") String metalakeName, @Param("userId") Long userId);
-
-  @UpdateProvider(type = UserMetaSQLProviderFactory.class, method = "updateUserMetaByExternalId")
-  Integer updateUserMetaByExternalId(
-      @Param("newUserMeta") UserPO newUserPO, @Param("oldUserMeta") UserPO oldUserPO);
-
   /**
    * Single-round-trip auth prefetch for the JCasbin authorize hot path. Returns every version
    * sentinel the request needs:
@@ -167,4 +171,35 @@ public interface UserMetaMapper {
       @Param("metalakeName") String metalakeName,
       @Param("userName") String userName,
       @Param("groupNames") List<String> groupNames);
+
+  /**
+   * Reads a principal and its live role memberships from one statement snapshot.
+   *
+   * @param metalakeId the parent metalake ID
+   * @param userName the principal name
+   * @return the principal snapshot, or null when it does not exist
+   */
+  @Nullable
+  @Results({
+    @Result(property = "userId", column = "userId", id = true),
+    @Result(property = "userName", column = "userName"),
+    @Result(property = "metalakeId", column = "metalakeId"),
+    @Result(property = "auditInfo", column = "auditInfo"),
+    @Result(property = "currentVersion", column = "currentVersion"),
+    @Result(property = "lastVersion", column = "lastVersion"),
+    @Result(property = "deletedAt", column = "deletedAt"),
+    @Result(
+        property = "rolePOs",
+        javaType = List.class,
+        many =
+            @Many(
+                resultMap =
+                    "org.apache.gravitino.storage.relational.mapper.RoleMetaMapper.membershipRoleSnapshot",
+                columnPrefix = "role_"))
+  })
+  @SelectProvider(
+      type = UserMetaSQLProviderFactory.class,
+      method = "selectUserWithRolesByMetalakeIdAndName")
+  UserPO selectUserWithRolesByMetalakeIdAndName(
+      @Param("metalakeId") Long metalakeId, @Param("userName") String userName);
 }

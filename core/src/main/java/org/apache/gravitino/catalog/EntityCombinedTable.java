@@ -20,10 +20,12 @@ package org.apache.gravitino.catalog;
 
 import java.util.Collections;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.Set;
 import org.apache.gravitino.Audit;
 import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
+import org.apache.gravitino.connector.MaskAndOmitKeys;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.rel.Column;
@@ -44,8 +46,10 @@ public final class EntityCombinedTable implements Table {
 
   private final TableEntity tableEntity;
 
-  // Property keys whose values are masked in API responses.
-  private Set<String> hiddenProperties = Collections.emptySet();
+  // Editable hidden/secret keys are masked; reserved+hidden keys are omitted.
+  private Set<String> keysToMask = Collections.emptySet();
+
+  private Set<String> keysToOmit = Collections.emptySet();
 
   // Field "imported" is used to indicate whether the entity has been imported to Gravitino
   // managed storage backend. If "imported" is true, it means that storage backend have stored
@@ -53,6 +57,15 @@ public final class EntityCombinedTable implements Table {
   // This is used for tag/access control related purposes, only the imported entities have the
   // unique id, and based on this id, we can label and control the access to the entities.
   private boolean imported;
+
+  private ExternalTableIdentity identity = ExternalTableIdentity.NONE;
+
+  // Present only when this create request inserted the metadata object. Loading an existing table
+  // (including EXIST_OK) must never make its caller the owner, even if that table has no owner.
+  private OptionalLong createdTableId = OptionalLong.empty();
+
+  // The columns to report instead of the catalog's, set only when the catalog reports none.
+  private Column[] columnsOverride;
 
   private EntityCombinedTable(Table table, TableEntity tableEntity) {
     this.table = table;
@@ -68,14 +81,56 @@ public final class EntityCombinedTable implements Table {
     return new EntityCombinedTable(table, null);
   }
 
-  public EntityCombinedTable withHiddenProperties(Set<String> hiddenProperties) {
-    this.hiddenProperties = hiddenProperties == null ? Collections.emptySet() : hiddenProperties;
+  public EntityCombinedTable withHiddenProperties(MaskAndOmitKeys keys) {
+    MaskAndOmitKeys classification = keys == null ? MaskAndOmitKeys.empty() : keys;
+    this.keysToMask = classification.keysToMask();
+    this.keysToOmit = classification.keysToOmit();
     return this;
+  }
+
+  /**
+   * Reports the given columns instead of the catalog table's. Used when the catalog returns a table
+   * without a column list and the stored columns stand in for it.
+   *
+   * @param columns The columns to report.
+   * @return This EntityCombinedTable.
+   */
+  EntityCombinedTable withColumns(Column[] columns) {
+    this.columnsOverride = columns;
+    return this;
+  }
+
+  EntityCombinedTable withIdentity(ExternalTableIdentity identity) {
+    this.identity = identity;
+    return this;
+  }
+
+  ExternalTableIdentity identity() {
+    return identity;
   }
 
   public EntityCombinedTable withImported(boolean imported) {
     this.imported = imported;
     return this;
+  }
+
+  EntityCombinedTable withCreatedTableId(long id) {
+    this.createdTableId = OptionalLong.of(id);
+    return this;
+  }
+
+  /**
+   * Returns the ID inserted by this create request, or empty for an existing table or a read. This
+   * server-internal outcome is not a table property and is not serialized to clients.
+   *
+   * @return the newly created metadata object's ID, if this request created it
+   */
+  public OptionalLong createdTableId() {
+    return createdTableId;
+  }
+
+  MaskAndOmitKeys hiddenProperties() {
+    return MaskAndOmitKeys.of(keysToMask, keysToOmit);
   }
 
   @Override
@@ -90,12 +145,12 @@ public final class EntityCombinedTable implements Table {
 
   @Override
   public Column[] columns() {
-    return table.columns();
+    return columnsOverride != null ? columnsOverride : table.columns();
   }
 
   @Override
   public Map<String, String> properties() {
-    return HiddenPropertyMaskUtils.maskHiddenProperties(table.properties(), hiddenProperties);
+    return HiddenPropertyMaskUtils.maskHiddenProperties(table.properties(), keysToMask, keysToOmit);
   }
 
   @Override

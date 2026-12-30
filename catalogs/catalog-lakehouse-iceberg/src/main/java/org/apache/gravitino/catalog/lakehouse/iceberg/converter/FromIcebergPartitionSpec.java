@@ -44,42 +44,49 @@ public class FromIcebergPartitionSpec implements PartitionSpecVisitor<Transform>
 
   @Override
   public Transform identity(String sourceName, int sourceId) {
-    return Transforms.identity(idToName.get(sourceId));
+    return Transforms.identity(fieldName(sourceId));
   }
 
   @Override
   public Transform bucket(String sourceName, int sourceId, int numBuckets) {
-    return Transforms.bucket(numBuckets, new String[] {idToName.get(sourceId)});
+    // String[]...: wrap as one nested path, not multiple top-level fields.
+    return Transforms.bucket(numBuckets, new String[][] {fieldName(sourceId)});
   }
 
   @Override
   public Transform truncate(String sourceName, int sourceId, int width) {
-    return Transforms.truncate(width, idToName.get(sourceId));
+    return Transforms.truncate(width, fieldName(sourceId));
   }
 
   @Override
   public Transform year(String sourceName, int sourceId) {
-    return Transforms.year(idToName.get(sourceId));
+    return Transforms.year(fieldName(sourceId));
   }
 
   @Override
   public Transform month(String sourceName, int sourceId) {
-    return Transforms.month(idToName.get(sourceId));
+    return Transforms.month(fieldName(sourceId));
   }
 
   @Override
   public Transform day(String sourceName, int sourceId) {
-    return Transforms.day(idToName.get(sourceId));
+    return Transforms.day(fieldName(sourceId));
   }
 
   @Override
   public Transform hour(String sourceName, int sourceId) {
-    return Transforms.hour(idToName.get(sourceId));
+    return Transforms.hour(fieldName(sourceId));
+  }
+
+  private String[] fieldName(int sourceId) {
+    return ConvertUtil.splitIcebergNameToFieldPath(idToName.get(sourceId));
   }
 
   @Override
   public Transform alwaysNull(int fieldId, String sourceName, int sourceId) {
-    // do nothing for alwaysNull, it doesn't need to be converted to a transform
+    // Omit void from Table.partitioning(). Spark and Trino reject void(...). The native
+    // partition-specs JSON keeps the field and its position, and a dropped source id is not
+    // resolved here.
     return null;
   }
 
@@ -89,18 +96,20 @@ public class FromIcebergPartitionSpec implements PartitionSpecVisitor<Transform>
   }
 
   /**
-   * Transform assembled into Gravitino.
+   * Transform assembled into Gravitino using the given schema's id-to-name map.
+   *
+   * <p>Iceberg checks the current default spec against the current schema. {@code void} fields are
+   * omitted, so a dropped source id is not resolved. Historical specs stay in the native {@code
+   * partition-specs} JSON.
    *
    * @param partitionSpec Iceberg partition spec.
    * @param schema Iceberg schema.
-   * @return array of transforms for partition fields.
+   * @return array of transforms for partition fields. {@code void} fields are omitted.
    */
   public static Transform[] fromPartitionSpec(PartitionSpec partitionSpec, Schema schema) {
     FromIcebergPartitionSpec visitor = new FromIcebergPartitionSpec(schema.idToName());
     List<Transform> transforms = Lists.newArrayList();
-    List<PartitionField> fields = partitionSpec.fields();
-
-    for (PartitionField field : fields) {
+    for (PartitionField field : partitionSpec.fields()) {
       Transform transform = PartitionSpecVisitor.visit(schema, field, visitor);
       if (transform != null) {
         transforms.add(transform);

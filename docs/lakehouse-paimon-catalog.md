@@ -56,7 +56,7 @@ Builds with Apache Paimon `1.2`.
 | `dlf-token-loader`                                 | The token loader for Aliyun DLF.                                                                                                                                                                            | (none)                                                                         | No                                                                                                                                                                   |
 
 :::note
-- If you want to use the `oss` or `s3` warehouse, you need to place related jars in the `catalogs/lakehouse-paimon/lib` directory, more information can be found in the [Paimon S3](https://paimon.apache.org/docs/1.2/maintenance/filesystems/#s3).
+- If you want to use the `oss` or `s3` warehouse, you need to place related jars in the `catalogs/lakehouse-paimon/libs` directory, more information can be found in the [Paimon S3](https://paimon.apache.org/docs/1.2/maintenance/filesystems/#s3).
 - If you use an S3 warehouse, also download [`gravitino-aws-<version>.jar`](https://mvnrepository.com/artifact/org.apache.gravitino/gravitino-aws) and place it in the `catalogs/lakehouse-paimon/libs` directory to enable credential vending. For OSS, use [`gravitino-aliyun-<version>.jar`](https://mvnrepository.com/artifact/org.apache.gravitino/gravitino-aliyun) instead.
 - If you want to use REST backend, Gravitino Paimon catalog supports Aliyun DLF (Data Lake Formation) as the REST catalog service. You need to configure the DLF-related properties eg:
 ```
@@ -74,11 +74,72 @@ Builds with Apache Paimon `1.2`.
   }
 }
 ```
-connect to Aliyun DLF, more information can be found in the [Paimon REST Catalog](https://paimon.apache.org/docs/master/concepts/rest/overview/).
+connect to Aliyun DLF, more information can be found in the [Paimon REST Catalog](https://paimon.apache.org/docs/master/concepts/rest/).
 - The hive backend does not support the kerberos authentication now.
 :::
 
 Any properties not defined by Gravitino with `gravitino.bypass.` prefix will pass to Paimon catalog properties and HDFS configuration. For example, if specify `gravitino.bypass.table.type`, `table.type` will pass to Paimon catalog properties.
+
+#### Identifier Case Behavior
+
+For `catalog-backend=hive`, schema, table, and view identifiers are case-insensitive; you can use any casing.
+
+For `catalog-backend=rest`, always use the same identifier casing that was used when the object was first registered. Loading the same object with different casing is rejected.
+
+:::caution
+After upgrading, if loading an existing mixed-case object reports a retained identifier conflict,
+Gravitino does not support metadata-only unregister of an individual external object. Use this
+catalog-wide recovery procedure:
+
+1. Have an administrator [force-drop the Gravitino catalog](./manage-catalogs-and-schemas.md#drop-a-catalog).
+   This deletes every Gravitino registration and its privileges, tags, and other relationships in
+   the catalog. It does not drop the Paimon databases, tables, views, or physical data.
+2. Recreate the Gravitino catalog and load the objects again. Keep the existing
+   `gravitino.identifier` properties; deleted registrations do not block new imports.
+3. Reapply any privileges, tags, or other governance relationships that the new registrations need.
+
+A source identifier can have only one active Gravitino registration. Coordinate with other
+Gravitino catalogs that share the external source before resetting a catalog.
+:::
+
+#### Hadoop S3A (optional)
+
+Paimon's native S3 filesystem uses an `s3://` warehouse and the `paimon-s3` dependency. As an
+alternative, you can use Hadoop S3A with an `s3a://` warehouse. Gravitino does not package the
+optional S3A dependencies by default. To enable it, add the following JARs to
+`catalogs/lakehouse-paimon/libs` and restart Gravitino:
+
+- `hadoop-aws-<hadoop-version>.jar`, with the same version as the Hadoop libraries packaged by
+  Gravitino.
+- The AWS SDK v2 `bundle` jar (`software.amazon.awssdk:bundle`) required by that `hadoop-aws`
+  release, for example `bundle-2.35.4.jar` for `hadoop-aws-3.4.3.jar`. The older AWS SDK v1
+  `aws-java-sdk-bundle` jar is only needed with Hadoop 3.3 and earlier.
+
+The following example configures static credentials and a custom HTTP S3 endpoint:
+
+```json
+{
+  "name": "paimon_s3a",
+  "type": "RELATIONAL",
+  "provider": "lakehouse-paimon",
+  "properties": {
+    "catalog-backend": "filesystem",
+    "warehouse": "s3a://bucket/warehouse",
+    "gravitino.bypass.hadoop.fs.s3a.access.key": "<access-key-id>",
+    "gravitino.bypass.hadoop.fs.s3a.secret.key": "<secret-access-key>",
+    "gravitino.bypass.hadoop.fs.s3a.endpoint": "http://s3.example.com",
+    "gravitino.bypass.hadoop.fs.s3a.path.style.access": "true",
+    "gravitino.bypass.hadoop.fs.s3a.connection.ssl.enabled": "false"
+  }
+}
+```
+
+The endpoint-related properties are only needed for a custom endpoint. Omit
+`gravitino.bypass.hadoop.fs.s3a.connection.ssl.enabled` when the endpoint uses HTTPS, and enable
+path-style access only when the S3-compatible service requires it. Hadoop S3A automatically
+discovers `S3AFileSystem` and uses its default credential provider chain, so `fs.s3a.impl` and
+`fs.s3a.aws.credentials.provider` do not need to be configured for this example. You can pass other
+Hadoop S3A properties by prefixing them with `gravitino.bypass.hadoop.`.
 
 #### JDBC Backend
 
@@ -99,7 +160,13 @@ Download the corresponding JDBC driver and place it to the `catalogs/lakehouse-p
 Refer to [Manage Catalogs and Schemas](./manage-catalogs-and-schemas.md#catalog-operations) for more details.
 
 :::note
-Sensitive catalog properties such as `jdbc-user` and `jdbc-password` are hidden from the default load catalog response. Retrieve secret-manager-backed properties (including `jdbc-password` when stored as a secret URN) via `getSecrets` / `GET .../objects/{type}/{fullName}/secrets`. The [credential vending API](security/credential-vending.md) (`getCredentials` / `JdbcCredential`) remains available for typed credential delivery.
+Sensitive catalog properties such as `jdbc-password` and DLF credential keys are hidden from the default load catalog response (`jdbc-user` is returned in plaintext). Recover JDBC / DLF credential fields via either path:
+
+- `getCredentials` / `JdbcCredential` / `DlfSecretKeyCredential` (requires catalog access plus both `USE_SECRETS` and `INCLUDE_CREDENTIAL_SECRETS`, or metalake ownership)
+- `getSecrets` / `GET .../objects/{type}/{fullName}/secrets` with `USE_SECRETS` (declared JDBC login properties and DLF cloud access-key pairs on that catalog also need `INCLUDE_CREDENTIAL_SECRETS`)
+
+Other non-credential secrets (secret-manager URNs, declared `hidden` properties, undeclared sensitive-named keys that are not credential properties for the object) use `getSecrets` only.
+
 :::
 
 ## Schema
@@ -146,7 +213,9 @@ Paimon does not support auto increment column.
 - DeleteColumn
 - RenameColumn
 - UpdateColumnComment
-- UpdateColumnNullability
+- UpdateColumnNullability. By default, Paimon rejects changes from nullable to `NOT NULL`.
+  To allow this change, first verify that the column contains no nulls, then set the table
+  option `alter-column-null-to-not-null.disabled` to `false`.
 - UpdateColumnPosition
 - UpdateColumnType
 - UpdateComment
@@ -199,8 +268,8 @@ Paimon Table primary key constraint should not be same with partition fields, th
 | `FixedChar`       | `Char`                       |
 | `Date`            | `Date`                       |
 | `Time(p)`         | `Time(p)`                    |
-| `Timestamp(p)`    | `LocalZonedTimestamp(p)`     |
-| `Timestamp_tz(p)` | `Timestamp(p)`               |
+| `Timestamp(p)`    | `Timestamp(p)`               |
+| `Timestamp_tz(p)` | `LocalZonedTimestamp(p)`     |
 | `Fixed`           | `Binary`                     |
 | `Binary`          | `VarBinary`                  |
 
@@ -245,7 +314,8 @@ Refer to [Manage Relational Metadata Using Gravitino](./manage-relational-metada
 - Each view must include exactly one SQL representation with dialect `query`, which serves as the canonical view definition. At most one representation per dialect is allowed.
 - Additional dialect-specific SQL representations (for example, `flink`, `spark`) can be provided alongside the required `query` representation.
 - The `defaultCatalog` and `defaultSchema` fields are stored as Paimon view options and can be used to resolve unqualified identifiers in the SQL text.
-- View support depends on the selected Paimon backend and requires backend view API support.
+- View support depends on the Paimon backend. The filesystem backend
+  (`catalog-backend=filesystem`) does not support creating views.
 
 :::note
 Rename cannot be combined with other changes in a single `alterView` call. Submit rename as a standalone request.
@@ -254,6 +324,43 @@ Rename cannot be combined with other changes in a single `alterView` call. Submi
 ### View Operations
 
 Refer to [Manage view metadata using Gravitino](./manage-view-metadata-using-gravitino.md) for more details.
+
+## Iceberg Compatibility
+
+Paimon can maintain Iceberg metadata for a table by setting the `metadata.iceberg.storage` table property
+(see [Paimon Iceberg metadata](https://paimon.apache.org/docs/master/iceberg/)). When it is set to
+`rest-catalog`, Paimon publishes the table's Iceberg metadata through the Iceberg REST service named by
+`metadata.iceberg.rest.uri`, and `metadata.iceberg.rest.warehouse` selects which Gravitino catalog stores
+that metadata (see
+[Client Catalog Selection](./iceberg-rest-service.md#client-catalog-selection)). An Iceberg client pointed
+at the same service can then read the Paimon table.
+
+:::info
+Gravitino's Iceberg REST service serves table metadata as the producing engine published it, so the
+visibility rules of that engine still apply.
+:::
+
+For **primary-key** tables, Paimon's publication rule decides what Iceberg readers can see. Iceberg readers
+cannot merge LSM files, so for incremental commits Paimon publishes only the data files that have been
+merged to the highest LSM level, while a plain `INSERT` writes its files below that level. Such writes are
+committed to the Paimon table, and are visible to Paimon readers, but they do not appear in the Iceberg
+metadata until a full compaction moves the merged result to the highest level. The first commit of a table
+is an exception, because it publishes a full snapshot, so the first write is visible immediately.
+
+Run a full compaction to establish the visibility boundary:
+
+```sql
+CALL paimon_catalog.sys.compact(`table` => 'db.tbl', compact_strategy => 'full');
+```
+
+Alternatively, let Paimon compact periodically with `compaction.optimization-interval` or
+`full-compaction.delta-commits`. Deletion-vector mode (`metadata.iceberg.format-version` = `3`,
+`deletion-vectors.enabled` = `true`, `deletion-vectors.bitmap64` = `true`, read by an Iceberg client with
+v3 support) publishes files above level 0 as well, which shortens the delay but still excludes the newest
+level-0 files.
+
+See [Primary Key Tables](https://paimon.apache.org/docs/master/iceberg/primary-key-table/) in the Paimon
+documentation for the full publication rules.
 
 ## HDFS Configuration
 

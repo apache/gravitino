@@ -30,6 +30,7 @@ import org.apache.gravitino.Audit;
 import org.apache.gravitino.Auditable;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Entity;
+import org.apache.gravitino.EntityFieldLimits;
 import org.apache.gravitino.Field;
 import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.Namespace;
@@ -47,7 +48,10 @@ public class CatalogEntity implements Entity, Auditable, HasIdentifier {
   public static final Field PROVIDER =
       Field.required("provider", String.class, "The provider of the catalog");
   public static final Field COMMENT =
-      Field.optional("comment", String.class, "The comment or description of the catalog");
+      Field.optional(
+          "comment",
+          "The comment or description of the catalog",
+          EntityFieldLimits.MAX_COMMENT_LENGTH);
   public static final Field PROPERTIES =
       Field.optional("properties", Map.class, "The properties associated with the catalog");
   public static final Field AUDIT_INFO =
@@ -131,6 +135,34 @@ public class CatalogEntity implements Entity, Auditable, HasIdentifier {
   @Override
   public EntityType type() {
     return EntityType.CATALOG;
+  }
+
+  /**
+   * Creates a builder with this catalog's identity, properties, and audit information.
+   *
+   * @return a builder for a separate entity
+   */
+  public Builder toBuilder() {
+    return builder()
+        .withId(id)
+        .withName(name)
+        .withNamespace(namespace)
+        .withType(type)
+        .withProvider(provider)
+        .withComment(comment)
+        .withProperties(properties)
+        .withAuditInfo(auditInfo);
+  }
+
+  /**
+   * Uses the provider name used by live connectors for legacy Hadoop fileset catalogs.
+   *
+   * @return this entity or a copy with the current provider name
+   */
+  public CatalogEntity withCurrentProvider() {
+    return type == Catalog.Type.FILESET && "hadoop".equalsIgnoreCase(provider)
+        ? toBuilder().withProvider("fileset").build()
+        : this;
   }
 
   /**

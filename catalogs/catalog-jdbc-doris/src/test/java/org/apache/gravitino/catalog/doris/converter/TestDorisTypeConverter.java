@@ -62,6 +62,9 @@ public class TestDorisTypeConverter {
     checkJdbcTypeToGravitinoType(Types.TimestampType.withoutTimeZone(0), DATETIME, 19, null, 0);
     checkJdbcTypeToGravitinoType(Types.TimestampType.withoutTimeZone(3), DATETIME, 23, null, 3);
     checkJdbcTypeToGravitinoType(Types.TimestampType.withoutTimeZone(6), DATETIME, 26, null, 6);
+    checkJdbcTypeToGravitinoType(Types.DecimalType.of(38, 4), DECIMAL, 38, 4, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("decimal(39,4)"), DECIMAL, 39, 4, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("decimal(65,4)"), "decimal(65,4)", 0, 0, 0);
     checkJdbcTypeToGravitinoType(Types.DecimalType.of(10, 2), DECIMAL, 10, 2, 0);
     checkJdbcTypeToGravitinoType(Types.VarCharType.of(20), VARCHAR, 20, null, 0);
     checkJdbcTypeToGravitinoType(Types.FixedCharType.of(20), CHAR, 20, null, 0);

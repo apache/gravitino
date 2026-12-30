@@ -30,6 +30,7 @@ public class RemoveMetalakeProperty extends Command {
 
   /** The name of the metalake. */
   protected final String metalake;
+
   /** The name of the property. */
   protected final String property;
 

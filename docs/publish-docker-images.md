@@ -15,11 +15,17 @@ The Apache Gravitino project provides a set of Docker images to facilitate the p
 
 Use GitHub actions to publish Docker images to the Docker Hub repository.
 
+Any committer with write access to the repository can run the publish workflows, from any branch
+or tag, and they sign in to Docker Hub with the account ASF Infra provides. Official release images
+are published by the release manager as part of the release process.
+
 1. Open the [Docker publish link](https://github.com/apache/gravitino/actions/workflows/docker-image.yml)
 2. Click the `Run workflow` button.
 3. Select the branch you want to build
    + Selecting the main branch results in publishing the Docker image with the specified tag and the latest tag.
    + Selecting another branch, results are publishing the Docker image with the specified tag.
+   + To build a release tag, keep the workflow on `main` and enter the tag (for example `v1.2.0-rc5`) in
+     `Git tag or branch to build`. The workflow from `main` then builds the code at that tag.
 4. Choose the image you want to build
    + `apache/gravitino-ci:hive`.
    + `apache/gravitino-ci:trino`.
@@ -29,11 +35,9 @@ Use GitHub actions to publish Docker images to the Docker Hub repository.
    2. `apache/gravitino-playground:{image-type}-0.1.0` if this is a playground image, image-type is `trino`, `hive`, `ranger`.
    3. `apache/gravitino:0.1.0` if this is a gravitino server image.
    4. `apache/gravitino-iceberg-rest:0.1.0` if this is an iceberg-rest server image.
-6. You must enter the correct `docker user name`and `publish docker token` before you can execute run `Publish Docker Image` workflow.
+6. The workflow signs in to Docker Hub with the `DOCKERHUB_USER` and `DOCKERHUB_TOKEN` secrets provided by ASF Infra, so no Docker username or token is needed.
 7. If you want to update the latest tag, select the box for `Whether to update the latest tag`.
 8. Wait for the workflow to complete. A new Docker image appears in the [Apache Docker Hub](https://hub.docker.com/u/apache) repository.
-
-![Publish Docker image](assets/publish-docker-image.png)
 
 ## More Details of Docker Images
 

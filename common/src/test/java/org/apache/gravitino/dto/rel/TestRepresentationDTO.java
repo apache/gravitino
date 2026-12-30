@@ -25,8 +25,35 @@ import org.apache.gravitino.rel.Representation;
 import org.apache.gravitino.rel.SQLRepresentation;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class TestRepresentationDTO {
+
+  @Test
+  void testOptionalExpandedSqlRoundTrip() throws JsonProcessingException {
+    String legacy = "{\"type\":\"sql\",\"dialect\":\"hive\",\"sql\":\"SELECT id FROM src\"}";
+    RepresentationDTO dto = JsonUtils.objectMapper().readValue(legacy, RepresentationDTO.class);
+    SQLRepresentation original = (SQLRepresentation) DTOConverters.fromDTO(dto);
+    Assertions.assertNull(original.expandedSql());
+    Assertions.assertFalse(
+        JsonUtils.objectMapper().writeValueAsString(dto).contains("expandedSql"));
+
+    SQLRepresentation expanded =
+        SQLRepresentation.builder()
+            .withDialect(original.dialect())
+            .withSql(original.sql())
+            .withExpandedSql("SELECT id FROM db.src")
+            .build();
+    String json =
+        JsonUtils.objectMapper().writeValueAsString(RepresentationDTO.fromRepresentation(expanded));
+    Assertions.assertEquals(
+        "SELECT id FROM db.src",
+        JsonUtils.objectMapper().readTree(json).get("expandedSql").asText());
+    RepresentationDTO response = JsonUtils.objectMapper().readValue(json, RepresentationDTO.class);
+    Assertions.assertEquals(expanded, DTOConverters.fromDTO(response));
+    Assertions.assertNotEquals(dto, response);
+  }
 
   @Test
   public void testRepresentationDTOSerDe() throws JsonProcessingException {
@@ -39,10 +66,31 @@ public class TestRepresentationDTO {
     RepresentationDTO deserialized =
         JsonUtils.objectMapper().readValue(json, RepresentationDTO.class);
 
+    deserialized.validate();
     Assertions.assertInstanceOf(SQLRepresentationDTO.class, deserialized);
     Assertions.assertEquals(Representation.TYPE_SQL, deserialized.type());
     Assertions.assertEquals("spark", ((SQLRepresentationDTO) deserialized).dialect());
     Assertions.assertEquals("SELECT 1", ((SQLRepresentationDTO) deserialized).sql());
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "",
+        "\"type\":null,",
+        "\"type\":\"\",",
+        "\"type\":\" \",",
+        "\"type\":\"notsql\",",
+        "\"type\":\"SQL\","
+      })
+  public void testRejectInvalidRepresentationType(String typeField) throws JsonProcessingException {
+    String json = "{" + typeField + "\"dialect\":\"trino\",\"sql\":\"SELECT 1\"}";
+    RepresentationDTO representation =
+        JsonUtils.objectMapper().readValue(json, RepresentationDTO.class);
+
+    IllegalArgumentException exception =
+        Assertions.assertThrows(IllegalArgumentException.class, representation::validate);
+    Assertions.assertEquals("\"type\" must be \"sql\"", exception.getMessage());
   }
 
   @Test

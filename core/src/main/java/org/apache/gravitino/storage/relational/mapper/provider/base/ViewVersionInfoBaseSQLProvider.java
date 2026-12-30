@@ -18,8 +18,11 @@
  */
 package org.apache.gravitino.storage.relational.mapper.provider.base;
 
+import java.util.List;
+import org.apache.gravitino.storage.relational.mapper.ViewMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.ViewVersionInfoMapper;
 import org.apache.gravitino.storage.relational.mapper.provider.DatabaseTimeSQL;
+import org.apache.gravitino.storage.relational.mapper.provider.MetadataObjectSQL;
 import org.apache.gravitino.storage.relational.po.ViewVersionInfoPO;
 import org.apache.ibatis.annotations.Param;
 
@@ -39,31 +42,6 @@ public class ViewVersionInfoBaseSQLProvider {
         + " #{viewVersionInfo.defaultCatalog}, #{viewVersionInfo.defaultSchema},"
         + " #{viewVersionInfo.representations},"
         + " #{viewVersionInfo.auditInfo}, #{viewVersionInfo.deletedAt})";
-  }
-
-  public String insertViewVersionInfoOnDuplicateKeyUpdate(
-      @Param("viewVersionInfo") ViewVersionInfoPO viewVersionInfoPO) {
-    return "INSERT INTO "
-        + ViewVersionInfoMapper.TABLE_NAME
-        + " (metalake_id, catalog_id, schema_id, view_id, version,"
-        + " view_comment, columns, properties, default_catalog, default_schema, representations,"
-        + " audit_info, deleted_at)"
-        + " VALUES (#{viewVersionInfo.metalakeId}, #{viewVersionInfo.catalogId},"
-        + " #{viewVersionInfo.schemaId}, #{viewVersionInfo.viewId},"
-        + " #{viewVersionInfo.version}, #{viewVersionInfo.viewComment},"
-        + " #{viewVersionInfo.columns}, #{viewVersionInfo.properties},"
-        + " #{viewVersionInfo.defaultCatalog}, #{viewVersionInfo.defaultSchema},"
-        + " #{viewVersionInfo.representations},"
-        + " #{viewVersionInfo.auditInfo}, #{viewVersionInfo.deletedAt})"
-        + " ON DUPLICATE KEY UPDATE"
-        + " view_comment = #{viewVersionInfo.viewComment},"
-        + " columns = #{viewVersionInfo.columns},"
-        + " properties = #{viewVersionInfo.properties},"
-        + " default_catalog = #{viewVersionInfo.defaultCatalog},"
-        + " default_schema = #{viewVersionInfo.defaultSchema},"
-        + " representations = #{viewVersionInfo.representations},"
-        + " audit_info = #{viewVersionInfo.auditInfo},"
-        + " deleted_at = #{viewVersionInfo.deletedAt}";
   }
 
   public String selectViewVersionInfoByViewIdAndVersion(
@@ -86,12 +64,24 @@ public class ViewVersionInfoBaseSQLProvider {
         + " WHERE view_id = #{viewId} AND deleted_at = 0";
   }
 
-  public String softDeleteViewVersionsBySchemaId(@Param("schemaId") Long schemaId) {
-    return "UPDATE "
+  public String softDeleteViewVersionsBySchemaIds(@Param("schemaIds") List<Long> schemaIds) {
+    return "<script>"
+        + "UPDATE "
         + ViewVersionInfoMapper.TABLE_NAME
         + " SET deleted_at = "
         + DatabaseTimeSQL.MYSQL
-        + " WHERE schema_id = #{schemaId} AND deleted_at = 0";
+        // History follows the stable entity ID, not the parent recorded in each snapshot.
+        // Include deleted roots: cascade cleanup soft-deletes roots before their versions.
+        + " WHERE view_id IN (SELECT vm.view_id FROM "
+        + ViewMetaMapper.TABLE_NAME
+        + " vm WHERE vm.schema_id IN ("
+        + "<foreach collection='schemaIds' item='schemaId' separator=','>"
+        + "#{schemaId}"
+        + "</foreach>"
+        + ")"
+        + MetadataObjectSQL.excludeOtherActiveSchemas(ViewMetaMapper.TABLE_NAME, "view_id", "vm")
+        + ") AND deleted_at = 0"
+        + "</script>";
   }
 
   public String softDeleteViewVersionsByCatalogId(@Param("catalogId") Long catalogId) {
@@ -99,7 +89,11 @@ public class ViewVersionInfoBaseSQLProvider {
         + ViewVersionInfoMapper.TABLE_NAME
         + " SET deleted_at = "
         + DatabaseTimeSQL.MYSQL
-        + " WHERE catalog_id = #{catalogId} AND deleted_at = 0";
+        + " WHERE view_id IN (SELECT vm.view_id FROM "
+        + ViewMetaMapper.TABLE_NAME
+        + " vm WHERE vm.catalog_id = #{catalogId}"
+        + MetadataObjectSQL.excludeOtherActiveCatalogs(ViewMetaMapper.TABLE_NAME, "view_id", "vm")
+        + ") AND deleted_at = 0";
   }
 
   public String softDeleteViewVersionsByMetalakeId(@Param("metalakeId") Long metalakeId) {
@@ -107,7 +101,11 @@ public class ViewVersionInfoBaseSQLProvider {
         + ViewVersionInfoMapper.TABLE_NAME
         + " SET deleted_at = "
         + DatabaseTimeSQL.MYSQL
-        + " WHERE metalake_id = #{metalakeId} AND deleted_at = 0";
+        + " WHERE view_id IN (SELECT vm.view_id FROM "
+        + ViewMetaMapper.TABLE_NAME
+        + " vm WHERE vm.metalake_id = #{metalakeId}"
+        + MetadataObjectSQL.excludeOtherActiveMetalakes(ViewMetaMapper.TABLE_NAME, "view_id", "vm")
+        + ") AND deleted_at = 0";
   }
 
   public String deleteViewVersionsByLegacyTimeline(

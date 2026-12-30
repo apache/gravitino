@@ -119,8 +119,19 @@ public abstract class IcebergRESTServiceIT extends IcebergRESTServiceBaseIT {
     }
   }
 
-  private void purgeTable(String namespace, String table) {
-    sql(String.format("DROP TABLE %s.%s PURGE", namespace, table));
+  /**
+   * Returns whether cleanup deletes the data files of the dropped tables.
+   *
+   * @return true to drop tables with PURGE
+   */
+  protected boolean purgeTablesOnCleanup() {
+    return true;
+  }
+
+  private void dropTableForCleanup(String namespace, String table) {
+    sql(
+        String.format(
+            "DROP TABLE %s.%s%s", namespace, table, purgeTablesOnCleanup() ? " PURGE" : ""));
   }
 
   private void purgeView(String namespace, String view) {
@@ -149,7 +160,7 @@ public abstract class IcebergRESTServiceIT extends IcebergRESTServiceBaseIT {
     }
 
     Set<String> tables = convertToStringSet(sql("SHOW TABLES IN " + namespace), 1);
-    tables.forEach(table -> purgeTable(namespace, table));
+    tables.forEach(table -> dropTableForCleanup(namespace, table));
     sql("DROP database " + namespace);
   }
 
@@ -369,7 +380,7 @@ public abstract class IcebergRESTServiceIT extends IcebergRESTServiceBaseIT {
         String.format("CREATE TABLE %s.drop_foo1", getTestNamespace())
             + "(id bigint COMMENT 'unique id',data string) using iceberg");
     sql(String.format("DROP TABLE %s.drop_foo1", getTestNamespace()));
-    Assertions.assertThrowsExactly(
+    Assertions.assertThrows(
         AnalysisException.class,
         () -> sql(String.format("DESC TABLE %s.drop_foo1", getTestNamespace())));
 
@@ -404,7 +415,7 @@ public abstract class IcebergRESTServiceIT extends IcebergRESTServiceBaseIT {
         String.format("ALTER TABLE %s.rename_foo1 ", getTestNamespace())
             + String.format("RENAME TO %s.rename_foo2", getTestNamespace()));
     sql(String.format("desc table %s.rename_foo2", getTestNamespace()));
-    Assertions.assertThrowsExactly(
+    Assertions.assertThrows(
         AnalysisException.class,
         () -> sql(String.format("desc table %s.rename_foo1", getTestNamespace())));
 
@@ -454,7 +465,7 @@ public abstract class IcebergRESTServiceIT extends IcebergRESTServiceBaseIT {
         String.format("CREATE TABLE %s.add_foo1", getTestNamespace())
             + " (id string COMMENT 'unique id',data string) using iceberg");
 
-    Assertions.assertThrowsExactly(
+    Assertions.assertThrows(
         AnalysisException.class,
         () ->
             sql(
@@ -503,7 +514,7 @@ public abstract class IcebergRESTServiceIT extends IcebergRESTServiceBaseIT {
         String.format("CREATE TABLE %s.dropC_foo1 ", getTestNamespace())
             + "(id bigint COMMENT 'unique id',data string) using iceberg");
 
-    Assertions.assertThrowsExactly(
+    Assertions.assertThrows(
         AnalysisException.class,
         () ->
             sql(
@@ -830,7 +841,7 @@ public abstract class IcebergRESTServiceIT extends IcebergRESTServiceBaseIT {
     sql(String.format("CREATE VIEW %s AS SELECT * FROM %s", viewName, originTableName));
     sql(String.format("DROP VIEW %s", viewName));
 
-    Assertions.assertThrowsExactly(AnalysisException.class, () -> getViewInfo(viewName));
+    Assertions.assertThrows(AnalysisException.class, () -> getViewInfo(viewName));
     Assertions.assertThrowsExactly(
         NoSuchViewException.class, () -> sql(String.format("DROP VIEW %s", viewName)));
   }

@@ -36,11 +36,12 @@ import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
-import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
+import org.apache.gravitino.Namespace;
 import org.apache.gravitino.exceptions.NoSuchModelException;
 import org.apache.gravitino.exceptions.NoSuchModelVersionException;
 import org.apache.gravitino.exceptions.NoSuchModelVersionURINameException;
 import org.apache.gravitino.lock.LockManager;
+import org.apache.gravitino.lock.LockType;
 import org.apache.gravitino.model.Model;
 import org.apache.gravitino.model.ModelChange;
 import org.apache.gravitino.model.ModelVersion;
@@ -86,18 +87,13 @@ public class TestModelOperationDispatcher extends TestOperationDispatcher {
     Assertions.assertEquals(modelName, model.name());
     Assertions.assertEquals("comment", model.comment());
     props.forEach((k, v) -> Assertions.assertEquals(v, model.properties().get(k)));
-    Assertions.assertTrue(
-        !model.properties().containsKey(ID_KEY)
-            || HiddenPropertyMaskUtils.MASKED_VALUE.equals(model.properties().get(ID_KEY)));
+    Assertions.assertFalse(model.properties().containsKey(ID_KEY));
 
     Model registeredModel = modelOperationDispatcher.getModel(modelIdent);
     Assertions.assertEquals(modelName, registeredModel.name());
     Assertions.assertEquals("comment", registeredModel.comment());
     props.forEach((k, v) -> Assertions.assertEquals(v, registeredModel.properties().get(k)));
-    Assertions.assertTrue(
-        !registeredModel.properties().containsKey(ID_KEY)
-            || HiddenPropertyMaskUtils.MASKED_VALUE.equals(
-                registeredModel.properties().get(ID_KEY)));
+    Assertions.assertFalse(registeredModel.properties().containsKey(ID_KEY));
 
     // Test register model with illegal property
     Map<String, String> illegalProps = ImmutableMap.of("k1", "v1", ID_KEY, "test");
@@ -177,10 +173,7 @@ public class TestModelOperationDispatcher extends TestOperationDispatcher {
     Assertions.assertArrayEquals(aliases, linkedModelVersion.aliases());
     Assertions.assertEquals("comment", linkedModelVersion.comment());
     props.forEach((k, v) -> Assertions.assertEquals(v, linkedModelVersion.properties().get(k)));
-    Assertions.assertTrue(
-        !linkedModelVersion.properties().containsKey(ID_KEY)
-            || HiddenPropertyMaskUtils.MASKED_VALUE.equals(
-                linkedModelVersion.properties().get(ID_KEY)));
+    Assertions.assertFalse(linkedModelVersion.properties().containsKey(ID_KEY));
 
     // Test get model version with alias
     ModelVersion linkedModelVersionWithAlias =
@@ -188,20 +181,14 @@ public class TestModelOperationDispatcher extends TestOperationDispatcher {
     Assertions.assertEquals(0, linkedModelVersionWithAlias.version());
     Assertions.assertEquals(uris, linkedModelVersion.uris());
     Assertions.assertArrayEquals(aliases, linkedModelVersionWithAlias.aliases());
-    Assertions.assertTrue(
-        !linkedModelVersionWithAlias.properties().containsKey(ID_KEY)
-            || HiddenPropertyMaskUtils.MASKED_VALUE.equals(
-                linkedModelVersionWithAlias.properties().get(ID_KEY)));
+    Assertions.assertFalse(linkedModelVersionWithAlias.properties().containsKey(ID_KEY));
 
     ModelVersion linkedModelVersionWithAlias2 =
         modelOperationDispatcher.getModelVersion(modelIdent, "alias2");
     Assertions.assertEquals(0, linkedModelVersionWithAlias2.version());
     Assertions.assertEquals(uris, linkedModelVersion.uris());
     Assertions.assertArrayEquals(aliases, linkedModelVersionWithAlias2.aliases());
-    Assertions.assertTrue(
-        !linkedModelVersionWithAlias2.properties().containsKey(ID_KEY)
-            || HiddenPropertyMaskUtils.MASKED_VALUE.equals(
-                linkedModelVersionWithAlias2.properties().get(ID_KEY)));
+    Assertions.assertFalse(linkedModelVersionWithAlias2.properties().containsKey(ID_KEY));
 
     // Test Link model version with illegal property
     Map<String, String> illegalProps = ImmutableMap.of("k1", "v1", ID_KEY, "test");
@@ -329,10 +316,7 @@ public class TestModelOperationDispatcher extends TestOperationDispatcher {
     Assertions.assertArrayEquals(aliases, linkedModelVersion.aliases());
     Assertions.assertEquals("comment", linkedModelVersion.comment());
     props.forEach((k, v) -> Assertions.assertEquals(v, linkedModelVersion.properties().get(k)));
-    Assertions.assertTrue(
-        !linkedModelVersion.properties().containsKey(ID_KEY)
-            || HiddenPropertyMaskUtils.MASKED_VALUE.equals(
-                linkedModelVersion.properties().get(ID_KEY)));
+    Assertions.assertFalse(linkedModelVersion.properties().containsKey(ID_KEY));
 
     // get uri with uri name
     Assertions.assertEquals("u1", modelOperationDispatcher.getModelVersionUri(modelIdent, 0, "n1"));
@@ -407,9 +391,7 @@ public class TestModelOperationDispatcher extends TestOperationDispatcher {
     Assertions.assertEquals("comment", version1.comment());
     versionPropsWithoutDefaultUriName.forEach(
         (k, v) -> Assertions.assertEquals(v, version1.properties().get(k)));
-    Assertions.assertTrue(
-        !version1.properties().containsKey(ID_KEY)
-            || HiddenPropertyMaskUtils.MASKED_VALUE.equals(version1.properties().get(ID_KEY)));
+    Assertions.assertFalse(version1.properties().containsKey(ID_KEY));
 
     // get uri with uri name
     Assertions.assertEquals("u1", modelOperationDispatcher.getModelVersionUri(modelIdent, 0, "n1"));
@@ -443,9 +425,7 @@ public class TestModelOperationDispatcher extends TestOperationDispatcher {
     Assertions.assertEquals("comment", version2.comment());
     versionPropsWithDefaultUriName.forEach(
         (k, v) -> Assertions.assertEquals(v, version2.properties().get(k)));
-    Assertions.assertTrue(
-        !version2.properties().containsKey(ID_KEY)
-            || HiddenPropertyMaskUtils.MASKED_VALUE.equals(version2.properties().get(ID_KEY)));
+    Assertions.assertFalse(version2.properties().containsKey(ID_KEY));
 
     // get uri with uri name
     Assertions.assertEquals("u1", modelOperationDispatcher.getModelVersionUri(modelIdent, 1, "n1"));
@@ -1315,8 +1295,101 @@ public class TestModelOperationDispatcher extends TestOperationDispatcher {
   private static void assertPropertiesContain(
       Map<String, String> expectedUserProps, Map<String, String> actual) {
     expectedUserProps.forEach((k, v) -> Assertions.assertEquals(v, actual.get(k)));
-    Assertions.assertTrue(
-        !actual.containsKey(ID_KEY)
-            || HiddenPropertyMaskUtils.MASKED_VALUE.equals(actual.get(ID_KEY)));
+    Assertions.assertFalse(actual.containsKey(ID_KEY));
+  }
+
+  @Test
+  public void testRegisterModelRunsConcurrentlyWithRegisterModelOfAnotherModel() throws Exception {
+    NameIdentifier schemaIdent = NameIdentifier.of(metalake, catalog, "schema_model_lock_1");
+    createSchemaForLockTest(schemaIdent);
+
+    // Another in-flight create holds the WRITE lock on its own model node.
+    try (TreeLockTestSupport.HeldLock inFlightCreate =
+        TreeLockTestSupport.HeldLock.acquire(
+            NameIdentifier.of(metalake, catalog, "schema_model_lock_1", "other_model"),
+            LockType.WRITE)) {
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          inFlightCreate,
+          () ->
+              registerModelForLockTest(
+                  NameIdentifier.of(metalake, catalog, "schema_model_lock_1", "model1")));
+    }
+  }
+
+  @Test
+  public void testModelOperationsDoNotWaitForCatalogTreeLock() throws Exception {
+    NameIdentifier schemaIdent = NameIdentifier.of(metalake, catalog, "schema_model_lock_2");
+    createSchemaForLockTest(schemaIdent);
+    NameIdentifier modelIdent = NameIdentifier.of(metalake, catalog, "schema_model_lock_2", "m1");
+
+    // A catalog WRITE lock covers every schema, model and version below it. Model operations are
+    // fenced by the entity store, so none of them may wait for it.
+    try (TreeLockTestSupport.HeldLock catalogWriter =
+        TreeLockTestSupport.HeldLock.acquire(
+            NameIdentifier.of(metalake, catalog), LockType.WRITE)) {
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter, () -> registerModelForLockTest(modelIdent));
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter,
+          () ->
+              modelOperationDispatcher.listModels(
+                  Namespace.of(metalake, catalog, "schema_model_lock_2")));
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter, () -> modelOperationDispatcher.getModel(modelIdent));
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter,
+          () ->
+              modelOperationDispatcher.alterModel(
+                  modelIdent, ModelChange.updateComment("changed")));
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter,
+          () ->
+              modelOperationDispatcher.linkModelVersion(
+                  modelIdent, ImmutableMap.of("n1", "u1"), new String[] {"a1"}, null, null));
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter, () -> modelOperationDispatcher.getModelVersion(modelIdent, "a1"));
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter, () -> modelOperationDispatcher.getModelVersion(modelIdent, 0));
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter, () -> modelOperationDispatcher.listModelVersions(modelIdent));
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter, () -> modelOperationDispatcher.listModelVersionInfos(modelIdent));
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter, () -> modelOperationDispatcher.getModelVersionUri(modelIdent, 0, "n1"));
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter, () -> modelOperationDispatcher.getModelVersionUri(modelIdent, "a1", "n1"));
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter,
+          () ->
+              modelOperationDispatcher.alterModelVersion(
+                  modelIdent, 0, ModelVersionChange.updateComment("changed")));
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter,
+          () ->
+              modelOperationDispatcher.alterModelVersion(
+                  modelIdent, "a1", ModelVersionChange.updateComment("changed by alias")));
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter,
+          () ->
+              modelOperationDispatcher.linkModelVersion(
+                  modelIdent, ImmutableMap.of("n2", "u2"), new String[] {"a2"}, null, null));
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter, () -> modelOperationDispatcher.deleteModelVersion(modelIdent, "a2"));
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter, () -> modelOperationDispatcher.deleteModelVersion(modelIdent, 0));
+      TreeLockTestSupport.assertRunsConcurrentlyWith(
+          catalogWriter, () -> modelOperationDispatcher.deleteModel(modelIdent));
+    }
+
+    Assertions.assertFalse(modelOperationDispatcher.modelExists(modelIdent));
+  }
+
+  private static void createSchemaForLockTest(NameIdentifier schemaIdent) {
+    schemaOperationDispatcher.createSchema(schemaIdent, "comment", null);
+  }
+
+  private static Model registerModelForLockTest(NameIdentifier ident) {
+    return modelOperationDispatcher.registerModel(
+        ident, "comment", ImmutableMap.of("k1", "v1", "k2", "v2"));
   }
 }

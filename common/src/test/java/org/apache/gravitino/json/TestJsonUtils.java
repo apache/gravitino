@@ -27,6 +27,7 @@ import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.module.SimpleModule;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import java.util.List;
@@ -398,6 +399,51 @@ public class TestJsonUtils {
   }
 
   @Test
+  void testPartitionDTOSerdeWithProperties() throws JsonProcessingException {
+    Map<String, String> properties = Maps.newLinkedHashMap();
+    properties.put("location", "s3://bucket/p0");
+    properties.put("format", "parquet");
+    LiteralDTO dt =
+        LiteralDTO.builder().withDataType(Types.DateType.get()).withValue("2008-08-08").build();
+    LiteralDTO country =
+        LiteralDTO.builder().withDataType(Types.StringType.get()).withValue("us").build();
+    PartitionDTO[] partitions = {
+      IdentityPartitionDTO.builder()
+          .withName("dt=2008-08-08/country=us")
+          .withFieldNames(new String[][] {{"dt"}, {"country"}})
+          .withValues(new LiteralDTO[] {dt, country})
+          .withProperties(properties)
+          .build(),
+      ListPartitionDTO.builder()
+          .withName("p_us")
+          .withLists(new LiteralDTO[][] {{dt, country}})
+          .withProperties(properties)
+          .build(),
+      RangePartitionDTO.builder()
+          .withName("p_2008")
+          .withUpper(dt)
+          .withLower(LiteralDTO.NULL)
+          .withProperties(properties)
+          .build()
+    };
+
+    for (PartitionDTO partition : partitions) {
+      String json = objectMapper.writeValueAsString(partition);
+      PartitionDTO deserialized = objectMapper.readValue(json, PartitionDTO.class);
+      Assertions.assertEquals(partition, deserialized, json);
+      Assertions.assertEquals(properties, deserialized.properties(), json);
+    }
+
+    JsonNode node =
+        objectMapper.readTree(
+            "{\"type\":\"list\",\"name\":\"p_us\",\"lists\":[],"
+                + "\"properties\":{\"format\":\"orc\",\"owner\":\"etl\"}}");
+    PartitionDTO fromJson = objectMapper.treeToValue(node, PartitionDTO.class);
+    Assertions.assertEquals(
+        ImmutableMap.of("format", "orc", "owner", "etl"), fromJson.properties());
+  }
+
+  @Test
   void testPartitionDTOSerdeException() {
     String illegalJson1 =
         "{\n"
@@ -496,6 +542,20 @@ public class TestJsonUtils {
         objectMapper.readValue(expected, IndexDTO.class),
         objectMapper.readValue(jsonValue, IndexDTO.class));
 
+    Index legacyIndex =
+        IndexDTO.builder()
+            .withIndexType(Index.IndexType.DATA_SKIPPING_USEARCH)
+            .withName("idx_legacy_usearch")
+            .withFieldNames(new String[][] {{"embedding"}})
+            .withProperties(Map.of("clickhouse_type_full", "usearch(cosineDistance)"))
+            .build();
+    jsonValue = JsonUtils.objectMapper().writeValueAsString(legacyIndex);
+    Index legacyRoundTrip = objectMapper.readValue(jsonValue, IndexDTO.class);
+    Assertions.assertEquals(Index.IndexType.DATA_SKIPPING_USEARCH, legacyRoundTrip.type());
+    Assertions.assertEquals("idx_legacy_usearch", legacyRoundTrip.name());
+    Assertions.assertEquals(
+        Map.of("clickhouse_type_full", "usearch(cosineDistance)"), legacyRoundTrip.properties());
+
     Index idx2 =
         IndexDTO.builder()
             .withIndexType(Index.IndexType.PRIMARY_KEY)
@@ -511,6 +571,33 @@ public class TestJsonUtils {
     Assertions.assertEquals(
         objectMapper.readValue(expected, IndexDTO.class),
         objectMapper.readValue(jsonValue, IndexDTO.class));
+
+    Index textIndex =
+        IndexDTO.builder()
+            .withIndexType(Index.IndexType.DATA_SKIPPING_TEXT)
+            .withName("idx_text")
+            .withFieldNames(new String[][] {{"body"}})
+            .withProperties(Map.of("tokenizer", "ngrams", "ngram_size", "3"))
+            .build();
+    String textJson = JsonUtils.objectMapper().writeValueAsString(textIndex);
+    Assertions.assertTrue(textJson.contains("\"indexType\":\"DATA_SKIPPING_TEXT\""));
+    Assertions.assertEquals(textIndex, objectMapper.readValue(textJson, IndexDTO.class));
+
+    Index vectorIndex =
+        IndexDTO.builder()
+            .withIndexType(Index.IndexType.DATA_SKIPPING_VECTOR_SIMILARITY)
+            .withName("idx_vector")
+            .withFieldNames(new String[][] {{"embedding"}})
+            .withProperties(
+                Map.of("type", "hnsw", "distance_function", "L2Distance", "dimensions", "3"))
+            .build();
+    jsonValue = JsonUtils.objectMapper().writeValueAsString(vectorIndex);
+    expected =
+        "{\"indexType\":\"DATA_SKIPPING_VECTOR_SIMILARITY\",\"name\":\"idx_vector\","
+            + "\"fieldNames\":[[\"embedding\"]],\"properties\":{\"dimensions\":\"3\","
+            + "\"distance_function\":\"L2Distance\",\"type\":\"hnsw\"}}";
+    Assertions.assertEquals(expected, jsonValue);
+    Assertions.assertEquals(vectorIndex, objectMapper.readValue(jsonValue, IndexDTO.class));
   }
 
   @Test

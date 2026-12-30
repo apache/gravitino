@@ -210,11 +210,39 @@ class TestGenericTag(unittest.TestCase):
             self.METALAKE, self.TAG_DTO, self._rest_client, {"code": 0}
         )
 
-        with self.assertRaises(IllegalArgumentException):
-            generic_tag.associated_objects().objects(value=" ")
+        for value in ["", " ", "\t\n", "v" * 257, "😀" * 129, 1]:
+            with self.subTest(value=value), self.assertRaises(IllegalArgumentException):
+                generic_tag.associated_objects().objects(value=value)
 
-        with self.assertRaises(IllegalArgumentException):
-            generic_tag.associated_objects().objects(value="v" * 257)
+    def test_value_filter_preserves_legacy_whitespace(self):
+        generic_tag = TestGenericTagEntity(
+            self.METALAKE,
+            self.TAG_DTO,
+            self._rest_client,
+            {"code": 0, "metadataObjects": []},
+        )
+        for value in [
+            " finance",
+            "finance ",
+            "\tfinance",
+            "finance\n",
+            " finance ",
+            "v" * 256,
+        ]:
+            with self.subTest(value=value):
+                self.assertEqual([], generic_tag.objects(value=value))
+                self.assertEqual({"value": value}, generic_tag.params)
+
+    def test_value_filter_utf16_boundary(self):
+        generic_tag = TestGenericTagEntity(
+            self.METALAKE,
+            self.TAG_DTO,
+            self._rest_client,
+            {"code": 0, "metadataObjects": []},
+        )
+        value = "😀" * 128
+        self.assertEqual([], generic_tag.objects(value=value))
+        self.assertEqual({"value": value}, generic_tag.params)
 
     def test_hash_and_equal(self) -> None:
         tag_dto1 = (

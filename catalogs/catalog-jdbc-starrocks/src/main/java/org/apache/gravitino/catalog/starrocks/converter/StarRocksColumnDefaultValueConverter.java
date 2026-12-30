@@ -39,7 +39,6 @@ import org.apache.gravitino.catalog.jdbc.converter.JdbcTypeConverter;
 import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.UnparsedExpression;
 import org.apache.gravitino.rel.expressions.literals.Literals;
-import org.apache.gravitino.rel.types.Decimal;
 import org.apache.gravitino.rel.types.Types;
 
 public class StarRocksColumnDefaultValueConverter extends JdbcColumnDefaultValueConverter {
@@ -81,8 +80,7 @@ public class StarRocksColumnDefaultValueConverter extends JdbcColumnDefaultValue
       case DOUBLE:
         return Literals.doubleLiteral(Double.valueOf(columnDefaultValue));
       case DECIMAL:
-        return Literals.decimalLiteral(
-            Decimal.of(columnDefaultValue, columnType.getColumnSize(), columnType.getScale()));
+        return decimalDefault(columnType, columnDefaultValue);
       case DATE:
         return Literals.dateLiteral(LocalDate.parse(columnDefaultValue, DATE_FORMATTER));
       case DATETIME:

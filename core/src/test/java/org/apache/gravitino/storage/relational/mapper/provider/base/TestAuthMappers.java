@@ -92,6 +92,8 @@ public class TestAuthMappers {
     Mockito.when(config.get(Configs.ENTITY_RELATIONAL_JDBC_BACKEND_DRIVER))
         .thenReturn("org.h2.Driver");
     Mockito.when(config.get(Configs.ENTITY_RELATIONAL_JDBC_BACKEND_MAX_CONNECTIONS)).thenReturn(20);
+    Mockito.when(config.get(Configs.ENTITY_RELATIONAL_JDBC_BACKEND_MAX_IDLE_CONNECTIONS))
+        .thenReturn(10);
     Mockito.when(config.get(Configs.ENTITY_RELATIONAL_JDBC_BACKEND_WAIT_MILLISECONDS))
         .thenReturn(1000L);
 
@@ -444,7 +446,6 @@ public class TestAuthMappers {
             .withUserId(userId)
             .withUserName(userName)
             .withMetalakeId(metalakeId)
-            .withEnabled(true)
             .withAuditInfo(auditInfo.toString())
             .withCurrentVersion(1L)
             .withLastVersion(0L)

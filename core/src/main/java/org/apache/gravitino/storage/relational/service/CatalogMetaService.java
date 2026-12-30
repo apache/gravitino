@@ -22,9 +22,14 @@ import static org.apache.gravitino.metrics.source.MetricsSource.GRAVITINO_RELATI
 
 import com.google.common.base.Preconditions;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.HasIdentifier;
@@ -33,6 +38,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NonEmptyEntityException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.metrics.Monitored;
 import org.apache.gravitino.storage.relational.helper.CatalogIds;
@@ -46,16 +52,22 @@ import org.apache.gravitino.storage.relational.mapper.ModelMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.ModelVersionAliasRelMapper;
 import org.apache.gravitino.storage.relational.mapper.ModelVersionMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
-import org.apache.gravitino.storage.relational.mapper.PolicyMetadataObjectRelMapper;
 import org.apache.gravitino.storage.relational.mapper.SchemaMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.SecurableObjectMapper;
+import org.apache.gravitino.storage.relational.mapper.SemanticModelMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.SemanticModelMetricMapper;
+import org.apache.gravitino.storage.relational.mapper.SemanticModelSourceMapper;
+import org.apache.gravitino.storage.relational.mapper.SemanticModelVersionInfoMapper;
 import org.apache.gravitino.storage.relational.mapper.StatisticMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.TableColumnMapper;
 import org.apache.gravitino.storage.relational.mapper.TableMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.TableVersionMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper;
 import org.apache.gravitino.storage.relational.mapper.TopicMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.ViewMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.ViewVersionInfoMapper;
 import org.apache.gravitino.storage.relational.po.CatalogPO;
+import org.apache.gravitino.storage.relational.po.GlossaryTermBindingPO;
 import org.apache.gravitino.storage.relational.po.MetalakePO;
 import org.apache.gravitino.storage.relational.po.SchemaPO;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
@@ -184,15 +196,7 @@ public class CatalogMetaService {
       // This read runs before the transaction below, so it only tells us the metalake ID and name
       // we start from. The metalake may still be dropped or renamed right after it. That is why
       // lockMetalakeForCatalogCreate checks the row again inside the transaction.
-      MetalakePO metalakePO =
-          SessionUtils.getWithoutCommit(
-              MetalakeMetaMapper.class, mapper -> mapper.selectMetalakeMetaByName(metalakeName));
-      if (metalakePO == null) {
-        throw new NoSuchEntityException(
-            NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
-            Entity.EntityType.METALAKE.name().toLowerCase(),
-            metalakeName);
-      }
+      MetalakePO metalakePO = MetalakeMetaService.getInstance().requireMetalakeByName(metalakeName);
 
       SessionUtils.doMultipleWithCommit(
           () -> lockMetalakeForCatalogCreate(metalakePO),
@@ -277,6 +281,8 @@ public class CatalogMetaService {
     long catalogId = catalogPO.getCatalogId();
 
     if (cascade) {
+      AtomicReference<List<GlossaryTermBindingPO>> cascadeBindings =
+          new AtomicReference<>(List.of());
       SessionUtils.doMultipleWithCommit(
           () -> {
             // Delete the parent first, then its children. The parent delete locks the catalog row,
@@ -284,12 +290,23 @@ public class CatalogMetaService {
             // added or removed after this point. Anything that goes wrong later in this
             // transaction rolls this soft delete back with it.
             deleteCatalogWithVersion(identifier, catalogPO);
+            // Collect live bindings before child entity rows are soft-deleted, without locking
+            // glossary terms yet. Term locks are acquired only at the end of the transaction after
+            // all child endpoint locks are held, preserving the global endpoint -> term lock order.
+            cascadeBindings.set(
+                GlossaryTermBindingService.getInstance()
+                    .collectCatalogCascadeBindings(
+                        catalogPO.getMetalakeId(), catalogId, "DROP_CATALOG"));
             deleteSchemasWithVersions(identifier, catalogId);
           },
           () ->
               SessionUtils.doWithoutCommit(
                   TableMetaMapper.class,
                   mapper -> mapper.softDeleteTableMetasByCatalogId(catalogId)),
+          () ->
+              SessionUtils.doWithoutCommit(
+                  TableVersionMapper.class,
+                  mapper -> mapper.softDeleteTableVersionsByCatalogId(catalogId)),
           () ->
               SessionUtils.doWithoutCommit(
                   TableColumnMapper.class,
@@ -316,7 +333,9 @@ public class CatalogMetaService {
                   mapper -> mapper.softDeleteFunctionVersionMetasByCatalogId(catalogId)),
           () ->
               SessionUtils.doWithoutCommit(
-                  OwnerMetaMapper.class, mapper -> mapper.softDeleteOwnerRelByCatalogId(catalogId)),
+                  OwnerMetaMapper.class,
+                  mapper ->
+                      mapper.softDeleteOwnerRelByCatalogId(catalogPO.getMetalakeId(), catalogId)),
           () ->
               SessionUtils.doWithoutCommit(
                   SecurableObjectMapper.class,
@@ -325,10 +344,6 @@ public class CatalogMetaService {
               SessionUtils.doWithoutCommit(
                   TagMetadataObjectRelMapper.class,
                   mapper -> mapper.softDeleteTagMetadataObjectRelsByCatalogId(catalogId)),
-          () ->
-              SessionUtils.doWithoutCommit(
-                  PolicyMetadataObjectRelMapper.class,
-                  mapper -> mapper.softDeletePolicyMetadataObjectRelsByCatalogId(catalogId)),
           () ->
               SessionUtils.doWithoutCommit(
                   ModelVersionAliasRelMapper.class,
@@ -347,8 +362,32 @@ public class CatalogMetaService {
                   mapper -> mapper.softDeleteStatisticsByCatalogId(catalogId)),
           () ->
               SessionUtils.doWithoutCommit(
-                  ViewMetaMapper.class,
-                  mapper -> mapper.softDeleteViewMetasByCatalogId(catalogId)));
+                  ViewMetaMapper.class, mapper -> mapper.softDeleteViewMetasByCatalogId(catalogId)),
+          () ->
+              SessionUtils.doWithoutCommit(
+                  ViewVersionInfoMapper.class,
+                  mapper -> mapper.softDeleteViewVersionsByCatalogId(catalogId)),
+          () ->
+              SessionUtils.doWithoutCommit(
+                  SemanticModelMetaMapper.class,
+                  mapper -> mapper.softDeleteSemanticModelMetasByCatalogId(catalogId)),
+          () ->
+              SessionUtils.doWithoutCommit(
+                  SemanticModelVersionInfoMapper.class,
+                  mapper -> mapper.softDeleteSemanticModelVersionsByCatalogId(catalogId)),
+          () -> OntologyMetaService.getInstance().cascadeCatalog(catalogId),
+          () ->
+              SessionUtils.doWithoutCommit(
+                  SemanticModelMetricMapper.class,
+                  mapper -> mapper.softDeleteSemanticModelMetricsByCatalogId(catalogId)),
+          () ->
+              SessionUtils.doWithoutCommit(
+                  SemanticModelSourceMapper.class,
+                  mapper -> mapper.softDeleteByCatalogId(catalogId)),
+          () ->
+              GlossaryTermBindingService.getInstance()
+                  .retireCollectedBindings(
+                      catalogPO.getMetalakeId(), cascadeBindings.get(), "DROP_CATALOG"));
     } else {
       SessionUtils.doMultipleWithCommit(
           () -> {
@@ -391,11 +430,13 @@ public class CatalogMetaService {
                   StatisticMetaMapper.class,
                   mapper -> mapper.softDeleteStatisticsByEntityId(catalogId)),
           () ->
-              SessionUtils.doWithoutCommit(
-                  PolicyMetadataObjectRelMapper.class,
-                  mapper ->
-                      mapper.softDeletePolicyMetadataObjectRelsByMetadataObject(
-                          catalogId, MetadataObject.Type.CATALOG.name())));
+              GlossaryTermBindingService.getInstance()
+                  .cleanupObjectBindings(
+                      catalogPO.getMetalakeId(),
+                      GlossaryTermBindingService.TargetType.CATALOG,
+                      catalogId,
+                      catalogPO.getCatalogName(),
+                      "DROP_CATALOG"));
     }
 
     return true;
@@ -443,6 +484,123 @@ public class CatalogMetaService {
                     mapper.softDeleteCatalogMetasByCatalogId(
                         observedCatalogPO.getCatalogId(), observedCatalogPO.getCurrentVersion())),
         () -> catalogWriteFailure(identifier, observedCatalogPO));
+  }
+
+  /**
+   * Runs a Hive warehouse change under the same locks used by warehouse cleanup. The originating
+   * metadata transaction can already have committed when this callback runs.
+   *
+   * @param catalog catalog whose plugin resolved the change
+   * @param schemaMutation whether the caller holds the local schema or catalog write lock
+   * @param change synchronous schema mutation or authorization callback, including location lookup
+   * @param <T> result type
+   * @return the callback result
+   * @throws OptimisticLockException if the catalog changed before the callback could run
+   */
+  public <T> T withWarehouseChange(
+      CatalogEntity catalog, Supplier<T> change, boolean schemaMutation) {
+    return SessionUtils.doWithCommitAndFetchResult(
+        MetalakeMetaMapper.class,
+        parents -> {
+          // Cleanup locks both parents and catalogs. A grant can enter the catalog tree to
+          // resolve paths, so it must not hold a catalog row needed by a local tree writer.
+          // Schema mutations already hold that tree lock and take only the catalog row.
+          // This also avoids waiting on the grant's exclusive parent lock on H2.
+          if (!schemaMutation && parents.selectFirstMetalakeMetaForShare() == null) {
+            throw new OptimisticLockException(
+                "No active metalake for %s. Reload the catalog and retry",
+                catalog.nameIdentifier());
+          }
+          CatalogPO current =
+              SessionUtils.getWithoutCommitFresh(
+                  CatalogMetaMapper.class,
+                  mapper ->
+                      schemaMutation
+                          ? mapper.selectCatalogMetaByIdForShare(catalog.id())
+                          : mapper.selectCatalogMetaById(catalog.id()));
+          if (current == null
+              || !current
+                  .getMetalakeId()
+                  .equals(parents.selectMetalakeIdMetaByName(catalog.namespace().level(0)))
+              || !catalog.equals(
+                  POConverters.fromCatalogPO(current, catalog.namespace()).withCurrentProvider())) {
+            throw new OptimisticLockException(
+                "Catalog %s changed before warehouse update. Reload the catalog and retry",
+                catalog.nameIdentifier());
+          }
+          return change.get();
+        });
+  }
+
+  /**
+   * Locks all live metalakes in deterministic ID order before their catalog rows to serialize
+   * shared policy cleanup with concurrent metalake creations and catalog creates, alters, and drops
+   * across metalakes.
+   *
+   * @param ident catalog to delete
+   * @param snapshot membership and configuration observed across all metalakes before cleanup
+   */
+  public void lockCatalogSnapshot(NameIdentifier ident, List<CatalogEntity> snapshot) {
+    List<MetalakePO> metalakes =
+        SessionUtils.getWithoutCommit(
+            MetalakeMetaMapper.class, MetalakeMetaMapper::listMetalakePOsForUpdate);
+    Set<Long> lockedIds = new HashSet<>();
+    List<CatalogEntity> current = new ArrayList<>();
+    for (MetalakePO metalake : metalakes) {
+      lockedIds.add(metalake.getMetalakeId());
+      List<CatalogPO> rows =
+          SessionUtils.getWithoutCommit(
+              CatalogMetaMapper.class,
+              mapper -> mapper.listCatalogPOsByMetalakeIdForUpdate(metalake.getMetalakeId()));
+      current.addAll(POConverters.fromCatalogPOs(rows, Namespace.of(metalake.getMetalakeName())));
+    }
+    // Re-enumerate with a current locking read so a metalake committed right before the anchor
+    // row was locked cannot escape the snapshot check.
+    List<MetalakePO> verified =
+        SessionUtils.getWithoutCommitFresh(
+            MetalakeMetaMapper.class, MetalakeMetaMapper::listMetalakePOsForUpdate);
+    if (verified.size() != lockedIds.size()
+        || verified.stream().anyMatch(m -> !lockedIds.contains(m.getMetalakeId()))) {
+      throw new OptimisticLockException(
+          "Metalakes changed before cleanup for %s. Retry the drop", ident);
+    }
+    validateCatalogSnapshot(ident, snapshot, current);
+  }
+
+  /**
+   * Locks the parent against catalog creation and its children against publisher configuration
+   * changes when the preflight found no warehouse publisher.
+   *
+   * @param ident catalog to delete
+   * @param snapshot catalogs observed in its metalake
+   */
+  public void lockLocalCatalogSnapshot(NameIdentifier ident, List<CatalogEntity> snapshot) {
+    String name = ident.namespace().level(0);
+    Long id =
+        SessionUtils.getWithoutCommitFresh(
+            MetalakeMetaMapper.class, mapper -> mapper.selectMetalakeIdMetaByName(name));
+    MetalakePO parent =
+        id == null
+            ? null
+            : SessionUtils.getWithoutCommitFresh(
+                MetalakeMetaMapper.class, mapper -> mapper.selectMetalakeMetaByIdForUpdate(id));
+    if (parent == null || !name.equals(parent.getMetalakeName())) {
+      throw new OptimisticLockException(
+          "Metalake changed before dropping %s. Retry the drop", ident);
+    }
+    List<CatalogPO> rows =
+        SessionUtils.getWithoutCommitFresh(
+            CatalogMetaMapper.class, mapper -> mapper.listCatalogPOsByMetalakeIdForUpdate(id));
+    validateCatalogSnapshot(ident, snapshot, POConverters.fromCatalogPOs(rows, ident.namespace()));
+  }
+
+  private static void validateCatalogSnapshot(
+      NameIdentifier ident, List<CatalogEntity> snapshot, List<CatalogEntity> current) {
+    if (current.stream().noneMatch(c -> c.nameIdentifier().equals(ident))
+        || !new HashSet<>(current).equals(new HashSet<>(snapshot))) {
+      throw new OptimisticLockException(
+          "Catalogs changed before cleanup for %s. Retry the drop", ident);
+    }
   }
 
   /**

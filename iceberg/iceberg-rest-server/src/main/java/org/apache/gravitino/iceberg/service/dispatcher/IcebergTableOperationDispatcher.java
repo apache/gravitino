@@ -20,13 +20,21 @@
 package org.apache.gravitino.iceberg.service.dispatcher;
 
 import java.util.Optional;
+import javax.annotation.Nullable;
 import org.apache.gravitino.listener.api.event.IcebergRequestContext;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.NoSuchTableException;
+import org.apache.iceberg.metrics.CommitReport;
+import org.apache.iceberg.metrics.MetricsReport;
+import org.apache.iceberg.metrics.ScanReport;
 import org.apache.iceberg.rest.requests.CreateTableRequest;
+import org.apache.iceberg.rest.requests.FetchScanTasksRequest;
 import org.apache.iceberg.rest.requests.PlanTableScanRequest;
 import org.apache.iceberg.rest.requests.RenameTableRequest;
 import org.apache.iceberg.rest.requests.UpdateTableRequest;
+import org.apache.iceberg.rest.responses.FetchPlanningResultResponse;
+import org.apache.iceberg.rest.responses.FetchScanTasksResponse;
 import org.apache.iceberg.rest.responses.ListTablesResponse;
 import org.apache.iceberg.rest.responses.LoadCredentialsResponse;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
@@ -37,6 +45,18 @@ import org.apache.iceberg.rest.responses.PlanTableScanResponse;
  * tables.
  */
 public interface IcebergTableOperationDispatcher {
+
+  /**
+   * Reads the current table UUID for registration cleanup.
+   *
+   * @param context the request context
+   * @param table the Iceberg identifier
+   * @return the table UUID, or null for legacy metadata without a UUID
+   */
+  @Nullable
+  default String tableUuid(IcebergRequestContext context, TableIdentifier table) {
+    return loadTable(context, table).tableMetadata().uuid();
+  }
 
   /**
    * Creates a new Iceberg table.
@@ -100,6 +120,41 @@ public interface IcebergTableOperationDispatcher {
   boolean tableExists(IcebergRequestContext context, TableIdentifier tableIdentifier);
 
   /**
+   * Checks that a metrics report can be recorded for an Iceberg table: the table must exist and the
+   * report must name it.
+   *
+   * @param context Iceberg REST request context information.
+   * @param tableIdentifier The Iceberg table identifier from the request path.
+   * @param report The metrics report sent by the client.
+   * @throws NoSuchTableException if the table does not exist.
+   * @throws IllegalArgumentException if the report is of an unsupported type or names another
+   *     table.
+   */
+  default void checkTableMetricsReport(
+      IcebergRequestContext context, TableIdentifier tableIdentifier, MetricsReport report) {
+    if (!tableExists(context, tableIdentifier)) {
+      throw new NoSuchTableException("Table %s not found", tableIdentifier);
+    }
+    String reportedTableName;
+    if (report instanceof CommitReport) {
+      reportedTableName = ((CommitReport) report).tableName();
+    } else if (report instanceof ScanReport) {
+      reportedTableName = ((ScanReport) report).tableName();
+    } else {
+      throw new IllegalArgumentException("Unsupported metrics report type");
+    }
+    String tableName = tableIdentifier.name();
+    String qualifiedTableName = tableIdentifier.toString();
+    if (reportedTableName == null
+        || (!tableName.equals(reportedTableName)
+            && !qualifiedTableName.equals(reportedTableName)
+            && !reportedTableName.endsWith("." + qualifiedTableName))) {
+      throw new IllegalArgumentException(
+          "Metrics report table name does not match the requested table");
+    }
+  }
+
+  /**
    * Rename an Iceberg table.
    *
    * @param context Iceberg REST request context information.
@@ -134,6 +189,50 @@ public interface IcebergTableOperationDispatcher {
       IcebergRequestContext context,
       TableIdentifier tableIdentifier,
       PlanTableScanRequest scanRequest);
+
+  /**
+   * Fetch the result of a previously submitted async scan plan.
+   *
+   * <p>When {@link #planTableScan} returns a {@code SUBMITTED} status with a plan ID, clients use
+   * this method to poll for the result.
+   *
+   * @param context Iceberg REST request context information.
+   * @param tableIdentifier The Iceberg table identifier.
+   * @param planId The plan identifier returned by a prior {@link #planTableScan} call.
+   * @return A {@link FetchPlanningResultResponse} containing the current plan status and, when
+   *     complete, the scan tasks.
+   * @throws org.apache.iceberg.exceptions.NoSuchPlanIdException if the plan ID is unknown.
+   */
+  FetchPlanningResultResponse fetchPlanningResult(
+      IcebergRequestContext context, TableIdentifier tableIdentifier, String planId);
+
+  /**
+   * Cancel a previously submitted async scan plan.
+   *
+   * <p>When {@link #planTableScan} returns a {@code SUBMITTED} status with a plan ID, clients use
+   * this method to cancel the in-progress plan.
+   *
+   * @param context Iceberg REST request context information.
+   * @param tableIdentifier The Iceberg table identifier.
+   * @param planId The plan identifier returned by a prior {@link #planTableScan} call.
+   * @throws org.apache.iceberg.exceptions.NoSuchPlanIdException if the plan ID is unknown.
+   */
+  void cancelPlanning(
+      IcebergRequestContext context, TableIdentifier tableIdentifier, String planId);
+
+  /**
+   * Fetch the scan tasks for a {@code plan-task} returned by a prior {@link #planTableScan} call,
+   * completing the second step of the Iceberg REST two-step scan planning protocol.
+   *
+   * @param context Iceberg REST request context information.
+   * @param tableIdentifier The Iceberg table identifier.
+   * @param request The request carrying the {@code plan-task}.
+   * @return A {@link FetchScanTasksResponse} containing the scan tasks for that plan task.
+   */
+  FetchScanTasksResponse fetchScanTasks(
+      IcebergRequestContext context,
+      TableIdentifier tableIdentifier,
+      FetchScanTasksRequest request);
 
   /**
    * Retrieves the metadata file location for a table without loading full table metadata. This is

@@ -60,6 +60,8 @@ public class TestNamespace {
     Assertions.assertThrows(IllegalArgumentException.class, () -> Namespace.fromString(".a"));
     Assertions.assertThrows(IllegalArgumentException.class, () -> Namespace.fromString("a."));
     Assertions.assertThrows(IllegalArgumentException.class, () -> Namespace.fromString("a..b"));
+    Assertions.assertThrows(IllegalArgumentException.class, () -> Namespace.fromString(" "));
+    Assertions.assertThrows(IllegalArgumentException.class, () -> Namespace.fromString("\t"));
   }
 
   @Test

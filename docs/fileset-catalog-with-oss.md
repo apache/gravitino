@@ -46,6 +46,13 @@ underscores while the catalog and the Java client use hyphens.
 | `oss-secret-access-key` | `oss_secret_access_key` | Secret key of the Aliyun OSS service.                                                                                                                                                                                                                                                                      | Yes      |
 | `credential-providers`  | (n/a)                   | The credential provider types, separated by comma. Possible values are `oss-token`, `oss-secret-key`. Setting it enables credential vending, so clients no longer need the credentials above. See [credential vending](./security/credential-vending.md#oss) for the extra properties each provider takes. | No       |
 
+:::note
+`oss-access-key-id` and `oss-secret-access-key` are hidden from the default load/list catalog
+response (`******`). Recover them via the [credential vending API](./security/credential-vending.md)
+(`getCredentials` / `OSSSecretKeyCredential`). Other non-credential secrets use
+`getSecrets` / `GET .../objects/{type}/{fullName}/secrets`.
+:::
+
 Schema and fileset properties are documented on the shared page: see
 [schema properties](./fileset-catalog.md#schema-properties) and
 [fileset properties](./fileset-catalog.md#fileset-properties).
@@ -233,7 +240,7 @@ environment:
 | Environment            | Jar providing the Alibaba Cloud OSS filesystem                                                                                                                                                        |
 |------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | No Hadoop installed    | [`gravitino-aliyun-bundle`](https://mvnrepository.com/artifact/org.apache.gravitino/gravitino-aliyun-bundle), a fat jar bundling the Alibaba Cloud OSS filesystem implementation and its dependencies |
-| Hadoop already present | `hadoop-aliyun-${hadoop-version}.jar`, `aliyun-sdk-oss-3.13.0.jar` and `jdom2-2.0.6.jar`, shipped with Hadoop under `${HADOOP_HOME}/share/hadoop/tools/lib`                                           |
+| Hadoop already present | `hadoop-aliyun-${hadoop-version}.jar` and the `aliyun-sdk-oss` and `jdom2` jars it depends on (see below)                                                                                             |
 
 The artifacts in full:
 
@@ -244,10 +251,12 @@ The artifacts in full:
   a "fat" jar that bundles the Gravitino virtual filesystem client and already includes the
   `gravitino-aliyun` functionality. Java and Hadoop-based clients require it to access Gravitino
   filesets.
-- `hadoop-aliyun-${hadoop-version}.jar`, `aliyun-sdk-oss-3.13.0.jar` and `jdom2-2.0.6.jar`: the
-  standard Hadoop dependencies for Alibaba Cloud OSS access, shipped with Hadoop under
-  `${HADOOP_HOME}/share/hadoop/tools/lib`. Supply them yourself when running inside an existing
-  Hadoop environment.
+- `hadoop-aliyun-${hadoop-version}.jar` and the `aliyun-sdk-oss` and `jdom2` jars it depends on:
+  the standard Hadoop dependencies for Alibaba Cloud OSS access. Supply them yourself when running
+  inside an existing Hadoop environment. Hadoop 3.3 ships `hadoop-aliyun`, `aliyun-sdk-oss-3.13.0.jar`
+  and `jdom2-2.0.6.jar` under `${HADOOP_HOME}/share/hadoop/tools/lib`. The Hadoop 3.4.3 binary
+  distribution does not ship them, so download `hadoop-aliyun-3.4.3.jar` and the versions it
+  depends on (`aliyun-sdk-oss-3.13.2.jar` and `jdom2-2.0.6.1.jar`) from Maven Central.
 - [`gravitino-aliyun-${gravitino-version}.jar`](https://mvnrepository.com/artifact/org.apache.gravitino/gravitino-aliyun):
   a "thin" jar carrying only the Aliyun integration code. It is already contained in both jars
   above, so it is not needed as a direct dependency unless you prefer to manage all Hadoop and
@@ -408,7 +417,7 @@ implementations passed with `--jars`. If that happens, add the jars to the Spark
 2. Add these jars to the Hadoop classpath:
 
    - `gravitino-filesystem-hadoop3-runtime-${gravitino-version}.jar`, from Maven Central.
-   - `hadoop-aliyun-${hadoop-version}.jar`, `aliyun-sdk-oss-3.13.0.jar` and `jdom2-2.0.6.jar`, shipped with Hadoop under `${HADOOP_HOME}/share/hadoop/tools/lib`.
+   - `hadoop-aliyun-${hadoop-version}.jar` and the `aliyun-sdk-oss` and `jdom2` jars it depends on. Hadoop 3.3 ships them under `${HADOOP_HOME}/share/hadoop/tools/lib`. Hadoop 3.4.3 does not ship them, so download `hadoop-aliyun-3.4.3.jar`, `aliyun-sdk-oss-3.13.2.jar` and `jdom2-2.0.6.1.jar` from Maven Central.
 
 3. Access the fileset:
 
@@ -420,7 +429,7 @@ ${HADOOP_HOME}/bin/hadoop fs -put /path/to/local/file gvfs://fileset/oss_catalog
 ### GVFS Python client
 
 ```bash
-pip install apache-gravitino==${GRAVITINO_VERSION}
+pip install "apache-gravitino[oss]==${GRAVITINO_VERSION}"
 ```
 
 On top of the [base GVFS configuration](./how-to-use-gvfs.md#configuration-1), pass the Alibaba Cloud OSS

@@ -21,6 +21,7 @@ package org.apache.gravitino;
 import java.io.Serializable;
 import java.util.Map;
 import lombok.Getter;
+import org.apache.gravitino.utils.NameValidationUtils;
 
 /** This interface defines an entity within the Apache Gravitino framework. */
 public interface Entity extends Serializable {
@@ -33,7 +34,7 @@ public interface Entity extends Serializable {
   String SYSTEM_METALAKE_RESERVED_NAME = "system";
 
   /** The system reserved catalog name. */
-  String SYSTEM_CATALOG_RESERVED_NAME = "system";
+  String SYSTEM_CATALOG_RESERVED_NAME = NameValidationUtils.SYSTEM_CATALOG_RESERVED_NAME;
 
   /** The authorization catalog name in the system metalake. */
   String AUTHORIZATION_CATALOG_NAME = "authorization";
@@ -41,50 +42,8 @@ public interface Entity extends Serializable {
   /** The user schema name in the system catalog. */
   String USER_SCHEMA_NAME = "user";
 
-  /**
-   * A virtual schema name used only for {@link org.apache.gravitino.lock.TreeLockUtils} lock paths
-   * when operating on users by Gravitino-assigned id (for example, get/alter/delete-by-id).
-   *
-   * <p>This is not a real metadata schema and does not store entities. It forms part of a synthetic
-   * {@link org.apache.gravitino.NameIdentifier} such as {@code {metalake, system, user-id, <id>}}
-   * so that concurrent operations on the same user id are serialized.
-   */
-  String USER_ID_SCHEMA_NAME = "user-id";
-
-  /**
-   * A virtual schema name used only for {@link org.apache.gravitino.lock.TreeLockUtils} lock paths
-   * when operating on users by external id (for example, get/delete-by-external-id).
-   *
-   * <p>This is not a real metadata schema and does not store entities. It forms part of a synthetic
-   * {@link org.apache.gravitino.NameIdentifier} such as {@code {metalake, system, user-external-id,
-   * <externalId>}} so that concurrent operations on the same external id are serialized without
-   * requiring the Gravitino user name.
-   */
-  String USER_EXTERNAL_ID_SCHEMA_NAME = "user-external-id";
-
   /** The group schema name in the system catalog. */
   String GROUP_SCHEMA_NAME = "group";
-
-  /**
-   * A virtual schema name used only for {@link org.apache.gravitino.lock.TreeLockUtils} lock paths
-   * when operating on groups by Gravitino-assigned id (for example, get/alter/delete-by-id).
-   *
-   * <p>This is not a real metadata schema and does not store entities. It forms part of a synthetic
-   * {@link org.apache.gravitino.NameIdentifier} such as {@code {metalake, system, group-id, <id>}}
-   * so that concurrent operations on the same group id are serialized.
-   */
-  String GROUP_ID_SCHEMA_NAME = "group-id";
-
-  /**
-   * A virtual schema name used only for {@link org.apache.gravitino.lock.TreeLockUtils} lock paths
-   * when operating on groups by external id (for example, get/delete-by-external-id).
-   *
-   * <p>This is not a real metadata schema and does not store entities. It forms part of a synthetic
-   * {@link org.apache.gravitino.NameIdentifier} such as {@code {metalake, system,
-   * group-external-id, <externalId>}} so that concurrent operations on the same external id are
-   * serialized without requiring the Gravitino group name.
-   */
-  String GROUP_EXTERNAL_ID_SCHEMA_NAME = "group-external-id";
 
   /** The role schema name in the system catalog. */
   String ROLE_SCHEMA_NAME = "role";
@@ -101,6 +60,12 @@ public interface Entity extends Serializable {
   String JOB_TEMPLATE_SCHEMA_NAME = "job_template";
 
   String JOB_SCHEMA_NAME = "job";
+
+  /** The domain schema name in the system catalog. */
+  String DOMAIN_SCHEMA_NAME = "domain";
+
+  /** Virtual schema for metalake-wide ontologies. */
+  String ONTOLOGY_SCHEMA_NAME = "ontology";
 
   /** Enumeration defining the types of entities in the Gravitino framework. */
   @Getter
@@ -125,7 +90,12 @@ public interface Entity extends Serializable {
     JOB_TEMPLATE,
     JOB,
     AUDIT,
-    FUNCTION;
+    FUNCTION,
+    DOMAIN,
+    ONTOLOGY,
+    ONTOLOGY_MAPPING,
+    GLOSSARY_TERM,
+    KNOWLEDGE_BASE_ARTICLE;
   }
 
   /**
@@ -134,7 +104,7 @@ public interface Entity extends Serializable {
    * @throws IllegalArgumentException If the validation fails.
    */
   default void validate() throws IllegalArgumentException {
-    fields().forEach(Field::validate);
+    fields().forEach((field, value) -> field.validate(value, type()));
   }
 
   /**

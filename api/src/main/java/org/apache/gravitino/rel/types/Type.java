@@ -131,11 +131,13 @@ public interface Type {
      * should be converted to the catalog's default precision.
      */
     protected static final int DATE_TIME_PRECISION_NOT_SET = -1;
+
     /**
      * Represents the minimum precision range for timestamp, time and other date/time types. The
      * minimum precision is 0, which means second-level precision.
      */
     protected static final int MIN_ALLOWED_PRECISION = 0;
+
     /**
      * Represents the maximum precision allowed for timestamp, time and other date/time types. The
      * maximum precision is 12, which means picosecond-level precision.

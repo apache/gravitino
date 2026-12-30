@@ -18,35 +18,53 @@
  */
 package org.apache.gravitino.catalog.lakehouse.lance;
 
+import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_ALLOW_EXTERNAL_TABLE_PURGE;
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_CREATION_MODE;
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_TABLE_REGISTER;
 import static org.apache.gravitino.rel.Column.DEFAULT_VALUE_NOT_SET;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.Maps;
+import java.io.Closeable;
 import java.io.IOException;
+import java.net.URI;
+import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.EntityStore;
+import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.StringIdentifier;
+import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.catalog.ManagedSchemaOperations;
 import org.apache.gravitino.catalog.ManagedTableOperations;
+import org.apache.gravitino.catalog.lakehouse.generic.GenericCatalogPropertiesMetadata;
 import org.apache.gravitino.connector.GenericColumn;
 import org.apache.gravitino.connector.GenericTable;
 import org.apache.gravitino.connector.SupportsSchemas;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
@@ -65,10 +83,17 @@ import org.apache.gravitino.rel.expressions.distributions.Distribution;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.indexes.Index;
+import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
+import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
 import org.apache.gravitino.storage.IdGenerator;
+import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
+import org.apache.gravitino.utils.ExceptionMessages;
+import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.lance.Dataset;
 import org.lance.ReadOptions;
+import org.lance.Session;
+import org.lance.WriteDatasetBuilder;
 import org.lance.WriteParams;
 import org.lance.index.DistanceType;
 import org.lance.index.IndexOptions;
@@ -79,7 +104,7 @@ import org.lance.schema.ColumnAlteration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-public class LanceTableOperations extends ManagedTableOperations {
+public class LanceTableOperations extends ManagedTableOperations implements Closeable {
   private static final Logger LOG = LoggerFactory.getLogger(LanceTableOperations.class);
 
   /**
@@ -141,7 +166,15 @@ public class LanceTableOperations extends ManagedTableOperations {
 
   private final IdGenerator idGenerator;
 
+  private final ReentrantReadWriteLock sessionLock = new ReentrantReadWriteLock();
+
+  private final Object sessionInitLock = new Object();
+
   private volatile Map<String, String> catalogProperties = Map.of();
+
+  private volatile Session lanceSession;
+
+  private volatile boolean isClosed = false;
 
   public LanceTableOperations(
       EntityStore store, ManagedSchemaOperations schemaOps, IdGenerator idGenerator) {
@@ -166,75 +199,43 @@ public class LanceTableOperations extends ManagedTableOperations {
   }
 
   /**
-   * Sets the catalog properties used to resolve Lance storage defaults at runtime.
+   * Sets the catalog properties used to resolve Lance storage defaults and session cache settings
+   * at runtime. Cache size properties take effect upon the initial creation of the Lance session.
    *
    * @param catalogProperties the catalog properties
    */
   public void setCatalogProperties(Map<String, String> catalogProperties) {
+    // A copy that tolerates a null value, not ImmutableMap.copyOf, which throws on one. Nothing
+    // upstream rejects a catalog property whose value is null, and the generic catalog hands this
+    // map on unchanged, so copying it strictly here would fail every table operation on such a
+    // catalog rather than the one property that is null.
     this.catalogProperties =
-        catalogProperties == null ? Map.of() : ImmutableMap.copyOf(catalogProperties);
+        catalogProperties == null
+            ? Map.of()
+            : Collections.unmodifiableMap(Maps.newHashMap(catalogProperties));
+  }
+
+  /** Closes the Lance session cache and releases associated native memory. */
+  @Override
+  public void close() {
+    sessionLock.writeLock().lock();
+    try {
+      isClosed = true;
+      if (lanceSession != null && !lanceSession.isClosed()) {
+        try {
+          lanceSession.close();
+        } catch (Exception e) {
+          LOG.warn("Failed to close Lance session", e);
+        }
+      }
+    } finally {
+      sessionLock.writeLock().unlock();
+    }
   }
 
   @Override
   public Table loadTable(NameIdentifier ident) throws NoSuchTableException {
-    Table table = super.loadTable(ident);
-    // Spark staged create can write the actual schema only to the Lance dataset path. Refresh
-    // Gravitino metadata when the stored table is declared-only, empty, or configured to track
-    // Lance dataset versions.
-    boolean declaredOnly = isDeclaredOnly(table);
-    boolean emptySchema = table.columns().length == 0;
-    SchemaRefreshMode refreshMode = schemaRefreshMode();
-    if (!declaredOnly && !emptySchema && refreshMode == SchemaRefreshMode.DECLARED_AND_EMPTY) {
-      return table;
-    }
-    // Empty-schema table that was already confirmed against a stored version: skip the dataset
-    // open. The stored lance.version acts as a "checked at this version" marker written on the
-    // first confirmation. VERSION_CHECK mode does not take this shortcut — it opens the dataset
-    // every time to compare the current version.
-    if (!declaredOnly
-        && emptySchema
-        && StringUtils.isNotBlank(table.properties().get(LanceConstants.LANCE_TABLE_VERSION))
-        && refreshMode == SchemaRefreshMode.DECLARED_AND_EMPTY) {
-      return table;
-    }
-
-    String location = table.properties().get(Table.PROPERTY_LOCATION);
-    if (StringUtils.isBlank(location)) {
-      return table;
-    }
-
-    Map<String, String> storageOptions =
-        LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, table.properties());
-    Column[] columns;
-    long datasetVersion;
-    try (Dataset dataset = openDataset(location, storageOptions)) {
-      datasetVersion = dataset.version();
-      if (refreshMode == SchemaRefreshMode.VERSION_CHECK
-          && !declaredOnly
-          && !isDatasetVersionChanged(table, datasetVersion)) {
-        return table;
-      }
-      columns = extractColumns(dataset.getSchema());
-    } catch (Exception e) {
-      LOG.debug(
-          "Failed to load Lance schema from location {} for table {}. Return stored metadata.",
-          location,
-          ident,
-          e);
-      return table;
-    }
-
-    if (columns.length == 0) {
-      // Dataset is genuinely empty: record the checked version so future DECLARED_AND_EMPTY loads
-      // can skip the dataset open (see the early-return above). Declared tables are excluded
-      // because their lance.declared flag is the authoritative "not yet written" signal.
-      if (!declaredOnly) {
-        return recordCheckedEmptyVersion(ident, datasetVersion);
-      }
-      return table;
-    }
-
-    return repairTableMetadata(ident, columns, datasetVersion);
+    return loadTableInternal(ident, false);
   }
 
   @Override
@@ -269,22 +270,26 @@ public class LanceTableOperations extends ManagedTableOperations {
           !register, "EXIST_OK mode is not supported for register operation");
 
       try {
-        return super.loadTable(ident);
+        Table table = super.loadTable(ident);
+        validateLanceTable(ident, table);
+        return table;
       } catch (NoSuchTableException e) {
         // Table doesn't exist, proceed with creation
       }
     }
 
-    // Handle OVERWRITE mode - drop existing table if present
-    if (mode == CreationMode.OVERWRITE) {
-      if (register) {
-        dropTable(ident);
-      } else {
-        purgeTable(ident);
+    if (register && mode == CreationMode.CREATE) {
+      // Check metadata before accessing storage so an existing name consistently reports a
+      // conflict. The final strict insert still detects a concurrent registration.
+      try {
+        if (store().exists(ident, Entity.EntityType.TABLE)) {
+          throw new TableAlreadyExistsException("Table %s already exists", ident);
+        }
+      } catch (IOException e) {
+        throw ExceptionMessages.wrap("Failed to check existence of table " + ident, e);
       }
     }
 
-    // Now create the table (for all modes after handling above)
     return createTableInternal(
         ident,
         columns,
@@ -294,6 +299,7 @@ public class LanceTableOperations extends ManagedTableOperations {
         distribution,
         sortOrders,
         indexes,
+        mode,
         register,
         location);
   }
@@ -302,7 +308,21 @@ public class LanceTableOperations extends ManagedTableOperations {
   public Table alterTable(NameIdentifier ident, TableChange... changes)
       throws NoSuchSchemaException, TableAlreadyExistsException {
 
-    Table loadedTable = super.loadTable(ident);
+    // Hydrate an empty stored schema before changing the dataset. Otherwise this method can write
+    // the latest lance.version while leaving columns empty, making that incomplete metadata look
+    // like a zero-column schema already confirmed at the same version.
+    Table loadedTable = loadTableInternal(ident, true);
+    boolean unhydratedSchema =
+        isDeclaredOnly(loadedTable)
+            || (loadedTable.columns().length == 0
+                && StringUtils.isBlank(
+                    loadedTable.properties().get(LanceConstants.LANCE_TABLE_VERSION)));
+    if (unhydratedSchema) {
+      throw new IllegalStateException(
+          "Cannot alter Lance table "
+              + ident
+              + " because its dataset schema is not initialized or could not be loaded");
+    }
     long version = handleLanceTableChange(loadedTable, changes);
     // After making changes to the Lance dataset, we need to update the table metadata in
     // Gravitino. If there's any failure during this process, the code will throw an exception
@@ -319,10 +339,8 @@ public class LanceTableOperations extends ManagedTableOperations {
       // Use super.loadTable to avoid triggering an unnecessary schema-refresh (which may open the
       // dataset) for a table that is about to be deleted anyway.
       Table table = super.loadTable(ident);
-      boolean external =
-          Optional.ofNullable(table.properties().get(Table.PROPERTY_EXTERNAL))
-              .map(Boolean::parseBoolean)
-              .orElse(false);
+      validateLanceTable(ident, table);
+      boolean external = checkPurgeAllowed(table.properties());
 
       // NOTE: the two steps below (metadata removal and dataset deletion) are NOT atomic.
       // If the process crashes between them, the entity-store record will be gone but the
@@ -345,8 +363,14 @@ public class LanceTableOperations extends ManagedTableOperations {
 
     } catch (NoSuchTableException e) {
       return false;
+    } catch (IllegalArgumentException | UnsupportedOperationException e) {
+      throw e;
+    } catch (OptimisticLockException e) {
+      // The table metadata conflicted with a concurrent writer, e.g. a lock wait timeout, and was
+      // not changed, so the dataset is kept and the operation can be retried.
+      throw e;
     } catch (Exception e) {
-      throw new RuntimeException("Failed to purge Lance dataset for table " + ident, e);
+      throw ExceptionMessages.wrap("Failed to purge Lance dataset for table " + ident, e);
     }
   }
 
@@ -355,10 +379,8 @@ public class LanceTableOperations extends ManagedTableOperations {
     try {
       // Use super.loadTable to skip schema-refresh overhead when dropping.
       Table table = super.loadTable(ident);
-      boolean external =
-          Optional.ofNullable(table.properties().get(Table.PROPERTY_EXTERNAL))
-              .map(Boolean::parseBoolean)
-              .orElse(false);
+      validateLanceTable(ident, table);
+      boolean external = LancePropertiesUtils.isExternalTable(table.properties());
 
       // NOTE: the two steps below (metadata removal and dataset deletion) are NOT atomic.
       // If the process crashes between them, the entity-store record will be gone but the
@@ -379,8 +401,14 @@ public class LanceTableOperations extends ManagedTableOperations {
 
     } catch (NoSuchTableException e) {
       return false;
+    } catch (IllegalArgumentException e) {
+      throw e;
+    } catch (OptimisticLockException e) {
+      // The table metadata conflicted with a concurrent writer, e.g. a lock wait timeout, and was
+      // not changed, so the dataset is kept and the operation can be retried.
+      throw e;
     } catch (Exception e) {
-      throw new RuntimeException("Failed to drop Lance dataset for table " + ident, e);
+      throw ExceptionMessages.wrap("Failed to drop Lance dataset for table " + ident, e);
     }
   }
 
@@ -398,13 +426,19 @@ public class LanceTableOperations extends ManagedTableOperations {
           && e.getMessage().contains("Not found:")) {
         LOG.warn("Lance dataset at {} was already deleted, skipping.", location);
       } else {
-        throw new RuntimeException("Failed to delete Lance dataset at " + location, e);
+        throw ExceptionMessages.wrap("Failed to delete Lance dataset at " + location, e);
       }
     }
   }
 
-  // Package-private for testing
-  Table createTableInternal(
+  private static void validateLanceTable(NameIdentifier ident, Table table) {
+    if (!LancePropertiesUtils.isLanceTableFormat(
+        table.properties().get(Table.PROPERTY_TABLE_FORMAT))) {
+      throw new IllegalArgumentException("Table is not a Lance table: " + ident);
+    }
+  }
+
+  private Table createTableInternal(
       NameIdentifier ident,
       Column[] columns,
       String comment,
@@ -413,41 +447,44 @@ public class LanceTableOperations extends ManagedTableOperations {
       Distribution distribution,
       SortOrder[] sortOrders,
       Index[] indexes,
+      CreationMode mode,
       boolean register,
       String location)
       throws NoSuchSchemaException, TableAlreadyExistsException {
 
+    // Capture and validate the target before any storage I/O, including registration validation.
+    Optional<TableEntity> existing =
+        mode == CreationMode.OVERWRITE ? findTable(ident) : Optional.empty();
+    existing.ifPresent(target -> validateOverwriteTarget(target, register));
     if (register) {
-      // Currently, register operation does not read the schema from the underlying Lance dataset.
-      // So we can't get the version of the dataset here.
-      return super.createTable(
-          ident, columns, comment, properties, partitions, distribution, sortOrders, indexes);
+      validateExistingDatasetLocation(ident, location, properties);
+      properties = LancePropertiesUtils.normalizeTableProperties(properties);
     }
-
-    // Check whether it's a metadata-only declare table operation.
-    boolean declaredOnly =
-        Optional.ofNullable(properties.get(LanceConstants.LANCE_TABLE_DECLARED))
-            .map(Boolean::parseBoolean)
-            .orElse(false);
-    if (declaredOnly) {
-      // For declare table, we just create the table metadata in Gravitino without creating the
-      // underlying Lance dataset.
+    if (existing.isPresent()) {
+      return replaceTable(
+          existing.get(),
+          columns,
+          comment,
+          properties,
+          partitions,
+          distribution,
+          sortOrders,
+          indexes,
+          register,
+          location);
+    }
+    if (register || isDeclaredOnly(properties)) {
       return super.createTable(
           ident, columns, comment, properties, partitions, distribution, sortOrders, indexes);
     }
 
     Map<String, String> storageProps =
         LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, properties);
-    try (Dataset ignored =
-        Dataset.write()
-            .schema(convertColumnsToArrowSchema(columns))
-            .uri(location)
-            .mode(WriteParams.WriteMode.CREATE)
-            .storageOptions(storageProps)
-            .execute()) {
-      // Only create the table metadata in Gravitino after the Lance dataset is successfully
-      // created.
-      long datasetVersion = ignored.version();
+    WriteDatasetBuilder builder = prepareDataset(location, columns, storageProps);
+    // Only registration conflicts should trigger cleanup of a dataset we created.
+    Dataset dataset = writeDataset(location, builder);
+    try (dataset) {
+      long datasetVersion = dataset.version();
       Map<String, String> updatedProperties =
           ImmutableMap.<String, String>builder()
               .putAll(properties)
@@ -462,33 +499,161 @@ public class LanceTableOperations extends ManagedTableOperations {
           distribution,
           sortOrders,
           indexes);
-    } catch (NoSuchSchemaException e) {
+    } catch (NoSuchSchemaException | IllegalArgumentException e) {
       throw e;
-    } catch (TableAlreadyExistsException e) {
-      // If the table metadata already exists, but the underlying lance table was just created
-      // successfully, we need to clean up the created lance table to avoid orphaned datasets.
-      Dataset.drop(location, storageProps);
+    } catch (TableAlreadyExistsException | OptimisticLockException e) {
+      // Metadata registration failed after creating the dataset. Attempt to remove it so a retry
+      // can create it again; if cleanup fails, retain the registration error and cleanup failure.
+      try {
+        Dataset.drop(location, storageProps);
+      } catch (Exception dropFailure) {
+        // JNI can throw checked exceptions even though Dataset.drop declares none.
+        LOG.warn(
+            "Failed to drop the Lance dataset at {} after metadata registration failed",
+            location,
+            dropFailure);
+        e.addSuppressed(dropFailure);
+      }
       throw e;
+    } catch (Exception e) {
+      throw ExceptionMessages.wrap("Failed to create Lance dataset at location " + location, e);
+    }
+  }
+
+  @VisibleForTesting
+  Dataset writeDataset(String location, WriteDatasetBuilder builder) {
+    try {
+      return builder.execute();
     } catch (IllegalArgumentException e) {
-      if (e.getMessage().contains("Dataset already exists")) {
+      // Only the native writer signals a dataset conflict through this message.
+      if (e.getMessage() != null && e.getMessage().contains("Dataset already exists")) {
         throw new TableAlreadyExistsException(
             e, "Lance dataset already exists at location %s", location);
       }
       throw e;
     } catch (Exception e) {
-      throw new RuntimeException("Failed to create Lance dataset at location " + location, e);
+      throw ExceptionMessages.wrap("Failed to create Lance dataset at location " + location, e);
     }
   }
 
+  /**
+   * Creates an empty Lance dataset for the columns. The Lance file format version is chosen from
+   * the blob columns, because blob v2 and legacy blob each require a different version.
+   */
+  @VisibleForTesting
+  Dataset createDataset(String location, Column[] columns, Map<String, String> storageOptions) {
+    return writeDataset(location, prepareDataset(location, columns, storageOptions));
+  }
+
+  private WriteDatasetBuilder prepareDataset(
+      String location, Column[] columns, Map<String, String> storageOptions) {
+    Schema schema = convertColumnsToArrowSchema(columns);
+    WriteDatasetBuilder builder =
+        Dataset.write()
+            .schema(schema)
+            .uri(location)
+            .mode(WriteParams.WriteMode.CREATE)
+            .storageOptions(storageOptions);
+    LanceDataTypeConverter.requiredFileFormatVersion(schema.getFields())
+        .ifPresent(builder::dataStorageVersion);
+    return builder;
+  }
+
   private Schema convertColumnsToArrowSchema(Column[] columns) {
-    List<Field> fields =
-        Arrays.stream(columns)
-            .map(
-                col ->
-                    LanceDataTypeConverter.CONVERTER.toArrowField(
-                        col.name(), col.dataType(), col.nullable()))
-            .collect(Collectors.toList());
+    List<Field> fields = new ArrayList<>(columns.length);
+    for (Column column : columns) {
+      try {
+        Field field =
+            LanceDataTypeConverter.CONVERTER.toArrowField(
+                column.name(), column.dataType(), column.nullable());
+        validateLanceField(field);
+        fields.add(field);
+      } catch (UnsupportedOperationException e) {
+        throw new IllegalArgumentException(
+            "Unsupported Lance type for column " + column.name() + ": " + e.getMessage(), e);
+      }
+    }
     return new Schema(fields);
+  }
+
+  private static void validateLanceField(Field field) {
+    // Arrow can represent year-month intervals, but Lance rejects them on write.
+    if (field.getType() instanceof ArrowType.Interval) {
+      throw new IllegalArgumentException(
+          "Lance does not support interval_year for field " + field.getName());
+    }
+    field.getChildren().forEach(LanceTableOperations::validateLanceField);
+  }
+
+  private Table loadTableInternal(NameIdentifier ident, boolean forAlter) {
+    TableEntity observed =
+        findTable(ident)
+            .orElseThrow(() -> new NoSuchTableException("Table %s does not exist", ident));
+    Table table = toGenericTable(observed);
+    // Spark staged create can write the actual schema only to the Lance dataset path. Refresh
+    // Gravitino metadata when the stored table is declared-only, empty, or configured to track
+    // Lance dataset versions.
+    boolean declaredOnly = isDeclaredOnly(table);
+    boolean emptySchema = table.columns().length == 0;
+    SchemaRefreshMode refreshMode = schemaRefreshMode();
+    if (!declaredOnly && !emptySchema && refreshMode == SchemaRefreshMode.DECLARED_AND_EMPTY) {
+      return table;
+    }
+    // Empty-schema table that was already confirmed against a stored version: skip the dataset
+    // open during ordinary loads. An alter must recheck it so an externally initialized schema is
+    // hydrated before the latest dataset version is persisted.
+    if (!forAlter
+        && !declaredOnly
+        && emptySchema
+        && StringUtils.isNotBlank(table.properties().get(LanceConstants.LANCE_TABLE_VERSION))
+        && refreshMode == SchemaRefreshMode.DECLARED_AND_EMPTY) {
+      return table;
+    }
+
+    String location = table.properties().get(Table.PROPERTY_LOCATION);
+    if (StringUtils.isBlank(location)) {
+      return table;
+    }
+
+    Map<String, String> storageOptions =
+        LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, table.properties());
+    Column[] columns;
+    long datasetVersion;
+    try (Dataset dataset = openDataset(location, storageOptions)) {
+      datasetVersion = dataset.version();
+      if (refreshMode == SchemaRefreshMode.VERSION_CHECK
+          && !declaredOnly
+          && !(forAlter && emptySchema)
+          && !isDatasetVersionChanged(table, datasetVersion)) {
+        return table;
+      }
+      columns = extractColumns(dataset.getSchema());
+    } catch (Exception e) {
+      if (forAlter) {
+        throw new IllegalStateException(
+            ExceptionMessages.withCause(
+                "Failed to load Lance schema before altering table " + ident, e),
+            e);
+      }
+      LOG.debug(
+          "Failed to load Lance schema from location {} for table {}. Return stored metadata.",
+          location,
+          ident,
+          e);
+      return table;
+    }
+
+    if (columns.length == 0) {
+      // Dataset is genuinely empty: record the checked version so future DECLARED_AND_EMPTY loads
+      // can skip the dataset open (see the early-return above). Declared tables are excluded
+      // because their lance.declared flag is the authoritative "not yet written" signal.
+      if (!declaredOnly) {
+        return recordCheckedEmptyVersion(observed, storageOptions, datasetVersion);
+      }
+      return table;
+    }
+
+    return repairTableMetadata(observed, storageOptions, columns, datasetVersion);
   }
 
   private SchemaRefreshMode schemaRefreshMode() {
@@ -539,11 +704,17 @@ public class LanceTableOperations extends ManagedTableOperations {
         .toArray(Column[]::new);
   }
 
-  private Table repairTableMetadata(NameIdentifier ident, Column[] columns, long datasetVersion) {
+  private Table repairTableMetadata(
+      TableEntity observed,
+      Map<String, String> storageOptions,
+      Column[] columns,
+      long datasetVersion) {
+    NameIdentifier ident = observed.nameIdentifier();
     try {
       TableEntity tableEntity =
           updateTableWithCasRetry(
-              ident,
+              observed,
+              storageOptions,
               current -> {
                 if (!needsSchemaRefresh(current, datasetVersion)) {
                   return current;
@@ -554,9 +725,9 @@ public class LanceTableOperations extends ManagedTableOperations {
     } catch (NoSuchEntityException e) {
       throw new NoSuchTableException(e, "Table %s does not exist", ident);
     } catch (EntityAlreadyExistsException e) {
-      throw new IllegalArgumentException("Failed to repair table " + ident, e);
+      throw ExceptionMessages.illegalArgument("Failed to repair table " + ident, e);
     } catch (IOException e) {
-      throw new RuntimeException("Failed to repair table " + ident, e);
+      throw ExceptionMessages.wrap("Failed to repair table " + ident, e);
     }
   }
 
@@ -565,16 +736,39 @@ public class LanceTableOperations extends ManagedTableOperations {
    *
    * <p>Two concurrent loads can both read the old metadata. The first update wins; the second gets
    * {@link OptimisticLockException}. Repair is safe to run more than once, so the loser waits
-   * briefly, reads the winner's latest row, and tries again. Ordinary IO failures are not safe to
-   * retry here and are returned immediately.
+   * briefly and retries. If the snapshot or storage options changed, keep the current row and leave
+   * any refresh to a subsequent load. Lock wait timeouts are returned immediately: each attempt has
+   * already consumed the backend's lock wait budget. Ordinary IO failures are not safe to retry
+   * here and are returned immediately.
    */
   private TableEntity updateTableWithCasRetry(
-      NameIdentifier ident, Function<TableEntity, TableEntity> updater) throws IOException {
+      TableEntity observed,
+      Map<String, String> storageOptions,
+      Function<TableEntity, TableEntity> updater)
+      throws IOException {
+    NameIdentifier ident = observed.nameIdentifier();
     OptimisticLockException lastConflict = null;
     for (int attempt = 1; attempt <= REPAIR_UPDATE_MAX_ATTEMPTS; attempt++) {
       try {
-        return store.update(ident, TableEntity.class, Entity.EntityType.TABLE, updater);
+        return store.update(
+            ident,
+            TableEntity.class,
+            Entity.EntityType.TABLE,
+            current -> {
+              // Overwrite retains the table ID. Even on a retry, a dataset read is valid only for
+              // the original snapshot and effective storage options (including catalog defaults).
+              if (!observed.equals(current)
+                  || !storageOptions.equals(
+                      LancePropertiesUtils.resolveLanceStorageOptions(
+                          catalogProperties, current.properties()))) {
+                return current;
+              }
+              return updater.apply(current);
+            });
       } catch (OptimisticLockException e) {
+        if (ExceptionUtils.isLockWaitTimeout(e)) {
+          throw e;
+        }
         lastConflict = e;
         LOG.debug(
             "Optimistic-lock conflict updating table {} metadata (attempt {}/{}), {}",
@@ -617,11 +811,14 @@ public class LanceTableOperations extends ManagedTableOperations {
     }
   }
 
-  private Table recordCheckedEmptyVersion(NameIdentifier ident, long datasetVersion) {
+  private Table recordCheckedEmptyVersion(
+      TableEntity observed, Map<String, String> storageOptions, long datasetVersion) {
+    NameIdentifier ident = observed.nameIdentifier();
     try {
       TableEntity tableEntity =
           updateTableWithCasRetry(
-              ident,
+              observed,
+              storageOptions,
               current -> {
                 if (!isDatasetVersionChanged(current.properties(), datasetVersion)) {
                   return current;
@@ -657,9 +854,10 @@ public class LanceTableOperations extends ManagedTableOperations {
     } catch (NoSuchEntityException e) {
       throw new NoSuchTableException(e, "Table %s does not exist", ident);
     } catch (EntityAlreadyExistsException e) {
-      throw new IllegalArgumentException("Failed to record empty version for table " + ident, e);
+      throw ExceptionMessages.illegalArgument(
+          "Failed to record empty version for table " + ident, e);
     } catch (IOException e) {
-      throw new RuntimeException("Failed to record empty version for table " + ident, e);
+      throw ExceptionMessages.wrap("Failed to record empty version for table " + ident, e);
     }
   }
 
@@ -675,38 +873,73 @@ public class LanceTableOperations extends ManagedTableOperations {
     updatedProperties.put(LanceConstants.LANCE_TABLE_VERSION, String.valueOf(datasetVersion));
     updatedProperties.remove(LanceConstants.LANCE_TABLE_DECLARED);
 
-    AuditInfo columnAuditInfo =
-        AuditInfo.builder()
-            .withCreator(PrincipalUtils.getCurrentPrincipal().getName())
-            .withCreateTime(Instant.now())
-            .build();
-    List<ColumnEntity> columnEntities =
-        IntStream.range(0, columns.length)
-            .mapToObj(
-                i ->
-                    ColumnEntity.toColumnEntity(
-                        columns[i], i, idGenerator.nextId(), columnAuditInfo))
-            .collect(Collectors.toList());
-
     return TableEntity.builder()
         .withId(tableEntity.id())
         .withName(tableEntity.name())
         .withNamespace(tableEntity.namespace())
         .withComment(tableEntity.comment())
-        .withColumns(columnEntities)
+        .withColumns(replacementColumns(tableEntity, columns, true))
         .withProperties(updatedProperties)
         .withPartitioning(tableEntity.partitioning())
         .withDistribution(tableEntity.distribution())
         .withSortOrders(tableEntity.sortOrders())
         .withIndexes(tableEntity.indexes())
-        .withAuditInfo(
-            AuditInfo.builder()
-                .withCreator(tableEntity.auditInfo().creator())
-                .withCreateTime(tableEntity.auditInfo().createTime())
-                .withLastModifier(PrincipalUtils.getCurrentPrincipal().getName())
-                .withLastModifiedTime(Instant.now())
-                .build())
+        .withAuditInfo(modifiedAudit(tableEntity))
         .build();
+  }
+
+  private AuditInfo modifiedAudit(TableEntity tableEntity) {
+    return AuditInfo.builder()
+        .withCreator(tableEntity.auditInfo().creator())
+        .withCreateTime(tableEntity.auditInfo().createTime())
+        .withLastModifier(PrincipalUtils.getCurrentPrincipal().getName())
+        .withLastModifiedTime(Instant.now())
+        .build();
+  }
+
+  private List<ColumnEntity> replacementColumns(
+      TableEntity tableEntity, Column[] columns, boolean preserveExistingComment) {
+    if (columns == null) {
+      return Collections.emptyList();
+    }
+    AuditInfo columnAuditInfo =
+        AuditInfo.builder()
+            .withCreator(PrincipalUtils.getCurrentPrincipal().getName())
+            .withCreateTime(Instant.now())
+            .build();
+    // Tags, owners and privileges are attached to a column by id, so a column that is still in the
+    // table keeps its id. Schema refresh from a dataset also preserves existing comments, which
+    // Arrow does not carry; an explicit overwrite replaces comments with the incoming definition.
+    Map<String, ColumnEntity> existingColumns =
+        tableEntity.columns().stream()
+            .collect(
+                Collectors.toMap(
+                    ColumnEntity::name, Function.identity(), (first, second) -> first));
+    return IntStream.range(0, columns.length)
+        .mapToObj(
+            i -> {
+              ColumnEntity.validateCommentForWrite(columns[i].name(), columns[i].comment());
+              ColumnEntity existing = existingColumns.remove(columns[i].name());
+              if (existing == null) {
+                return ColumnEntity.toColumnEntity(
+                    columns[i], i, idGenerator.nextId(), columnAuditInfo);
+              }
+              return ColumnEntity.builder()
+                  .withId(existing.id())
+                  .withName(columns[i].name())
+                  .withPosition(i)
+                  .withDataType(columns[i].dataType())
+                  .withComment(
+                      columns[i].comment() != null || !preserveExistingComment
+                          ? columns[i].comment()
+                          : existing.comment())
+                  .withNullable(columns[i].nullable())
+                  .withAutoIncrement(columns[i].autoIncrement())
+                  .withDefaultValue(columns[i].defaultValue())
+                  .withAuditInfo((AuditInfo) existing.auditInfo())
+                  .build();
+            })
+        .collect(Collectors.toList());
   }
 
   private GenericTable toGenericTable(TableEntity tableEntity) {
@@ -714,7 +947,10 @@ public class LanceTableOperations extends ManagedTableOperations {
         .withName(tableEntity.name())
         .withComment(tableEntity.comment())
         .withColumns(
-            tableEntity.columns().stream().map(this::toGenericColumn).toArray(Column[]::new))
+            tableEntity.columns().stream()
+                .sorted(Comparator.comparingInt(ColumnEntity::position))
+                .map(this::toGenericColumn)
+                .toArray(Column[]::new))
         .withProperties(tableEntity.properties())
         .withAuditInfo(tableEntity.auditInfo())
         .withSortOrders(tableEntity.sortOrders())
@@ -746,13 +982,28 @@ public class LanceTableOperations extends ManagedTableOperations {
    * @return the new version id of the Lance dataset after applying the changes
    */
   long handleLanceTableChange(Table table, TableChange[] changes) {
+    // Reject what Lance cannot apply before opening the dataset, so a change that fails these
+    // checks does not leave the changes before it applied to the dataset but not to the metadata.
+    validateLanceTableChanges(changes);
     String location = table.properties().get(Table.PROPERTY_LOCATION);
     Map<String, String> storageOptions =
         LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, table.properties());
     try (Dataset dataset = openDataset(location, storageOptions)) {
-      for (TableChange change : changes) {
-        if (change instanceof TableChange.DeleteColumn deleteColumn) {
-          dataset.dropColumns(List.of(String.join(".", deleteColumn.fieldName())));
+      List<TableChange> changesToApply =
+          Arrays.stream(changes).anyMatch(change -> change instanceof TableChange.ColumnChange)
+              ? validateLanceColumnNames(dataset, changes)
+              : Arrays.asList(changes);
+      for (TableChange change : changesToApply) {
+        if (change instanceof TableChange.AddColumn addColumn) {
+          String columnName = addColumn.fieldName()[0];
+
+          Field field =
+              LanceDataTypeConverter.CONVERTER.toArrowField(
+                  columnName, addColumn.getDataType(), true);
+          LanceDataTypeConverter.checkFileFormatVersion(field, dataset.getLanceFileFormatVersion());
+          dataset.addColumns(List.of(field));
+        } else if (change instanceof TableChange.DeleteColumn deleteColumn) {
+          dataset.dropColumns(List.of(deleteColumn.fieldName()[0]));
         } else if (change instanceof TableChange.AddIndex addIndex) {
           IndexType indexType = IndexType.valueOf(addIndex.getType().name());
           IndexParams indexParams = getIndexParamsByIndexType(indexType);
@@ -768,24 +1019,98 @@ public class LanceTableOperations extends ManagedTableOperations {
                   .build());
         } else if (change instanceof TableChange.RenameColumn renameColumn) {
           ColumnAlteration lanceColumnAlter =
-              new ColumnAlteration.Builder(String.join(".", renameColumn.fieldName()))
+              new ColumnAlteration.Builder(renameColumn.fieldName()[0])
                   .rename(renameColumn.getNewName())
                   .build();
           dataset.alterColumns(List.of(lanceColumnAlter));
-        } else {
-          // Currently, only column drop/rename and index addition are supported.
-          // TODO: Support change column type once we have a clear knowledge about the means of
-          // castTo in Lance.
-          throw new UnsupportedOperationException(
-              "Unsupported changes to lance table: " + change.getClass().getSimpleName());
         }
       }
       return dataset.getVersion().getId();
     } catch (RuntimeException e) {
       throw e;
     } catch (Exception e) {
-      throw new RuntimeException(
+      throw ExceptionMessages.wrap(
           "Failed to handle alterations to Lance dataset at location " + location, e);
+    }
+  }
+
+  private static List<TableChange> validateLanceColumnNames(
+      Dataset dataset, TableChange[] changes) {
+    // Use the dataset schema, including out-of-band changes, and validate the whole ordered
+    // request before applying any changes. A late name conflict must not leave earlier edits.
+    Set<String> columnNames =
+        dataset.getSchema().getFields().stream().map(Field::getName).collect(Collectors.toSet());
+    List<TableChange> changesToApply = new ArrayList<>(changes.length);
+    for (TableChange change : changes) {
+      if (change instanceof TableChange.AddColumn addColumn) {
+        String name = addColumn.fieldName()[0];
+        Preconditions.checkArgument(columnNames.add(name), "Column already exists: %s", name);
+      } else if (change instanceof TableChange.DeleteColumn deleteColumn) {
+        String name = deleteColumn.fieldName()[0];
+        boolean exists = columnNames.remove(name);
+        Preconditions.checkArgument(
+            exists || Boolean.TRUE.equals(deleteColumn.getIfExists()),
+            "Column does not exist: %s",
+            name);
+        if (!exists) {
+          // Honor ifExists before reaching Lance, whose dropColumns rejects missing fields.
+          continue;
+        }
+      } else if (change instanceof TableChange.RenameColumn renameColumn) {
+        String oldName = renameColumn.fieldName()[0];
+        String newName = renameColumn.getNewName();
+        Preconditions.checkArgument(
+            columnNames.remove(oldName), "Column does not exist: %s", oldName);
+        Preconditions.checkArgument(columnNames.add(newName), "Column already exists: %s", newName);
+      }
+      changesToApply.add(change);
+    }
+    return changesToApply;
+  }
+
+  private static void validateLanceTableChanges(TableChange[] changes) {
+    for (TableChange change : changes) {
+      if (change instanceof TableChange.AddColumn addColumn) {
+        String[] fieldName = addColumn.fieldName();
+        Preconditions.checkArgument(
+            fieldName.length == 1,
+            "Lance only supports adding top-level columns: %s",
+            String.join(".", fieldName));
+        String columnName = fieldName[0];
+        Preconditions.checkArgument(
+            addColumn.isNullable(),
+            "Lance only supports adding nullable columns because existing rows are backfilled "
+                + "with null: %s",
+            columnName);
+        Preconditions.checkArgument(
+            TableChange.ColumnPosition.defaultPos().equals(addColumn.getPosition()),
+            "Lance only supports appending new columns: %s",
+            columnName);
+        Preconditions.checkArgument(
+            !addColumn.isAutoIncrement(),
+            "Lance does not support adding auto-increment columns: %s",
+            columnName);
+        Preconditions.checkArgument(
+            addColumn.getDefaultValue() == null
+                || addColumn.getDefaultValue().equals(DEFAULT_VALUE_NOT_SET),
+            "Lance does not support default values when adding columns: %s",
+            columnName);
+      } else if (change instanceof TableChange.DeleteColumn
+          || change instanceof TableChange.RenameColumn) {
+        String[] fieldName = ((TableChange.ColumnChange) change).fieldName();
+        // Gravitino stores a Lance table's columns as top-level columns only, so a nested change
+        // applied to the dataset could not be recorded in the metadata.
+        Preconditions.checkArgument(
+            fieldName.length == 1,
+            "Lance only supports dropping or renaming top-level columns: %s",
+            String.join(".", fieldName));
+      } else if (!(change instanceof TableChange.AddIndex)) {
+        // Currently, only column add/drop/rename and index addition are supported.
+        // TODO: Support change column type once we have a clear knowledge about the means of
+        // castTo in Lance.
+        throw new UnsupportedOperationException(
+            "Unsupported changes to lance table: " + change.getClass().getSimpleName());
+      }
     }
   }
 
@@ -797,10 +1122,52 @@ public class LanceTableOperations extends ManagedTableOperations {
     // Do not pass an explicit allocator: OpenDatasetBuilder then sets selfManagedAllocator=true
     // so Dataset.close() will release the off-heap memory. Passing new RootAllocator() sets
     // selfManagedAllocator=false and leaks the allocator on every call.
-    return Dataset.open()
-        .uri(location)
-        .readOptions(new ReadOptions.Builder().setStorageOptions(storageOptions).build())
-        .build();
+    // Hold the read lock across session lookup and Dataset.open() so close() cannot free the
+    // native session handle before Dataset.open() retains its own reference.
+    sessionLock.readLock().lock();
+    try {
+      return Dataset.open()
+          .uri(location)
+          .readOptions(
+              new ReadOptions.Builder()
+                  .setSession(getOrCreateSession())
+                  .setStorageOptions(storageOptions)
+                  .build())
+          .build();
+    } finally {
+      sessionLock.readLock().unlock();
+    }
+  }
+
+  /**
+   * Returns whether this table operations instance has been closed.
+   *
+   * @return true if closed, false otherwise
+   */
+  @VisibleForTesting
+  public boolean isClosed() {
+    return isClosed;
+  }
+
+  /**
+   * Returns the catalog-scoped Lance session, instantiating it lazily if not already present.
+   *
+   * @return the shared {@link Session} instance
+   * @throws IllegalStateException if this table operations instance has been closed
+   */
+  @VisibleForTesting
+  public Session session() {
+    sessionLock.readLock().lock();
+    try {
+      return getOrCreateSession();
+    } finally {
+      sessionLock.readLock().unlock();
+    }
+  }
+
+  @VisibleForTesting
+  Session getLanceSession() {
+    return lanceSession;
   }
 
   private IndexParams getIndexParamsByIndexType(IndexType indexType) {
@@ -818,5 +1185,238 @@ public class LanceTableOperations extends ManagedTableOperations {
       default:
         throw new IllegalArgumentException("Unsupported index type: " + indexType);
     }
+  }
+
+  private boolean checkPurgeAllowed(Map<String, String> properties) {
+    boolean external = LancePropertiesUtils.isExternalTable(properties);
+    if (external
+        && !Boolean.parseBoolean(catalogProperties.get(LANCE_ALLOW_EXTERNAL_TABLE_PURGE))) {
+      throw new UnsupportedOperationException(
+          "Purging external Lance tables is disabled. Use dropTable or Lance REST deregister"
+              + " to remove metadata only. A catalog administrator may enable "
+              + LANCE_ALLOW_EXTERNAL_TABLE_PURGE
+              + " to allow physical deletion of external data.");
+    }
+
+    return external;
+  }
+
+  private Optional<TableEntity> findTable(NameIdentifier ident) {
+    try {
+      return Optional.of(store.get(ident, Entity.EntityType.TABLE, TableEntity.class));
+    } catch (NoSuchEntityException e) {
+      return Optional.empty();
+    } catch (IOException e) {
+      throw ExceptionMessages.wrap("Failed to load Lance table " + ident, e);
+    }
+  }
+
+  private void validateOverwriteTarget(TableEntity target, boolean register) {
+    NameIdentifier ident = target.nameIdentifier();
+    GravitinoEnv env = GravitinoEnv.getInstance();
+    if (env.config() != null && env.config().get(Configs.ENABLE_AUTHORIZATION)) {
+      var authorizer = env.gravitinoAuthorizer();
+      if (authorizer == null
+          || !new AuthorizationExpressionEvaluator(
+                  AuthorizationExpressionConstants.MODIFY_TABLE_AUTHORIZATION_EXPRESSION,
+                  authorizer)
+              .evaluate(
+                  NameIdentifierUtil.splitNameIdentifier(
+                      NameIdentifierUtil.getMetalake(ident), Entity.EntityType.TABLE, ident),
+                  Map.of(),
+                  new AuthorizationRequestContext(),
+                  Optional.of(Entity.EntityType.TABLE.name()))) {
+        throw new ForbiddenException(
+            "User '%s' is not authorized to overwrite '%s'",
+            PrincipalUtils.getCurrentUserName(), ident);
+      }
+    }
+    validateLanceTable(ident, toGenericTable(target));
+    if (register) {
+      Preconditions.checkArgument(
+          LancePropertiesUtils.isExternalTable(target.properties()),
+          "Cannot overwrite managed Lance table %s with a registration; "
+              + "explicitly drop or purge the managed table before registering a replacement",
+          ident);
+    }
+  }
+
+  // Compare local paths and file URIs consistently. Remote storage aliases remain the
+  // location provider's responsibility.
+  private static String locationKey(String location) {
+    if (location.regionMatches(true, 0, "file:", 0, 5)) {
+      return Path.of(URI.create(location)).normalize().toString();
+    }
+    if (location.contains("://")) {
+      return StringUtils.stripEnd(location, "/");
+    }
+    return Path.of(location).toAbsolutePath().normalize().toString();
+  }
+
+  private Table replaceTable(
+      TableEntity original,
+      Column[] columns,
+      String comment,
+      Map<String, String> properties,
+      Transform[] partitions,
+      Distribution distribution,
+      SortOrder[] sortOrders,
+      Index[] indexes,
+      boolean register,
+      String location) {
+    NameIdentifier ident = original.nameIdentifier();
+
+    Map<String, String> replacement = new HashMap<>(properties);
+    replacement.put(StringIdentifier.ID_KEY, StringIdentifier.fromId(original.id()).toString());
+    if (!register) {
+      // A reader can hydrate a declaration as soon as a dataset appears at its path,
+      // even if the metadata commit fails. Keep every replacement write separate.
+      String previous = original.properties().get(Table.PROPERTY_LOCATION);
+      Preconditions.checkArgument(
+          StringUtils.isBlank(previous) || !locationKey(location).equals(locationKey(previous)),
+          "Overwriting Lance table %s requires a fresh dataset location",
+          ident);
+      Preconditions.checkArgument(
+          !isDeclaredOnly(properties)
+              || !LancePropertiesUtils.isExternalTable(original.properties())
+              || LancePropertiesUtils.isExternalTable(properties),
+          "A declaration cannot convert external Lance table %s to a managed table",
+          ident);
+    }
+    if (!register && !isDeclaredOnly(properties)) {
+      if (columns != null) {
+        for (Column column : columns) {
+          ColumnEntity.validateCommentForWrite(column.name(), column.comment());
+        }
+      }
+      Map<String, String> storage =
+          LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, properties);
+      WriteDatasetBuilder builder = prepareDataset(location, columns, storage);
+      // CREATE cannot replace another writer's dataset. Finish and close it before publication.
+      try (Dataset dataset = writeDataset(location, builder)) {
+        replacement.put(LanceConstants.LANCE_TABLE_VERSION, String.valueOf(dataset.version()));
+      }
+    }
+    try {
+      // Never replay this update against a newer snapshot. A failed commit can have an
+      // ambiguous outcome, so neither location is safe to delete automatically.
+      TableEntity result =
+          store.update(
+              ident,
+              TableEntity.class,
+              Entity.EntityType.TABLE,
+              current -> {
+                if (!original.equals(current)) {
+                  throw new OptimisticLockException(
+                      "Lance table %s changed during overwrite", ident);
+                }
+                return TableEntity.builder()
+                    .withId(current.id())
+                    .withName(current.name())
+                    .withNamespace(current.namespace())
+                    .withComment(comment)
+                    .withColumns(replacementColumns(current, columns, false))
+                    .withProperties(replacement)
+                    .withPartitioning(partitions)
+                    .withDistribution(distribution)
+                    .withSortOrders(sortOrders)
+                    .withIndexes(indexes)
+                    .withAuditInfo(modifiedAudit(current))
+                    .build();
+              });
+      return toGenericTable(result);
+    } catch (NoSuchEntityException e) {
+      throw new OptimisticLockException(e, "Lance table %s disappeared during overwrite", ident);
+    } catch (IOException e) {
+      throw ExceptionMessages.wrap(
+          "Failed to replace Lance table " + ident + ". Check the current location before retrying",
+          e);
+    }
+  }
+
+  /**
+   * Validates that a caller-supplied location resolves to an existing, valid Lance dataset before
+   * metadata changes adopt it. An explicit purge can later delete the registered location, so a
+   * plain directory must not be adopted as if it were a Lance dataset (issue #13696).
+   *
+   * <p>This checks dataset existence, not operator-defined storage scope or purge authorization.
+   *
+   * @param ident the table being registered, used only for the error message
+   * @param location the caller-supplied dataset location
+   * @param properties the table properties, used to resolve storage options
+   * @throws IllegalArgumentException if the SDK rejects the dataset location as invalid input
+   * @throws RuntimeException if storage access or closing the validation dataset fails
+   */
+  private void validateExistingDatasetLocation(
+      NameIdentifier ident, String location, Map<String, String> properties) {
+    Map<String, String> storageOptions =
+        LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, properties);
+    String context =
+        String.format(
+            "Could not validate location %s for Lance table %s as a readable Lance dataset",
+            location, ident);
+    Dataset dataset;
+    try {
+      dataset = openDataset(location, storageOptions);
+    } catch (IllegalArgumentException e) {
+      // Lance maps DatasetNotFound and InvalidInput to IllegalArgumentException, while storage
+      // I/O errors use IOException. Preserve that distinction for the REST error mapper.
+      throw ExceptionMessages.illegalArgument(context + "; check dataset existence and format", e);
+    } catch (Exception e) {
+      throw ExceptionMessages.wrap(
+          context + "; check access permissions and storage connectivity", e);
+    }
+
+    try (Dataset ignored = dataset) {
+      LOG.debug("Validated Lance dataset at location {} for table {}", location, ident);
+    } catch (Exception e) {
+      // Cleanup failures are server errors, even if close throws IllegalArgumentException.
+      throw ExceptionMessages.wrap("Failed to close validated dataset for table " + ident, e);
+    }
+  }
+
+  private Session getOrCreateSession() {
+    if (isClosed) {
+      throw new IllegalStateException("LanceTableOperations is closed");
+    }
+    if (lanceSession == null) {
+      synchronized (sessionInitLock) {
+        if (isClosed) {
+          throw new IllegalStateException("LanceTableOperations is closed");
+        }
+        if (lanceSession == null) {
+          lanceSession = createSession();
+        }
+      }
+    }
+    return lanceSession;
+  }
+
+  private Session createSession() {
+    long metadataCacheSizeBytes =
+        parseCacheSizeBytes(
+            LanceConstants.LANCE_SESSION_METADATA_CACHE_SIZE_BYTES,
+            Session.DEFAULT_METADATA_CACHE_SIZE_BYTES);
+    long indexCacheSizeBytes =
+        parseCacheSizeBytes(
+            LanceConstants.LANCE_SESSION_INDEX_CACHE_SIZE_BYTES,
+            GenericCatalogPropertiesMetadata.DEFAULT_LANCE_SESSION_INDEX_CACHE_SIZE_BYTES);
+
+    LOG.info(
+        "Initializing Lance session cache with metadataCacheSizeBytes={}, indexCacheSizeBytes={}",
+        metadataCacheSizeBytes,
+        indexCacheSizeBytes);
+    return Session.builder()
+        .metadataCacheSizeBytes(metadataCacheSizeBytes)
+        .indexCacheSizeBytes(indexCacheSizeBytes)
+        .build();
+  }
+
+  private long parseCacheSizeBytes(String propertyKey, long defaultValue) {
+    String propValue = catalogProperties.get(propertyKey);
+    if (StringUtils.isBlank(propValue)) {
+      return defaultValue;
+    }
+    return GenericCatalogPropertiesMetadata.parseNonNegativeLong(propertyKey, propValue);
   }
 }

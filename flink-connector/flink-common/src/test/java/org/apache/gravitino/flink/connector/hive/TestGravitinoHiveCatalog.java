@@ -25,24 +25,84 @@ import org.apache.flink.table.api.DataTypes;
 import org.apache.flink.table.api.Schema;
 import org.apache.flink.table.catalog.AbstractCatalog;
 import org.apache.flink.table.catalog.CatalogTable;
-import org.apache.flink.table.catalog.Column;
+import org.apache.flink.table.catalog.CatalogView;
 import org.apache.flink.table.catalog.ObjectPath;
 import org.apache.flink.table.catalog.ResolvedCatalogTable;
 import org.apache.flink.table.catalog.ResolvedSchema;
 import org.apache.flink.table.catalog.exceptions.CatalogException;
+import org.apache.flink.table.catalog.exceptions.TableNotExistException;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.exceptions.ForbiddenException;
+import org.apache.gravitino.exceptions.NoSuchSchemaException;
+import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.flink.connector.PartitionConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
-import org.apache.gravitino.flink.connector.utils.DefaultCatalogCompat;
+import org.apache.gravitino.flink.connector.utils.CatalogCompat;
+import org.apache.gravitino.rel.Column;
+import org.apache.gravitino.rel.Dialects;
+import org.apache.gravitino.rel.Representation;
+import org.apache.gravitino.rel.SQLRepresentation;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.TableCatalog;
+import org.apache.gravitino.rel.View;
+import org.apache.gravitino.rel.ViewCatalog;
+import org.apache.gravitino.rel.types.Types;
 import org.apache.hadoop.hive.conf.HiveConf;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
-public class TestGravitinoHiveCatalog {
+public abstract class TestGravitinoHiveCatalog {
+
+  private static final ObjectPath VIEW_PATH = new ObjectPath("db", "v");
+  private static final String ORIGINAL = "SELECT id, value FROM src";
+  private static final String EXPANDED = "SELECT `src`.`id`, `src`.`value` FROM `db`.`src`";
+
+  protected abstract CatalogCompat catalogCompat();
+
+  @Test
+  void testHiveViewKeepsOriginalAndExpandedQueries() throws Exception {
+    TestableGravitinoHiveCatalog catalog = viewCatalog(hiveSql(EXPANDED));
+    Mockito.when(catalog.realCatalog().getTable(VIEW_PATH))
+        .thenReturn(nativeView(ORIGINAL, "SELECT id, value FROM other.src"));
+
+    CatalogView result = (CatalogView) catalog.getTable(VIEW_PATH);
+    Assertions.assertEquals(ORIGINAL, result.getOriginalQuery());
+    Assertions.assertEquals(EXPANDED, result.getExpandedQuery());
+    Mockito.verifyNoInteractions(catalog.realCatalog());
+    Assertions.assertEquals(2, result.getUnresolvedSchema().getColumns().size());
+    Assertions.assertEquals("Gravitino comment", result.getComment());
+    Assertions.assertEquals(Collections.singletonMap("key", "value"), result.getOptions());
+  }
+
+  @Test
+  void testFlinkDialectSkipsNativeLookup() throws Exception {
+    TestableGravitinoHiveCatalog catalog =
+        viewCatalog(hiveSql("SELECT id, value FROM other.src"), sql(Dialects.FLINK, EXPANDED));
+    CatalogView result = (CatalogView) catalog.getTable(VIEW_PATH);
+    Assertions.assertEquals(EXPANDED, result.getOriginalQuery());
+    Assertions.assertEquals(EXPANDED, result.getExpandedQuery());
+    Mockito.verifyNoInteractions(catalog.realCatalog());
+  }
+
+  @Test
+  void testForbiddenViewSkipsNativeLookup() throws Exception {
+    TestableGravitinoHiveCatalog catalog = viewCatalog(sql(Dialects.HIVE, ORIGINAL));
+    ForbiddenException denied = new ForbiddenException("denied");
+    Mockito.when(catalog.catalog().asViewCatalog().loadView(Mockito.any())).thenThrow(denied);
+
+    CatalogException failure =
+        Assertions.assertThrows(CatalogException.class, () -> catalog.getTable(VIEW_PATH));
+    Assertions.assertSame(denied, failure.getCause());
+    Mockito.verifyNoInteractions(catalog.realCatalog());
+  }
+
+  @Test
+  void testLegacyResponseAndMissingExpandedTextUseOriginalQuery() throws Exception {
+    assertOriginalQuery(viewCatalog(sql(Dialects.HIVE, ORIGINAL)));
+    assertOriginalQuery(viewCatalog(hiveSql("")));
+    assertOriginalQuery(viewCatalog(hiveSql("  ")));
+  }
 
   @Test
   public void testGetTableThrowsCatalogExceptionWhenForbidden() throws Exception {
@@ -51,13 +111,31 @@ public class TestGravitinoHiveCatalog {
     ForbiddenException forbiddenException = new ForbiddenException("denied");
     Mockito.when(gravitinoCatalog.asTableCatalog()).thenReturn(tableCatalog);
     Mockito.when(tableCatalog.loadTable(Mockito.any())).thenThrow(forbiddenException);
-    TestableGravitinoHiveCatalog catalog = new TestableGravitinoHiveCatalog(gravitinoCatalog);
+    TestableGravitinoHiveCatalog catalog =
+        new TestableGravitinoHiveCatalog(catalogCompat(), gravitinoCatalog);
 
     CatalogException catalogException =
         Assertions.assertThrows(
             CatalogException.class, () -> catalog.getTable(new ObjectPath("db", "tbl")));
 
     Assertions.assertSame(forbiddenException, catalogException.getCause());
+  }
+
+  @Test
+  public void testGetTableThrowsTableNotExistWhenSchemaDoesNotExist() {
+    Catalog gravitinoCatalog = Mockito.mock(Catalog.class);
+    TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
+    ViewCatalog viewCatalog = Mockito.mock(ViewCatalog.class);
+    Mockito.when(gravitinoCatalog.asTableCatalog()).thenReturn(tableCatalog);
+    Mockito.when(gravitinoCatalog.asViewCatalog()).thenReturn(viewCatalog);
+    Mockito.when(tableCatalog.loadTable(Mockito.any()))
+        .thenThrow(new NoSuchSchemaException("schema does not exist"));
+    Mockito.when(viewCatalog.loadView(Mockito.any()))
+        .thenThrow(new NoSuchSchemaException("schema does not exist"));
+    TestableGravitinoHiveCatalog catalog =
+        new TestableGravitinoHiveCatalog(catalogCompat(), gravitinoCatalog);
+    Assertions.assertThrows(
+        TableNotExistException.class, () -> catalog.getTable(new ObjectPath("db", "tbl")));
   }
 
   @Test
@@ -79,7 +157,7 @@ public class TestGravitinoHiveCatalog {
     ResolvedCatalogTable newTable = resolvedTable("same comment");
 
     TestableGravitinoHiveCatalog catalog =
-        new TestableGravitinoHiveCatalog(gravitinoCatalog, sameProperties);
+        new TestableGravitinoHiveCatalog(catalogCompat(), gravitinoCatalog, sameProperties);
 
     catalog.applyGenericTableAlter(new ObjectPath("db", "tbl"), existingTable, newTable);
 
@@ -107,7 +185,7 @@ public class TestGravitinoHiveCatalog {
     ResolvedCatalogTable newTable = resolvedTable("comment");
 
     TestableGravitinoHiveCatalog catalog =
-        new TestableGravitinoHiveCatalog(gravitinoCatalog, updatedProperties);
+        new TestableGravitinoHiveCatalog(catalogCompat(), gravitinoCatalog, updatedProperties);
 
     catalog.applyGenericTableAlter(new ObjectPath("db", "tbl"), existingTable, newTable);
 
@@ -115,29 +193,80 @@ public class TestGravitinoHiveCatalog {
     Mockito.verify(tableCatalog, Mockito.times(1)).alterTable(Mockito.any(), Mockito.any());
   }
 
-  private static ResolvedCatalogTable resolvedTable(String comment) {
+  private static void assertOriginalQuery(TestableGravitinoHiveCatalog catalog) throws Exception {
+    CatalogView result = (CatalogView) catalog.getTable(VIEW_PATH);
+    Assertions.assertEquals(ORIGINAL, result.getOriginalQuery());
+    Assertions.assertEquals(ORIGINAL, result.getExpandedQuery());
+    Mockito.verifyNoInteractions(catalog.realCatalog());
+  }
+
+  private TestableGravitinoHiveCatalog viewCatalog(Representation... representations) {
+    Catalog catalog = Mockito.mock(Catalog.class);
+    TableCatalog tables = Mockito.mock(TableCatalog.class);
+    ViewCatalog views = Mockito.mock(ViewCatalog.class);
+    Mockito.when(catalog.asTableCatalog()).thenReturn(tables);
+    Mockito.when(catalog.asViewCatalog()).thenReturn(views);
+    Mockito.when(tables.loadTable(Mockito.any())).thenThrow(new NoSuchTableException("view"));
+    View view = Mockito.mock(View.class, Mockito.CALLS_REAL_METHODS);
+    Mockito.when(view.representations()).thenReturn(representations);
+    Mockito.when(view.columns())
+        .thenReturn(
+            new Column[] {
+              Column.of("id", Types.LongType.get(), null),
+              Column.of("value", Types.StringType.get(), null)
+            });
+    Mockito.when(view.comment()).thenReturn("Gravitino comment");
+    Mockito.when(view.properties()).thenReturn(Collections.singletonMap("key", "value"));
+    Mockito.when(views.loadView(Mockito.any())).thenReturn(view);
+    return new TestableGravitinoHiveCatalog(catalogCompat(), catalog);
+  }
+
+  private static SQLRepresentation sql(String dialect, String query) {
+    return SQLRepresentation.builder().withDialect(dialect).withSql(query).build();
+  }
+
+  private static SQLRepresentation hiveSql(String expanded) {
+    return SQLRepresentation.builder()
+        .withDialect(Dialects.HIVE)
+        .withSql(ORIGINAL)
+        .withExpandedSql(expanded)
+        .build();
+  }
+
+  private static CatalogView nativeView(String original, String expanded) {
+    return CatalogView.of(
+        Schema.newBuilder().build(), "HMS", original, expanded, Collections.emptyMap());
+  }
+
+  @SuppressWarnings("deprecation")
+  private ResolvedCatalogTable resolvedTable(String comment) {
     Schema schema = Schema.newBuilder().column("id", DataTypes.INT()).build();
     CatalogTable table =
-        DefaultCatalogCompat.INSTANCE.createCatalogTable(
-            schema, comment, Collections.emptyList(), Collections.emptyMap());
+        catalogCompat()
+            .createCatalogTable(schema, comment, Collections.emptyList(), Collections.emptyMap());
     ResolvedSchema resolvedSchema =
         new ResolvedSchema(
-            Collections.singletonList(Column.physical("id", DataTypes.INT())),
+            Collections.singletonList(
+                org.apache.flink.table.catalog.Column.physical("id", DataTypes.INT())),
             Collections.emptyList(),
             null);
     return new ResolvedCatalogTable(table, resolvedSchema);
   }
 
   private static class TestableGravitinoHiveCatalog extends GravitinoHiveCatalog {
+    private final AbstractCatalog nativeCatalog = Mockito.mock(AbstractCatalog.class);
+    private final CatalogCompat catalogCompat;
     private final Catalog gravitinoCatalog;
     private final Map<String, String> genericTableProperties;
 
-    TestableGravitinoHiveCatalog(Catalog gravitinoCatalog) {
-      this(gravitinoCatalog, Collections.emptyMap());
+    TestableGravitinoHiveCatalog(CatalogCompat catalogCompat, Catalog gravitinoCatalog) {
+      this(catalogCompat, gravitinoCatalog, Collections.emptyMap());
     }
 
     TestableGravitinoHiveCatalog(
-        Catalog gravitinoCatalog, Map<String, String> genericTableProperties) {
+        CatalogCompat catalogCompat,
+        Catalog gravitinoCatalog,
+        Map<String, String> genericTableProperties) {
       super(
           "test",
           "default",
@@ -146,13 +275,19 @@ public class TestGravitinoHiveCatalog {
           Mockito.mock(PartitionConverter.class),
           hiveConf(),
           null);
+      this.catalogCompat = catalogCompat;
       this.gravitinoCatalog = gravitinoCatalog;
       this.genericTableProperties = genericTableProperties;
     }
 
     @Override
+    protected CatalogCompat catalogCompat() {
+      return catalogCompat;
+    }
+
+    @Override
     protected AbstractCatalog realCatalog() {
-      return Mockito.mock(AbstractCatalog.class);
+      return nativeCatalog;
     }
 
     @Override

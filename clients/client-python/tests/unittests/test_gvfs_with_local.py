@@ -15,9 +15,12 @@
 # specific language governing permissions and limitations
 # under the License.
 import base64
+import io
 import os
 import random
+import shutil
 import string
+import tempfile
 import time
 import unittest
 from datetime import datetime
@@ -32,6 +35,9 @@ from fsspec.implementations.local import LocalFileSystem
 
 from gravitino import gvfs, NameIdentifier
 from gravitino.auth.auth_constants import AuthConstants
+from gravitino.auth.oauth2_client_authentication_method import (
+    OAuth2ClientAuthenticationMethod,
+)
 from gravitino.constants.timeout import TIMEOUT
 from gravitino.exceptions.base import (
     GravitinoRuntimeException,
@@ -52,13 +58,16 @@ from tests.unittests.auth.mock_base import (
 # pylint: disable=protected-access,too-many-lines,too-many-locals
 
 
-# pylint: disable=C0302
 def generate_unique_random_string(length):
     characters = string.ascii_letters + string.digits
     random_string = "".join(random.sample(characters, length))
     return random_string
 
 
+@patch(
+    "gravitino.client.fileset_catalog.FilesetCatalog.get_credentials",
+    return_value=[],
+)
 @patch(
     "gravitino.client.generic_fileset.GenericFileset.get_credentials",
     return_value=[],
@@ -67,20 +76,15 @@ def generate_unique_random_string(length):
 class TestLocalFilesystem(unittest.TestCase):
     _metalake_name: str = "metalake_demo"
     _server_uri = "http://localhost:9090"
-    _local_base_dir_path: str = "file:/tmp/fileset"
-    _fileset_dir: str = (
-        f"{_local_base_dir_path}/{generate_unique_random_string(10)}/fileset_catalog/tmp"
-    )
 
     def setUp(self) -> None:
+        temporary = tempfile.mkdtemp(prefix="gravitino-gvfs-local-")
+        self.addCleanup(shutil.rmtree, temporary)
+        self._local_base_dir_path = f"file:{temporary}"
+        self._fileset_dir = f"{self._local_base_dir_path}/fileset_catalog/tmp"
         local_fs = LocalFileSystem()
         if not local_fs.exists(self._fileset_dir):
             local_fs.mkdir(self._fileset_dir)
-
-    def tearDown(self) -> None:
-        local_fs = LocalFileSystem()
-        if local_fs.exists(self._local_base_dir_path):
-            local_fs.rm(self._local_base_dir_path, recursive=True)
 
     def test_request_headers(self, *mock_methods):
         options = {
@@ -1049,6 +1053,74 @@ class TestLocalFilesystem(unittest.TestCase):
             with self.assertRaises(IsADirectoryError):
                 fs.cat_file(dir_virtual_path)
 
+    def _check_get_file_outfile(self, fs, file_virtual_path, local_fs):
+        # test get file into outfile instead of the local path
+        outfile = io.BytesIO()
+        outfile_local_path = self._fileset_dir + "/outfile_local_file.par"
+        fs.get_file(file_virtual_path, outfile_local_path, outfile=outfile)
+        self.assertEqual(b"test_get_file", outfile.getvalue())
+        self.assertFalse(local_fs.exists(outfile_local_path))
+
+        # test get file into outfile with no local path
+        outfile = io.BytesIO()
+        fs.get_file(file_virtual_path, None, outfile=outfile)
+        self.assertEqual(b"test_get_file", outfile.getvalue())
+        self.assertFalse(outfile.closed)
+
+        # test get file with a file-like local path and a callback
+        outfile = io.BytesIO()
+        callback = mock.MagicMock()
+        fs.get_file(file_virtual_path, outfile, callback=callback)
+        self.assertEqual(b"test_get_file", outfile.getvalue())
+        callback.set_size.assert_called_once_with(len(b"test_get_file"))
+        self.assertEqual(
+            len(b"test_get_file"),
+            sum(call.args[0] for call in callback.relative_update.call_args_list),
+        )
+
+        # test get file into an outfile that accepts partial writes
+        class PartialWriter(io.BytesIO):
+            def write(self, data):
+                return super().write(bytes(data[:3]))
+
+        outfile = PartialWriter()
+        fs.get_file(file_virtual_path, None, outfile=outfile)
+        self.assertEqual(b"test_get_file", outfile.getvalue())
+
+        # test a nonblocking outfile that would block: write() returns
+        # None without accepting bytes, so nothing may be dropped or
+        # reported as progress
+        class WouldBlockWriter(io.RawIOBase):
+            def write(self, data):
+                return None
+
+        callback = mock.MagicMock()
+        with self.assertRaises(BlockingIOError):
+            fs.get_file(
+                file_virtual_path,
+                None,
+                outfile=WouldBlockWriter(),
+                callback=callback,
+            )
+        callback.relative_update.assert_not_called()
+
+        # test a plain writer that returns None after a full write
+        class NoneWriter:
+            def __init__(self):
+                self.data = b""
+
+            def write(self, data):
+                self.data += bytes(data)
+
+        outfile = NoneWriter()
+        callback = mock.MagicMock()
+        fs.get_file(file_virtual_path, None, outfile=outfile, callback=callback)
+        self.assertEqual(b"test_get_file", outfile.data)
+        self.assertEqual(
+            len(b"test_get_file"),
+            sum(call.args[0] for call in callback.relative_update.call_args_list),
+        )
+
     def test_get_file(self, *mock_methods):
         fileset_storage_location = f"{self._fileset_dir}/test_get_file"
         fileset_virtual_location = "fileset/fileset_catalog/tmp/test_get_file"
@@ -1098,6 +1170,8 @@ class TestLocalFilesystem(unittest.TestCase):
             fs.get_file(file_virtual_path, local_path)
             self.assertEqual(b"test_get_file", local_fs.cat_file(local_path))
 
+            self._check_get_file_outfile(fs, file_virtual_path, local_fs)
+
         # test get a dir
         dir_virtual_path = fileset_virtual_location + "/sub_dir"
         actual_path2 = fileset_storage_location + "/sub_dir"
@@ -1114,6 +1188,10 @@ class TestLocalFilesystem(unittest.TestCase):
         remote_path = "gvfs://" + fileset_virtual_location + "/test_file_2.par"
         with self.assertRaises(GravitinoRuntimeException):
             fs.get_file(file_virtual_path, remote_path)
+
+        # test get a file with neither a local path nor an outfile
+        with self.assertRaises(GravitinoRuntimeException):
+            fs.get_file(file_virtual_path)
 
     def test_convert_actual_path(self, *mock_methods):
         storage_location = "file:/fileset/test_f1"
@@ -1478,3 +1556,41 @@ class TestLocalFilesystem(unittest.TestCase):
             fs_default._operations._auto_create_location,
             "auto_create_location should default to True",
         )
+
+    def test_oauth2_client_authentication_method(self, *mock_methods):
+        for method_value in (
+            OAuth2ClientAuthenticationMethod.CLIENT_SECRET_BASIC.value,
+            "CLIENT_SECRET_BASIC",
+        ):
+            options = {
+                GVFSConfig.AUTH_TYPE: GVFSConfig.OAUTH2_AUTH_TYPE,
+                GVFSConfig.OAUTH2_SERVER_URI: "http://127.0.0.1:1082",
+                GVFSConfig.OAUTH2_CREDENTIAL: "client_id:client_secret",
+                GVFSConfig.OAUTH2_SCOPE: "test",
+                GVFSConfig.OAUTH2_PATH: "token/test",
+                GVFSConfig.OAUTH2_CLIENT_AUTHENTICATION_METHOD: method_value,
+            }
+
+            mocked_jwt = mock_jwt(
+                sub="gravitino", exp=GENERATED_TIME + 10000, aud="service1"
+            )
+
+            with patch(
+                "gravitino.auth.default_oauth2_token_provider.DefaultOAuth2TokenProvider._fetch_token",
+                return_value=mocked_jwt,
+            ):
+                fs = gvfs.GravitinoVirtualFileSystem(
+                    server_uri=self._server_uri,
+                    metalake_name=self._metalake_name,
+                    options=options,
+                    skip_instance_cache=True,
+                )
+
+                client = fs._operations._get_gravitino_client()
+                provider = client._rest_client.auth_data_provider
+
+                self.assertEqual(
+                    OAuth2ClientAuthenticationMethod.CLIENT_SECRET_BASIC,
+                    provider._authentication_method,
+                    method_value,
+                )

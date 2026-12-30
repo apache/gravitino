@@ -60,6 +60,16 @@ public abstract class SparkUtilIT extends BaseIT {
     return convertToStringSet(sql("SHOW DATABASES"), 0);
   }
 
+  /**
+   * Lists databases in the specified catalog regardless of the current Spark namespace.
+   *
+   * @param catalog the Spark catalog name
+   * @return the database names visible in the catalog
+   */
+  protected Set<String> getDatabases(String catalog) {
+    return convertToStringSet(sql("SHOW DATABASES IN " + catalog), 0);
+  }
+
   protected Set<String> listTableNames() {
     // the first column is namespace, the second column is table name
     return convertToStringSet(sql("SHOW TABLES"), 1);
@@ -135,10 +145,9 @@ public abstract class SparkUtilIT extends BaseIT {
   }
 
   // Create SparkTableInfo from SparkBaseTable retrieved from LogicalPlan.
-  // In Spark 3.3/3.5: DESC TABLE EXTENDED returns DescribeRelation.
-  // In Spark 3.4: DESC TABLE EXTENDED returns DescribeTableCommand (different class hierarchy).
-  // Use the v2 Catalog API (CatalogManager + TableCatalog.loadTable) for cross-version
-  // compatibility.
+  // Read the table through the v2 Catalog API (CatalogManager + TableCatalog.loadTable) rather than
+  // parsing the DESC TABLE EXTENDED plan: the plan node that returns differs across Spark versions,
+  // while the v2 API is stable.
   protected SparkTableInfo getTableInfo(String tableName) {
     CatalogManager catalogManager = getSparkSession().sessionState().catalogManager();
 
@@ -149,9 +158,8 @@ public abstract class SparkUtilIT extends BaseIT {
     TableCatalog tableCatalog;
     if (parts.length == 1) {
       // Short table name: use current catalog + current V2 namespace.
-      // catalog().currentDatabase() returns the V1 Hive session catalog database and is NOT
-      // updated when USE <db> is issued against a V2 catalog (e.g. Glue) in Spark 3.3.
-      // catalogManager.currentNamespace() reflects the V2 namespace correctly.
+      // catalog().currentDatabase() tracks the V1 session catalog and does not reliably follow
+      // USE <db> against a V2 catalog; catalogManager.currentNamespace() does.
       CatalogPlugin currentCatalog = catalogManager.currentCatalog();
       String[] currentNamespace = catalogManager.currentNamespace();
       identifier = Identifier.of(currentNamespace, parts[0]);

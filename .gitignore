@@ -26,8 +26,6 @@ replay_pid*
 **/target
 **/.gradle
 **/.idea
-!/.idea/icon.svg
-!.idea/vcs.xml
 **/.vscode
 **/build
 # Zed editor's Java language server (Eclipse JDT) compiles classes into bin/ for code intelligence

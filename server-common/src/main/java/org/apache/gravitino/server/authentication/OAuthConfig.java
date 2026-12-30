@@ -19,12 +19,15 @@
 
 package org.apache.gravitino.server.authentication;
 
+import com.google.common.base.Preconditions;
 import io.jsonwebtoken.SignatureAlgorithm;
 import java.util.List;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.Config;
 import org.apache.gravitino.config.ConfigBuilder;
 import org.apache.gravitino.config.ConfigConstants;
 import org.apache.gravitino.config.ConfigEntry;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 
 public interface OAuthConfig {
 
@@ -110,7 +113,7 @@ public interface OAuthConfig {
 
   ConfigEntry<String> AUTHORITY =
       new ConfigBuilder(OAUTH_CONFIG_PREFIX + "authority")
-          .doc("OAuth authority URL (authorization server) used for Web UI authentication")
+          .doc("OAuth issuer for token validation and Web UI authentication")
           .version(ConfigConstants.VERSION_1_0_0)
           .stringConf()
           .create();
@@ -197,4 +200,13 @@ public interface OAuthConfig {
           .version(ConfigConstants.VERSION_1_3_0)
           .stringConf()
           .createWithDefault("^(.*)$");
+
+  /** Requires an explicit trusted issuer before exposing OAuth claims to read restrictions. */
+  static PolicyAttributeAllowlists attributeAllowlists(Config config) {
+    PolicyAttributeAllowlists allowlists = new PolicyAttributeAllowlists(config);
+    Preconditions.checkArgument(
+        !allowlists.enabled() || StringUtils.isNotBlank(config.get(AUTHORITY)),
+        "gravitino.authenticator.oauth.authority is required for policy attributes");
+    return allowlists;
+  }
 }

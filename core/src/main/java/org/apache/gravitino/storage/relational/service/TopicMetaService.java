@@ -37,7 +37,6 @@ import org.apache.gravitino.meta.NamespacedEntityId;
 import org.apache.gravitino.meta.TopicEntity;
 import org.apache.gravitino.metrics.Monitored;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
-import org.apache.gravitino.storage.relational.mapper.PolicyMetadataObjectRelMapper;
 import org.apache.gravitino.storage.relational.mapper.SecurableObjectMapper;
 import org.apache.gravitino.storage.relational.mapper.StatisticMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper;
@@ -71,26 +70,22 @@ public class TopicMetaService {
       fillTopicPOBuilderParentEntityId(builder, topicEntity.namespace());
       TopicPO po = POConverters.initializeTopicPOWithVersion(topicEntity, builder);
 
-      SessionUtils.doMultipleWithCommit(
-          // Hold the parent schema row until this transaction ends, so the topic cannot be
-          // written below a schema that is being dropped.
-          () ->
-              SchemaMetaService.getInstance()
-                  .lockSchemaForEntityWrite(
-                      topicEntity.nameIdentifier(),
-                      po.getSchemaId(),
-                      po.getCatalogId(),
-                      po.getMetalakeId()),
-          () ->
-              SessionUtils.doWithoutCommit(
-                  TopicMetaMapper.class,
-                  mapper -> {
-                    if (overwrite) {
-                      mapper.insertTopicMetaOnDuplicateKeyUpdate(po);
-                    } else {
-                      mapper.insertTopicMeta(po);
-                    }
-                  }));
+      SchemaMetaService.getInstance()
+          .doWithSchemaWriteLock(
+              topicEntity.nameIdentifier(),
+              po.getSchemaId(),
+              po.getCatalogId(),
+              po.getMetalakeId(),
+              () ->
+                  SessionUtils.doWithoutCommit(
+                      TopicMetaMapper.class,
+                      mapper -> {
+                        if (overwrite) {
+                          mapper.insertTopicMetaOnDuplicateKeyUpdate(po);
+                        } else {
+                          mapper.insertTopicMeta(po);
+                        }
+                      }));
       // TODO: insert topic dataLayout version after supporting it
     } catch (RuntimeException re) {
       ExceptionUtils.checkSQLException(
@@ -123,19 +118,25 @@ public class TopicMetaService {
 
     try {
       TopicPO newTopicPO = POConverters.updateTopicPOWithVersion(oldTopicPO, newEntity);
-      SessionUtils.doMultipleWithCommit(
-          () -> {
-            // current_version is the decision point for the whole write. Even if another writer
-            // changes the payload and later restores it, that writer still advances the version,
-            // so this stale update changes zero rows.
-            int updated =
-                SessionUtils.getWithoutCommit(
-                    TopicMetaMapper.class,
-                    mapper -> mapper.updateTopicMeta(newTopicPO, oldTopicPO));
-            if (updated == 0) {
-              throw topicWriteFailure(ident, oldTopicPO);
-            }
-          });
+      SchemaMetaService.getInstance()
+          .doWithSchemaWriteLock(
+              ident,
+              oldTopicPO.getSchemaId(),
+              oldTopicPO.getCatalogId(),
+              oldTopicPO.getMetalakeId(),
+              () -> {
+                // current_version is the decision point for the whole write. Even if another writer
+                // changes the payload and later restores it, that writer still advances the
+                // version,
+                // so this stale update changes zero rows.
+                int updated =
+                    SessionUtils.getWithoutCommit(
+                        TopicMetaMapper.class,
+                        mapper -> mapper.updateTopicMeta(newTopicPO, oldTopicPO));
+                if (updated == 0) {
+                  throw topicWriteFailure(ident, oldTopicPO);
+                }
+              });
     } catch (RuntimeException re) {
       ExceptionUtils.checkSQLException(
           re, Entity.EntityType.TOPIC, newEntity.nameIdentifier().toString());
@@ -354,12 +355,17 @@ public class TopicMetaService {
                         TopicMetaMapper.class,
                         mapper ->
                             mapper.softDeleteTopicMetasByTopicId(
-                                observedTopicPO.getTopicId(), observedTopicPO.getCurrentVersion())),
+                                observedTopicPO.getTopicId(),
+                                observedTopicPO.getCurrentVersion(),
+                                observedTopicPO.getCatalogId(),
+                                observedTopicPO.getSchemaId(),
+                                observedTopicPO.getTopicName())),
                 () -> topicWriteFailure(identifier, observedTopicPO)),
-        () -> deleteTopicDependents(observedTopicPO.getTopicId()));
+        () -> deleteTopicDependents(observedTopicPO));
   }
 
-  private void deleteTopicDependents(Long topicId) {
+  private void deleteTopicDependents(TopicPO topicPO) {
+    Long topicId = topicPO.getTopicId();
     // The topic row has passed its version check. Every cleanup below uses the same transaction,
     // so a later failure also restores the root row and all earlier relationship changes.
     SessionUtils.doWithoutCommit(
@@ -378,11 +384,13 @@ public class TopicMetaService {
                 topicId, MetadataObject.Type.TOPIC.name()));
     SessionUtils.doWithoutCommit(
         StatisticMetaMapper.class, mapper -> mapper.softDeleteStatisticsByEntityId(topicId));
-    SessionUtils.doWithoutCommit(
-        PolicyMetadataObjectRelMapper.class,
-        mapper ->
-            mapper.softDeletePolicyMetadataObjectRelsByMetadataObject(
-                topicId, MetadataObject.Type.TOPIC.name()));
+    GlossaryTermBindingService.getInstance()
+        .cleanupObjectBindings(
+            topicPO.getMetalakeId(),
+            GlossaryTermBindingService.TargetType.TOPIC,
+            topicId,
+            topicPO.getTopicName(),
+            "DROP_TOPIC");
   }
 
   private RuntimeException topicWriteFailure(NameIdentifier identifier, TopicPO observedTopicPO) {

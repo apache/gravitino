@@ -27,7 +27,7 @@ image:
   repository: apache/gravitino-lance-rest
   pullPolicy: IfNotPresent
   # Overrides the image tag whose default is the chart appVersion.
-  tag: 2.0.0-SNAPSHOT
+  tag: 2.1.0-SNAPSHOT
 
 imagePullSecrets: []
 nameOverride: ""
@@ -40,6 +40,8 @@ lanceRest:
   shutdownTimeout: 3000
   host: 0.0.0.0
   httpPort: 9101
+  # Enable unauthenticated metrics endpoints only on a trusted network.
+  metricsEnabled: false
   minThreads: 24
   maxThreads: 200
   stopTimeout: 30000
@@ -58,6 +60,11 @@ additionalConfigItems: {}
 ## Log4j2 configuration items
 log4j2Properties:
   status: warn
+  ## Log retention. Rolled archives are kept for logMaxAge. Their total size is also capped: when the
+  ## cap is exceeded, the oldest archives are deleted first.
+  # logMaxAge: 30d
+  # serverLogMaxTotalSize: 1GB
+
 additionalLog4j2Properties:
   appender.console.type: Console
   appender.console.name: consoleLogger
@@ -65,11 +72,12 @@ additionalLog4j2Properties:
   appender.console.layout.pattern: "%d{yyyy-MM-dd HH:mm:ss} %-5p [%t] %c{1}:%L - %m%n"
   rootLogger.appenderRef.console.ref: consoleLogger
 
+## Keep "exec" on the start command so the JVM runs as PID 1 and receives SIGTERM on pod termination.
 initScript: |
   echo "Override config."
   cp /tmp/conf/* ${GRAVITINO_HOME}/conf
   echo "Start the Gravitino Lance Rest Server"
-  /bin/bash ${GRAVITINO_HOME}/bin/start-lance-rest-server.sh
+  exec /bin/bash ${GRAVITINO_HOME}/bin/start-lance-rest-server.sh
 
 ## Optional volumes for logs
 volumes:
@@ -200,3 +208,9 @@ tolerations: []
 affinity: {}
 
 topologySpreadConstraints: []
+
+## PriorityClass name for the Lance REST server pods.
+## Unset by default, so the pods get the cluster's default priority.
+## ref: https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/
+##
+priorityClassName: ""

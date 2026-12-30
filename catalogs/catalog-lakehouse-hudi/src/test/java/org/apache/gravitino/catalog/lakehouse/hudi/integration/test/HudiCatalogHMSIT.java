@@ -27,6 +27,7 @@ import com.google.common.collect.ImmutableMap;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 import org.apache.gravitino.Catalog;
@@ -37,7 +38,6 @@ import org.apache.gravitino.SchemaChange;
 import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.SupportsSchemas;
 import org.apache.gravitino.client.GravitinoMetalake;
-import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
 import org.apache.gravitino.dto.rel.ColumnDTO;
 import org.apache.gravitino.integration.test.container.ContainerSuite;
 import org.apache.gravitino.integration.test.container.HiveContainer;
@@ -101,6 +101,9 @@ public class HudiCatalogHMSIT extends BaseIT {
   @AfterAll
   public void close() {
     if (sparkSession != null) {
+      // In CI the Hive container is shared with later test tasks, so drop the database this class
+      // created.
+      sparkSession.sql(String.format("DROP DATABASE IF EXISTS %s CASCADE", DB_NAME));
       sparkSession.close();
       sparkSession = null;
     }
@@ -173,8 +176,9 @@ public class HudiCatalogHMSIT extends BaseIT {
     Assertions.assertEquals(comment, catalog.comment());
     Map<String, String> expectedProperties = new HashMap<>(properties);
     expectedProperties.put(PROPERTY_IN_USE, "true");
-    expectedProperties.put(StringIdentifier.ID_KEY, HiddenPropertyMaskUtils.MASKED_VALUE);
+    // gravitino.identifier is reserved+hidden and omitted from API responses
     Assertions.assertEquals(expectedProperties, catalog.properties());
+    Assertions.assertFalse(catalog.properties().containsKey(StringIdentifier.ID_KEY));
     Assertions.assertDoesNotThrow(() -> metalake.testConnection(catalogName));
 
     // test list
@@ -209,7 +213,7 @@ public class HudiCatalogHMSIT extends BaseIT {
     Assertions.assertTrue(Arrays.asList(schemas).contains(DB_NAME));
 
     // test load
-    Schema schema = schemaOps.loadSchema(DB_NAME);
+    Schema schema = schemaOps.loadSchema(DB_NAME.toUpperCase(Locale.ROOT));
     Assertions.assertEquals(DB_NAME, schema.name());
     Assertions.assertEquals("", schema.comment());
     Assertions.assertTrue(schema.properties().get(LOCATION).endsWith(DB_NAME));
@@ -260,7 +264,10 @@ public class HudiCatalogHMSIT extends BaseIT {
     Assertions.assertTrue(tableNames.contains(MOR_TABLE + "_ro"));
 
     // test load
-    Table table = tableOps.loadTable(NameIdentifier.of(DB_NAME, COW_TABLE));
+    Table table =
+        tableOps.loadTable(
+            NameIdentifier.of(
+                DB_NAME.toUpperCase(Locale.ROOT), COW_TABLE.toUpperCase(Locale.ROOT)));
     Assertions.assertEquals(COW_TABLE, table.name());
     assertTable(table);
 

@@ -29,7 +29,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.apache.gravitino.Entity;
@@ -44,7 +43,6 @@ import org.apache.gravitino.meta.RoleEntity;
 import org.apache.gravitino.metrics.Monitored;
 import org.apache.gravitino.storage.relational.mapper.GroupMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.GroupRoleRelMapper;
-import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
 import org.apache.gravitino.storage.relational.po.ExtendedGroupPO;
 import org.apache.gravitino.storage.relational.po.GroupPO;
@@ -67,10 +65,18 @@ public class GroupMetaService {
   private GroupMetaService() {}
 
   private GroupPO getGroupPOByMetalakeIdAndName(Long metalakeId, String groupName) {
+    return getGroupPOByMetalakeIdAndName(metalakeId, groupName, false);
+  }
+
+  private GroupPO getGroupPOByMetalakeIdAndName(
+      Long metalakeId, String groupName, boolean withRoles) {
     GroupPO GroupPO =
         SessionUtils.getWithoutCommit(
             GroupMetaMapper.class,
-            mapper -> mapper.selectGroupMetaByMetalakeIdAndName(metalakeId, groupName));
+            mapper ->
+                withRoles
+                    ? mapper.selectGroupWithRolesByMetalakeIdAndName(metalakeId, groupName)
+                    : mapper.selectGroupMetaByMetalakeIdAndName(metalakeId, groupName));
 
     if (GroupPO == null) {
       throw new NoSuchEntityException(
@@ -107,8 +113,8 @@ public class GroupMetaService {
 
     NameIdentifier metalakeIdent = NameIdentifier.of(NameIdentifierUtil.getMetalake(identifier));
     long metalakeId = EntityIdService.getEntityId(metalakeIdent, Entity.EntityType.METALAKE);
-    GroupPO groupPO = getGroupPOByMetalakeIdAndName(metalakeId, identifier.name());
-    List<RolePO> rolePOs = RoleMetaService.getInstance().listRolesByGroupId(groupPO.getGroupId());
+    GroupPO groupPO = getGroupPOByMetalakeIdAndName(metalakeId, identifier.name(), true);
+    List<RolePO> rolePOs = groupPO.requireRolePOs();
 
     return POConverters.fromGroupPO(groupPO, rolePOs, identifier.namespace());
   }
@@ -176,15 +182,7 @@ public class GroupMetaService {
       NameIdentifier metalakeIdent =
           NameIdentifier.of(NameIdentifierUtil.getMetalake(groupEntity.nameIdentifier()));
       MetalakePO metalakePO =
-          SessionUtils.getWithoutCommit(
-              MetalakeMetaMapper.class,
-              mapper -> mapper.selectMetalakeMetaByName(metalakeIdent.name()));
-      if (metalakePO == null) {
-        throw new NoSuchEntityException(
-            NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
-            Entity.EntityType.METALAKE.name().toLowerCase(),
-            metalakeIdent.name());
-      }
+          MetalakeMetaService.getInstance().requireMetalakeByName(metalakeIdent.name());
 
       GroupPO.Builder builder = GroupPO.builder().withMetalakeId(metalakePO.getMetalakeId());
       GroupPO groupPO = POConverters.initializeGroupPOWithVersion(groupEntity, builder);
@@ -194,7 +192,10 @@ public class GroupMetaService {
           POConverters.initializeGroupRoleRelsPOWithVersion(groupEntity, roleIds);
 
       SessionUtils.doMultipleWithCommit(
-          () -> lockMetalakeForGroupCreate(metalakePO),
+          () ->
+              MetalakeMetaService.getInstance()
+                  .lockMetalakeForChildWrite(
+                      metalakePO.getMetalakeName(), metalakePO.getMetalakeId()),
           () ->
               SessionUtils.doWithoutCommit(
                   GroupMetaMapper.class,
@@ -205,6 +206,9 @@ public class GroupMetaService {
                       mapper.insertGroupMeta(groupPO);
                     }
                   }),
+          () ->
+              RoleMetaService.getInstance()
+                  .lockRolesForMembership(metalakePO.getMetalakeId(), roleIds),
           () -> {
             SessionUtils.doWithoutCommit(
                 GroupRoleRelMapper.class,
@@ -275,9 +279,8 @@ public class GroupMetaService {
     NameIdentifier metalakeIdent = NameIdentifier.of(NameIdentifierUtil.getMetalake(identifier));
     Long metalakeId = EntityIdService.getEntityId(metalakeIdent, Entity.EntityType.METALAKE);
 
-    GroupPO oldGroupPO = getGroupPOByMetalakeIdAndName(metalakeId, identifier.name());
-    List<RolePO> rolePOs =
-        RoleMetaService.getInstance().listRolesByGroupId(oldGroupPO.getGroupId());
+    GroupPO oldGroupPO = getGroupPOByMetalakeIdAndName(metalakeId, identifier.name(), true);
+    List<RolePO> rolePOs = oldGroupPO.requireRolePOs();
     GroupEntity oldGroupEntity =
         POConverters.fromGroupPO(oldGroupPO, rolePOs, identifier.namespace());
 
@@ -305,6 +308,17 @@ public class GroupMetaService {
     try {
       SessionUtils.doMultipleWithCommit(
           () -> {
+            if (!insertRoleIds.isEmpty() || !deleteRoleIds.isEmpty()) {
+              // The cascade writes memberships before principals; this update does the reverse.
+              // Fence grants and revokes before the principal CAS to avoid both orphan grants and
+              // a revoke/cascade deadlock. Metadata-only updates write no membership rows, so they
+              // need no parent lock (which would serialize unrelated updates on H2).
+              MetalakeMetaService.getInstance()
+                  .lockMetalakeForChildWrite(
+                      identifier.namespace().level(0), oldGroupPO.getMetalakeId());
+            }
+          },
+          () -> {
             int updated =
                 SessionUtils.getWithoutCommit(
                     GroupMetaMapper.class,
@@ -316,6 +330,9 @@ public class GroupMetaService {
               throw groupWriteFailure(identifier, oldGroupPO, GroupLookup.NAME);
             }
           },
+          () ->
+              RoleMetaService.getInstance()
+                  .lockRolesForMembership(oldGroupPO.getMetalakeId(), insertRoleIds),
           () -> {
             if (insertRoleIds.isEmpty()) {
               return;
@@ -406,150 +423,6 @@ public class GroupMetaService {
     return groupDeletedCount[0] + groupRoleRelDeletedCount[0];
   }
 
-  private GroupPO getGroupPOByMetalakeNameAndExternalId(String metalakeName, String externalId) {
-    GroupPO groupPO =
-        SessionUtils.getWithoutCommit(
-            GroupMetaMapper.class,
-            mapper -> mapper.selectGroupMetaByMetalakeNameAndExternalId(metalakeName, externalId));
-
-    if (groupPO == null) {
-      throw new NoSuchEntityException(
-          NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
-          Entity.EntityType.GROUP.name().toLowerCase(),
-          externalId);
-    }
-    return groupPO;
-  }
-
-  @Monitored(
-      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
-      baseMetricName = "getGroupByExternalId")
-  public GroupEntity getGroupByExternalId(NameIdentifier ident) {
-    AuthorizationUtils.checkGroupExternalId(ident);
-    String metalake = ident.namespace().level(0);
-    String externalId = ident.name();
-    GroupPO groupPO = getGroupPOByMetalakeNameAndExternalId(metalake, externalId);
-    List<RolePO> rolePOs = RoleMetaService.getInstance().listRolesByGroupId(groupPO.getGroupId());
-    return POConverters.fromGroupPO(
-        groupPO, rolePOs, AuthorizationUtils.ofGroupNamespace(metalake));
-  }
-
-  private GroupPO getGroupPOByMetalakeNameAndId(String metalakeName, Long groupId) {
-    GroupPO groupPO =
-        SessionUtils.getWithoutCommit(
-            GroupMetaMapper.class,
-            mapper -> mapper.selectGroupMetaByMetalakeNameAndId(metalakeName, groupId));
-
-    if (groupPO == null) {
-      throw new NoSuchEntityException(
-          NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
-          Entity.EntityType.GROUP.name().toLowerCase(),
-          String.valueOf(groupId));
-    }
-    return groupPO;
-  }
-
-  @Monitored(
-      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
-      baseMetricName = "getGroupById")
-  public GroupEntity getGroupById(String metalake, long groupId) {
-    GroupPO groupPO = getGroupPOByMetalakeNameAndId(metalake, groupId);
-    List<RolePO> rolePOs = RoleMetaService.getInstance().listRolesByGroupId(groupPO.getGroupId());
-    return POConverters.fromGroupPO(
-        groupPO, rolePOs, AuthorizationUtils.ofGroupNamespace(metalake));
-  }
-
-  @Monitored(
-      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
-      baseMetricName = "updateGroupById")
-  public <E extends Entity & HasIdentifier> GroupEntity updateGroupById(
-      String metalake, long groupId, Function<E, E> updater) throws IOException {
-    GroupPO oldGroupPO = getGroupPOByMetalakeNameAndId(metalake, groupId);
-    List<RolePO> rolePOs =
-        RoleMetaService.getInstance().listRolesByGroupId(oldGroupPO.getGroupId());
-    GroupEntity oldEntity =
-        POConverters.fromGroupPO(
-            oldGroupPO, rolePOs, AuthorizationUtils.ofGroupNamespace(metalake));
-    GroupEntity newEntity = (GroupEntity) updater.apply((E) oldEntity);
-    Preconditions.checkArgument(
-        Objects.equals(oldEntity.id(), newEntity.id()),
-        "The updated group entity id: %s should be same with the group entity id before: %s",
-        newEntity.id(),
-        oldEntity.id());
-
-    try {
-      SessionUtils.doMultipleWithCommit(
-          () -> {
-            int updated =
-                SessionUtils.getWithoutCommit(
-                    GroupMetaMapper.class,
-                    mapper ->
-                        mapper.updateGroupMeta(
-                            POConverters.updateGroupPOWithVersion(oldGroupPO, newEntity),
-                            oldGroupPO));
-            if (updated == 0) {
-              NameIdentifier groupIdIdentifier =
-                  AuthorizationUtils.ofGroup(metalake, String.valueOf(groupId));
-              throw groupWriteFailure(groupIdIdentifier, oldGroupPO, GroupLookup.ID);
-            }
-          },
-          () ->
-              SessionUtils.doWithoutCommit(
-                  GroupMetaMapper.class,
-                  mapper -> mapper.touchGroupUpdatedAt(oldGroupPO.getGroupId())));
-    } catch (RuntimeException re) {
-      ExceptionUtils.checkSQLException(
-          re, Entity.EntityType.GROUP, newEntity.nameIdentifier().toString());
-      throw re;
-    }
-    return newEntity;
-  }
-
-  @Monitored(
-      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
-      baseMetricName = "deleteGroupById")
-  public boolean deleteGroupById(String metalake, long groupId) {
-    GroupPO groupPO;
-    try {
-      groupPO = getGroupPOByMetalakeNameAndId(metalake, groupId);
-    } catch (NoSuchEntityException e) {
-      return false;
-    }
-
-    NameIdentifier identifier = AuthorizationUtils.ofGroup(metalake, groupPO.getGroupName());
-
-    // Starts false so that any path that does not reach the child cleanup reports "nothing was
-    // deleted here" rather than claiming a delete it did not perform.
-    AtomicBoolean deletedGroup = new AtomicBoolean(false);
-    SessionUtils.doMultipleWithCommit(
-        () -> {
-          int deleted =
-              SessionUtils.getWithoutCommit(
-                  GroupMetaMapper.class,
-                  mapper ->
-                      mapper.softDeleteGroupMetaByGroupId(groupId, groupPO.getCurrentVersion()));
-          if (deleted == 0) {
-            // The compare-and-set matched no row for one of two reasons. Either the row is already
-            // gone, and a delete that has nothing left to delete is a no-op rather than an error,
-            // or the row is still there under a newer version, which is a genuine conflict.
-            if (getGroupPOByIdForUpdate(groupId) == null) {
-              return;
-            }
-            throw ExceptionUtils.concurrentModification(Entity.EntityType.GROUP, identifier);
-          }
-
-          deletedGroup.set(true);
-          SessionUtils.doWithoutCommit(
-              GroupRoleRelMapper.class, mapper -> mapper.softDeleteGroupRoleRelByGroupId(groupId));
-          SessionUtils.doWithoutCommit(
-              OwnerMetaMapper.class,
-              mapper ->
-                  mapper.softDeleteOwnerRelByOwnerIdAndType(
-                      groupId, Entity.EntityType.GROUP.name()));
-        });
-    return deletedGroup.get();
-  }
-
   @Monitored(
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "countGroupsByMetalake")
@@ -586,37 +459,6 @@ public class GroupMetaService {
                         po, AuthorizationUtils.ofGroupNamespace(metalakeName)))
             .collect(Collectors.toList());
     return new PagedResult<>(totalCount, groups);
-  }
-
-  /**
-   * Holds the parent metalake row for the rest of the transaction, so the group cannot be created
-   * under a metalake that is going away.
-   *
-   * <p>The lock is shared, not exclusive: many groups can be created under the same metalake at the
-   * same time. Dropping a metalake takes an exclusive lock on this row, so a drop and a create
-   * cannot overlap. Whoever gets the row first wins, and the loser either sees the metalake gone or
-   * inserts under a metalake that is still there.
-   *
-   * <p>The name is compared again because the ID alone cannot tell a rename apart: the caller
-   * looked the metalake up by name, so a renamed row means the name in the request no longer
-   * exists.
-   *
-   * <p>The metalake's version is deliberately not compared, matching {@code CatalogMetaService}.
-   * Holding the row is what makes the create safe. An unrelated metalake edit that commits in
-   * between bumps the version without making this create wrong, so comparing it would reject the
-   * create for no reason.
-   */
-  private void lockMetalakeForGroupCreate(MetalakePO observedMetalakePO) {
-    OccWriteSupport.lockParentForChildWrite(
-        observedMetalakePO.getMetalakeName(),
-        Entity.EntityType.METALAKE,
-        () ->
-            SessionUtils.getWithoutCommit(
-                MetalakeMetaMapper.class,
-                mapper ->
-                    mapper.selectMetalakeMetaByIdForShare(observedMetalakePO.getMetalakeId())),
-        null,
-        current -> Objects.equals(current.getMetalakeName(), observedMetalakePO.getMetalakeName()));
   }
 
   private RuntimeException groupWriteFailure(

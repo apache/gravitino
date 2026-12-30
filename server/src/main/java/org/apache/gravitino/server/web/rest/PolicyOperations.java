@@ -39,7 +39,8 @@ import javax.ws.rs.QueryParam;
 import javax.ws.rs.core.Context;
 import javax.ws.rs.core.Response;
 import org.apache.gravitino.Entity;
-import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.RelationalEntity;
+import org.apache.gravitino.dto.policy.PolicyAssociationSelectorDTO;
 import org.apache.gravitino.dto.policy.PolicyDTO;
 import org.apache.gravitino.dto.requests.PolicyCreateRequest;
 import org.apache.gravitino.dto.requests.PolicySetRequest;
@@ -47,20 +48,25 @@ import org.apache.gravitino.dto.requests.PolicyUpdateRequest;
 import org.apache.gravitino.dto.requests.PolicyUpdatesRequest;
 import org.apache.gravitino.dto.responses.BaseResponse;
 import org.apache.gravitino.dto.responses.DropResponse;
-import org.apache.gravitino.dto.responses.MetadataObjectListResponse;
 import org.apache.gravitino.dto.responses.NameListResponse;
 import org.apache.gravitino.dto.responses.PolicyListResponse;
 import org.apache.gravitino.dto.responses.PolicyResponse;
-import org.apache.gravitino.dto.tag.MetadataObjectDTO;
+import org.apache.gravitino.dto.responses.TagForPolicyAssociationListResponse;
+import org.apache.gravitino.dto.tag.TagForPolicyAssociationDTO;
 import org.apache.gravitino.dto.util.DTOConverters;
+import org.apache.gravitino.json.PolicyAssociationSelectorSerde;
 import org.apache.gravitino.meta.PolicyEntity;
+import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.metrics.MetricNames;
+import org.apache.gravitino.policy.AllValuesSelector;
+import org.apache.gravitino.policy.HiddenPolicyTag;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyChange;
 import org.apache.gravitino.policy.PolicyDispatcher;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationMetadata;
+import org.apache.gravitino.server.authorization.annotations.AuthorizationRequest;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.server.web.Utils;
 import org.apache.gravitino.utils.NameIdentifierUtil;
@@ -140,8 +146,18 @@ public class PolicyOperations {
   public Response createPolicy(
       @PathParam("metalake") @AuthorizationMetadata(type = Entity.EntityType.METALAKE)
           String metalake,
-      PolicyCreateRequest request) {
-    String policyName = request == null ? "" : request.getName();
+      @AuthorizationRequest(type = AuthorizationRequest.RequestType.CREATE_POLICY)
+          PolicyCreateRequest request) {
+    if (request == null) {
+      LOG.warn("Received create policy request with null request body");
+      return ExceptionHandlers.handlePolicyException(
+          OperationType.CREATE,
+          "",
+          metalake,
+          new IllegalArgumentException("Request body cannot be null"));
+    }
+
+    String policyName = request.getName();
     LOG.info("Received create policy request under metalake: {}", metalake);
 
     try {
@@ -149,7 +165,8 @@ public class PolicyOperations {
           httpRequest,
           () -> {
             request.validate();
-            validateCreatePolicyType(request.getPolicyType());
+            NameIdentifierUtil.checkMetadataObjectName(
+                NameIdentifierUtil.ofPolicy(metalake, request.getName()), Entity.EntityType.POLICY);
             PolicyEntity policy =
                 policyDispatcher.createPolicy(
                     metalake,
@@ -203,7 +220,8 @@ public class PolicyOperations {
       @PathParam("metalake") @AuthorizationMetadata(type = Entity.EntityType.METALAKE)
           String metalake,
       @PathParam("policy") @AuthorizationMetadata(type = Entity.EntityType.POLICY) String name,
-      PolicyUpdatesRequest request) {
+      @AuthorizationRequest(type = AuthorizationRequest.RequestType.ALTER_POLICY)
+          PolicyUpdatesRequest request) {
     LOG.info("Received alter policy request for policy: {} under metalake: {}", name, metalake);
     if (request == null) {
       return ExceptionHandlers.handlePolicyException(
@@ -218,11 +236,18 @@ public class PolicyOperations {
           httpRequest,
           () -> {
             request.validate();
-
             PolicyChange[] changes =
                 request.getUpdates().stream()
                     .map(PolicyUpdateRequest::policyChange)
                     .toArray(PolicyChange[]::new);
+            for (PolicyChange change : changes) {
+              if (change instanceof PolicyChange.RenamePolicy) {
+                NameIdentifierUtil.checkMetadataObjectName(
+                    NameIdentifierUtil.ofPolicy(
+                        metalake, ((PolicyChange.RenamePolicy) change).getNewName()),
+                    Entity.EntityType.POLICY);
+              }
+            }
             PolicyEntity policy = policyDispatcher.alterPolicy(metalake, name, changes);
 
             LOG.info("Altered policy: {} under metalake: {}", name, metalake);
@@ -243,9 +268,17 @@ public class PolicyOperations {
       @PathParam("metalake") @AuthorizationMetadata(type = Entity.EntityType.METALAKE)
           String metalake,
       @PathParam("policy") @AuthorizationMetadata(type = Entity.EntityType.POLICY) String name,
-      PolicySetRequest request) {
-    LOG.info("Received set policy request for policy: {} under metalake: {}", name, metalake);
+      @AuthorizationRequest(type = AuthorizationRequest.RequestType.ALTER_POLICY)
+          PolicySetRequest request) {
+    if (request == null) {
+      return ExceptionHandlers.handlePolicyException(
+          OperationType.SET,
+          name,
+          metalake,
+          new IllegalArgumentException("Request body cannot be null"));
+    }
 
+    LOG.info("Received set policy request for policy: {} under metalake: {}", name, metalake);
     OperationType op = request.isEnable() ? OperationType.ENABLE : OperationType.DISABLE;
 
     try {
@@ -302,41 +335,60 @@ public class PolicyOperations {
   }
 
   @GET
-  @Path("{policy}/objects")
+  @Path("{policy}/tags")
   @Produces("application/vnd.gravitino.v1+json")
-  @Timed(name = "list-objects-for-policy." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
-  @ResponseMetered(name = "list-objects-for-policy", absolute = true)
+  @Timed(name = "list-tags-for-policy." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "list-tags-for-policy", absolute = true)
   @AuthorizationExpression(
       expression = AuthorizationExpressionConstants.LOAD_POLICY_AUTHORIZATION_EXPRESSION)
-  public Response listMetadataObjectsForPolicy(
+  public Response listTagsForPolicy(
       @PathParam("metalake") @AuthorizationMetadata(type = Entity.EntityType.METALAKE)
           String metalake,
       @PathParam("policy") @AuthorizationMetadata(type = Entity.EntityType.POLICY)
-          String policyName) {
-    LOG.info("Received list objects for policy: {} under metalake: {}", policyName, metalake);
-
+          String policyName,
+      @QueryParam("details") @DefaultValue("false") boolean verbose) {
+    LOG.info(
+        "Received list tag associations for policy: {} under metalake: {}", policyName, metalake);
     try {
       return Utils.doAs(
           httpRequest,
           () -> {
-            MetadataObject[] objects =
-                policyDispatcher.listMetadataObjectsForPolicy(metalake, policyName);
-            objects = objects == null ? new MetadataObject[0] : objects;
-            objects = MetadataAuthzHelper.filterMetadataObject(metalake, objects);
-            LOG.info(
-                "List {} objects for policy: {} under metalake: {}",
-                objects.length,
-                policyName,
-                metalake);
+            RelationalEntity<?>[] associations =
+                policyDispatcher.listTagAssociationsForPolicy(metalake, policyName);
+            associations =
+                Arrays.stream(associations)
+                    .filter(
+                        relation -> !HiddenPolicyTag.isReservedName(relation.targetEntity().name()))
+                    .toArray(RelationalEntity<?>[]::new);
+            associations =
+                MetadataAuthzHelper.filterByExpression(
+                    metalake,
+                    AuthorizationExpressionConstants.LOAD_TAG_AUTHORIZATION_EXPRESSION,
+                    Entity.EntityType.TAG,
+                    associations,
+                    association ->
+                        NameIdentifierUtil.ofTag(metalake, association.targetEntity().name()));
+            if (!verbose) {
+              String[] names =
+                  Arrays.stream(associations)
+                      .map(association -> association.targetEntity().name())
+                      .toArray(String[]::new);
+              return Utils.ok(new NameListResponse(names));
+            }
 
-            MetadataObjectDTO[] objectDTOs =
-                Arrays.stream(objects).map(DTOConverters::toDTO).toArray(MetadataObjectDTO[]::new);
-
-            return Utils.ok(new MetadataObjectListResponse(objectDTOs));
+            TagForPolicyAssociationDTO[] associationDTOs =
+                Arrays.stream(associations)
+                    .map(
+                        association ->
+                            new TagForPolicyAssociationDTO(
+                                DTOConverters.toDTO(
+                                    (TagEntity) association.targetEntity(), Optional.empty()),
+                                toSelectorDTO(association)))
+                    .toArray(TagForPolicyAssociationDTO[]::new);
+            return Utils.ok(new TagForPolicyAssociationListResponse(associationDTOs));
           });
-
     } catch (Exception e) {
-      return ExceptionHandlers.handlePolicyException(OperationType.LIST, "", metalake, e);
+      return ExceptionHandlers.handlePolicyException(OperationType.LIST, policyName, metalake, e);
     }
   }
 
@@ -355,14 +407,11 @@ public class PolicyOperations {
     return builder.build();
   }
 
-  private static void validateCreatePolicyType(String policyType) {
-    Policy.BuiltInType builtInType = Policy.BuiltInType.fromPolicyType(policyType);
-    if (builtInType != Policy.BuiltInType.CUSTOM
-        && !builtInType.policyType().equalsIgnoreCase(policyType)) {
-      throw new IllegalArgumentException(
-          String.format(
-              "Built-in policy type must use prefixed value '%s', but got: %s",
-              builtInType.policyType(), policyType));
-    }
+  static PolicyAssociationSelectorDTO toSelectorDTO(RelationalEntity<?> association) {
+    return PolicyAssociationSelectorDTO.fromSelector(
+        association
+            .relationValue()
+            .map(PolicyAssociationSelectorSerde::deserialize)
+            .orElseGet(AllValuesSelector::get));
   }
 }

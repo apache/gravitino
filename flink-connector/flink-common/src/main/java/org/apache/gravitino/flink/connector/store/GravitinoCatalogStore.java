@@ -20,8 +20,6 @@
 package org.apache.gravitino.flink.connector.store;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +27,7 @@ import java.util.Optional;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.table.catalog.AbstractCatalogStore;
@@ -42,6 +41,7 @@ import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.flink.connector.CatalogPropertiesConverter;
 import org.apache.gravitino.flink.connector.catalog.BaseCatalogFactory;
 import org.apache.gravitino.flink.connector.catalog.GravitinoCatalogManager;
+import org.apache.gravitino.flink.connector.utils.PropertyUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -49,6 +49,7 @@ import org.slf4j.LoggerFactory;
 public class GravitinoCatalogStore extends AbstractCatalogStore {
   private static final Logger LOG = LoggerFactory.getLogger(GravitinoCatalogStore.class);
   private final GravitinoCatalogManager gravitinoCatalogManager;
+  private volatile Consumer<Set<String>> onCatalogsListed;
 
   public GravitinoCatalogStore(GravitinoCatalogManager catalogManager) {
     this.gravitinoCatalogManager = catalogManager;
@@ -69,6 +70,7 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
         catalogFactory.gravitinoCatalogProvider(),
         gravitinoProperties);
   }
+
   /**
    * Removes the specified catalog.
    *
@@ -99,6 +101,10 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
   public Optional<CatalogDescriptor> getCatalog(String catalogName) throws CatalogException {
     try {
       Catalog catalog = gravitinoCatalogManager.getGravitinoCatalogInfo(catalogName);
+      Map<String, String> properties = catalog.properties();
+      if (properties != null && "false".equalsIgnoreCase(properties.get(Catalog.PROPERTY_IN_USE))) {
+        return Optional.empty();
+      }
       BaseCatalogFactory catalogFactory = catalogFactoryForProvider(catalog.provider());
       CatalogPropertiesConverter catalogPropertiesConverter =
           catalogFactory.catalogPropertiesConverter();
@@ -115,13 +121,25 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
     }
   }
 
+  synchronized void onCatalogsListed(Consumer<Set<String>> listener) {
+    Preconditions.checkState(
+        onCatalogsListed == null,
+        "Catalog visibility requires a separate CatalogStore for each TableEnvironment");
+    onCatalogsListed = listener;
+  }
+
   @Override
   public Set<String> listCatalogs() throws CatalogException {
+    Set<String> catalogs;
     try {
-      return gravitinoCatalogManager.listCatalogs();
+      catalogs = gravitinoCatalogManager.listCatalogs();
     } catch (Exception e) {
       throw new CatalogException("Failed to list catalog.", e);
     }
+    if (onCatalogsListed != null) {
+      onCatalogsListed.accept(catalogs);
+    }
+    return catalogs;
   }
 
   @Override
@@ -149,6 +167,9 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
     return discoverFactories(
         catalogFactory -> (catalogFactory.factoryIdentifier().equalsIgnoreCase(catalogType)),
         String.format(
+            "Failed to correctly match the Flink catalog factory for catalog type [%s].",
+            catalogType),
+        String.format(
             "Flink catalog type [%s] matched multiple flink catalog factories, it should only match one.",
             catalogType));
   }
@@ -166,12 +187,20 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
                 .gravitinoCatalogProvider()
                 .equalsIgnoreCase(provider),
         String.format(
+            "Failed to correctly match the Flink catalog factory for provider %s. It may be served by a separate extension jar.",
+            provider),
+        String.format(
             "Gravitino catalog provider [%s] matched multiple flink catalog factories, it should only match one.",
             provider));
   }
 
-  private BaseCatalogFactory discoverFactories(Predicate<Factory> predicate, String errorMessage) {
-    return discoverFactories(ServiceLoader.load(Factory.class).iterator(), predicate, errorMessage);
+  private BaseCatalogFactory discoverFactories(
+      Predicate<Factory> predicate, String notFoundMessage, String multipleMatchMessage) {
+    return discoverFactories(
+        ServiceLoader.load(Factory.class).iterator(),
+        predicate,
+        notFoundMessage,
+        multipleMatchMessage);
   }
 
   /**
@@ -179,11 +208,15 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
    *
    * @param serviceLoaderIterator service loader iterator for Flink factories
    * @param predicate predicate used to match the expected factory
-   * @param errorMessage error message used when multiple matches are found
+   * @param notFoundMessage error message used when no match is found
+   * @param multipleMatchMessage error message used when multiple matches are found
    * @return the matched catalog factory
    */
   BaseCatalogFactory discoverFactories(
-      Iterator<Factory> serviceLoaderIterator, Predicate<Factory> predicate, String errorMessage) {
+      Iterator<Factory> serviceLoaderIterator,
+      Predicate<Factory> predicate,
+      String notFoundMessage,
+      String multipleMatchMessage) {
     final List<Factory> factories = new ArrayList<>();
     while (true) {
       try {
@@ -211,19 +244,26 @@ public class GravitinoCatalogStore extends AbstractCatalogStore {
     }
 
     if (factories.isEmpty()) {
-      throw new RuntimeException("Failed to correctly match the Flink catalog factory.");
+      throw new RuntimeException(notFoundMessage);
     }
     // It should only match one.
     if (factories.size() > 1) {
-      throw new RuntimeException(errorMessage);
+      throw new RuntimeException(multipleMatchMessage);
     }
     return (BaseCatalogFactory) factories.get(0);
   }
 
+  BaseCatalogFactory discoverFactories(
+      Iterator<Factory> serviceLoaderIterator, Predicate<Factory> predicate, String errorMessage) {
+    return discoverFactories(
+        serviceLoaderIterator,
+        predicate,
+        "Failed to correctly match the Flink catalog factory.",
+        errorMessage);
+  }
+
   private static Map<String, String> propsWithSecrets(Catalog catalog) {
-    Map<String, String> props =
-        new HashMap<>(catalog.properties() == null ? Collections.emptyMap() : catalog.properties());
-    props.putAll(catalog.supportsSecrets().getSecrets());
-    return props;
+    return PropertyUtils.propertiesWithSecretsAndCredentials(
+        catalog.properties(), catalog::supportsSecrets, catalog::supportsCredentials);
   }
 }

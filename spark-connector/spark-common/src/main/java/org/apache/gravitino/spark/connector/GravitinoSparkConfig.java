@@ -26,11 +26,55 @@ public class GravitinoSparkConfig {
   private static final String GRAVITINO_PREFIX = "spark.sql.gravitino.";
   public static final String GRAVITINO_URI = GRAVITINO_PREFIX + "uri";
   public static final String GRAVITINO_METALAKE = GRAVITINO_PREFIX + "metalake";
+
+  /** Internal mapping from each driver-registered catalog name to its Spark implementation. */
+  public static final String GRAVITINO_REGISTERED_CATALOG_PREFIX =
+      GRAVITINO_PREFIX + "registeredCatalog.";
+
+  /** Whether configuration, client creation or catalog discovery failures abort Spark startup. */
+  public static final String GRAVITINO_FAIL_FAST = GRAVITINO_PREFIX + "failFast";
+
   public static final String GRAVITINO_ENABLE_ICEBERG_SUPPORT =
       GRAVITINO_PREFIX + "enableIcebergSupport";
   public static final String GRAVITINO_ENABLE_PAIMON_SUPPORT =
       GRAVITINO_PREFIX + "enablePaimonSupport";
+
+  /** Enables the specialized, read-only Apache Doris Spark catalog path. */
+  public static final String GRAVITINO_ENABLE_DORIS_SUPPORT =
+      GRAVITINO_PREFIX + "enableDorisSupport";
+
   public static final String GRAVITINO_CLIENT_CONFIG_PREFIX = GRAVITINO_PREFIX + "client.";
+
+  /** Suffix identifying custom HTTP headers in the client configuration. */
+  public static final String GRAVITINO_CLIENT_REQUEST_HEADER_SUFFIX = "request.header.";
+
+  /** Prefix for custom HTTP headers sent to the Gravitino server. */
+  public static final String GRAVITINO_CLIENT_REQUEST_HEADER_PREFIX =
+      GRAVITINO_CLIENT_CONFIG_PREFIX + GRAVITINO_CLIENT_REQUEST_HEADER_SUFFIX;
+
+  /**
+   * Manually overrides the Gravitino Iceberg REST server endpoint that hive/jdbc backed
+   * lakehouse-iceberg catalogs are routed through; takes precedence over auto-discovery.
+   */
+  public static final String GRAVITINO_ICEBERG_REST_URI = GRAVITINO_PREFIX + "iceberg.rest-uri";
+
+  /** Whether hive/jdbc backed Iceberg catalogs are routed through Iceberg REST. */
+  public static final String GRAVITINO_ICEBERG_REST_ROUTING_ENABLED =
+      GRAVITINO_PREFIX + "iceberg.rest-routing-enabled";
+
+  /**
+   * Reuses the Gravitino OAuth2 client configuration for automatically routed Iceberg REST
+   * catalogs. Iceberg obtains and refreshes its own access token with the same client identity.
+   */
+  public static final String GRAVITINO_ICEBERG_REUSE_OAUTH2 =
+      GRAVITINO_PREFIX + "iceberg.reuseOAuth2";
+
+  /**
+   * Pass-through prefix for the Iceberg REST client config (e.g. rest.auth.type,
+   * rest.auth.basic.username), applied when a catalog is routed through the Iceberg REST server.
+   */
+  public static final String GRAVITINO_ICEBERG_REST_CONFIG_PREFIX =
+      GRAVITINO_PREFIX + "iceberg.rest.";
 
   public static final String GRAVITINO_AUTH_TYPE =
       GRAVITINO_PREFIX + AuthProperties.GRAVITINO_CLIENT_AUTH_TYPE;

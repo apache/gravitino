@@ -24,6 +24,30 @@ from gravitino.dto.requests.tag_update_request import TagUpdateRequest
 
 
 class TestTagUpdateRequest(unittest.TestCase):
+    def test_add_allowed_values_rejects_invalid_containers(self) -> None:
+        for values in [None, "finance", 42, {"value": "finance"}]:
+            request = TagUpdateRequest.AddAllowedValuesRequest(values)
+            with self.subTest(values=values):
+                with self.assertRaises(ValueError):
+                    request.validate()
+                with self.assertRaises(ValueError):
+                    request.tag_change()
+
+        request = TagUpdateRequest.AddAllowedValuesRequest.from_json(
+            '{"@type":"addAllowedValues","values":null}'
+        )
+        with self.assertRaises(ValueError):
+            request.validate()
+
+    def test_add_allowed_values_validates_elements(self) -> None:
+        for values in [[], [None], [" value"], ["😀" * 129]]:
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                TagUpdateRequest.AddAllowedValuesRequest(values).validate()
+        for values in [["Finance", "finance"], ("😀" * 128,)]:
+            request = TagUpdateRequest.AddAllowedValuesRequest(values)
+            request.validate()
+            self.assertEqual(tuple(values), request.tag_change().values)
+
     def test_tag_rename_tag_request_validate(self) -> None:
         invalid_request = TagUpdateRequest.RenameTagRequest(_new_name="")
         with self.assertRaises(ValueError):

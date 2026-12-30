@@ -36,6 +36,7 @@ import org.apache.gravitino.dto.rel.ColumnDTO;
 import org.apache.gravitino.dto.rel.RepresentationDTO;
 import org.apache.gravitino.dto.rel.SQLRepresentationDTO;
 import org.apache.gravitino.rest.RESTRequest;
+import org.apache.gravitino.utils.WritableDataTypeValidator;
 
 /** Represents a request to create a view. */
 @Getter
@@ -100,7 +101,7 @@ public class ViewCreateRequest implements RESTRequest {
     this.name = name;
     this.comment = comment;
     this.columns = columns;
-    this.representations = representations;
+    this.representations = writableRepresentations(representations);
     this.defaultCatalog = defaultCatalog;
     this.defaultSchema = defaultSchema;
     this.properties = properties;
@@ -108,6 +109,7 @@ public class ViewCreateRequest implements RESTRequest {
 
   @Override
   public void validate() throws IllegalArgumentException {
+    RequestValidation.properties(properties);
     Preconditions.checkArgument(
         StringUtils.isNotBlank(name), "\"name\" field is required and cannot be empty");
     Preconditions.checkArgument(
@@ -126,9 +128,25 @@ public class ViewCreateRequest implements RESTRequest {
                 Preconditions.checkArgument(column != null, "column must not be null");
                 column.validate();
               });
+      WritableDataTypeValidator.validateColumns(columns, "columns");
     }
 
     validateNoDuplicateDialects(representations);
+  }
+
+  @Nullable
+  static RepresentationDTO[] writableRepresentations(
+      @Nullable RepresentationDTO[] representations) {
+    if (representations == null) {
+      return null;
+    }
+    RepresentationDTO[] writable = representations.clone();
+    for (int i = 0; i < writable.length; i++) {
+      if (writable[i] instanceof SQLRepresentationDTO) {
+        writable[i] = ((SQLRepresentationDTO) writable[i]).withoutExpandedSql();
+      }
+    }
+    return writable;
   }
 
   static void validateNoDuplicateDialects(RepresentationDTO[] representations) {

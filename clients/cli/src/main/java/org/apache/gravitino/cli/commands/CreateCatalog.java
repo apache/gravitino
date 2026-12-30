@@ -31,12 +31,16 @@ import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 public class CreateCatalog extends Command {
   /** The name of the metalake. */
   protected final String metalake;
+
   /** The name of the catalog. */
   protected final String catalog;
+
   /** The provider/type of catalog. */
   protected final String provider;
+
   /** The catalog's comment. */
   protected final String comment;
+
   /** The catalog's properties. */
   protected final Map<String, String> properties;
 

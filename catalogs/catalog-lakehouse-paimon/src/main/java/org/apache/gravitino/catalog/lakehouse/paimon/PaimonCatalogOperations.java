@@ -112,21 +112,31 @@ public class PaimonCatalogOperations
   public void initialize(
       Map<String, String> conf, CatalogInfo info, HasPropertyMetadata propertiesMetadata)
       throws RuntimeException {
-    // Key format like gravitino.bypass.a.b
-    Map<String, String> prefixMap = MapUtils.getPrefixMap(conf, CATALOG_BYPASS_PREFIX);
-
-    // Hold keys that lie in GRAVITINO_CONFIG_TO_PAIMON
-    Map<String, String> gravitinoConfig =
-        ((PaimonCatalogPropertiesMetadata) propertiesMetadata.catalogPropertiesMetadata())
-            .transformProperties(conf);
-
-    Map<String, String> resultConf = Maps.newHashMap(prefixMap);
-    resultConf.putAll(gravitinoConfig);
-
-    this.paimonCatalogOps = new PaimonCatalogOps(new PaimonConfig(resultConf));
+    this.paimonCatalogOps =
+        new PaimonCatalogOps(
+            toPaimonConfig(
+                conf,
+                (PaimonCatalogPropertiesMetadata) propertiesMetadata.catalogPropertiesMetadata()));
     this.paimonViewCatalogOps =
         new PaimonViewCatalogOps(
             paimonCatalogOps, this::buildPaimonNameIdentifier, this::schemaExists);
+  }
+
+  /**
+   * Converts the Gravitino catalog configuration to the Paimon configuration.
+   *
+   * @param conf The Gravitino catalog configuration.
+   * @param catalogPropertiesMetadata The Paimon catalog properties metadata.
+   * @return The Paimon configuration.
+   */
+  static PaimonConfig toPaimonConfig(
+      Map<String, String> conf, PaimonCatalogPropertiesMetadata catalogPropertiesMetadata) {
+    // Key format like gravitino.bypass.a.b
+    Map<String, String> resultConf =
+        Maps.newHashMap(MapUtils.getPrefixMap(conf, CATALOG_BYPASS_PREFIX));
+    // Hold keys that lie in GRAVITINO_CONFIG_TO_PAIMON
+    resultConf.putAll(catalogPropertiesMetadata.transformProperties(conf));
+    return new PaimonConfig(resultConf);
   }
 
   /**
@@ -422,7 +432,7 @@ public class PaimonCatalogOperations
    * @param changes The changes to apply to the table.
    * @return The altered {@link GravitinoPaimonTable} instance.
    * @throws NoSuchTableException If the table with the provided identifier does not exist.
-   * @throws IllegalArgumentException This exception will not be thrown in this method.
+   * @throws UnsupportedOperationException If Paimon does not support the requested change.
    */
   @Override
   public GravitinoPaimonTable alterTable(NameIdentifier identifier, TableChange... changes)
@@ -681,6 +691,8 @@ public class PaimonCatalogOperations
       throw new NoSuchTableException(e, NO_SUCH_TABLE_EXCEPTION, paimonNameIdentifier);
     } catch (Catalog.ColumnNotExistException e) {
       throw new NoSuchColumnException(e, NO_SUCH_COLUMN_EXCEPTION, paimonNameIdentifier);
+    } catch (UnsupportedOperationException | IllegalArgumentException e) {
+      throw e;
     } catch (Exception e) {
       throw new RuntimeException(e);
     }

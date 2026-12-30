@@ -19,7 +19,6 @@
 
 package org.apache.gravitino.cli.commands;
 
-import java.util.Map;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.cli.CommandContext;
 import org.apache.gravitino.cli.ErrorMessages;
@@ -35,10 +34,13 @@ public class ListTopicProperties extends ListProperties {
 
   /** The name of the metalake. */
   protected final String metalake;
+
   /** The name of the catalog. */
   protected final String catalog;
+
   /** The name of the schema. */
   protected final String schema;
+
   /** The name of the topic. */
   protected final String topic;
 
@@ -81,7 +83,6 @@ public class ListTopicProperties extends ListProperties {
       exitWithError(exp.getMessage());
     }
 
-    Map<String, String> properties = gTopic.properties();
-    printProperties(properties);
+    printProperties(propertiesWithSecrets(gTopic.properties(), gTopic.supportsSecrets()));
   }
 }

@@ -19,6 +19,7 @@
 package org.apache.gravitino.maintenance.jobs.iceberg;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.ImmutableList;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -28,7 +29,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.job.JobTemplateProvider;
 import org.apache.gravitino.job.SparkJobTemplate;
@@ -43,7 +43,9 @@ import org.apache.gravitino.maintenance.optimizer.common.OptimizerEnv;
 import org.apache.gravitino.maintenance.optimizer.common.PartitionEntryImpl;
 import org.apache.gravitino.maintenance.optimizer.common.StatisticEntryImpl;
 import org.apache.gravitino.maintenance.optimizer.common.conf.OptimizerConfig;
+import org.apache.gravitino.maintenance.optimizer.common.util.GravitinoClientUtils;
 import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfigUtils;
+import org.apache.gravitino.maintenance.optimizer.common.util.IdentifierUtils;
 import org.apache.gravitino.maintenance.optimizer.common.util.ProviderUtils;
 import org.apache.gravitino.stats.StatisticValues;
 import org.apache.spark.sql.Row;
@@ -60,7 +62,7 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
 
   private static final String NAME =
       JobTemplateProvider.BUILTIN_NAME_PREFIX + "iceberg-update-stats";
-  private static final String VERSION = "v1";
+  private static final String VERSION = "v5";
   private static final String DEFAULT_STATISTICS_UPDATER = "gravitino-statistics-updater";
   private static final String DEFAULT_METRICS_UPDATER = "gravitino-metrics-updater";
   private static final long DEFAULT_TARGET_FILE_SIZE_BYTES = 128L * 1024 * 1024;
@@ -96,7 +98,8 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
       System.exit(1);
     }
 
-    Map<String, String> updaterOptions = parseJsonOptions(argMap.get("updater-options"));
+    Map<String, String> updaterOptions =
+        parseJsonOptions(argMap.get("updater-options"), "updater-options");
     String sparkConfJson = argMap.get("spark-conf");
 
     SparkSession.Builder sparkBuilder =
@@ -110,10 +113,18 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
     }
 
     SparkSession spark = sparkBuilder.getOrCreate();
+    IcebergJobUtils.requireIcebergSparkRuntimeOrExit(spark);
     StatisticsUpdater statisticsUpdater = null;
     MetricsUpdater metricsUpdater = null;
     try {
-      Map<String, String> optimizerProperties = buildOptimizerProperties(updaterOptions);
+      Map<String, String> optimizerProperties =
+          GravitinoClientUtils.normalizeUpdaterConnectionOptions(updaterOptions);
+      GravitinoClientUtils.requireGravitinoUri(optimizerProperties);
+      GravitinoClientUtils.requireJdbcMetricsConfigIfNeeded(
+          updateMode.modeName, optimizerProperties);
+      String schemaSeparator =
+          GravitinoClientUtils.fetchSchemaSeparator(
+              optimizerProperties.get(OptimizerConfig.GRAVITINO_URI));
       if (updateMode.updateStats) {
         String statisticsUpdaterName =
             updaterOptions.getOrDefault("statistics_updater", DEFAULT_STATISTICS_UPDATER).trim();
@@ -128,7 +139,13 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
       }
 
       updateStatistics(
-          spark, statisticsUpdater, metricsUpdater, updateMode, catalogName, tableIdentifier);
+          spark,
+          statisticsUpdater,
+          metricsUpdater,
+          updateMode,
+          catalogName,
+          tableIdentifier,
+          schemaSeparator);
     } catch (Exception e) {
       LOG.error("Failed to update Iceberg statistics/metrics", e);
       System.exit(1);
@@ -155,31 +172,11 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
   static void updateStatistics(
       SparkSession spark,
       StatisticsUpdater statisticsUpdater,
-      String catalogName,
-      String tableIdentifier) {
-    updateStatistics(
-        spark, statisticsUpdater, null, UpdateMode.STATS, catalogName, tableIdentifier);
-  }
-
-  @VisibleForTesting
-  static void updateStatistics(
-      SparkSession spark,
-      StatisticsUpdater statisticsUpdater,
-      MetricsUpdater metricsUpdater,
-      String catalogName,
-      String tableIdentifier) {
-    updateStatistics(
-        spark, statisticsUpdater, metricsUpdater, UpdateMode.ALL, catalogName, tableIdentifier);
-  }
-
-  @VisibleForTesting
-  static void updateStatistics(
-      SparkSession spark,
-      StatisticsUpdater statisticsUpdater,
       MetricsUpdater metricsUpdater,
       UpdateMode updateMode,
       String catalogName,
-      String tableIdentifier) {
+      String tableIdentifier,
+      String schemaSeparator) {
     Objects.requireNonNull(updateMode, "updateMode must not be null");
 
     if (updateMode.updateStats && statisticsUpdater == null) {
@@ -193,7 +190,7 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
     }
 
     NameIdentifier gravitinoTableIdentifier =
-        toGravitinoTableIdentifier(catalogName, tableIdentifier);
+        IdentifierUtils.fromSparkTableIdentifier(catalogName, tableIdentifier, schemaSeparator);
     long metricTimestamp = System.currentTimeMillis() / 1000L;
     boolean partitioned = isPartitionedTable(spark, catalogName, tableIdentifier);
     if (partitioned) {
@@ -366,6 +363,8 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
         throw new IllegalArgumentException(
             String.format(Locale.ROOT, "Partition value for column '%s' is null", name));
       }
+      // Spark/Iceberg partition fields keep transform-native values (years/months/hours as
+      // Iceberg ints, days as DateType → ISO via String.valueOf). Do not reinterpret here.
       entries.add(new PartitionEntryImpl(name, String.valueOf(value)));
     }
     return PartitionPath.of(entries);
@@ -391,15 +390,22 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
 
   @VisibleForTesting
   static Map<String, String> parseCustomSparkConfigs(String sparkConfJson) {
-    return parseJsonOptions(sparkConfJson);
+    return IcebergJobUtils.filterCustomSparkConfigs(parseJsonOptions(sparkConfJson, "spark-conf"));
   }
 
+  /**
+   * Parse a flat JSON option map and report parse errors with the real CLI flag name.
+   *
+   * @param json JSON string; null or empty yields an empty map
+   * @param optionName CLI flag name without {@code --} (for example {@code updater-options})
+   * @return parsed flat string map
+   */
   @VisibleForTesting
-  static Map<String, String> parseJsonOptions(String json) {
+  static Map<String, String> parseJsonOptions(String json, String optionName) {
     if (json == null || json.isEmpty()) {
       return new HashMap<>();
     }
-    return IcebergSparkConfigUtils.parseFlatJsonMap(json, "json-options");
+    return IcebergSparkConfigUtils.parseFlatJsonMap(json, optionName);
   }
 
   @VisibleForTesting
@@ -411,32 +417,9 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
   }
 
   @VisibleForTesting
-  static Map<String, String> buildOptimizerProperties(Map<String, String> updaterOptions) {
-    Map<String, String> optimizerProperties = new HashMap<>(updaterOptions);
-
-    Optional<String> gravitinoUri =
-        firstNonEmpty(
-            updaterOptions.get("gravitino_uri"),
-            updaterOptions.get("gravitino-uri"),
-            updaterOptions.get(OptimizerConfig.GRAVITINO_URI));
-    Optional<String> metalake =
-        firstNonEmpty(
-            updaterOptions.get("metalake"), updaterOptions.get(OptimizerConfig.GRAVITINO_METALAKE));
-
-    gravitinoUri.ifPresent(uri -> optimizerProperties.put(OptimizerConfig.GRAVITINO_URI, uri));
-    metalake.ifPresent(value -> optimizerProperties.put(OptimizerConfig.GRAVITINO_METALAKE, value));
-    return optimizerProperties;
-  }
-
-  @VisibleForTesting
   static Map<String, String> requireGravitinoConfig(Map<String, String> optimizerProperties) {
-    String gravitinoUri = optimizerProperties.get(OptimizerConfig.GRAVITINO_URI);
+    GravitinoClientUtils.requireGravitinoUri(optimizerProperties);
     String metalake = optimizerProperties.get(OptimizerConfig.GRAVITINO_METALAKE);
-
-    if (gravitinoUri == null || gravitinoUri.trim().isEmpty()) {
-      throw new IllegalArgumentException(
-          "updater_options must contain 'gravitino_uri' when update_mode is stats or all");
-    }
 
     if (metalake == null || metalake.trim().isEmpty()) {
       throw new IllegalArgumentException(
@@ -492,33 +475,8 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
     return requests;
   }
 
-  private static NameIdentifier toGravitinoTableIdentifier(
-      String catalogName, String tableIdentifier) {
-    String[] levels = tableIdentifier.split("\\.");
-    if (levels.length != 2) {
-      throw new IllegalArgumentException(
-          "--table must use schema.table format, but got: " + tableIdentifier);
-    }
-    return NameIdentifier.of(catalogName, levels[0], levels[1]);
-  }
-
   private static String buildFilesTableIdentifier(String catalogName, String tableIdentifier) {
-    String[] levels = tableIdentifier.split("\\.");
-    if (levels.length != 2) {
-      throw new IllegalArgumentException(
-          "--table must use schema.table format, but got: " + tableIdentifier);
-    }
-    return escapeSqlIdentifier(catalogName)
-        + "."
-        + escapeSqlIdentifier(levels[0])
-        + "."
-        + escapeSqlIdentifier(levels[1])
-        + ".`files`";
-  }
-
-  private static String escapeSqlIdentifier(String identifier) {
-    String escaped = identifier.replace("`", "``");
-    return "`" + escaped + "`";
+    return IcebergJobUtils.qualifyCatalogMetadataTableSql(catalogName, tableIdentifier, "files");
   }
 
   private static long toLongValue(Row row, String fieldName) {
@@ -531,15 +489,6 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
     return number == null ? 0D : number.doubleValue();
   }
 
-  private static Optional<String> firstNonEmpty(String... candidates) {
-    for (String candidate : candidates) {
-      if (candidate != null && !candidate.trim().isEmpty()) {
-        return Optional.of(candidate.trim());
-      }
-    }
-    return Optional.empty();
-  }
-
   private static List<String> buildArguments() {
     return Arrays.asList(
         "--catalog",
@@ -547,11 +496,11 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
         "--table",
         "{{table_identifier}}",
         "--update-mode",
-        "{{update_mode}}",
+        "{{update_mode:-all}}",
         "--updater-options",
-        "{{updater_options}}",
+        "{{updater_options:-}}",
         "--spark-conf",
-        "{{spark_conf}}");
+        "{{spark_conf:-}}");
   }
 
   private static Map<String, String> buildSparkConfigs() {
@@ -559,27 +508,38 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
   }
 
   private static void printUsage() {
-    System.err.println(
-        "Usage: IcebergUpdateStatsAndMetricsJob [OPTIONS]\\n"
-            + "\\n"
-            + "Required Options:\\n"
-            + "  --catalog <name>                   Iceberg catalog name registered in Spark\\n"
-            + "  --table <identifier>               Table name in schema.table format\\n"
-            + "\\n"
-            + "Optional Options:\\n"
-            + "  --update-mode <stats|metrics|all> Update behavior mode, default: all\\n"
-            + "  data-file-mse target file size is fixed at 134217728 (128MB)\\n"
-            + "                                     small-file-number threshold is fixed at 33554432 (32MB)\\n"
-            + "  --updater-options <json>           JSON map for updater and repository settings\\n"
-            + "                                     Example: '{\"gravitino_uri\":\"http://localhost:8090\",\\n"
-            + "                                     \"metalake\":\"test\",\"statistics_updater\":\"gravitino-statistics-updater\",\\n"
-            + "                                     \"metrics_updater\":\"gravitino-metrics-updater\"}'\\n"
-            + "  --spark-conf <json>                JSON map of custom Spark configs\\n"
-            + "                                     Must include Iceberg catalog configs for --catalog\\n"
-            + "                                     Example: '{\"spark.master\":\"local[2]\","
-            + "\"spark.sql.catalog.rest_catalog\":\"org.apache.iceberg.spark.SparkCatalog\","
-            + "\"spark.sql.catalog.rest_catalog.type\":\"rest\","
-            + "\"spark.sql.catalog.rest_catalog.uri\":\"http://localhost:9001/iceberg\"}'");
+    IcebergJobUtils.printCliUsage(
+        IcebergUpdateStatsAndMetricsJob.class.getSimpleName(),
+        ImmutableList.of(
+            "  --catalog <name>          Iceberg catalog name registered in Spark",
+            "  --table <identifier>      Spark table id (schema…table, dotted)"),
+        IcebergJobUtils.withSparkConfUsage(
+            "  --update-mode <mode>      stats | metrics | all (default: all)",
+            "                              data-file-mse target size is fixed at 134217728 (128MB)",
+            "                              small-file-number threshold is fixed at 33554432 (32MB)",
+            "  --updater-options <json>  Updater and repository settings",
+            "                              metrics/all require jdbcUrl, jdbcUser, jdbcDriver;",
+            "                              jdbcPassword may be empty",
+            "                              Example: '{\"gravitino_uri\":\"http://localhost:8090\",",
+            "                              \"metalake\":\"test\",",
+            "                              \"gravitino.optimizer.jdbcMetrics.jdbcUrl\":",
+            "                              \"jdbc:postgresql://localhost:5432/optimizer\",",
+            "                              \"gravitino.optimizer.jdbcMetrics.jdbcUser\":\"postgres\",",
+            "                              \"gravitino.optimizer.jdbcMetrics.jdbcPassword\":\"...\",",
+            "                              \"gravitino.optimizer.jdbcMetrics.jdbcDriver\":",
+            "                              \"org.postgresql.Driver\",",
+            "                              \"auth_type\":\"basic\",\"username\":\"admin\",",
+            "                              \"password\":\"...\"}'"),
+        ImmutableList.of(
+            "  --catalog rest_catalog --table db.sample --update-mode all \\",
+            "    --updater-options '{\"gravitino_uri\":\"http://localhost:8090\",\"metalake\":\"test\",",
+            "    \"gravitino.optimizer.jdbcMetrics.jdbcUrl\":\"jdbc:postgresql://localhost:5432/optimizer\",",
+            "    \"gravitino.optimizer.jdbcMetrics.jdbcUser\":\"postgres\",",
+            "    \"gravitino.optimizer.jdbcMetrics.jdbcPassword\":\"...\",",
+            "    \"gravitino.optimizer.jdbcMetrics.jdbcDriver\":\"org.postgresql.Driver\"}' \\",
+            "    --spark-conf '{\"spark.sql.catalog.rest_catalog\":\"org.apache.iceberg.spark.SparkCatalog\",",
+            "    \"spark.sql.catalog.rest_catalog.type\":\"rest\",",
+            "    \"spark.sql.catalog.rest_catalog.uri\":\"http://localhost:9001/iceberg\"}'"));
   }
 
   enum UpdateMode {

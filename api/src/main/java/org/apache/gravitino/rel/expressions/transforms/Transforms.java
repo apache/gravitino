@@ -32,8 +32,10 @@ import org.apache.gravitino.rel.partitions.RangePartition;
 public class Transforms {
   /** An empty array of transforms. */
   public static final Transform[] EMPTY_TRANSFORM = new Transform[0];
+
   /** The name of the identity transform. */
   public static final String NAME_OF_IDENTITY = "identity";
+
   /** The name of the year transform. The year transform returns the year of the input value. */
   public static final String NAME_OF_YEAR = "year";
 

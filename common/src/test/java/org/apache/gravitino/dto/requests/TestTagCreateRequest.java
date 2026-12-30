@@ -65,6 +65,13 @@ public class TestTagCreateRequest {
   public void testTagCreateRequestValidateAllowedValues() {
     new TagCreateRequest("tag_test", "tag comment", null, new String[] {"finance"}).validate();
 
+    for (String invalid :
+        new String[] {" finance", "finance ", "\u00A0finance", "finance\u00A0", "\u0085finance"}) {
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> new TagCreateRequest("tag_test", null, null, new String[] {invalid}).validate());
+    }
+
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () -> new TagCreateRequest("tag_test", null, null, new String[] {""}).validate());

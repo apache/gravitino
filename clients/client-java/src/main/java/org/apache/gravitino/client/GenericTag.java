@@ -108,10 +108,10 @@ class GenericTag implements Tag, Tag.AssociatedObjects {
   @Override
   public MetadataObject[] objects(String value) {
     Preconditions.checkArgument(
-        StringUtils.isNotBlank(value), "Tag assignment value must not be null or empty");
+        StringUtils.isNotBlank(value), "Tag assignment value must not be null or blank");
     Preconditions.checkArgument(
         value.length() <= MAX_TAG_VALUE_LENGTH,
-        "Tag assignment value must not exceed " + MAX_TAG_VALUE_LENGTH + " characters");
+        "Tag assignment value must not exceed " + MAX_TAG_VALUE_LENGTH + " UTF-16 code units");
 
     MetadataObjectListResponse resp =
         restClient.get(

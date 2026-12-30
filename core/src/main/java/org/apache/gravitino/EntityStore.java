@@ -26,12 +26,103 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
+import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.meta.SchemaEntity;
+import org.apache.gravitino.meta.SemanticModelEntity;
+import org.apache.gravitino.meta.TableEntity;
+import org.apache.gravitino.semantic.SemanticModelMetric;
+import org.apache.gravitino.semantic.SemanticModelRevision;
+import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.utils.Executable;
 
 public interface EntityStore extends Closeable {
+
+  /**
+   * Resolves the stable ID of a Semantic Model identity, whether or not it has an active revision.
+   *
+   * <p>The default reads the model through {@link #get}. A store whose {@code get} returns only the
+   * active revision and that supports deferred publication must override this method, so that a
+   * model with only drafts still resolves.
+   *
+   * @param ident The Semantic Model identifier.
+   * @return The stable Semantic Model ID.
+   * @throws NoSuchEntityException If the Semantic Model or its namespace does not exist.
+   * @throws IOException If the lookup fails.
+   */
+  default long getSemanticModelId(NameIdentifier ident) throws IOException {
+    return get(ident, EntityType.SEMANTIC_MODEL, SemanticModelEntity.class).id();
+  }
+
+  /** Loads a retained Semantic Model snapshot or the latest saved revision. */
+  default SemanticModelEntity loadSemanticModelRevision(
+      NameIdentifier ident, SemanticModelRevisionSelector selector) throws IOException {
+    throw new UnsupportedOperationException("Loading Semantic Model revisions is not supported");
+  }
+
+  /** Lists retained Semantic Model revision metadata newest first. */
+  default SemanticModelRevision[] listSemanticModelRevisions(NameIdentifier ident)
+      throws IOException {
+    throw new UnsupportedOperationException("Listing Semantic Model revisions is not supported");
+  }
+
+  /** Publishes the latest Semantic Model revision. */
+  default SemanticModelEntity publishSemanticModelRevision(
+      NameIdentifier ident, int revision, String principal) throws IOException {
+    throw new UnsupportedOperationException("Publishing Semantic Model revisions is not supported");
+  }
+
+  /** Lists model identities for governance, irrespective of publication state. */
+  default List<NameIdentifier> listSemanticModelIdentifiers(Namespace namespace)
+      throws IOException {
+    return list(namespace, SemanticModelEntity.class, EntityType.SEMANTIC_MODEL).stream()
+        .map(SemanticModelEntity::nameIdentifier)
+        .toList();
+  }
+
+  /** Applies a Semantic Model update with an optional revision precondition. */
+  default SemanticModelEntity updateSemanticModel(
+      NameIdentifier ident,
+      @Nullable Integer expectedRevision,
+      boolean rename,
+      Function<SemanticModelEntity, SemanticModelEntity> updater)
+      throws IOException {
+    return update(ident, SemanticModelEntity.class, EntityType.SEMANTIC_MODEL, updater);
+  }
+
+  /**
+   * Reads metric identifiers in a schema without loading complete Semantic Models.
+   *
+   * @param namespace The full schema namespace.
+   * @return Metric identifiers from one consistent statement or read snapshot.
+   * @throws NoSuchEntityException If the schema does not exist.
+   * @throws IOException If the read fails.
+   * @throws UnsupportedOperationException If metric discovery is not supported.
+   */
+  default List<NameIdentifier> listSemanticModelMetrics(Namespace namespace) throws IOException {
+    throw new UnsupportedOperationException("Metric listing is not supported");
+  }
+
+  /**
+   * Reads complete metrics in a schema without loading unrelated definition fields.
+   *
+   * @param namespace The full schema namespace.
+   * @return Decoded metrics from one consistent statement or read snapshot, without authorization
+   *     filtering.
+   * @throws NoSuchEntityException If the schema does not exist.
+   * @throws IOException If the read fails.
+   * @throws UnsupportedOperationException If metric discovery is not supported.
+   */
+  default List<SemanticModelMetric> listSemanticModelMetricInfos(Namespace namespace)
+      throws IOException {
+    throw new UnsupportedOperationException("Metric info listing is not supported");
+  }
 
   /**
    * Initialize the entity store.
@@ -43,6 +134,19 @@ public interface EntityStore extends Closeable {
    * @throws RuntimeException if the initialization fails
    */
   void initialize(Config config) throws RuntimeException;
+
+  /**
+   * Lists all recorded descendant schemas of a schema, excluding the schema itself.
+   *
+   * @param identifier The schema identifier using the configured logical separator.
+   * @return The descendant schemas in logical form.
+   * @throws IOException If the schemas cannot be read.
+   * @throws NoSuchEntityException If the schema does not exist.
+   * @throws UnsupportedOperationException If descendant schema listing is not supported.
+   */
+  default List<SchemaEntity> listDescendantSchemas(NameIdentifier identifier) throws IOException {
+    throw new UnsupportedOperationException("This store cannot list descendant schemas");
+  }
 
   /**
    * List all the entities with the specified {@link org.apache.gravitino.Namespace}, and
@@ -113,6 +217,10 @@ public interface EntityStore extends Closeable {
    * Store the entity into the underlying storage. According to the {@code overwritten} flag, it
    * will overwrite the existing entity or throw an {@link EntityAlreadyExistsException}.
    *
+   * <p>Relational schema storage also rejects conflicting active identities when overwriting: a
+   * different ID at the same name, or an active ID owned by another catalog, requires explicit
+   * reconciliation. Overwrite does not authorize cascading deletion of the previous schema.
+   *
    * <p>Note. The implementation should be transactional, and should be able to handle concurrent
    * store of entities.
    *
@@ -121,7 +229,7 @@ public interface EntityStore extends Closeable {
    * @param <E> the type of the entity
    * @throws IOException if the store operation fails
    * @throws EntityAlreadyExistsException if the entity already exists and the overwritten flag is
-   *     set to false
+   *     set to false, or relational schema storage detects conflicting active identities
    */
   <E extends Entity & HasIdentifier> void put(E e, boolean overwritten)
       throws IOException, EntityAlreadyExistsException;
@@ -224,6 +332,95 @@ public interface EntityStore extends Closeable {
   boolean delete(NameIdentifier ident, EntityType entityType, boolean cascade) throws IOException;
 
   /**
+   * Reads the current registration and column bindings, bypassing any local entity cache.
+   *
+   * @param ident the table identifier
+   * @return the current registration
+   * @throws NoSuchEntityException if the table is not registered
+   * @throws IOException if the read fails
+   */
+  default TableEntity getTableForReconciliation(NameIdentifier ident) throws IOException {
+    return get(ident, EntityType.TABLE, TableEntity.class);
+  }
+
+  /**
+   * Deletes a table and its dependents only if the current registration matches. The check must be
+   * atomic with the delete, including when another server reuses the name.
+   *
+   * @param ident the table identifier
+   * @param matches condition checked against the registration being deleted
+   * @return true if the expected registration was deleted, or false if it is missing or does not
+   *     match
+   * @throws IOException if the delete fails
+   * @throws UnsupportedOperationException if conditional deletion is unavailable
+   */
+  default boolean deleteTableIfMatches(NameIdentifier ident, Predicate<TableEntity> matches)
+      throws IOException {
+    throw new UnsupportedOperationException("Conditional table deletion is not supported");
+  }
+
+  /**
+   * Runs warehouse policy changes under a barrier shared with catalog cleanup. Stores that do not
+   * support shared cleanup retain their existing callback behavior. Stores implementing
+   * deleteCatalogWithCleanup must exclude publication for the duration of that cleanup.
+   *
+   * @param catalog catalog whose warehouse may be used
+   * @param change synchronous authorization callback, including location lookup
+   * @param <T> result type
+   * @return the callback result
+   * @throws OptimisticLockException if the catalog changed before the callback could run
+   */
+  default <T> T withWarehouseChange(CatalogEntity catalog, Supplier<T> change) {
+    return change.get();
+  }
+
+  /**
+   * Serializes a Hive default schema mutation with shared catalog cleanup. Callers already hold the
+   * local schema or catalog tree lock. Stores supporting cleanup must exclude it until the mutation
+   * returns.
+   *
+   * @param catalog catalog whose default schema is changing
+   * @param mutation synchronous connector operation
+   * @param <T> result type
+   * @return the connector result
+   * @throws OptimisticLockException if the catalog changed before the mutation could run
+   */
+  default <T> T withWarehouseSchemaChange(CatalogEntity catalog, Supplier<T> mutation) {
+    return mutation.get();
+  }
+
+  /**
+   * Drops a catalog after checking that no publisher appeared in its metalake. Stores supporting
+   * concurrent warehouse publication must validate the snapshot atomically with deletion.
+   *
+   * @param ident catalog to delete
+   * @param local catalogs observed in the target metalake
+   * @param cleanup catalog plugin callback after validation
+   * @return true when the catalog was deleted
+   * @throws IOException on a storage failure
+   */
+  default boolean deleteCatalogIfUnchanged(
+      NameIdentifier ident, List<CatalogEntity> local, Runnable cleanup) throws IOException {
+    cleanup.run();
+    return delete(ident, EntityType.CATALOG, true);
+  }
+
+  /**
+   * Validates and locks the catalog snapshot before cleaning up a shared resource. An exception
+   * from cleanup must abort deletion. External changes may need to be retried.
+   *
+   * @param ident catalog to delete
+   * @param snapshot all catalogs observed across metalakes before cleanup
+   * @param cleanup idempotent operation based on the snapshot
+   * @return true when the catalog was deleted
+   * @throws IOException on a storage failure
+   */
+  default boolean deleteCatalogWithCleanup(
+      NameIdentifier ident, List<CatalogEntity> snapshot, Runnable cleanup) throws IOException {
+    throw new UnsupportedOperationException("Store cannot coordinate shared catalog cleanup");
+  }
+
+  /**
    * The only post-delete action an implementation that cannot run it before commit accepts.
    *
    * <p>Compared by reference, so a caller that supplies its own action reaches an implementation
@@ -301,6 +498,26 @@ public interface EntityStore extends Closeable {
   }
 
   /**
+   * Deletes a schema and optionally its functions, then runs an action before committing.
+   *
+   * <p>Any remaining children, including filesets, prevent deletion. Function cleanup and the
+   * schema deletion must roll back together if the action or the remaining-child check fails.
+   *
+   * @param ident the schema identifier
+   * @param cascadeFunctions whether to delete functions in the same metadata transaction
+   * @param postDeleteAction the action to run against the deleted snapshot before commit
+   * @return the deleted schema, or empty when it did not exist
+   * @throws IOException if the delete operation fails
+   * @throws UnsupportedOperationException if the store cannot honor this transaction boundary
+   */
+  default Optional<SchemaEntity> deleteSchemaAndGet(
+      NameIdentifier ident, boolean cascadeFunctions, Consumer<SchemaEntity> postDeleteAction)
+      throws IOException {
+    throw new UnsupportedOperationException(
+        "This store cannot delete a schema with a pre-commit action");
+  }
+
+  /**
    * Batch delete entities from the underlying storage by the specified list of {@link
    * org.apache.gravitino.NameIdentifier} and {@link EntityType}.
    *
@@ -349,22 +566,12 @@ public interface EntityStore extends Closeable {
   }
 
   /**
-   * Get the extra external id operations that are supported by the entity store.
+   * Get the domain operations that are supported by the entity store.
    *
-   * @return the external id operations that are supported by the entity store
-   * @throws UnsupportedOperationException if the extra operations are not supported
+   * @return the domain operations that are supported by the entity store
+   * @throws UnsupportedOperationException if the domain operations are not supported
    */
-  default SupportsExternalIdOperations externalIdOperations() {
-    throw new UnsupportedOperationException("external id operations are not supported");
-  }
-
-  /**
-   * Get the extra id operations that are supported by the entity store.
-   *
-   * @return the id operations that are supported by the entity store
-   * @throws UnsupportedOperationException if the extra operations are not supported
-   */
-  default SupportsIdOperations idOperations() {
-    throw new UnsupportedOperationException("id operations are not supported");
+  default SupportsDomainOperations domainOperations() {
+    throw new UnsupportedOperationException("domain operations are not supported");
   }
 }

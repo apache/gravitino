@@ -70,11 +70,13 @@ import org.apache.gravitino.exceptions.ViewAlreadyExistsException;
 import org.apache.gravitino.hive.CachedClientPool;
 import org.apache.gravitino.hive.HiveSchema;
 import org.apache.gravitino.hive.HiveTable;
+import org.apache.gravitino.hive.client.HiveClient;
+import org.apache.gravitino.hive.client.HiveClientClassLoader.HiveVersion;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Representation;
+import org.apache.gravitino.rel.SupportsTableIdentifier;
 import org.apache.gravitino.rel.Table;
-import org.apache.gravitino.rel.TableCatalog;
 import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.View;
 import org.apache.gravitino.rel.ViewCatalog;
@@ -83,22 +85,26 @@ import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.NamedReference;
 import org.apache.gravitino.rel.expressions.distributions.Distribution;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
+import org.apache.gravitino.rel.expressions.distributions.Strategy;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.types.Type;
+import org.apache.gravitino.utils.ExceptionMessages;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /** Operations for interacting with an Apache Hive catalog in Apache Gravitino. */
 public class HiveCatalogOperations
-    implements CatalogOperations, SupportsSchemas, TableCatalog, ViewCatalog {
+    implements CatalogOperations, SupportsSchemas, SupportsTableIdentifier, ViewCatalog {
 
   public static final Logger LOG = LoggerFactory.getLogger(HiveCatalogOperations.class);
 
   @VisibleForTesting CachedClientPool clientPool;
+
+  private volatile HiveVersion hiveVersion;
 
   @SuppressWarnings("UnusedVariable")
   private CatalogInfo info;
@@ -188,6 +194,7 @@ public class HiveCatalogOperations
     return (boolean)
         propertiesMetadata.catalogPropertiesMetadata().getOrDefault(conf, LIST_ALL_TABLES);
   }
+
   /** Closes the Hive catalog and releases the associated client pool. */
   @Override
   public void close() {
@@ -482,6 +489,18 @@ public class HiveCatalogOperations
     return hiveTable;
   }
 
+  /** {@inheritDoc} */
+  @Override
+  public String loadTableIdentifier(NameIdentifier tableIdent) {
+    NameIdentifier schemaIdent = NameIdentifier.of(tableIdent.namespace().levels());
+    try {
+      return clientPool.run(
+          c -> c.getTableIdentifier(catalogName, schemaIdent.name(), tableIdent.name()));
+    } catch (InterruptedException e) {
+      throw ExceptionMessages.wrap("Failed to check Hive table " + tableIdent.name(), e);
+    }
+  }
+
   private HiveTableHandle loadHiveTable(NameIdentifier tableIdent) {
     NameIdentifier schemaIdent = NameIdentifier.of(tableIdent.namespace().levels());
 
@@ -491,7 +510,7 @@ public class HiveCatalogOperations
       return new HiveTableHandle(table, clientPool);
 
     } catch (InterruptedException e) {
-      throw new RuntimeException(
+      throw ExceptionMessages.wrap(
           "Failed to load Hive table " + tableIdent.name() + " from Hive metastore", e);
     }
   }
@@ -577,6 +596,14 @@ public class HiveCatalogOperations
 
   private void validateDistributionAndSort(Distribution distribution, SortOrder[] sortOrder) {
     if (distribution != Distributions.NONE) {
+      // NONE can also arrive as a DTO rather than the singleton used by the Java API.
+      boolean unbucketed =
+          distribution.strategy() == Strategy.NONE
+              && distribution.number() == 0
+              && distribution.expressions().length == 0;
+      Preconditions.checkArgument(
+          distribution.strategy() == Strategy.HASH || unbucketed,
+          "Hive only supports HASH distribution, or NONE with zero buckets and no expressions");
       boolean allNameReference =
           Arrays.stream(distribution.expressions())
               .allMatch(t -> t instanceof NamedReference.FieldReference);
@@ -721,6 +748,11 @@ public class HiveCatalogOperations
           TableChange.RemoveProperty removeProperty = (TableChange.RemoveProperty) change;
           updatedProperties.remove(removeProperty.getProperty());
         } else if (change instanceof TableChange.ColumnChange) {
+          if (!currentTable.originalStorageColumns().isEmpty()) {
+            throw new IllegalArgumentException(
+                "Cannot alter columns of a SerDe-derived table through Gravitino. "
+                    + "Update the schema through the table SerDe or its external schema definition.");
+          }
           applyColumnChange(updatedColumns, (TableChange.ColumnChange) change);
         } else {
           throw new IllegalArgumentException(
@@ -739,9 +771,18 @@ public class HiveCatalogOperations
               targetDatabaseName);
 
       HiveTable finalUpdatedTable = updatedTable;
+      // For property-only or comment-only changes, skip the metastore statistics recomputation so
+      // it does not access the table's storage location. This keeps such lightweight alters from
+      // hanging when the underlying filesystem (e.g. HDFS NameNode) is slow or unavailable.
+      boolean skipStatsUpdate = canSkipStatsUpdate(changes);
       clientPool.run(
           c -> {
-            c.alterTable(catalogName, schemaIdent.name(), tableIdent.name(), finalUpdatedTable);
+            c.alterTable(
+                catalogName,
+                schemaIdent.name(),
+                tableIdent.name(),
+                finalUpdatedTable,
+                skipStatsUpdate);
             return null;
           });
 
@@ -763,6 +804,29 @@ public class HiveCatalogOperations
     } catch (InterruptedException e) {
       throw new RuntimeException(e);
     }
+  }
+
+  /**
+   * Determines whether the metastore statistics recomputation can be skipped for the given table
+   * changes. Statistics are tied to the table data, so recomputation is only meaningful when the
+   * data layout may change. Property-only and comment-only alters never touch the data, so they can
+   * safely skip the recomputation (and the storage-location access it triggers). Any column change
+   * or rename falls back to the default behavior.
+   *
+   * @param changes The table changes to be applied.
+   * @return {@code true} if every change is a property or comment change; {@code false} otherwise.
+   */
+  @VisibleForTesting
+  static boolean canSkipStatsUpdate(TableChange[] changes) {
+    if (changes == null || changes.length == 0) {
+      return false;
+    }
+    return Arrays.stream(changes)
+        .allMatch(
+            change ->
+                change instanceof TableChange.SetProperty
+                    || change instanceof TableChange.RemoveProperty
+                    || change instanceof TableChange.UpdateComment);
   }
 
   private HiveTable buildAlteredHiveTable(
@@ -787,7 +851,9 @@ public class HiveCatalogOperations
     if (comment != null) {
       builder.withComment(comment);
     }
-    return builder.build();
+    HiveTable altered = builder.build();
+    altered.setOriginalStorageColumns(original.originalStorageColumns());
+    return altered;
   }
 
   private void applyColumnChange(List<Column> columns, TableChange.ColumnChange change) {
@@ -1057,6 +1123,33 @@ public class HiveCatalogOperations
 
   CachedClientPool getClientPool() {
     return clientPool;
+  }
+
+  /**
+   * Returns the version of the connected Hive Metastore. The version is resolved once from the
+   * client pool and cached, since it cannot change for the lifetime of the catalog.
+   *
+   * @return The connected Hive Metastore version.
+   */
+  HiveVersion hiveVersion() {
+    if (hiveVersion == null) {
+      synchronized (this) {
+        if (hiveVersion == null) {
+          Preconditions.checkState(
+              clientPool != null, "Hive catalog operations are not initialized");
+          try {
+            hiveVersion =
+                Preconditions.checkNotNull(
+                    clientPool.run(HiveClient::hiveVersion),
+                    "Hive client returned a null metastore version");
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw ExceptionMessages.wrap("Failed to resolve Hive Metastore version", e);
+          }
+        }
+      }
+    }
+    return hiveVersion;
   }
 
   @VisibleForTesting

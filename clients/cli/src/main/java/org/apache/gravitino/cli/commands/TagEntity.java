@@ -40,8 +40,10 @@ import org.apache.gravitino.rel.Table;
 public class TagEntity extends Command {
   /** The name of the metalake. */
   protected final String metalake;
+
   /** The name of the entity. */
   protected final FullName name;
+
   /** The list of the tags to add. */
   protected final String[] tags;
 

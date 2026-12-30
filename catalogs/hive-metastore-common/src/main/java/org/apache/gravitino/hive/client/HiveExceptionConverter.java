@@ -33,6 +33,7 @@ import org.apache.gravitino.exceptions.NonEmptySchemaException;
 import org.apache.gravitino.exceptions.PartitionAlreadyExistsException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
+import org.apache.gravitino.utils.ExceptionMessages;
 
 /**
  * Utility class to convert Hive exceptions to Gravitino exceptions. This class handles various
@@ -168,6 +169,19 @@ public class HiveExceptionConverter {
       return new IllegalArgumentException(cause.getMessage(), cause);
     }
 
+    if (exceptionClassName.contains("MetaException")
+        && lowerMessage.contains("type expected")
+        && lowerMessage.contains("<derived from deserializer>")) {
+      return new GravitinoRuntimeException(
+          cause,
+          "Hive Metastore cannot alter table %s while preserving its SerDe-derived storage schema. "
+              + "The HMS server's column type compatibility check cannot parse "
+              + "<derived from deserializer>. Ask the metastore administrator to evaluate "
+              + "hive.metastore.disallow.incompatible.col.type.changes=false on the HMS server; "
+              + "this disables column type compatibility checks for all tables.",
+          target.name());
+    }
+
     if (exceptionClassName.contains("MetaException")) {
       if (lowerMessage.contains("invalid partition key")) {
         return new NoSuchPartitionException(
@@ -188,9 +202,22 @@ public class HiveExceptionConverter {
       }
     }
 
+    // Schema-resolution messages include table names, which may contain connection keywords.
+    if (lowerMessage.startsWith(
+            "hive metastore did not resolve serde-derived column types for table ")
+        && (exceptionClassName.equals("MetaException")
+            || cause instanceof IllegalArgumentException)) {
+      return cause instanceof IllegalArgumentException
+          ? (IllegalArgumentException) cause
+          : new GravitinoRuntimeException(cause, message);
+    }
+
     if (isConnectionKeyword(lowerMessage) || exceptionClassName.contains("TransportException")) {
       return new ConnectionFailedException(
-          cause, "Failed to connect to Hive Metastore: %s", target.name());
+          cause,
+          "%s",
+          ExceptionMessages.withCause(
+              "Failed to connect to Hive Metastore: " + target.name(), cause));
     }
 
     if (cause instanceof RuntimeException) {
@@ -218,12 +245,15 @@ public class HiveExceptionConverter {
       Throwable cause, ExceptionTarget target, String rawMessage) {
     TargetType objectType = target.type();
     return switch (objectType) {
-      case PARTITION -> new PartitionAlreadyExistsException(
-          cause, "Hive partition %s already exists in Hive Metastore", target.name());
-      case TABLE -> new TableAlreadyExistsException(
-          cause, "Hive table %s already exists in Hive Metastore", target.name());
-      case SCHEMA -> new SchemaAlreadyExistsException(
-          cause, "Hive schema %s already exists in Hive Metastore", target.name());
+      case PARTITION ->
+          new PartitionAlreadyExistsException(
+              cause, "Hive partition %s already exists in Hive Metastore", target.name());
+      case TABLE ->
+          new TableAlreadyExistsException(
+              cause, "Hive table %s already exists in Hive Metastore", target.name());
+      case SCHEMA ->
+          new SchemaAlreadyExistsException(
+              cause, "Hive schema %s already exists in Hive Metastore", target.name());
       default -> new AlreadyExistsException(cause, "%s", rawMessage);
     };
   }
@@ -231,12 +261,15 @@ public class HiveExceptionConverter {
   private static RuntimeException toNoSuchObjectException(
       Throwable cause, ExceptionTarget target, String rawMessage) {
     return switch (target.type()) {
-      case PARTITION -> new NoSuchPartitionException(
-          cause, "Hive partition %s does not exist in Hive Metastore", target.name());
-      case TABLE -> new NoSuchTableException(
-          cause, "Hive table %s does not exist in Hive Metastore", target.name());
-      case SCHEMA -> new NoSuchSchemaException(
-          cause, "Hive schema %s does not exist in Hive Metastore", target.name());
+      case PARTITION ->
+          new NoSuchPartitionException(
+              cause, "Hive partition %s does not exist in Hive Metastore", target.name());
+      case TABLE ->
+          new NoSuchTableException(
+              cause, "Hive table %s does not exist in Hive Metastore", target.name());
+      case SCHEMA ->
+          new NoSuchSchemaException(
+              cause, "Hive schema %s does not exist in Hive Metastore", target.name());
       default -> new NoSuchEntityException(cause, "%s", rawMessage);
     };
   }

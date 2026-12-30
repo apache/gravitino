@@ -24,9 +24,12 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -50,6 +53,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class ITUtils {
+
+  private static final int PORT_CHECK_TIMEOUT_MS = 500;
   private static final Logger LOG = LoggerFactory.getLogger(ITUtils.class);
   private static final String CI_ENV = "CI";
   private static final String GITHUB_ACTIONS_ENV = "GITHUB_ACTIONS";
@@ -57,6 +62,41 @@ public class ITUtils {
   public static final String TEST_MODE = "testMode";
   public static final String EMBEDDED_TEST_MODE = "embedded";
   public static final String DEPLOY_TEST_MODE = "deploy";
+
+  /** Returns the directory populated by Gradle for deploy integration tests. */
+  public static Path getJdbcDriverDir() {
+    String dir = System.getProperty("gravitino.test.jdbcDriverDir");
+    if (dir == null) {
+      throw new IllegalStateException(
+          "Run deploy integration tests with Gradle to stage JDBC drivers");
+    }
+    return Paths.get(dir);
+  }
+
+  /**
+   * Copies staged JDBC drivers matching the file name prefix and returns their file names. An empty
+   * prefix selects all drivers.
+   *
+   * @throws IOException if no matching driver is staged or a copy fails
+   */
+  public static List<String> installJdbcDrivers(Path driverDir, Path destination, String prefix)
+      throws IOException {
+    String[] drivers =
+        driverDir.toFile().list((dir, name) -> name.startsWith(prefix) && name.endsWith(".jar"));
+    if (drivers == null || drivers.length == 0) {
+      throw new IOException("No JDBC drivers matching " + prefix + "*.jar in " + driverDir);
+    }
+    Files.createDirectories(destination);
+    for (String name : drivers) {
+      Path source = driverDir.resolve(name);
+      Path target = destination.resolve(name);
+      // A previous run may have stopped mid-copy, leaving a partial JAR.
+      if (!Files.exists(target) || Files.mismatch(source, target) != -1) {
+        Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+      }
+    }
+    return Arrays.asList(drivers);
+  }
 
   public static String joinPath(String... dirs) {
     return String.join(File.separator, dirs);
@@ -66,30 +106,43 @@ public class ITUtils {
     return path.split(File.separator);
   }
 
+  /**
+   * Loads a properties template, applies overrides, and writes the effective configuration.
+   *
+   * @param configTempFileName The template properties file.
+   * @param configFileName The destination properties file.
+   * @param configMap The configuration overrides.
+   * @throws IOException If reading or writing the configuration fails.
+   */
   public static void rewriteConfigFile(
       String configTempFileName, String configFileName, Map<String, String> configMap)
       throws IOException {
     Properties props = new Properties();
-    try (InputStream inputStream = Files.newInputStream(Paths.get(configTempFileName));
-        OutputStream outputStream = Files.newOutputStream(Paths.get(configFileName))) {
+    try (InputStream inputStream = Files.newInputStream(Paths.get(configTempFileName))) {
       props.load(inputStream);
-      props.putAll(configMap);
-      for (String key : props.stringPropertyNames()) {
-        String value = props.getProperty(key);
-        // Use customized write functions to avoid escaping `:` into `\:`.
-        outputStream.write((key + " = " + value + "\n").getBytes(StandardCharsets.UTF_8));
-      }
     }
+    props.putAll(configMap);
+    overwriteConfigFile(configFileName, props);
   }
 
+  /**
+   * Writes effective string properties, including inherited defaults, in the format read by {@link
+   * Properties#load(InputStream)}.
+   *
+   * @param configFileName The destination properties file.
+   * @param props The properties to write.
+   * @throws IOException If writing the configuration fails.
+   */
   public static void overwriteConfigFile(String configFileName, Properties props)
       throws IOException {
+    Properties propertiesToWrite = new Properties();
+    for (String key : props.stringPropertyNames()) {
+      propertiesToWrite.setProperty(key, props.getProperty(key));
+    }
     try (OutputStream outputStream = Files.newOutputStream(Paths.get(configFileName))) {
-      for (String key : props.stringPropertyNames()) {
-        String value = props.getProperty(key);
-        // Use customized write functions to avoid escaping `:` into `\:`.
-        outputStream.write((key + " = " + value + "\n").getBytes(StandardCharsets.UTF_8));
-      }
+      // Pair the writer with Properties.load(InputStream) used by server startup. Escaping also
+      // preserves Unicode paths and literal backslashes through subsequent configuration rewrites.
+      propertiesToWrite.store(outputStream, null);
     }
   }
 
@@ -258,4 +311,33 @@ public class ITUtils {
   }
 
   private ITUtils() {}
+
+  /**
+   * Refuses to start a server on a port something else already holds.
+   *
+   * <p>The readiness probe that follows a deploy mode launch only asks whether an HTTP server
+   * answers on the port, not whether it is the one just launched. A Gravitino left behind by an
+   * interrupted run therefore satisfies it, and the suite proceeds against a stranger with
+   * unrelated configuration, failing later in ways that point away from the cause. Checking here
+   * turns that into an immediate, accurate error.
+   *
+   * @param host The host the server is configured to bind.
+   * @param port The port the server is configured to bind.
+   * @throws IllegalStateException If something already listens on the port.
+   */
+  public static void checkServerPortIsFree(String host, int port) {
+    try (Socket socket = new Socket()) {
+      socket.connect(new InetSocketAddress(host, port), PORT_CHECK_TIMEOUT_MS);
+    } catch (IOException e) {
+      // Nothing answered, which is what we want.
+      return;
+    }
+
+    throw new IllegalStateException(
+        String.format(
+            "Something already listens on %s:%d, so the server under test cannot bind it and the "
+                + "readiness probe would accept the existing process as if it were ours. Stop it "
+                + "first, for instance with `lsof -nP -iTCP:%d -sTCP:LISTEN`.",
+            host, port, port));
+  }
 }

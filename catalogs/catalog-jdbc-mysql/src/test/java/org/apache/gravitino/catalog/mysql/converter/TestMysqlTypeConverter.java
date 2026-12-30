@@ -74,10 +74,26 @@ public class TestMysqlTypeConverter {
     checkJdbcTypeToGravitinoType(Types.TimestampType.withTimeZone(9), TIMESTAMP, 29, null, 9);
     checkJdbcTypeToGravitinoType(Types.DecimalType.of(10, 2), DECIMAL, 10, 2, 0);
     checkJdbcTypeToGravitinoType(Types.DecimalType.of(10, 2), DECIMAL_UNSIGNED, 10, 2, 0);
+    checkJdbcTypeToGravitinoType(Types.DecimalType.of(38, 30), DECIMAL, 38, 30, 0);
+    checkJdbcTypeToGravitinoType(Types.DecimalType.of(38, 30), DECIMAL_UNSIGNED, 38, 30, 0);
+    checkJdbcTypeToGravitinoType(
+        Types.ExternalType.of("decimal(39,30) unsigned"), DECIMAL_UNSIGNED, 39, 30, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("decimal(39,30)"), DECIMAL, 39, 30, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("decimal(65,30)"), DECIMAL, 65, 30, 0);
+    checkJdbcTypeToGravitinoType(
+        Types.ExternalType.of("decimal(65,30) unsigned"), DECIMAL_UNSIGNED, 65, 30, 0);
     checkJdbcTypeToGravitinoType(Types.VarCharType.of(20), VARCHAR, 20, null, 0);
     checkJdbcTypeToGravitinoType(Types.FixedCharType.of(20), CHAR, 20, null, 0);
     checkJdbcTypeToGravitinoType(Types.StringType.get(), TEXT, null, null, 0);
-    checkJdbcTypeToGravitinoType(Types.BinaryType.get(), BINARY, null, null, 0);
+    checkJdbcTypeToGravitinoType(Types.BooleanType.get(), "BIT", 1, null, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("bit(8)"), "BIT", 8, null, 0);
+    checkJdbcTypeToGravitinoType(Types.BinaryType.get(), "LONGBLOB", null, null, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("binary"), BINARY, null, null, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("binary(0)"), BINARY, 0, null, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("char(0)"), CHAR, 0, null, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("varchar(0)"), VARCHAR, 0, null, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("binary(1)"), BINARY, 1, null, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("binary(16)"), BINARY, 16, null, 0);
     checkJdbcTypeToGravitinoType(
         Types.ExternalType.of(USER_DEFINED_TYPE), USER_DEFINED_TYPE, null, null, 0);
   }
@@ -94,14 +110,38 @@ public class TestMysqlTypeConverter {
     checkGravitinoTypeToJdbcType(TIMESTAMP, Types.TimestampType.withTimeZone());
     checkGravitinoTypeToJdbcType(DATETIME, Types.TimestampType.withoutTimeZone());
     checkGravitinoTypeToJdbcType(DECIMAL + "(10,2)", Types.DecimalType.of(10, 2));
+    checkGravitinoTypeToJdbcType("decimal(39,30)", Types.ExternalType.of("decimal(39,30)"));
+    checkGravitinoTypeToJdbcType("decimal(65,30)", Types.ExternalType.of("decimal(65,30)"));
+    checkGravitinoTypeToJdbcType(
+        "decimal(65,30) unsigned", Types.ExternalType.of("decimal(65,30) unsigned"));
     checkGravitinoTypeToJdbcType(VARCHAR + "(20)", Types.VarCharType.of(20));
     checkGravitinoTypeToJdbcType(CHAR + "(20)", Types.FixedCharType.of(20));
     checkGravitinoTypeToJdbcType(TEXT, Types.StringType.get());
-    checkGravitinoTypeToJdbcType(BINARY, Types.BinaryType.get());
+    checkGravitinoTypeToJdbcType("longblob", Types.BinaryType.get());
     checkGravitinoTypeToJdbcType(USER_DEFINED_TYPE, Types.ExternalType.of(USER_DEFINED_TYPE));
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () -> MYSQL_TYPE_CONVERTER.fromGravitino(Types.UnparsedType.of(USER_DEFINED_TYPE)));
+  }
+
+  @Test
+  void testCharacterLengthBounds() {
+    for (int length : new int[] {1, 255}) {
+      checkGravitinoTypeToJdbcType("char(" + length + ")", Types.FixedCharType.of(length));
+    }
+    for (int length : new int[] {1, 65535}) {
+      checkGravitinoTypeToJdbcType("varchar(" + length + ")", Types.VarCharType.of(length));
+    }
+    for (Type type :
+        new Type[] {
+          Types.FixedCharType.of(0),
+          Types.FixedCharType.of(256),
+          Types.VarCharType.of(0),
+          Types.VarCharType.of(65536)
+        }) {
+      Assertions.assertThrows(
+          IllegalArgumentException.class, () -> MYSQL_TYPE_CONVERTER.fromGravitino(type));
+    }
   }
 
   protected void checkGravitinoTypeToJdbcType(String jdbcTypeName, Type gravitinoType) {

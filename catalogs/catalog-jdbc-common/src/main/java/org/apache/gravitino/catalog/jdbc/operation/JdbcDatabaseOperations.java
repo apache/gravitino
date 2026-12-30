@@ -22,6 +22,7 @@ package org.apache.gravitino.catalog.jdbc.operation;
 import com.google.common.collect.ImmutableMap;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -38,6 +39,7 @@ import org.apache.gravitino.catalog.jdbc.JdbcSchema;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcExceptionConverter;
 import org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
+import org.apache.gravitino.exceptions.NonEmptySchemaException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.meta.AuditInfo;
 import org.slf4j.Logger;
@@ -64,8 +66,7 @@ public abstract class JdbcDatabaseOperations implements DatabaseOperation {
     LOG.info("Beginning to create database {}", databaseName);
     String originComment = StringIdentifier.removeIdFromComment(comment);
     if (!supportSchemaComment() && StringUtils.isNotEmpty(originComment)) {
-      throw new UnsupportedOperationException(
-          "Doesn't support setting schema comment: " + originComment);
+      throw unsupportedSchemaComment(databaseName);
     }
 
     try (final Connection connection = getConnection()) {
@@ -113,26 +114,33 @@ public abstract class JdbcDatabaseOperations implements DatabaseOperation {
 
   @Override
   public boolean exist(String databaseName) {
-    try (final Connection connection = this.dataSource.getConnection()) {
-      String query = generateDatabaseExistSql(databaseName);
-      try (Statement statement = connection.createStatement()) {
-        try (ResultSet resultSet = statement.executeQuery(query)) {
-          return resultSet.next();
-        }
+    try (final Connection connection = this.dataSource.getConnection();
+        PreparedStatement statement = connection.prepareStatement(generateDatabaseExistSql())) {
+      statement.setString(1, databaseName);
+      try (ResultSet resultSet = statement.executeQuery()) {
+        return resultSet.next();
       }
     } catch (SQLException sqlException) {
       throw this.exceptionMapper.toGravitinoException(sqlException);
     }
   }
 
-  protected String generateDatabaseExistSql(String databaseName) {
-    return String.format(
-        "SELECT * FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '%s'", databaseName);
+  /**
+   * Returns the query that checks whether a database exists. The query takes the database name as
+   * its only bind parameter. The default implementation is based on MySQL syntax.
+   *
+   * @return the parameterized database existence query.
+   */
+  protected String generateDatabaseExistSql() {
+    return "SELECT * FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?";
   }
 
   protected void dropDatabase(String databaseName, boolean cascade) {
+    // Generate the SQL before borrowing the connection that executes it, as a non-cascading drop
+    // checks for tables through another connection.
+    String sql = generateDropDatabaseSql(databaseName, cascade);
     try (final Connection connection = getConnection()) {
-      JdbcConnectorUtils.executeUpdate(connection, generateDropDatabaseSql(databaseName, cascade));
+      JdbcConnectorUtils.executeUpdate(connection, sql);
     } catch (final SQLException se) {
       throw this.exceptionMapper.toGravitinoException(se);
     }
@@ -161,9 +169,13 @@ public abstract class JdbcDatabaseOperations implements DatabaseOperation {
    * The default implementation of this method is based on MySQL syntax, and if the catalog does not
    * support MySQL syntax, this method needs to be rewritten.
    *
+   * <p>A non-cascading drop checks for tables through a connection from {@link #dataSource}, so
+   * callers must not hold one while calling this method.
+   *
    * @param databaseName The name of the database.
    * @param cascade cascade If set to true, drops all the tables in the schema as well.
    * @return the SQL statement to drop a database with the given name.
+   * @throws NonEmptySchemaException if the database contains tables and cascade is false
    */
   protected String generateDropDatabaseSql(String databaseName, boolean cascade) {
     final String dropDatabaseSql = String.format("DROP DATABASE `%s`", databaseName);
@@ -177,10 +189,8 @@ public abstract class JdbcDatabaseOperations implements DatabaseOperation {
         // Execute the query and check if there exists any tables in the database
         try (ResultSet resultSet = statement.executeQuery(query)) {
           if (resultSet.next()) {
-            throw new IllegalStateException(
-                String.format(
-                    "Database %s is not empty, the value of cascade should be true.",
-                    databaseName));
+            throw new NonEmptySchemaException(
+                "Database %s is not empty, the value of cascade should be true.", databaseName);
           }
         }
       }
@@ -221,6 +231,18 @@ public abstract class JdbcDatabaseOperations implements DatabaseOperation {
    */
   protected boolean isSystemDatabase(String dbName) {
     return createSysDatabaseNameSet().contains(dbName.toLowerCase(Locale.ROOT));
+  }
+
+  /**
+   * Returns the provider-specific error for a non-empty comment on a schema without comment
+   * support.
+   *
+   * @param databaseName the schema being created
+   * @return the exception to report before connecting to the database
+   */
+  protected RuntimeException unsupportedSchemaComment(String databaseName) {
+    return new UnsupportedOperationException(
+        "Schema " + databaseName + ": catalog does not support schema comments");
   }
 
   /**

@@ -29,6 +29,7 @@ env_map = {
     "GRAVITINO_SERVER_WEBSERVER_REQUEST_HEADER_SIZE": "server.webserver.requestHeaderSize",
     "GRAVITINO_SERVER_WEBSERVER_RESPONSE_HEADER_SIZE": "server.webserver.responseHeaderSize",
     "GRAVITINO_SERVER_BULK_MAX_ITEMS": "server.bulk.maxItems",
+    "GRAVITINO_SERVER_WEBSERVER_INCLUDE_ERROR_STACK_TRACE": "server.webserver.includeErrorStackTrace",
     "GRAVITINO_ENTITY_STORE": "entity.store",
     "GRAVITINO_ENTITY_STORE_RELATIONAL": "entity.store.relational",
     "GRAVITINO_ENTITY_STORE_RELATIONAL_JDBC_URL": "entity.store.relational.jdbcUrl",
@@ -55,6 +56,7 @@ env_map = {
     "GRAVITINO_ICEBERG_REST_CREDENTIAL_PROVIDERS": "iceberg-rest.credential-providers",
     # GCS
     "GRAVITINO_ICEBERG_REST_GCS_SERVICE_ACCOUNT_FILE": "iceberg-rest.gcs-service-account-file",
+    "GRAVITINO_ICEBERG_REST_GCS_IMPERSONATE_SERVICE_ACCOUNT": "iceberg-rest.gcs-impersonate-service-account",
     # S3
     "GRAVITINO_ICEBERG_REST_S3_ACCESS_KEY": "iceberg-rest.s3-access-key-id",
     "GRAVITINO_ICEBERG_REST_S3_SECRET_KEY": "iceberg-rest.s3-secret-access-key",
@@ -91,6 +93,7 @@ init_config = {
     "server.webserver.requestHeaderSize": "131072",
     "server.webserver.responseHeaderSize": "131072",
     "server.bulk.maxItems": "100",
+    "server.webserver.includeErrorStackTrace": "true",
     "entity.store": "relational",
     "entity.store.relational": "JDBCBackend",
     "entity.store.relational.jdbcUrl": "jdbc:h2",

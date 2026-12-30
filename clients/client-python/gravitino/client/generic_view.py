@@ -23,15 +23,29 @@ from gravitino.api.metadata_objects import MetadataObjects
 from gravitino.api.rel.column import Column
 from gravitino.api.rel.representation import Representation
 from gravitino.api.rel.view import View
+from gravitino.api.secret.supports_secrets import SupportsSecrets
+from gravitino.api.domain.domain import Domain
+from gravitino.api.domain.supports_domains import SupportsDomains
+from gravitino.client.metadata_object_domain_operations import (
+    MetadataObjectDomainOperations,
+)
+from gravitino.api.semantic.supports_semantic_models import SupportsSemanticModels
 from gravitino.api.tag.supports_tags import SupportsTags
 from gravitino.api.tag.tag import Tag
+from gravitino.api.tag.tag_list import TagList
+from gravitino.client.metadata_object_secret_operations import (
+    MetadataObjectSecretOperations,
+)
+from gravitino.client.metadata_object_semantic_model_operations import (
+    MetadataObjectSemanticModelOperations,
+)
 from gravitino.client.metadata_object_tag_operations import MetadataObjectTagOperations
 from gravitino.dto.rel.view_dto import ViewDTO
 from gravitino.namespace import Namespace
 from gravitino.utils.http_client import HTTPClient
 
 
-class GenericView(View, SupportsTags):
+class GenericView(View, SupportsTags, SupportsDomains, SupportsSecrets):
     """A generic implementation of the View interface."""
 
     def __init__(
@@ -56,7 +70,18 @@ class GenericView(View, SupportsTags):
             ],
             MetadataObject.Type.VIEW,
         )
+        self._object_domain_operations = MetadataObjectDomainOperations(
+            view_namespace.level(0), view_object, rest_client
+        )
+        self._object_semantic_model_operations = MetadataObjectSemanticModelOperations(
+            view_namespace.level(0), view_object, rest_client
+        )
         self._object_tag_operations = MetadataObjectTagOperations(
+            view_namespace.level(0),
+            view_object,
+            rest_client,
+        )
+        self._object_secret_operations = MetadataObjectSecretOperations(
             view_namespace.level(0),
             view_object,
             rest_client,
@@ -89,8 +114,14 @@ class GenericView(View, SupportsTags):
     def list_tags(self) -> list[str]:
         return self._object_tag_operations.list_tags()
 
+    def list_tags_with_visibility(self) -> TagList[str]:
+        return self._object_tag_operations.list_tags_with_visibility()
+
     def list_tags_info(self) -> list[Tag]:
         return self._object_tag_operations.list_tags_info()
+
+    def list_tags_info_with_visibility(self) -> TagList[Tag]:
+        return self._object_tag_operations.list_tags_info_with_visibility()
 
     def get_tag(self, name: str) -> Tag:
         return self._object_tag_operations.get_tag(name)
@@ -110,5 +141,23 @@ class GenericView(View, SupportsTags):
             tags_to_remove,
         )
 
+    def supports_semantic_models(self) -> SupportsSemanticModels:
+        return self._object_semantic_model_operations
+
     def supports_tags(self) -> SupportsTags:
         return self
+
+    def support_secrets(self) -> SupportsSecrets:
+        return self
+
+    def get_secrets(self) -> dict[str, str]:
+        return self._object_secret_operations.get_secrets()
+
+    def supports_domains(self) -> SupportsDomains:
+        return self
+
+    def list_domains(self) -> list[str]:
+        return self._object_domain_operations.list_domains()
+
+    def list_domains_info(self) -> list[Domain]:
+        return self._object_domain_operations.list_domains_info()

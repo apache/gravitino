@@ -22,6 +22,7 @@ import java.lang.reflect.Array;
 import java.security.Principal;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -34,19 +35,20 @@ import java.util.function.Function;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
-import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.Metalake;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
-import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.authorization.GravitinoAuthorizer;
 import org.apache.gravitino.authorization.Privilege;
+import org.apache.gravitino.cache.BaseEntityCache;
 import org.apache.gravitino.dto.tag.MetadataObjectDTO;
+import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
+import org.apache.gravitino.storage.relational.service.SemanticModelMetaService;
 import org.apache.gravitino.utils.EntityClassMapper;
 import org.apache.gravitino.utils.MetadataObjectUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
@@ -66,7 +68,9 @@ public class MetadataAuthzHelper {
 
   /**
    * Entity types that support batch get operations for cache preloading. These types have
-   * implemented the batchGetByIdentifier method in their respective MetaService classes.
+   * implemented the batchGetByIdentifier method in their respective MetaService classes and are
+   * cacheable (see {@link BaseEntityCache#isCacheable(Entity.EntityType)}); a batch get of a
+   * non-cacheable type such as MODEL or JOB_TEMPLATE would be discarded, so it is not issued.
    */
   private static final List<Entity.EntityType> SUPPORTED_PRELOAD_ENTITY_TYPES =
       Arrays.asList(
@@ -76,11 +80,9 @@ public class MetadataAuthzHelper {
           Entity.EntityType.TABLE,
           Entity.EntityType.FILESET,
           Entity.EntityType.TOPIC,
-          Entity.EntityType.MODEL,
           Entity.EntityType.TAG,
           Entity.EntityType.POLICY,
-          Entity.EntityType.JOB,
-          Entity.EntityType.JOB_TEMPLATE);
+          Entity.EntityType.JOB);
 
   /**
    * Topic and Table may be from the external system and the schema may not exist in Gravitino, so
@@ -89,44 +91,174 @@ public class MetadataAuthzHelper {
   private static final List<Entity.EntityType> REQUIRE_SCHEMA_EXISTS =
       Arrays.asList(Entity.EntityType.TABLE, Entity.EntityType.TOPIC);
 
+  private static final Set<Entity.EntityType> METADATA_OBJECT_ENTITY_TYPES =
+      MetadataObjectUtil.metadataObjectEntityTypes();
+
+  private static final String TABLE_PARENT_SCOPES = "METALAKE, CATALOG, SCHEMA";
+  private static final String MODEL_PARENT_SCOPES = "METALAKE, CATALOG, SCHEMA";
+  private static final String SCHEMA_OBJECT_PARENT_SCOPES = "METALAKE, CATALOG, SCHEMA";
+  private static final String SCHEMA_PARENT_SCOPES = "METALAKE, CATALOG";
+  private static final String METALAKE_ONLY_SCOPE = "METALAKE";
+  private static final String CATALOG_PARENT_SCOPES = "METALAKE";
+
   /**
    * Registry of list-authorization short-circuits keyed by the listed object's entity type. Each
-   * entry pairs the per-object filter expression it applies to with the parent-scope expression to
-   * evaluate once and the privileges whose object-level denies would defeat the short-circuit.
+   * entry pairs a per-object filter expression with the alternative parent-scope access paths that
+   * can make every listed object visible. Each path tracks only the deny privileges that can
+   * invalidate that path, so a deny on one path does not disable an independent path.
    */
-  private static final Map<Entity.EntityType, ListShortCircuit> LIST_SHORT_CIRCUITS =
-      Map.of(
-          Entity.EntityType.TABLE,
-          new ListShortCircuit(
-              AuthorizationExpressionConstants.FILTER_TABLE_AUTHORIZATION_EXPRESSION,
-              AuthorizationExpressionConstants.TABLE_LIST_PARENT_SCOPE_AUTHORIZATION_EXPRESSION,
-              Set.of(Privilege.Name.SELECT_TABLE, Privilege.Name.MODIFY_TABLE)),
-          Entity.EntityType.SCHEMA,
-          new ListShortCircuit(
-              AuthorizationExpressionConstants.FILTER_SCHEMA_AUTHORIZATION_EXPRESSION,
-              AuthorizationExpressionConstants.SCHEMA_LIST_PARENT_SCOPE_AUTHORIZATION_EXPRESSION,
-              Set.of(Privilege.Name.USE_SCHEMA)),
-          Entity.EntityType.CATALOG,
-          new ListShortCircuit(
-              AuthorizationExpressionConstants.LOAD_CATALOG_AUTHORIZATION_EXPRESSION,
-              AuthorizationExpressionConstants.CATALOG_LIST_PARENT_SCOPE_AUTHORIZATION_EXPRESSION,
-              Set.of(Privilege.Name.USE_CATALOG)));
+  private static final Map<Entity.EntityType, Map<String, List<ParentScopeAccessPath>>>
+      LIST_SHORT_CIRCUITS =
+          Map.ofEntries(
+              Map.entry(
+                  Entity.EntityType.USER,
+                  principalListPaths(
+                      AuthorizationExpressionConstants.LOAD_USER_AUTHORIZATION_EXPRESSION,
+                      Privilege.Name.MANAGE_USERS)),
+              Map.entry(
+                  Entity.EntityType.GROUP,
+                  principalListPaths(
+                      AuthorizationExpressionConstants.LOAD_GROUP_AUTHORIZATION_EXPRESSION,
+                      Privilege.Name.MANAGE_GROUPS)),
+              Map.entry(
+                  Entity.EntityType.ROLE,
+                  principalListPaths(
+                      AuthorizationExpressionConstants.LOAD_ROLE_AUTHORIZATION_EXPRESSION,
+                      Privilege.Name.MANAGE_GRANTS)),
+              Map.entry(
+                  Entity.EntityType.TABLE,
+                  Map.of(
+                      AuthorizationExpressionConstants.FILTER_TABLE_AUTHORIZATION_EXPRESSION,
+                      List.of(
+                          parentOwnerPath(TABLE_PARENT_SCOPES),
+                          parentPrivilegePath(Privilege.Name.SELECT_TABLE, TABLE_PARENT_SCOPES),
+                          parentPrivilegePath(Privilege.Name.MODIFY_TABLE, TABLE_PARENT_SCOPES)),
+                      AuthorizationExpressionConstants.LIST_TABLE_LIKE_AUTHORIZATION_EXPRESSION,
+                      List.of(
+                          parentOwnerPath(TABLE_PARENT_SCOPES),
+                          tableLikeParentPrivilegePath(Privilege.Name.PROBE_TABLE_LIKE),
+                          tableLikeParentPrivilegePath(Privilege.Name.SELECT_TABLE),
+                          tableLikeParentPrivilegePath(Privilege.Name.MODIFY_TABLE),
+                          tableLikeParentPrivilegePath(Privilege.Name.CREATE_TABLE),
+                          tableLikeParentPrivilegePath(Privilege.Name.CREATE_VIEW)))),
+              Map.entry(
+                  Entity.EntityType.MODEL,
+                  Map.of(
+                      AuthorizationExpressionConstants.FILTER_MODEL_AUTHORIZATION_EXPRESSION,
+                      List.of(
+                          parentOwnerPath(MODEL_PARENT_SCOPES),
+                          parentPrivilegePath(Privilege.Name.USE_MODEL, MODEL_PARENT_SCOPES)))),
+              Map.entry(
+                  Entity.EntityType.VIEW,
+                  Map.of(
+                      AuthorizationExpressionConstants.FILTER_VIEW_AUTHORIZATION_EXPRESSION,
+                      List.of(
+                          parentOwnerPath(SCHEMA_OBJECT_PARENT_SCOPES),
+                          parentPrivilegePath(
+                              Privilege.Name.SELECT_VIEW, SCHEMA_OBJECT_PARENT_SCOPES)))),
+              Map.entry(
+                  Entity.EntityType.FUNCTION,
+                  Map.of(
+                      AuthorizationExpressionConstants.FILTER_FUNCTION_AUTHORIZATION_EXPRESSION,
+                      List.of(
+                          parentOwnerPath(SCHEMA_OBJECT_PARENT_SCOPES),
+                          parentPrivilegePath(
+                              Privilege.Name.EXECUTE_FUNCTION, SCHEMA_OBJECT_PARENT_SCOPES),
+                          parentPrivilegePath(
+                              Privilege.Name.MODIFY_FUNCTION, SCHEMA_OBJECT_PARENT_SCOPES)))),
+              Map.entry(
+                  Entity.EntityType.FILESET,
+                  Map.of(
+                      AuthorizationExpressionConstants.FILTER_FILESET_AUTHORIZATION_EXPRESSION,
+                      List.of(
+                          parentOwnerPath(SCHEMA_OBJECT_PARENT_SCOPES),
+                          parentPrivilegePath(
+                              Privilege.Name.READ_FILESET, SCHEMA_OBJECT_PARENT_SCOPES),
+                          parentPrivilegePath(
+                              Privilege.Name.WRITE_FILESET, SCHEMA_OBJECT_PARENT_SCOPES)))),
+              Map.entry(
+                  Entity.EntityType.TOPIC,
+                  Map.of(
+                      AuthorizationExpressionConstants.FILTER_TOPICS_AUTHORIZATION_EXPRESSION,
+                      List.of(
+                          parentOwnerPath(SCHEMA_OBJECT_PARENT_SCOPES),
+                          parentPrivilegePath(
+                              Privilege.Name.CONSUME_TOPIC, SCHEMA_OBJECT_PARENT_SCOPES),
+                          parentPrivilegePath(
+                              Privilege.Name.PRODUCE_TOPIC, SCHEMA_OBJECT_PARENT_SCOPES)))),
+              Map.entry(
+                  Entity.EntityType.SEMANTIC_MODEL,
+                  Map.of(
+                      AuthorizationExpressionConstants
+                          .FILTER_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION,
+                      List.of(
+                          parentOwnerPath(SCHEMA_OBJECT_PARENT_SCOPES),
+                          parentPrivilegePath(
+                              Privilege.Name.USE_SEMANTIC_MODEL, SCHEMA_OBJECT_PARENT_SCOPES),
+                          parentPrivilegePath(
+                              Privilege.Name.MODIFY_SEMANTIC_MODEL, SCHEMA_OBJECT_PARENT_SCOPES)))),
+              Map.entry(
+                  Entity.EntityType.JOB_TEMPLATE,
+                  Map.of(
+                      AuthorizationExpressionConstants.LOAD_JOB_TEMPLATE_AUTHORIZATION_EXPRESSION,
+                      List.of(
+                          parentOwnerPath(METALAKE_ONLY_SCOPE),
+                          parentPrivilegePath(
+                              Privilege.Name.USE_JOB_TEMPLATE, METALAKE_ONLY_SCOPE)))),
+              Map.entry(
+                  Entity.EntityType.SCHEMA,
+                  Map.of(
+                      AuthorizationExpressionConstants.FILTER_SCHEMA_AUTHORIZATION_EXPRESSION,
+                      List.of(
+                          parentOwnerPath(SCHEMA_PARENT_SCOPES),
+                          parentPrivilegePath(Privilege.Name.USE_SCHEMA, SCHEMA_PARENT_SCOPES)))),
+              Map.entry(
+                  Entity.EntityType.CATALOG,
+                  Map.of(
+                      AuthorizationExpressionConstants.LOAD_CATALOG_AUTHORIZATION_EXPRESSION,
+                      List.of(
+                          parentOwnerPath(CATALOG_PARENT_SCOPES),
+                          parentPrivilegePath(
+                              Privilege.Name.USE_CATALOG, CATALOG_PARENT_SCOPES)))));
 
-  /** Immutable description of a single list-authorization short-circuit. */
-  private static final class ListShortCircuit {
-    private final String filterExpression;
-    private final String parentScopeExpression;
+  /** A sufficient parent-scope access path and the deny privileges that can invalidate it. */
+  private static final class ParentScopeAccessPath {
+    private final String expression;
     private final Set<Privilege.Name> denyPrivileges;
 
-    private ListShortCircuit(
-        String filterExpression, String parentScopeExpression, Set<Privilege.Name> denyPrivileges) {
-      this.filterExpression = filterExpression;
-      this.parentScopeExpression = parentScopeExpression;
+    private ParentScopeAccessPath(String expression, Set<Privilege.Name> denyPrivileges) {
+      this.expression = expression;
       this.denyPrivileges = denyPrivileges;
     }
   }
 
   private MetadataAuthzHelper() {}
+
+  private static Map<String, List<ParentScopeAccessPath>> principalListPaths(
+      String expression, Privilege.Name managementPrivilege) {
+    return Map.of(
+        expression,
+        List.of(
+            parentOwnerPath(METALAKE_ONLY_SCOPE),
+            parentPrivilegePath(managementPrivilege, METALAKE_ONLY_SCOPE)));
+  }
+
+  private static ParentScopeAccessPath parentOwnerPath(String parentScopes) {
+    return new ParentScopeAccessPath("ANY(OWNER, " + parentScopes + ")", Set.of());
+  }
+
+  private static ParentScopeAccessPath parentPrivilegePath(
+      Privilege.Name privilege, String parentScopes) {
+    return new ParentScopeAccessPath(
+        String.format("ANY(%s, %s)", privilege.name(), parentScopes), Set.of(privilege));
+  }
+
+  private static ParentScopeAccessPath tableLikeParentPrivilegePath(Privilege.Name privilege) {
+    ParentScopeAccessPath privilegePath = parentPrivilegePath(privilege, TABLE_PARENT_SCOPES);
+    return new ParentScopeAccessPath(
+        "ANY_USE_CATALOG && ANY_USE_SCHEMA && (" + privilegePath.expression + ")",
+        privilegePath.denyPrivileges);
+  }
 
   public static Metalake[] filterMetalakes(Metalake[] metalakes, String expression) {
     AuthorizationRequestContext authorizationRequestContext = new AuthorizationRequestContext();
@@ -155,12 +287,14 @@ public class MetadataAuthzHelper {
    */
   public static MetadataObjectDTO[] filterMetadataObject(
       String metalake, MetadataObjectDTO[] metadataObjects) {
+    AuthorizationRequestContext requestContext = new AuthorizationRequestContext();
+    preloadSemanticModelPublicationStates(metalake, metadataObjects, requestContext);
     return doFilter(
         AuthorizationExpressionConstants.CAN_ACCESS_METADATA,
         metadataObjects,
         PrincipalUtils.getCurrentPrincipal(),
         GravitinoAuthorizerProvider.getInstance().getGravitinoAuthorizer(),
-        new AuthorizationRequestContext(),
+        requestContext,
         metadataObject ->
             NameIdentifierUtil.splitNameIdentifier(
                 metalake,
@@ -178,18 +312,94 @@ public class MetadataAuthzHelper {
    */
   public static MetadataObject[] filterMetadataObject(
       String metalake, MetadataObject[] metadataObjects) {
+    return filterMetadataObject(
+        metalake,
+        metadataObjects,
+        PrincipalUtils.getCurrentPrincipal(),
+        GravitinoAuthorizerProvider.getInstance().getGravitinoAuthorizer());
+  }
+
+  /**
+   * Filters metadata objects using an explicitly supplied caller and authorizer.
+   *
+   * @param metalake The metalake name.
+   * @param metadataObjects The objects to filter.
+   * @param principal The caller.
+   * @param authorizer The authorizer evaluating the ordinary metadata access expression.
+   * @return The objects accessible to the caller.
+   */
+  public static MetadataObject[] filterMetadataObject(
+      String metalake,
+      MetadataObject[] metadataObjects,
+      Principal principal,
+      GravitinoAuthorizer authorizer) {
+    AuthorizationRequestContext requestContext = new AuthorizationRequestContext();
+    preloadSemanticModelPublicationStates(metalake, metadataObjects, requestContext);
     return doFilter(
         AuthorizationExpressionConstants.CAN_ACCESS_METADATA,
         metadataObjects,
-        PrincipalUtils.getCurrentPrincipal(),
-        GravitinoAuthorizerProvider.getInstance().getGravitinoAuthorizer(),
-        new AuthorizationRequestContext(),
+        principal,
+        authorizer,
+        requestContext,
         metadataObject ->
             NameIdentifierUtil.splitNameIdentifier(
                 metalake,
                 MetadataObjectUtil.toEntityType(metadataObject.type()),
                 MetadataObjectUtil.toEntityIdent(metalake, metadataObject)),
         metadataObject -> MetadataObjectUtil.toEntityType(metadataObject.type()));
+  }
+
+  private static void preloadSemanticModelPublicationStates(
+      String metalake,
+      MetadataObject[] metadataObjects,
+      AuthorizationRequestContext requestContext) {
+    if (!enableAuthorization() || metadataObjects.length == 0) {
+      return;
+    }
+    List<NameIdentifier> semanticModels = new ArrayList<>();
+    for (MetadataObject metadataObject : metadataObjects) {
+      if (metadataObject.type() != MetadataObject.Type.SEMANTIC_MODEL) {
+        continue;
+      }
+      try {
+        semanticModels.add(SemanticModelDraftAccess.normalizeIdentifier(metalake, metadataObject));
+      } catch (NotFoundException e) {
+        LOG.debug(
+            "Catalog not found while normalizing Semantic Model {} in metalake {}; keeping read "
+                + "check result",
+            metadataObject.fullName(),
+            metalake,
+            e);
+      } catch (RuntimeException e) {
+        LOG.warn(
+            "Failed to normalize Semantic Model {} in metalake {}; hiding it from the caller",
+            metadataObject.fullName(),
+            metalake,
+            e);
+      }
+    }
+    if (semanticModels.isEmpty()) {
+      return;
+    }
+    Map<NameIdentifier, Optional<Boolean>> cachedStates = new LinkedHashMap<>();
+    try {
+      Map<NameIdentifier, Boolean> publishedStates =
+          SemanticModelMetaService.getInstance().getSemanticModelPublishedStates(semanticModels);
+      for (NameIdentifier identifier : semanticModels) {
+        cachedStates.put(identifier, Optional.ofNullable(publishedStates.get(identifier)));
+      }
+    } catch (RuntimeException e) {
+      LOG.warn(
+          "Failed to preload publication states for {} Semantic Model(s) in metalake {}; hiding "
+              + "only the affected models",
+          semanticModels.size(),
+          metalake,
+          e);
+      for (NameIdentifier identifier : semanticModels) {
+        cachedStates.put(identifier, Optional.of(false));
+      }
+    }
+    requestContext.putSemanticModelPublishedStates(cachedStates);
   }
 
   /**
@@ -219,19 +429,24 @@ public class MetadataAuthzHelper {
       String metalake,
       String expression,
       Entity.EntityType entityType,
-      NameIdentifier[] nameIdentifiers) {
-    Principal principal = PrincipalUtils.getCurrentPrincipal();
-    ListShortCircuit spec = LIST_SHORT_CIRCUITS.get(entityType);
-    if (spec == null || !spec.filterExpression.equals(expression)) {
+      NameIdentifier[] nameIdentifiers,
+      Principal principal,
+      GravitinoAuthorizer authorizer,
+      AuthorizationRequestContext requestContext) {
+    Map<String, List<ParentScopeAccessPath>> entityShortCircuits =
+        LIST_SHORT_CIRCUITS.get(entityType);
+    List<ParentScopeAccessPath> accessPaths =
+        entityShortCircuits == null ? null : entityShortCircuits.get(expression);
+    if (accessPaths == null) {
       LOG.debug(
           "Parent-scope short-circuit unavailable for principal {}, entity type {} under metalake "
               + "{}: {}.",
           principal.getName(),
           entityType,
           metalake,
-          spec == null
+          entityShortCircuits == null
               ? "no short-circuit spec is registered for this entity type"
-              : "the requested filter expression does not match the registered short-circuit "
+              : "the requested filter expression does not match a registered short-circuit "
                   + "expression");
       return false;
     }
@@ -252,42 +467,43 @@ public class MetadataAuthzHelper {
       }
     }
 
-    GravitinoAuthorizer authorizer =
-        GravitinoAuthorizerProvider.getInstance().getGravitinoAuthorizer();
-    AuthorizationRequestContext requestContext = new AuthorizationRequestContext();
-    requestContext.setOriginalAuthorizationExpression(spec.parentScopeExpression);
     Map<Entity.EntityType, NameIdentifier> metadataNames =
         NameIdentifierUtil.splitNameIdentifier(metalake, entityType, nameIdentifiers[0]);
 
-    boolean parentGrantsAccess =
-        new AuthorizationExpressionEvaluator(spec.parentScopeExpression, authorizer)
-            .evaluate(metadataNames, requestContext, principal, Optional.empty());
-    if (!parentGrantsAccess) {
-      LOG.debug(
-          "Parent-scope short-circuit skipped for entity type {} under metalake {}: principal {} "
-              + "is not granted access at the parent scope, so per-object authorization is "
-              + "required.",
-          entityType,
-          metalake,
-          principal.getName());
-      return false;
-    }
+    for (ParentScopeAccessPath accessPath : accessPaths) {
+      requestContext.setOriginalAuthorizationExpression(accessPath.expression);
+      boolean parentGrantsAccess =
+          new AuthorizationExpressionEvaluator(accessPath.expression, authorizer)
+              .evaluate(metadataNames, requestContext, principal, Optional.empty());
+      if (!parentGrantsAccess) {
+        continue;
+      }
 
-    // Parent scope grants access to every object; the only thing that can still hide one is a
-    // deny on these privileges (at the parent scope or on an individual object), so the
-    // short-circuit is only safe when no such deny may exist.
-    boolean hasDeny =
-        authorizer.hasDenyPolicy(principal, metalake, spec.denyPrivileges, requestContext);
-    if (hasDeny) {
+      boolean hasDeny =
+          !accessPath.denyPrivileges.isEmpty()
+              && authorizer.hasDenyPolicy(
+                  principal, metalake, accessPath.denyPrivileges, requestContext);
+      if (!hasDeny) {
+        return true;
+      }
+
       LOG.debug(
-          "Parent-scope short-circuit disabled for entity type {} under metalake {}: principal {} "
-              + "holds a deny policy on {}, so per-object authorization is required.",
+          "Parent-scope access path {} disabled for entity type {} under metalake {}: principal "
+              + "{} holds a deny policy on {}.",
+          accessPath.expression,
           entityType,
           metalake,
           principal.getName(),
-          spec.denyPrivileges);
+          accessPath.denyPrivileges);
     }
-    return !hasDeny;
+
+    LOG.debug(
+        "Parent-scope short-circuit skipped for entity type {} under metalake {}: principal {} "
+            + "has no deny-free parent access path, so per-object authorization is required.",
+        entityType,
+        metalake,
+        principal.getName());
+    return false;
   }
 
   /**
@@ -336,40 +552,58 @@ public class MetadataAuthzHelper {
     // per-object loop over every catalog in the metalake.
     NameIdentifier[] nameIdentifiers =
         Arrays.stream(entities).map(toNameIdentifier).toArray(NameIdentifier[]::new);
-    if (enableAuthorization() && nameIdentifiers.length > 0) {
-      String principalName = PrincipalUtils.getCurrentPrincipal().getName();
-      if (allVisibleViaParentScope(metalake, expression, entityType, nameIdentifiers)) {
-        // A privilege granted at a parent scope (metalake/catalog/schema) makes every object in
-        // the list visible, and no object-level deny exists, so the per-object authorization loop
-        // is skipped entirely. See AuthorizationExpressionConstants.*_LIST_PARENT_SCOPE_*.
-        LOG.debug(
-            "List authorization short-circuit HIT for principal {}, entity type {} under metalake "
-                + "{}: all {} listed object(s) are visible via a parent-scope grant; skipping the "
-                + "per-object authorization loop.",
-            principalName,
-            entityType,
-            metalake,
-            nameIdentifiers.length);
-        return entities;
-      }
+    if (!enableAuthorization() || nameIdentifiers.length == 0) {
+      return entities;
+    }
+    // Preserve legacy tag/policy names for normal authorization and cleanup. These are
+    // single-level metadata objects; their full names are never split into parent scopes.
+    if (METADATA_OBJECT_ENTITY_TYPES.contains(entityType)
+        && entityType != Entity.EntityType.TAG
+        && entityType != Entity.EntityType.POLICY) {
+      Arrays.stream(nameIdentifiers)
+          .forEach(
+              identifier -> NameIdentifierUtil.checkMetadataObjectName(identifier, entityType));
+    }
+
+    Principal principal = PrincipalUtils.getCurrentPrincipal();
+    GravitinoAuthorizer authorizer =
+        GravitinoAuthorizerProvider.getInstance().getGravitinoAuthorizer();
+    AuthorizationRequestContext authorizationRequestContext =
+        AuthorizationRequestScope.getOrCreate(metalake);
+    if (allVisibleViaParentScope(
+        metalake,
+        expression,
+        entityType,
+        nameIdentifiers,
+        principal,
+        authorizer,
+        authorizationRequestContext)) {
+      // A privilege granted at a parent scope (metalake/catalog/schema) makes every object in
+      // the list visible, and no object-level deny exists, so the per-object authorization loop
+      // is skipped entirely. See AuthorizationExpressionConstants.*_LIST_PARENT_SCOPE_*.
       LOG.debug(
-          "List authorization short-circuit MISS for principal {}, entity type {} under metalake "
-              + "{} ({} object(s)); falling back to the per-object authorization loop.",
-          principalName,
+          "List authorization short-circuit HIT for principal {}, entity type {} under metalake "
+              + "{}: all {} listed object(s) are visible via a parent-scope grant; skipping the "
+              + "per-object authorization loop.",
+          principal.getName(),
           entityType,
           metalake,
           nameIdentifiers.length);
+      return entities;
     }
+    LOG.debug(
+        "List authorization short-circuit MISS for principal {}, entity type {} under metalake "
+            + "{} ({} object(s)); falling back to the per-object authorization loop.",
+        principal.getName(),
+        entityType,
+        metalake,
+        nameIdentifiers.length);
     preloadToCache(entityType, nameIdentifiers);
-    preloadOwner(entityType, nameIdentifiers);
 
-    GravitinoAuthorizer authorizer =
-        GravitinoAuthorizerProvider.getInstance().getGravitinoAuthorizer();
-    AuthorizationRequestContext authorizationRequestContext = new AuthorizationRequestContext();
     return doFilter(
         expression,
         entities,
-        PrincipalUtils.getCurrentPrincipal(),
+        principal,
         authorizer,
         authorizationRequestContext,
         (entity) -> {
@@ -512,13 +746,15 @@ public class MetadataAuthzHelper {
       Entity.EntityType entityType, NameIdentifier[] nameIdentifiers) {
     // If cache is not enabled or access control dispatcher is not set, skip preloading to cache
     if (!GravitinoEnv.getInstance().cacheEnabled()
-        || GravitinoEnv.getInstance().accessControlDispatcher() == null
+        || GravitinoEnv.getInstance().internalAccessControlDispatcher() == null
         || nameIdentifiers.length == 0) {
       return;
     }
 
-    // Only preload entity types that support batch get operations
-    if (!SUPPORTED_PRELOAD_ENTITY_TYPES.contains(entityType)) {
+    // Only preload entity types that support batch get operations and that the entity cache
+    // keeps; the batch get result is otherwise dropped on the floor.
+    if (!SUPPORTED_PRELOAD_ENTITY_TYPES.contains(entityType)
+        || !BaseEntityCache.isCacheable(entityType)) {
       return;
     }
 
@@ -531,7 +767,7 @@ public class MetadataAuthzHelper {
           "All identifiers must have the same schema");
 
       if (!GravitinoEnv.getInstance()
-          .schemaDispatcher()
+          .internalSchemaDispatcher()
           .schemaExists(NameIdentifier.parse(firstNamespace.toString()))) {
         return;
       }
@@ -543,22 +779,5 @@ public class MetadataAuthzHelper {
             Arrays.asList(nameIdentifiers),
             entityType,
             EntityClassMapper.getEntityClass(entityType));
-  }
-
-  private static void preloadOwner(Entity.EntityType entityType, NameIdentifier[] nameIdentifiers) {
-    if (!GravitinoEnv.getInstance().cacheEnabled()) {
-      return;
-    }
-    EntityStore entityStore = GravitinoEnv.getInstance().entityStore();
-    try {
-      entityStore
-          .relationOperations()
-          .batchListEntitiesByRelation(
-              SupportsRelationOperations.Type.OWNER_REL,
-              Arrays.stream(nameIdentifiers).toList(),
-              entityType);
-    } catch (Exception e) {
-      LOG.warn("Ignore preloadOwner error:{}", e.getMessage(), e);
-    }
   }
 }

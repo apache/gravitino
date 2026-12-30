@@ -28,6 +28,7 @@ import org.apache.gravitino.exceptions.MetalakeAlreadyExistsException;
 public class CreateMetalake extends Command {
   /** The name of the metalake. */
   protected final String metalake;
+
   /** The metalake's comment. */
   protected final String comment;
 

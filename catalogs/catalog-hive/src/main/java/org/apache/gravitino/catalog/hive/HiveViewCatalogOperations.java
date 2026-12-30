@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.NameIdentifier;
@@ -54,6 +55,7 @@ import org.apache.gravitino.rel.View;
 import org.apache.gravitino.rel.ViewCatalog;
 import org.apache.gravitino.rel.ViewChange;
 import org.apache.gravitino.rel.types.Types;
+import org.apache.gravitino.utils.ExceptionMessages;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,6 +64,14 @@ class HiveViewCatalogOperations implements ViewCatalog {
   private static final Logger LOG = LoggerFactory.getLogger(HiveViewCatalogOperations.class);
   private static final String SUPPORTED_VIEW_DIALECTS =
       String.join(", ", Dialects.HIVE, Dialects.TRINO, Dialects.FLINK, Dialects.SPARK);
+
+  /**
+   * Reserved view property, namespaced by the Trino connector, used to round-trip a Trino native
+   * view's {@code SECURITY DEFINER} owner into the encoded {@code viewOriginalText} payload; its
+   * value must match {@code CatalogConnectorMetadataAdapter.RESERVED_VIEW_OWNER_PROPERTY} in the
+   * trino-connector module. Its absence means the view is {@code SECURITY INVOKER}.
+   */
+  static final String TRINO_VIEW_OWNER_PROPERTY = "trino.internal.view.owner";
 
   /**
    * The HMS-level representation derived from a logical view definition: the columns, comment, and
@@ -114,7 +124,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
           .map(name -> NameIdentifier.of(namespace, name))
           .toArray(NameIdentifier[]::new);
     } catch (InterruptedException e) {
-      throw new RuntimeException("Failed to list Hive views in " + namespace, e);
+      throw ExceptionMessages.wrap("Failed to list Hive views in " + namespace, e);
     }
   }
 
@@ -157,7 +167,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
               .withProperties(params)
               .withAuditInfo(
                   AuditInfo.builder()
-                      .withCreator(PrincipalUtils.getCurrentUserName())
+                      .withCreator(resolveHmsOwner(sqlRepresentation.dialect(), params))
                       .withCreateTime(Instant.now())
                       .build())
               .withCatalogName(catalogName())
@@ -173,19 +183,13 @@ class HiveViewCatalogOperations implements ViewCatalog {
               });
 
       LOG.info("Created Hive view {} in Hive Metastore", ident.name());
-      return toHiveView(
-          ident,
-          hiveTable.comment(),
-          hiveTable.properties(),
-          hiveTable.viewOriginalText(),
-          hiveTable.columns(),
-          hiveTable.auditInfo());
+      return toHiveView(ident, hiveTable);
     } catch (TableAlreadyExistsException e) {
       throw new ViewAlreadyExistsException(e, "View %s already exists in Hive Metastore", ident);
     } catch (InterruptedException e) {
-      throw new RuntimeException("Failed to create Hive view " + ident, e);
+      throw ExceptionMessages.wrap("Failed to create Hive view " + ident, e);
     } catch (Exception e) {
-      throw new RuntimeException("Failed to create Hive view " + ident, e);
+      throw ExceptionMessages.wrap("Failed to create Hive view " + ident, e);
     }
   }
 
@@ -208,11 +212,15 @@ class HiveViewCatalogOperations implements ViewCatalog {
       // here too, instead of being silently treated as a non-Trino view.
       boolean isTrinoView =
           Dialects.TRINO.equalsIgnoreCase(HiveView.detectDialect(currentHiveTable.properties()));
-      // Gravitino's view model has no owner/runAsInvoker/path concept, so replacing a native Trino
-      // view that carries a non-default value for any of them would silently discard it (e.g. a
-      // SECURITY DEFINER view with an owner would silently become an ownerless SECURITY INVOKER
-      // view). Reject the replace instead of doing that.
-      boolean currentTrinoViewHasUnrepresentableFields = false;
+      // Owner/runAsInvoker round-trip through the TRINO_VIEW_OWNER_PROPERTY reserved property (see
+      // toHmsViewOriginalText()/loadHiveView()), but Gravitino's view model still has no path
+      // concept, so altering a native Trino view with a non-empty SQL path would silently discard
+      // it on the next load. Reject the whole alterView() call upfront - before any change is
+      // applied to HMS - rather than only guarding ReplaceView: toHiveView() (used to build the
+      // return value for every change type, including a plain rename) now also rejects a
+      // non-empty path, and discovering that only after c.alterTable() already ran would report
+      // a successful HMS mutation as a thrown exception.
+      String currentOwner = null;
       if (isTrinoView) {
         TrinoNativeViewCodec.ViewDefinition currentDefinition;
         try {
@@ -225,15 +233,32 @@ class HiveViewCatalogOperations implements ViewCatalog {
                   + "decoded",
               e);
         }
-        currentTrinoViewHasUnrepresentableFields =
-            currentDefinition.owner != null
-                || !currentDefinition.runAsInvoker
-                || !currentDefinition.path.isEmpty();
+        if (!currentDefinition.path.isEmpty()) {
+          throw new UnsupportedOperationException(
+              "View "
+                  + ident
+                  + " is a native Trino view with a non-empty SQL path; Gravitino cannot "
+                  + "represent this field, so altering it would silently discard it");
+        }
+        if (currentDefinition.owner != null) {
+          String hmsOwner =
+              currentHiveTable.auditInfo() == null ? null : currentHiveTable.auditInfo().creator();
+          currentOwner = preferNonEmpty(hmsOwner, currentDefinition.owner);
+        }
       }
 
       String newViewName = currentHiveTable.name();
       String updatedViewOriginalText = currentHiveTable.viewOriginalText();
+      String updatedViewExpandedText = currentHiveTable.viewExpandedText();
       Map<String, String> updatedProperties = Maps.newHashMap(currentHiveTable.properties());
+      // A native Trino view's owner lives only in the encoded payload, not in the raw HMS
+      // parameters just copied above, so seed it here. Without this, replacing such a view as the
+      // same owner looks like no change to computePropertyChanges() (it compares against the
+      // decoded owner exposed by toHiveView()), so no SetProperty is emitted, and ReplaceView would
+      // encode the new payload with this property missing, silently downgrading it to INVOKER.
+      if (currentOwner != null) {
+        updatedProperties.put(TRINO_VIEW_OWNER_PROPERTY, currentOwner);
+      }
       Column[] updatedColumns = copyColumns(currentHiveTable.columns());
       String updatedComment = currentHiveTable.comment();
       updatedProperties.remove(COMMENT);
@@ -284,14 +309,6 @@ class HiveViewCatalogOperations implements ViewCatalog {
             updatedProperties.remove(property);
           }
         } else if (change instanceof ViewChange.ReplaceView) {
-          if (currentTrinoViewHasUnrepresentableFields) {
-            throw new UnsupportedOperationException(
-                "View "
-                    + ident
-                    + " is a native Trino view with a non-default owner, runAsInvoker, or SQL "
-                    + "path; Gravitino cannot represent these fields, so replacing it would "
-                    + "silently discard them");
-          }
           ViewChange.ReplaceView replace = (ViewChange.ReplaceView) change;
           SQLRepresentation sqlRepresentation =
               validateSQLRepresentation(
@@ -312,6 +329,8 @@ class HiveViewCatalogOperations implements ViewCatalog {
                   ident);
           updatedColumns = encoding.columns;
           updatedViewOriginalText = encoding.viewOriginalText;
+          // A replacement can resolve identical SQL in a different database.
+          updatedViewExpandedText = null;
           updatedComment = encoding.comment;
           isTrinoView = Dialects.TRINO.equalsIgnoreCase(sqlRepresentation.dialect());
         } else {
@@ -320,15 +339,33 @@ class HiveViewCatalogOperations implements ViewCatalog {
         }
       }
 
+      // Native Trino prioritizes the live HMS table owner over the (possibly stale) owner encoded
+      // in the view payload, so a Gravitino-managed replace/property change must keep the HMS
+      // owner in sync with TRINO_VIEW_OWNER_PROPERTY or the two would immediately diverge again.
+      AuditInfo updatedAuditInfo = currentHiveTable.auditInfo();
+      if (isTrinoView && updatedProperties.containsKey(TRINO_VIEW_OWNER_PROPERTY)) {
+        String targetOwner = resolveHmsOwner(Dialects.TRINO, updatedProperties);
+        String currentCreator = updatedAuditInfo == null ? null : updatedAuditInfo.creator();
+        if (!targetOwner.equals(currentCreator)) {
+          updatedAuditInfo =
+              AuditInfo.builder()
+                  .withCreator(targetOwner)
+                  .withCreateTime(
+                      updatedAuditInfo == null ? Instant.now() : updatedAuditInfo.createTime())
+                  .build();
+        }
+      }
+
       HiveTable updatedHiveTable =
           buildAlteredHiveView(
-              currentHiveTable,
+              updatedAuditInfo,
               schemaIdent,
               newViewName,
               updatedComment,
               updatedProperties,
               updatedColumns,
-              updatedViewOriginalText);
+              updatedViewOriginalText,
+              updatedViewExpandedText);
 
       final String originalName = ident.name();
       clientPool()
@@ -340,13 +377,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
 
       LOG.info("Altered Hive view {} (now {})", ident.name(), newViewName);
       NameIdentifier updatedIdent = NameIdentifier.of(ident.namespace(), newViewName);
-      return toHiveView(
-          updatedIdent,
-          updatedHiveTable.comment(),
-          updatedHiveTable.properties(),
-          updatedHiveTable.viewOriginalText(),
-          updatedHiveTable.columns(),
-          updatedHiveTable.auditInfo());
+      return toHiveView(updatedIdent, updatedHiveTable);
     } catch (NoSuchTableException e) {
       throw new NoSuchViewException(e, "View %s does not exist in Hive Metastore", ident);
     } catch (TableAlreadyExistsException e) {
@@ -359,30 +390,56 @@ class HiveViewCatalogOperations implements ViewCatalog {
     } catch (UnsupportedOperationException e) {
       throw e;
     } catch (InterruptedException e) {
-      throw new RuntimeException("Failed to alter Hive view " + ident, e);
+      throw ExceptionMessages.wrap("Failed to alter Hive view " + ident, e);
     } catch (Exception e) {
-      throw new RuntimeException("Failed to alter Hive view " + ident, e);
+      throw ExceptionMessages.wrap("Failed to alter Hive view " + ident, e);
     }
   }
 
   private HiveTable buildAlteredHiveView(
-      HiveTable currentHiveTable,
+      AuditInfo auditInfo,
       NameIdentifier schemaIdent,
       String viewName,
       String comment,
       Map<String, String> properties,
       Column[] columns,
-      String viewOriginalText) {
+      String viewOriginalText,
+      @Nullable String viewExpandedText) {
     return HiveTable.builder()
         .withName(viewName)
         .withComment(comment)
         .withColumns(copyColumns(columns))
         .withProperties(properties)
-        .withAuditInfo(currentHiveTable.auditInfo())
+        .withAuditInfo(auditInfo)
         .withCatalogName(catalogName())
         .withDatabaseName(schemaIdent.name())
         .withViewOriginalText(viewOriginalText)
+        .withViewExpandedText(viewExpandedText)
         .build();
+  }
+
+  /**
+   * Resolves the HMS table owner that should back a Trino dialect view's {@code SECURITY DEFINER}
+   * owner: the connector-managed {@link #TRINO_VIEW_OWNER_PROPERTY}, if present, otherwise the
+   * current principal (matching native Trino, which always assigns an HMS owner regardless of
+   * security mode).
+   */
+  private String resolveHmsOwner(String dialect, Map<String, String> properties) {
+    if (Dialects.TRINO.equalsIgnoreCase(dialect)) {
+      return preferNonEmpty(
+          properties.get(TRINO_VIEW_OWNER_PROPERTY), PrincipalUtils.getCurrentUserName());
+    }
+    return PrincipalUtils.getCurrentUserName();
+  }
+
+  /**
+   * Returns {@code preferred} if non-empty, otherwise {@code fallback}. Names the single precedence
+   * rule shared by both directions of the HMS-owner / {@link #TRINO_VIEW_OWNER_PROPERTY}
+   * reconciliation: the live HMS owner wins on load (over the payload-decoded owner), and the
+   * connector-managed property wins on write (over the current principal).
+   */
+  private static String preferNonEmpty(String preferred, String fallback) {
+    return StringUtils.isNotEmpty(preferred) ? preferred : fallback;
   }
 
   @Override
@@ -406,9 +463,9 @@ class HiveViewCatalogOperations implements ViewCatalog {
     } catch (NoSuchTableException e) {
       return false;
     } catch (InterruptedException e) {
-      throw new RuntimeException("Failed to drop Hive view " + ident, e);
+      throw ExceptionMessages.wrap("Failed to drop Hive view " + ident, e);
     } catch (Exception e) {
-      throw new RuntimeException("Failed to drop Hive view " + ident, e);
+      throw ExceptionMessages.wrap("Failed to drop Hive view " + ident, e);
     }
   }
 
@@ -436,32 +493,23 @@ class HiveViewCatalogOperations implements ViewCatalog {
         throw new NoSuchViewException("No view named %s (it is a table, not a view)", ident);
       }
 
-      return toHiveView(
-          ident,
-          hiveTable.comment(),
-          hiveTable.properties(),
-          hiveTable.viewOriginalText(),
-          hiveTable.columns(),
-          hiveTable.auditInfo());
+      return toHiveView(ident, hiveTable);
 
     } catch (NoSuchViewException | UnsupportedOperationException e) {
       throw e;
     } catch (NoSuchTableException e) {
       throw new NoSuchViewException(e, "View %s does not exist in Hive Metastore", ident);
     } catch (InterruptedException e) {
-      throw new RuntimeException("Failed to load Hive view " + ident, e);
+      throw ExceptionMessages.wrap("Failed to load Hive view " + ident, e);
     } catch (Exception e) {
-      throw new RuntimeException("Failed to load Hive view " + ident, e);
+      throw ExceptionMessages.wrap("Failed to load Hive view " + ident, e);
     }
   }
 
-  private HiveView toHiveView(
-      NameIdentifier ident,
-      String comment,
-      Map<String, String> properties,
-      String viewOriginalText,
-      Column[] columns,
-      AuditInfo auditInfo) {
+  private HiveView toHiveView(NameIdentifier ident, HiveTable table) {
+    AuditInfo auditInfo = table.auditInfo();
+    String viewOriginalText = table.viewOriginalText();
+    Map<String, String> properties = table.properties();
     Map<String, String> params =
         Maps.newHashMap(properties != null ? properties : ImmutableMap.of());
     String detectedDialect = HiveView.detectDialect(params);
@@ -495,10 +543,27 @@ class HiveViewCatalogOperations implements ViewCatalog {
             "View " + ident + " carries the presto_view marker but its payload cannot be decoded",
             e);
       }
+      if (!decoded.path.isEmpty()) {
+        // Gravitino's view model has no SQL path (SET PATH) concept, so silently dropping it on
+        // load would let an unqualified function resolve differently than the view's creator
+        // intended. Reject the view instead of exposing it with incorrect semantics.
+        throw new UnsupportedOperationException(
+            "View "
+                + ident
+                + " is a native Trino view with a non-empty SQL path; Gravitino cannot "
+                + "represent this field");
+      }
       representationSql = decoded.originalSql;
       resolvedComment = decoded.comment;
       restoredDefaultCatalog = decoded.catalog;
       restoredDefaultSchema = decoded.schema;
+      if (decoded.owner != null) {
+        // Native Trino prioritizes the live HMS table owner over the owner encoded in the view
+        // payload (e.g. after ALTER VIEW ... SET AUTHORIZATION, which updates only the HMS owner),
+        // so mirror that precedence here instead of trusting the payload unconditionally.
+        String hmsOwner = auditInfo == null ? null : auditInfo.creator();
+        params.put(TRINO_VIEW_OWNER_PROPERTY, preferNonEmpty(hmsOwner, decoded.owner));
+      }
       resolvedColumns =
           decoded.columns.stream()
               .map(
@@ -508,14 +573,21 @@ class HiveViewCatalogOperations implements ViewCatalog {
               .toArray(Column[]::new);
     } else {
       representationSql = viewOriginalText;
-      resolvedComment = comment;
-      resolvedColumns = copyColumns(columns);
+      resolvedComment = table.comment();
+      resolvedColumns = copyColumns(table.columns());
     }
 
+    String expanded = table.viewExpandedText();
     SQLRepresentation rep =
         SQLRepresentation.builder()
             .withDialect(detectedDialect)
             .withSql(StringUtils.defaultString(representationSql))
+            .withExpandedSql(
+                Dialects.HIVE.equalsIgnoreCase(detectedDialect)
+                        && StringUtils.isNotBlank(expanded)
+                        && !expanded.equals(representationSql)
+                    ? expanded
+                    : null)
             .build();
 
     return HiveView.builder()
@@ -558,14 +630,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
     SQLRepresentation selected = (SQLRepresentation) firstRepresentation;
     switch (selected.dialect().toLowerCase(Locale.ROOT)) {
       case Dialects.HIVE:
-        Preconditions.checkArgument(
-            defaultCatalog == null && defaultSchema == null,
-            "Dialect '%s' does not support non-null defaultCatalog/defaultSchema, but got "
-                + "defaultCatalog=%s, defaultSchema=%s for view %s",
-            selected.dialect(),
-            defaultCatalog,
-            defaultSchema,
-            ident);
+        checkNoDefaultCatalogAndSchema(selected, defaultCatalog, defaultSchema, ident);
         return selected;
       case Dialects.TRINO:
         // The default catalog/schema are encoded into the Trino native view payload by
@@ -585,14 +650,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
             ident);
         return selected;
       case Dialects.FLINK:
-        Preconditions.checkArgument(
-            defaultCatalog == null && defaultSchema == null,
-            "Dialect '%s' does not support non-null defaultCatalog/defaultSchema, but got "
-                + "defaultCatalog=%s, defaultSchema=%s for view %s",
-            selected.dialect(),
-            defaultCatalog,
-            defaultSchema,
-            ident);
+        checkNoDefaultCatalogAndSchema(selected, defaultCatalog, defaultSchema, ident);
         Preconditions.checkArgument(
             properties.keySet().stream()
                 .anyMatch(k -> k.startsWith(HiveView.FLINK_PROPERTY_PREFIX)),
@@ -602,6 +660,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
             HiveView.FLINK_PROPERTY_PREFIX);
         return selected;
       case Dialects.SPARK:
+        checkNoDefaultCatalogAndSchema(selected, defaultCatalog, defaultSchema, ident);
         Preconditions.checkArgument(
             properties.containsKey(HiveView.SPARK_VERSION_KEY),
             "Spark dialect view '%s' requires property '%s' to be set; "
@@ -615,6 +674,21 @@ class HiveViewCatalogOperations implements ViewCatalog {
                 "Hive catalog currently supports only [%s] view dialects, but got '%s' for view %s",
                 SUPPORTED_VIEW_DIALECTS, selected.dialect(), ident));
     }
+  }
+
+  private void checkNoDefaultCatalogAndSchema(
+      SQLRepresentation representation,
+      String defaultCatalog,
+      String defaultSchema,
+      NameIdentifier ident) {
+    Preconditions.checkArgument(
+        defaultCatalog == null && defaultSchema == null,
+        "Dialect '%s' does not support non-null defaultCatalog/defaultSchema, but got "
+            + "defaultCatalog=%s, defaultSchema=%s for view %s",
+        representation.dialect(),
+        defaultCatalog,
+        defaultSchema,
+        ident);
   }
 
   /**
@@ -646,7 +720,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
     applyTrinoViewMarker(properties, sqlRepresentation.dialect());
     String viewOriginalText =
         toHmsViewOriginalText(
-            sqlRepresentation, columns, comment, defaultCatalog, defaultSchema, ident);
+            sqlRepresentation, columns, comment, defaultCatalog, defaultSchema, properties, ident);
     String hmsComment =
         Dialects.TRINO.equalsIgnoreCase(sqlRepresentation.dialect())
             ? TrinoNativeViewCodec.PRESTO_VIEW_COMMENT
@@ -661,6 +735,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
       String comment,
       String defaultCatalog,
       String defaultSchema,
+      Map<String, String> properties,
       NameIdentifier ident) {
     switch (representation.dialect().toLowerCase(Locale.ROOT)) {
       case Dialects.HIVE:
@@ -677,6 +752,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
                             TrinoNativeViewCodec.toTrinoTypeString(c.dataType()),
                             c.comment()))
                 .collect(Collectors.toList());
+        String owner = properties == null ? null : properties.get(TRINO_VIEW_OWNER_PROPERTY);
         return TrinoNativeViewCodec.encode(
             new TrinoNativeViewCodec.ViewDefinition(
                 representation.sql(),
@@ -684,8 +760,8 @@ class HiveViewCatalogOperations implements ViewCatalog {
                 defaultSchema,
                 viewColumns,
                 comment,
-                /* owner= */ null,
-                /* runAsInvoker= */ true,
+                /* owner= */ owner,
+                /* runAsInvoker= */ owner == null,
                 /* path= */ Collections.emptyList()));
       default:
         throw new UnsupportedOperationException(

@@ -586,6 +586,7 @@ public class TestableCommandLine {
       CommandContext context, String metalake, String catalog, String schema, String table) {
     return new TableDetails(context, metalake, catalog, schema, table);
   }
+
   /**
    * Get a new instance of table delete command.
    *

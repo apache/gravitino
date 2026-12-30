@@ -32,6 +32,7 @@ import org.apache.gravitino.dto.tag.MetadataObjectDTO;
 import org.apache.gravitino.dto.tag.TagDTO;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.tag.Tag;
+import org.apache.gravitino.tag.TagChange;
 import org.apache.gravitino.tag.TagValueConstraint;
 import org.apache.hc.core5.http.HttpStatus;
 import org.apache.hc.core5.http.Method;
@@ -39,6 +40,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class TestGenericTag extends TestBase {
 
@@ -81,6 +84,52 @@ public class TestGenericTag extends TestBase {
   public static void tearDown() {
     TestBase.tearDown();
     gravitinoClient.close();
+  }
+
+  /** Checks that the Java client preserves the append-only change in its request DTO. */
+  @Test
+  public void testAppendAllowedValuesConversion() {
+    TagChange change = TagChange.addAllowedValues("Finance", "finance");
+    Assertions.assertEquals(change, DTOConverters.toTagUpdateRequest(change).tagChange());
+  }
+
+  /** Verifies invalid exact-value filters are rejected before sending a request. */
+  @Test
+  public void testInvalidValueFilter() {
+    Tag tag = new GenericTag(tagDTO, null, metalakeName);
+    for (String value :
+        new String[] {null, "", " ", "\t\n", "v".repeat(257), "\uD83D\uDE00".repeat(129)}) {
+      Assertions.assertThrows(
+          IllegalArgumentException.class, () -> tag.associatedObjects().objects(value));
+    }
+  }
+
+  /**
+   * Verifies legacy whitespace is preserved in exact-value query parameters.
+   *
+   * @param value The legacy assignment value.
+   * @throws JsonProcessingException If the mock response cannot be serialized.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {" finance", "finance ", "\tfinance", "finance\n", " finance "})
+  public void testLegacyValueFilter(String value) throws JsonProcessingException {
+    Tag tag = new GenericTag(tagDTO, gravitinoClient.restClient(), metalakeName);
+    String path = "/api/metalakes/" + metalakeName + "/tags/" + tagDTO.name() + "/objects";
+    MetadataObjectDTO object =
+        MetadataObjectDTO.builder()
+            .withName("catalog1")
+            .withType(MetadataObject.Type.CATALOG)
+            .build();
+    buildMockResource(
+        Method.GET,
+        path,
+        ImmutableMap.of("value", value),
+        null,
+        new MetadataObjectListResponse(new MetadataObjectDTO[] {object}),
+        HttpStatus.SC_OK);
+
+    Assertions.assertArrayEquals(
+        new MetadataObject[] {object}, tag.associatedObjects().objects(value));
   }
 
   @Test

@@ -24,5 +24,9 @@ public class GCSProperties {
   // The path of service account JSON file of Google Cloud Storage.
   public static final String GRAVITINO_GCS_SERVICE_ACCOUNT_FILE = "gcs-service-account-file";
 
+  /** Email of the service account to impersonate when vending GCS tokens. */
+  public static final String GRAVITINO_GCS_IMPERSONATE_SERVICE_ACCOUNT =
+      "gcs-impersonate-service-account";
+
   private GCSProperties() {}
 }

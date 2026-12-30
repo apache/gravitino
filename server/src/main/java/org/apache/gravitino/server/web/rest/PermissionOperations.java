@@ -58,7 +58,9 @@ import org.apache.gravitino.metalake.MetalakeManager;
 import org.apache.gravitino.metrics.MetricNames;
 import org.apache.gravitino.server.authorization.NameBindings;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
+import org.apache.gravitino.server.authorization.annotations.AuthorizationFullName;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationMetadata;
+import org.apache.gravitino.server.authorization.annotations.AuthorizationObjectType;
 import org.apache.gravitino.server.web.Utils;
 import org.apache.gravitino.utils.MetadataObjectUtil;
 
@@ -88,7 +90,15 @@ public class PermissionOperations {
           String metalake,
       @PathParam("user") String user,
       RoleGrantRequest request) {
-    String roleNames = request == null ? "" : StringUtils.join(request.getRoleNames(), ",");
+    if (request == null) {
+      return ExceptionHandlers.handleUserPermissionOperationException(
+          OperationType.GRANT,
+          "",
+          user,
+          new IllegalArgumentException("Request body cannot be null"));
+    }
+
+    String roleNames = StringUtils.join(request.getRoleNames(), ",");
     try {
       return Utils.doAs(
           httpRequest,
@@ -118,7 +128,15 @@ public class PermissionOperations {
           String metalake,
       @PathParam("group") String group,
       RoleGrantRequest request) {
-    String roleNames = request == null ? "" : StringUtils.join(request.getRoleNames(), ",");
+    if (request == null) {
+      return ExceptionHandlers.handleGroupPermissionOperationException(
+          OperationType.GRANT,
+          "",
+          group,
+          new IllegalArgumentException("Request body cannot be null"));
+    }
+
+    String roleNames = StringUtils.join(request.getRoleNames(), ",");
     try {
       return Utils.doAs(
           httpRequest,
@@ -148,7 +166,15 @@ public class PermissionOperations {
           String metalake,
       @PathParam("user") String user,
       RoleRevokeRequest request) {
-    String roleNames = request == null ? "" : StringUtils.join(request.getRoleNames(), ",");
+    if (request == null) {
+      return ExceptionHandlers.handleUserPermissionOperationException(
+          OperationType.REVOKE,
+          "",
+          user,
+          new IllegalArgumentException("Request body cannot be null"));
+    }
+
+    String roleNames = StringUtils.join(request.getRoleNames(), ",");
     try {
       return Utils.doAs(
           httpRequest,
@@ -178,7 +204,15 @@ public class PermissionOperations {
           String metalake,
       @PathParam("group") String group,
       RoleRevokeRequest request) {
-    String roleNames = request == null ? "" : StringUtils.join(request.getRoleNames(), ",");
+    if (request == null) {
+      return ExceptionHandlers.handleGroupPermissionOperationException(
+          OperationType.REVOKE,
+          "",
+          group,
+          new IllegalArgumentException("Request body cannot be null"));
+    }
+
+    String roleNames = StringUtils.join(request.getRoleNames(), ",");
     try {
       return Utils.doAs(
           httpRequest,
@@ -209,9 +243,17 @@ public class PermissionOperations {
       @PathParam("metalake") @AuthorizationMetadata(type = Entity.EntityType.METALAKE)
           String metalake,
       @PathParam("role") String role,
-      @PathParam("type") String type,
-      @PathParam("fullName") String fullName,
+      @PathParam("type") @AuthorizationObjectType String type,
+      @PathParam("fullName") @AuthorizationFullName String fullName,
       PrivilegeGrantRequest privilegeGrantRequest) {
+    if (privilegeGrantRequest == null) {
+      return ExceptionHandlers.handleRolePermissionOperationException(
+          OperationType.GRANT,
+          fullName,
+          role,
+          new IllegalArgumentException("Request body cannot be null"));
+    }
+
     try {
       MetadataObject object =
           MetadataObjects.parse(
@@ -226,6 +268,8 @@ public class PermissionOperations {
             for (PrivilegeDTO privilegeDTO : privilegeGrantRequest.getPrivileges()) {
               AuthorizationUtils.checkPrivilege(privilegeDTO, object, metalake);
             }
+
+            TagOperations.checkVisibleTag(metalake, object);
 
             MetadataObjectUtil.checkMetadataObject(metalake, object);
             return Utils.ok(
@@ -257,9 +301,17 @@ public class PermissionOperations {
       @PathParam("metalake") @AuthorizationMetadata(type = Entity.EntityType.METALAKE)
           String metalake,
       @PathParam("role") String role,
-      @PathParam("type") String type,
-      @PathParam("fullName") String fullName,
+      @PathParam("type") @AuthorizationObjectType String type,
+      @PathParam("fullName") @AuthorizationFullName String fullName,
       PrivilegeRevokeRequest privilegeRevokeRequest) {
+    if (privilegeRevokeRequest == null) {
+      return ExceptionHandlers.handleRolePermissionOperationException(
+          OperationType.REVOKE,
+          fullName,
+          role,
+          new IllegalArgumentException("Request body cannot be null"));
+    }
+
     try {
       MetadataObject object =
           MetadataObjects.parse(
@@ -274,6 +326,8 @@ public class PermissionOperations {
             for (PrivilegeDTO privilegeDTO : privilegeRevokeRequest.getPrivileges()) {
               AuthorizationUtils.checkPrivilege(privilegeDTO, object, metalake);
             }
+
+            TagOperations.checkVisibleTag(metalake, object);
 
             MetadataObjectUtil.checkMetadataObject(metalake, object);
             return Utils.ok(
@@ -304,6 +358,14 @@ public class PermissionOperations {
           String metalake,
       @PathParam("role") String role,
       PrivilegeOverrideRequest request) {
+    if (request == null) {
+      return ExceptionHandlers.handleRolePermissionOperationException(
+          OperationType.UPDATE,
+          "",
+          role,
+          new IllegalArgumentException("Request body cannot be null"));
+    }
+
     try {
 
       return Utils.doAs(
@@ -318,6 +380,8 @@ public class PermissionOperations {
               for (Privilege privilegeDTO : dto.privileges()) {
                 AuthorizationUtils.checkPrivilege((PrivilegeDTO) privilegeDTO, dto, metalake);
               }
+
+              TagOperations.checkVisibleTag(metalake, dto);
 
               MetadataObjectUtil.checkMetadataObject(metalake, dto);
               AuthorizationUtils.checkDuplicatedNamePrivilege(dto.privileges());
@@ -340,7 +404,7 @@ public class PermissionOperations {
           });
     } catch (Exception e) {
       return ExceptionHandlers.handleRolePermissionOperationException(
-          OperationType.UPDATE, role, metalake, e);
+          OperationType.UPDATE, "", role, e);
     }
   }
 }

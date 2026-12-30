@@ -155,6 +155,25 @@ public class TestHologresTypeConverter {
   }
 
   @Test
+  void testNumericAndArrayElementsWithoutRepresentableSizes() {
+    JdbcTypeConverter.JdbcTypeBean numeric = new JdbcTypeConverter.JdbcTypeBean("numeric");
+    numeric.setColumnSize(0);
+    Assertions.assertEquals(Types.ExternalType.of("numeric"), converter.toGravitino(numeric));
+    numeric.setColumnSize(45);
+    numeric.setScale(3);
+    Assertions.assertEquals(Types.ExternalType.of("numeric(45,3)"), converter.toGravitino(numeric));
+    numeric.setColumnSize(12);
+    numeric.setScale(-2);
+    Assertions.assertEquals(
+        Types.ExternalType.of("numeric(12,-2)"), converter.toGravitino(numeric));
+    for (String element : new String[] {"numeric", "bpchar"}) {
+      Assertions.assertEquals(
+          Types.ListType.of(Types.ExternalType.of(element), false),
+          converter.toGravitino(new JdbcTypeConverter.JdbcTypeBean("_" + element)));
+    }
+  }
+
+  @Test
   public void testDecimalType() {
     // Test toGravitino
     JdbcTypeConverter.JdbcTypeBean typeBean = new JdbcTypeConverter.JdbcTypeBean("numeric");

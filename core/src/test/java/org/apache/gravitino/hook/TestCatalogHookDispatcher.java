@@ -30,15 +30,49 @@ import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.authorization.OwnerDispatcher;
 import org.apache.gravitino.catalog.CatalogDispatcher;
+import org.apache.gravitino.exceptions.AuthorizationPluginException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
 public class TestCatalogHookDispatcher {
 
   @Test
+  void testStaleOwnerCallbackCannotDropReplacementByName() {
+    CatalogDispatcher dispatcher = Mockito.mock(CatalogDispatcher.class);
+    NameIdentifier ident = NameIdentifier.of("metalake", "catalog");
+    GravitinoEnv env = Mockito.mock(GravitinoEnv.class);
+    OwnerDispatcher owners = Mockito.mock(OwnerDispatcher.class);
+    Mockito.when(env.internalOwnerDispatcher()).thenReturn(owners);
+    OptimisticLockException conflict =
+        new OptimisticLockException("Catalog changed before warehouse update");
+    Mockito.doThrow(conflict)
+        .when(owners)
+        .setOwner(Mockito.anyString(), Mockito.any(), Mockito.anyString(), Mockito.any());
+    try (MockedStatic<GravitinoEnv> mocked = Mockito.mockStatic(GravitinoEnv.class)) {
+      mocked.when(GravitinoEnv::getInstance).thenReturn(env);
+      assertSame(
+          conflict,
+          assertThrowsExactly(
+              OptimisticLockException.class,
+              () ->
+                  new CatalogHookDispatcher(dispatcher)
+                      .createCatalog(
+                          ident,
+                          Catalog.Type.RELATIONAL,
+                          "hive",
+                          "comment",
+                          Collections.emptyMap())));
+      Mockito.verify(dispatcher, Mockito.never()).dropCatalog(Mockito.any(), Mockito.anyBoolean());
+    }
+  }
+
+  @Test
   public void testCreateCatalogThrowsPostHookExceptionWhenRollbackSucceeds() throws Exception {
     GravitinoEnv gravitinoEnv = GravitinoEnv.getInstance();
-    Object originalOwnerDispatcher = FieldUtils.readField(gravitinoEnv, "ownerDispatcher", true);
+    Object originalOwnerDispatcher =
+        FieldUtils.readField(gravitinoEnv, "internalOwnerDispatcher", true);
     Object originalFutureGrantManager =
         FieldUtils.readField(gravitinoEnv, "futureGrantManager", true);
 
@@ -62,7 +96,7 @@ public class TestCatalogHookDispatcher {
                 Mockito.anyMap()))
         .thenReturn(catalog);
 
-    FieldUtils.writeField(gravitinoEnv, "ownerDispatcher", ownerDispatcher, true);
+    FieldUtils.writeField(gravitinoEnv, "internalOwnerDispatcher", ownerDispatcher, true);
     FieldUtils.writeField(gravitinoEnv, "futureGrantManager", null, true);
 
     try {
@@ -81,7 +115,7 @@ public class TestCatalogHookDispatcher {
 
       Mockito.verify(dispatcher).dropCatalog(ident, true);
     } finally {
-      FieldUtils.writeField(gravitinoEnv, "ownerDispatcher", originalOwnerDispatcher, true);
+      FieldUtils.writeField(gravitinoEnv, "internalOwnerDispatcher", originalOwnerDispatcher, true);
       FieldUtils.writeField(gravitinoEnv, "futureGrantManager", originalFutureGrantManager, true);
     }
   }
@@ -89,7 +123,8 @@ public class TestCatalogHookDispatcher {
   @Test
   public void testCreateCatalogRollbackExceptionDoesNotMaskPostHookException() throws Exception {
     GravitinoEnv gravitinoEnv = GravitinoEnv.getInstance();
-    Object originalOwnerDispatcher = FieldUtils.readField(gravitinoEnv, "ownerDispatcher", true);
+    Object originalOwnerDispatcher =
+        FieldUtils.readField(gravitinoEnv, "internalOwnerDispatcher", true);
     Object originalFutureGrantManager =
         FieldUtils.readField(gravitinoEnv, "futureGrantManager", true);
 
@@ -97,7 +132,7 @@ public class TestCatalogHookDispatcher {
     Catalog catalog = Mockito.mock(Catalog.class);
     NameIdentifier ident = NameIdentifier.of("metalake", "catalog");
     RuntimeException postHookException = new RuntimeException("post-hook failed");
-    RuntimeException rollbackException = new RuntimeException("rollback failed");
+    RuntimeException rollbackException = new AuthorizationPluginException("catalog cleanup failed");
 
     OwnerDispatcher ownerDispatcher = Mockito.mock(OwnerDispatcher.class);
     Mockito.doThrow(postHookException)
@@ -115,7 +150,7 @@ public class TestCatalogHookDispatcher {
         .thenReturn(catalog);
     Mockito.doThrow(rollbackException).when(dispatcher).dropCatalog(ident, true);
 
-    FieldUtils.writeField(gravitinoEnv, "ownerDispatcher", ownerDispatcher, true);
+    FieldUtils.writeField(gravitinoEnv, "internalOwnerDispatcher", ownerDispatcher, true);
     FieldUtils.writeField(gravitinoEnv, "futureGrantManager", null, true);
 
     try {
@@ -135,7 +170,7 @@ public class TestCatalogHookDispatcher {
 
       Mockito.verify(dispatcher).dropCatalog(ident, true);
     } finally {
-      FieldUtils.writeField(gravitinoEnv, "ownerDispatcher", originalOwnerDispatcher, true);
+      FieldUtils.writeField(gravitinoEnv, "internalOwnerDispatcher", originalOwnerDispatcher, true);
       FieldUtils.writeField(gravitinoEnv, "futureGrantManager", originalFutureGrantManager, true);
     }
   }

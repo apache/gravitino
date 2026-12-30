@@ -37,6 +37,7 @@ import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.authorization.GravitinoAuthorizer;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationMetadata;
@@ -45,7 +46,6 @@ import org.apache.gravitino.server.web.filter.IcebergLoadAuthzHandlerHelper.Load
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.iceberg.catalog.Namespace;
-import org.apache.iceberg.exceptions.ForbiddenException;
 import org.apache.iceberg.exceptions.NoSuchViewException;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
@@ -60,7 +60,7 @@ public class TestIcebergLoadAuthzHandlerHelper {
 
   // Models the loadView probe Spark issues before falling back to loadTable: the primary
   // expression requires view ownership, while allowCheckExistence lets a table owner probe. The
-  // three branches of authorizeLoadEntity decide whether such a caller sees the entity, a 404, or
+  // three branches of authorizeEntity decide whether such a caller sees the entity, a 404, or
   // a 403.
   private static final String PRIMARY_EXPRESSION = "VIEW::OWNER";
   private static final String ALLOW_CHECK_EXISTENCE_EXPRESSION = "TABLE::OWNER";
@@ -130,13 +130,13 @@ public class TestIcebergLoadAuthzHandlerHelper {
           Entity.EntityType.TABLE, NameIdentifierUtil.ofTable(METALAKE, CATALOG, SCHEMA, NAME));
 
       BooleanSupplier existsSupplier = () -> exists;
-      IcebergLoadAuthzHandlerHelper.authorizeLoadEntity(
+      IcebergLoadAuthzHandlerHelper.authorizeEntity(
           nameIdentifierMap,
           PRIMARY_EXPRESSION,
           ALLOW_CHECK_EXISTENCE_EXPRESSION,
           existsSupplier,
           () -> new NoSuchViewException("View %s not found", NAME),
-          "view",
+          "load view",
           NameIdentifierUtil.ofView(METALAKE, CATALOG, SCHEMA, NAME));
     }
   }

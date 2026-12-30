@@ -34,12 +34,16 @@ import org.apache.gravitino.model.ModelVersionChange;
 public class UpdateModelVersionUri extends Command {
   /** The metalake name. */
   protected final String metalake;
+
   /** The catalog name. */
   protected final String catalog;
+
   /** The schema name. */
   protected final String schema;
+
   /** The model name. */
   protected final String model;
+
   /** The version number. */
   protected final Integer version;
 

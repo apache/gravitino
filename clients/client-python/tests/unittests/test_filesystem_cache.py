@@ -30,6 +30,8 @@ Test Coverage:
 """
 
 import os
+import shutil
+import tempfile
 import threading
 import time
 import unittest
@@ -44,6 +46,10 @@ from tests.unittests import mock_base
 
 
 @patch(
+    "gravitino.client.fileset_catalog.FilesetCatalog.get_credentials",
+    return_value=[],
+)
+@patch(
     "gravitino.client.generic_fileset.GenericFileset.get_credentials",
     return_value=[],
 )
@@ -55,18 +61,13 @@ class TestFileSystemCache(unittest.TestCase):
     _catalog_name: str = "fileset_catalog"
     _schema_name: str = "tmp"
     _server_uri: str = "http://localhost:8090"
-    _fileset_dir: str = "/tmp/test_gvfs_cache"
 
     def setUp(self):
         """Set up test fixtures."""
+        temporary = tempfile.mkdtemp(prefix="gravitino-gvfs-cache-")
+        self.addCleanup(shutil.rmtree, temporary)
+        self._fileset_dir = temporary
         self.local_fs = LocalFileSystem()
-        if not self.local_fs.exists(self._fileset_dir):
-            self.local_fs.mkdir(self._fileset_dir, create_parents=True)
-
-    def tearDown(self):
-        """Clean up test artifacts."""
-        if self.local_fs.exists(self._fileset_dir):
-            self.local_fs.rm(self._fileset_dir, recursive=True)
 
     def test_filesystem_shared_across_filesets(self, *mock_methods):
         """
@@ -94,7 +95,9 @@ class TestFileSystemCache(unittest.TestCase):
                 )
             ),
             get_file_location=MagicMock(
-                side_effect=lambda fileset_id, sub_path, location_name: f"{storage_location}/{sub_path}"
+                side_effect=lambda fileset_id,
+                sub_path,
+                location_name: f"{storage_location}/{sub_path}"
             ),
         ):
             fs = gvfs.GravitinoVirtualFileSystem(
@@ -182,8 +185,8 @@ class TestFileSystemCache(unittest.TestCase):
             self.assertEqual(len(results), 10, "All threads should complete")
             self.assertTrue(all(results), "All threads should see file exists")
 
-            # With thread-specific caching (like fsspec), each thread gets its own entry
-            # This is different from Java GVFS but matches Python ecosystem conventions
+            # Main-thread touch() plus one entry per worker thread (thread_id is in the
+            # cache key). Default TTLCache maxsize is 20, so all of them can remain.
             # pylint: disable=protected-access
             cache_size = len(fs._operations._filesystem_cache)
             self.assertGreaterEqual(
@@ -193,8 +196,9 @@ class TestFileSystemCache(unittest.TestCase):
             )
             self.assertLessEqual(
                 cache_size,
-                10,
-                f"Expected at most 10 cached filesystems (one per thread), but found {cache_size}",
+                11,
+                f"Expected at most 11 cached filesystems (main thread + 10 workers), "
+                f"but found {cache_size}",
             )
 
     def test_thread_isolation(self, *mock_methods):

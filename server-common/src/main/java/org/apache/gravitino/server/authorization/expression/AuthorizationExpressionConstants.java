@@ -20,6 +20,15 @@ public class AuthorizationExpressionConstants {
   public static final String LOAD_CATALOG_AUTHORIZATION_EXPRESSION =
       "ANY_USE_CATALOG || ANY(OWNER, METALAKE, CATALOG)";
 
+  /**
+   * Authorizes testing an existing catalog connection with proposed changes. The caller chooses the
+   * configuration the server connects to, so this matches the authorization for altering the
+   * catalog. Testing with the stored configuration uses {@link
+   * #LOAD_CATALOG_AUTHORIZATION_EXPRESSION} instead.
+   */
+  public static final String TEST_CATALOG_CONNECTION_WITH_CHANGES_AUTHORIZATION_EXPRESSION =
+      "ANY(OWNER, METALAKE, CATALOG)";
+
   public static final String LOAD_SCHEMA_AUTHORIZATION_EXPRESSION =
       """
           ANY(OWNER, METALAKE, CATALOG) ||
@@ -93,11 +102,29 @@ public class AuthorizationExpressionConstants {
                   ANY_MODIFY_TABLE || ANY_CREATE_TABLE)
                   """;
 
+  /** Authorizes table creation on the containing schema, including staged-create commits. */
+  public static final String CREATE_TABLE_AUTHORIZATION_EXPRESSION =
+      "ANY(OWNER, METALAKE, CATALOG) || "
+          + "SCHEMA_OWNER_WITH_USE_CATALOG || "
+          + "ANY_USE_CATALOG && ANY_USE_SCHEMA && ANY_CREATE_TABLE";
+
   public static final String MODIFY_TABLE_AUTHORIZATION_EXPRESSION =
       """
                   ANY(OWNER, METALAKE, CATALOG) ||
                   SCHEMA_OWNER_WITH_USE_CATALOG ||
                   ANY_USE_CATALOG && ANY_USE_SCHEMA && (TABLE::OWNER || ANY_MODIFY_TABLE)
+                  """;
+
+  /**
+   * Authorizes removing a table, whether the stored data is deleted with it or only the Gravitino
+   * metadata is. Removal requires ownership of the table or of one of its ancestors: MODIFY_TABLE
+   * alters a table but never removes it.
+   */
+  public static final String DROP_TABLE_AUTHORIZATION_EXPRESSION =
+      """
+                  ANY(OWNER, METALAKE, CATALOG) ||
+                  SCHEMA_OWNER_WITH_USE_CATALOG ||
+                  ANY_USE_CATALOG && ANY_USE_SCHEMA && TABLE::OWNER
                   """;
 
   public static final String LOAD_TOPICS_AUTHORIZATION_EXPRESSION =
@@ -139,15 +166,11 @@ public class AuthorizationExpressionConstants {
       """
                   ANY(OWNER, METALAKE, CATALOG) ||
                   SCHEMA_OWNER_WITH_USE_CATALOG ||
-                  ANY_USE_CATALOG && ANY_USE_SCHEMA && (VIEW::OWNER || ANY_SELECT_VIEW || ANY_CREATE_VIEW)
+                  ANY_USE_CATALOG && ANY_USE_SCHEMA && (VIEW::OWNER || ANY_SELECT_VIEW)
                   """;
 
   public static final String ICEBERG_LOAD_VIEW_AUTHORIZATION_EXPRESSION =
-      """
-                  ANY(OWNER, METALAKE, CATALOG) ||
-                  SCHEMA_OWNER_WITH_USE_CATALOG ||
-                  ANY_USE_CATALOG && ANY_USE_SCHEMA && (VIEW::OWNER || ANY_SELECT_VIEW)
-                  """;
+      LOAD_VIEW_AUTHORIZATION_EXPRESSION;
 
   /**
    * Existence-check expression for Iceberg REST {@code loadView}: when the primary load-view
@@ -161,20 +184,28 @@ public class AuthorizationExpressionConstants {
                   (ANY_CREATE_VIEW || TABLE::OWNER || ANY_SELECT_TABLE || ANY_MODIFY_TABLE || ANY_CREATE_TABLE)
                   """;
 
-  public static final String ICEBERG_CREATE_VIEW_AUTHORIZATION_EXPRESSION =
+  /** Creates a view through the generic or Iceberg REST metadata API. */
+  public static final String CREATE_VIEW_AUTHORIZATION_EXPRESSION =
       """
                   ANY(OWNER, METALAKE, CATALOG) ||
                   SCHEMA_OWNER_WITH_USE_CATALOG ||
                   ANY_USE_CATALOG && ANY_USE_SCHEMA  && ANY_CREATE_VIEW
                   """;
 
-  /** Iceberg REST replace view, drop view, and rename view (VIEW::OWNER path). */
-  public static final String ICEBERG_VIEW_OWNER_AUTHORIZATION_EXPRESSION =
+  public static final String ICEBERG_CREATE_VIEW_AUTHORIZATION_EXPRESSION =
+      CREATE_VIEW_AUTHORIZATION_EXPRESSION;
+
+  /** View alter, drop, and rename operations use the {@code VIEW::OWNER} path. */
+  public static final String VIEW_OWNER_AUTHORIZATION_EXPRESSION =
       """
                   ANY(OWNER, METALAKE, CATALOG) ||
                   SCHEMA_OWNER_WITH_USE_CATALOG ||
                   ANY_USE_CATALOG && ANY_USE_SCHEMA  && VIEW::OWNER
                   """;
+
+  /** Iceberg REST replace view, drop view, and rename view (VIEW::OWNER path). */
+  public static final String ICEBERG_VIEW_OWNER_AUTHORIZATION_EXPRESSION =
+      VIEW_OWNER_AUTHORIZATION_EXPRESSION;
 
   /** Iceberg REST {@code HEAD .../views/{view}} (view exists). */
   public static final String ICEBERG_VIEW_EXISTS_AUTHORIZATION_EXPRESSION =
@@ -251,6 +282,41 @@ public class AuthorizationExpressionConstants {
                   ANY_WRITE_FILESET
                   """;
 
+  /**
+   * Soft check required to call {@code getSecrets}. Only the metalake owner or a principal with
+   * {@code USE_SECRETS} may receive secrets; others get an empty response rather than a forbidden
+   * error. Whether cloud access-key pairs are included depends on {@link
+   * #FILTER_INCLUDE_CREDENTIAL_SECRETS_AUTHORIZATION_EXPRESSION}.
+   */
+  public static final String FILTER_USE_SECRET_AUTHORIZATION_EXPRESSION =
+      """
+                  METALAKE::OWNER ||
+                  ANY_USE_SECRETS
+                  """;
+
+  /**
+   * Soft check that, together with {@link #FILTER_USE_SECRET_AUTHORIZATION_EXPRESSION}, includes
+   * cloud access-key pairs in the {@code getSecrets} result. Alone it does not authorize {@code
+   * getSecrets}. Metalake owners and holders of {@code INCLUDE_CREDENTIAL_SECRETS} receive the
+   * unfiltered map when they also pass the {@code USE_SECRETS} check.
+   */
+  public static final String FILTER_INCLUDE_CREDENTIAL_SECRETS_AUTHORIZATION_EXPRESSION =
+      """
+                  METALAKE::OWNER ||
+                  ANY_INCLUDE_CREDENTIAL_SECRETS
+                  """;
+
+  /**
+   * Soft check: both secret privileges (or metalake ownership) to include static catalog/fileset
+   * credentials; without them static providers are omitted rather than forbidden.
+   */
+  public static final String CATALOG_STATIC_CREDENTIALS_AUTHORIZATION_EXPRESSION =
+      "("
+          + FILTER_USE_SECRET_AUTHORIZATION_EXPRESSION
+          + ") && ("
+          + FILTER_INCLUDE_CREDENTIAL_SECRETS_AUTHORIZATION_EXPRESSION
+          + ")";
+
   public static final String FILTER_TOPICS_AUTHORIZATION_EXPRESSION =
       """
               ANY(OWNER, METALAKE, CATALOG, SCHEMA, TOPIC) ||
@@ -263,6 +329,53 @@ public class AuthorizationExpressionConstants {
               ANY(OWNER, METALAKE, CATALOG, SCHEMA, FILESET) ||
               ANY_READ_FILESET ||
               ANY_WRITE_FILESET
+                  """;
+
+  /**
+   * Semantic Model list and load. Only Semantic Models the caller can use, modify, or owns are
+   * returned; a metalake or catalog owner, or a schema owner holding USE_CATALOG, sees them all.
+   */
+  public static final String LOAD_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION =
+      """
+                  ANY(OWNER, METALAKE, CATALOG) ||
+                  SCHEMA_OWNER_WITH_USE_CATALOG ||
+                  ANY_USE_CATALOG && ANY_USE_SCHEMA &&
+                  (SEMANTIC_MODEL::OWNER || ANY_USE_SEMANTIC_MODEL || ANY_MODIFY_SEMANTIC_MODEL)
+                  """;
+
+  /** Semantic Model creation under a schema. */
+  public static final String CREATE_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION =
+      """
+                  ANY(OWNER, METALAKE, CATALOG) ||
+                  SCHEMA_OWNER_WITH_USE_CATALOG ||
+                  ANY_USE_CATALOG && ANY_USE_SCHEMA && ANY_CREATE_SEMANTIC_MODEL
+                  """;
+
+  /** Semantic Model rename and definition or metadata alteration. */
+  public static final String MODIFY_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION =
+      """
+                  ANY(OWNER, METALAKE, CATALOG) ||
+                  SCHEMA_OWNER_WITH_USE_CATALOG ||
+                  ANY_USE_CATALOG && ANY_USE_SCHEMA &&
+                  (SEMANTIC_MODEL::OWNER || ANY_MODIFY_SEMANTIC_MODEL)
+                  """;
+
+  /**
+   * Semantic Model drop. Unlike alter, MODIFY_SEMANTIC_MODEL is not enough: a caller who is neither
+   * a metalake, catalog, nor schema owner must own the Semantic Model itself.
+   */
+  public static final String DROP_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION =
+      """
+                  ANY(OWNER, METALAKE, CATALOG) ||
+                  SCHEMA_OWNER_WITH_USE_CATALOG ||
+                  ANY_USE_CATALOG && ANY_USE_SCHEMA && SEMANTIC_MODEL::OWNER
+                  """;
+
+  public static final String FILTER_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION =
+      """
+                  ANY(OWNER, METALAKE, CATALOG, SCHEMA, SEMANTIC_MODEL) ||
+                  ANY_USE_SEMANTIC_MODEL ||
+                  ANY_MODIFY_SEMANTIC_MODEL
                   """;
 
   public static final String LOAD_ROLE_AUTHORIZATION_EXPRESSION =
@@ -279,15 +392,48 @@ public class AuthorizationExpressionConstants {
           ((CAN_ACCESS_METADATA) && (TAG::OWNER || ANY_APPLY_TAG))
           """;
 
+  /** Authority required to bind an access-control policy to a tag. */
+  public static final String BIND_ACCESS_POLICY_AUTHORIZATION_EXPRESSION =
+      """
+          METALAKE::OWNER || ((TAG::OWNER || ANY_VIEW_TAG || ANY_APPLY_TAG)
+          && (POLICY::OWNER || ANY_APPLY_POLICY) && METALAKE::MANAGE_GRANTS)
+          """;
+
+  /** Grant authority required for access-policy operations. */
+  public static final String ACCESS_POLICY_GRANT_AUTHORIZATION_EXPRESSION =
+      "METALAKE::OWNER || METALAKE::MANAGE_GRANTS";
+
+  public static final String LOAD_USER_AUTHORIZATION_EXPRESSION =
+      "METALAKE::OWNER || METALAKE::MANAGE_USERS || USER::SELF";
+
+  public static final String LOAD_GROUP_AUTHORIZATION_EXPRESSION =
+      "METALAKE::OWNER || METALAKE::MANAGE_GROUPS || GROUP::SELF";
+
+  /** Permits the metalake owner or a principal granted ontology creation. */
+  public static final String CREATE_ONTOLOGY_AUTHORIZATION_EXPRESSION =
+      "METALAKE::OWNER || (METALAKE::CREATE_ONTOLOGY && !METALAKE::DENY_CREATE_ONTOLOGY)";
+
+  /** Permits ontology owners and principals with use or modify privileges. */
+  public static final String LOAD_ONTOLOGY_AUTHORIZATION_EXPRESSION =
+      "METALAKE::OWNER || ONTOLOGY::OWNER || ANY_USE_ONTOLOGY || ANY_MODIFY_ONTOLOGY";
+
+  /** Permits ontology owners and principals with modify privileges. */
+  public static final String MODIFY_ONTOLOGY_AUTHORIZATION_EXPRESSION =
+      "METALAKE::OWNER || ONTOLOGY::OWNER || ANY_MODIFY_ONTOLOGY";
+
+  /** Permits owners to drop an ontology. */
+  public static final String DROP_ONTOLOGY_AUTHORIZATION_EXPRESSION =
+      "METALAKE::OWNER || ONTOLOGY::OWNER";
+
   public static final String LOAD_TAG_AUTHORIZATION_EXPRESSION =
-      "METALAKE::OWNER || TAG::OWNER || ANY_APPLY_TAG";
+      "METALAKE::OWNER || TAG::OWNER || ANY_VIEW_TAG || ANY_APPLY_TAG";
 
   public static final String APPLY_TAG_AUTHORIZATION_EXPRESSION =
       "METALAKE::OWNER || TAG::OWNER || ANY_APPLY_TAG";
 
   public static final String LOAD_POLICY_AUTHORIZATION_EXPRESSION =
       """
-          METALAKE::OWNER || POLICY::OWNER || ANY_APPLY_POLICY
+          METALAKE::OWNER || POLICY::OWNER || ANY_VIEW_POLICY || ANY_APPLY_POLICY
           """;
 
   /**
@@ -301,6 +447,25 @@ public class AuthorizationExpressionConstants {
 
   public static final String LOAD_JOB_AUTHORIZATION_EXPRESSION = "METALAKE::OWNER || JOB::OWNER";
 
+  /**
+   * Authorization token that is true when the job template being checked is a built-in job
+   * template, i.e. its name starts with {@link
+   * org.apache.gravitino.job.JobTemplateProvider#BUILTIN_NAME_PREFIX}. Built-in job templates are
+   * managed by the system and have no owner, so this token lets metalake users see them.
+   *
+   * <p>The token checks only the name prefix, not where the template came from. It is safe only
+   * because {@link org.apache.gravitino.job.JobTemplateValidationDispatcher} stops users from
+   * registering a job template with that prefix or renaming one to it. If that rule is ever
+   * relaxed, this token must check the template's provenance instead.
+   */
+  public static final String BUILT_IN_JOB_TEMPLATE = "BUILT_IN_JOB_TEMPLATE";
+
+  /**
+   * Built-in job templates are visible to every metalake user unless USE_JOB_TEMPLATE is denied to
+   * that user. Running a job template still requires the run-job authorization.
+   */
   public static final String LOAD_JOB_TEMPLATE_AUTHORIZATION_EXPRESSION =
-      "METALAKE::OWNER || JOB_TEMPLATE::OWNER || ANY_USE_JOB_TEMPLATE";
+      "METALAKE::OWNER || JOB_TEMPLATE::OWNER || ANY_USE_JOB_TEMPLATE"
+          + " || (BUILT_IN_JOB_TEMPLATE && METALAKE_USER"
+          + " && !(ANY(DENY_USE_JOB_TEMPLATE, METALAKE, JOB_TEMPLATE)))";
 }

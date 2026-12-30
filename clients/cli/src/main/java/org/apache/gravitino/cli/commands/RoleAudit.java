@@ -31,6 +31,7 @@ public class RoleAudit extends AuditCommand {
 
   /** The name of the metalake. */
   protected final String metalake;
+
   /** The name of the role. */
   protected final String role;
 

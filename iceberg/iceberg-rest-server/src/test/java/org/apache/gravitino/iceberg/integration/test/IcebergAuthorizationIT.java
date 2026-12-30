@@ -60,6 +60,7 @@ import org.apache.spark.sql.SparkSession;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -70,6 +71,7 @@ import org.slf4j.LoggerFactory;
  * user for Spark SQL, doesn't have privileges by default. You could use Spark SQL to try to do the
  * operation and use Gravitino client to grant privilege or check the test result.
  */
+@Tag("gravitino-docker-test")
 public class IcebergAuthorizationIT extends BaseIT {
 
   private static final Logger LOG = LoggerFactory.getLogger(IcebergAuthorizationIT.class);
@@ -95,7 +97,7 @@ public class IcebergAuthorizationIT extends BaseIT {
   @BeforeAll
   @Override
   public void startIntegrationTest() throws Exception {
-    containerSuite.startPostgreSQLContainer(TestDatabaseName.PG_ICEBERG_AUTHZ_IT);
+    containerSuite.startPostgreSQLContainer(getTestDatabaseName());
     startGravitinoServerWithIcebergREST();
     initMetalakeAndCatalog();
     initSparkEnv();
@@ -178,16 +180,15 @@ public class IcebergAuthorizationIT extends BaseIT {
             "gravitino.authorization.serviceAdmins",
             SUPER_USER,
             "gravitino.authenticators",
-            "simple",
+            authenticator(),
             // BaseIT will use SimpleAuthUserName to create Gravitino client
             "SimpleAuthUserName",
             SUPER_USER,
             Configs.ENABLE_AUTHORIZATION.getKey(),
             "true",
             Configs.AUTHORIZATION_IMPL.getKey(),
-            JcasbinAuthorizer.class.getCanonicalName(),
-            Configs.CACHE_ENABLED.getKey(),
-            "true"));
+            JcasbinAuthorizer.class.getCanonicalName()));
+    customConfigs.putIfAbsent(Configs.CACHE_ENABLED.getKey(), "true");
     // add dynamic config provider configs
     customConfigs.putAll(
         ImmutableMap.of(
@@ -207,6 +208,11 @@ public class IcebergAuthorizationIT extends BaseIT {
     return Maps.newHashMap();
   }
 
+  /** Returns the authenticator used by the Gravitino server in this test suite. */
+  protected String authenticator() {
+    return "simple";
+  }
+
   protected boolean supportsCredentialVending() {
     return false;
   }
@@ -217,6 +223,11 @@ public class IcebergAuthorizationIT extends BaseIT {
    */
   protected String narrowedCatalogActiveRoles() {
     return null;
+  }
+
+  /** Returns the PostgreSQL database used by this authorization test suite. */
+  protected TestDatabaseName getTestDatabaseName() {
+    return TestDatabaseName.PG_ICEBERG_AUTHZ_IT;
   }
 
   void revokeUserRoles() {
@@ -341,7 +352,7 @@ public class IcebergAuthorizationIT extends BaseIT {
   }
 
   private String getPGUri() {
-    return containerSuite.getPostgreSQLContainer().getJdbcUrl(TestDatabaseName.PG_ICEBERG_AUTHZ_IT);
+    return containerSuite.getPostgreSQLContainer().getJdbcUrl(getTestDatabaseName());
   }
 
   private String getPGUser() {

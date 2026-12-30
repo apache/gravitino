@@ -28,7 +28,7 @@ import org.apache.gravitino.secret.SupportsSecrets;
 
 /**
  * The implementation of {@link SupportsSecrets}. This interface will be composited into catalog,
- * schema, and fileset to provide secret property operations for these metadata objects.
+ * schema, fileset, and table to provide secret property operations for these metadata objects.
  */
 class MetadataObjectSecretOperations implements SupportsSecrets {
 
@@ -44,7 +44,7 @@ class MetadataObjectSecretOperations implements SupportsSecrets {
             "api/metalakes/%s/objects/%s/%s/secrets",
             RESTUtils.encodeString(metalakeName),
             metadataObject.type().name().toLowerCase(Locale.ROOT),
-            RESTUtils.encodeString(metadataObject.fullName()));
+            RESTUtils.encodeMetadataObjectName(metadataObject));
   }
 
   @Override

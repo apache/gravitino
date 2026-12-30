@@ -17,9 +17,11 @@
 
 from fastmcp import Context, FastMCP
 
+from mcp_server.tools.annotations import ADDITIVE, DESTRUCTIVE, READ_ONLY
+
 
 def load_tag_tool(mcp: FastMCP):
-    @mcp.tool(tags={"tag"})
+    @mcp.tool(tags={"tag"}, annotations=ADDITIVE)
     async def create_tag(
         ctx: Context, name: str, comment: str, properties: dict
     ) -> str:
@@ -56,7 +58,7 @@ def load_tag_tool(mcp: FastMCP):
             name, comment, properties
         )
 
-    @mcp.tool(tags={"tag"})
+    @mcp.tool(tags={"tag"}, annotations=READ_ONLY)
     async def get_tag_by_name(ctx: Context, tag_name: str) -> str:
         """
         Load a tag by its name.
@@ -87,7 +89,7 @@ def load_tag_tool(mcp: FastMCP):
         client = ctx.request_context.lifespan_context.rest_client()
         return await client.as_tag_operation().get_tag_by_name(tag_name)
 
-    @mcp.tool(tags={"tag"})
+    @mcp.tool(tags={"tag"}, annotations=READ_ONLY)
     async def list_of_tags(ctx: Context) -> str:
         """
         Retrieve the list of tags within the metalake.
@@ -122,7 +124,7 @@ def load_tag_tool(mcp: FastMCP):
 
     # alter_tag is destructive; it is exposed and access is enforced by Gravitino
     # authorization rather than by hiding the tool.
-    @mcp.tool(tags={"tag"})
+    @mcp.tool(tags={"tag"}, annotations=DESTRUCTIVE)
     async def alter_tag(ctx: Context, name: str, updates: list) -> str:
         """
         Alter an existing tag within the specified metalake.
@@ -176,7 +178,7 @@ def load_tag_tool(mcp: FastMCP):
 
     # delete_tag is destructive; it is exposed and access is enforced by Gravitino
     # authorization rather than by hiding the tool.
-    @mcp.tool(tags={"tag"})
+    @mcp.tool(tags={"tag"}, annotations=DESTRUCTIVE)
     async def delete_tag(ctx: Context, name: str) -> str:
         """
         Delete a tag by its name.
@@ -192,7 +194,7 @@ def load_tag_tool(mcp: FastMCP):
         client = ctx.request_context.lifespan_context.rest_client()
         return await client.as_tag_operation().delete_tag(name)
 
-    @mcp.tool(tags={"tag"})
+    @mcp.tool(tags={"tag"}, annotations=ADDITIVE)
     async def associate_tag_with_metadata(
         ctx: Context,
         metadata_full_name: str,
@@ -220,7 +222,6 @@ def load_tag_tool(mcp: FastMCP):
             metadata_full_name: "catalog.schema.table"
             metadata_type: "table"
             tags_to_associate: ["tag1", "tag2"]
-            tags_to_disassociate: ["tag3"]
 
         Returns:
             str: JSON-formatted string containing the names of associated tags.
@@ -239,7 +240,7 @@ def load_tag_tool(mcp: FastMCP):
             [],
         )
 
-    @mcp.tool(tags={"tag"})
+    @mcp.tool(tags={"tag"}, annotations=DESTRUCTIVE)
     async def disassociate_tag_from_metadata(
         ctx: Context,
         metadata_full_name: str,
@@ -278,7 +279,7 @@ def load_tag_tool(mcp: FastMCP):
             metadata_full_name, metadata_type, [], tags_to_disassociate
         )
 
-    @mcp.tool(tags={"tag"})
+    @mcp.tool(tags={"tag"}, annotations=READ_ONLY)
     async def list_tags_for_metadata(
         ctx: Context, metadata_full_name: str, metadata_type: str
     ) -> str:
@@ -319,7 +320,7 @@ def load_tag_tool(mcp: FastMCP):
             metadata_full_name, metadata_type
         )
 
-    @mcp.tool(tags={"tag"})
+    @mcp.tool(tags={"tag"}, annotations=READ_ONLY)
     async def list_metadata_by_tag(ctx: Context, tag_name: str) -> str:
         """
         List all metadata items associated with a specific tag.

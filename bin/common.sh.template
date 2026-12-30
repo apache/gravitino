@@ -107,6 +107,43 @@ function addDirToClasspath(){
   fi
 }
 
+# Rotate a launch script's .out file before the process starts, so the file does not grow across
+# restarts. The previous files are kept as <file>.1 (newest) to <file>.N (oldest), where N is
+# GRAVITINO_OUT_FILE_KEEP (default 5). Set it to 0 to keep no previous file.
+function rotate_out_file() {
+  local out_file="$1"
+  local keep="${GRAVITINO_OUT_FILE_KEEP:-5}"
+  local rotated index
+
+  if ! [[ "${keep}" =~ ^[0-9]+$ ]]; then
+    echo "Invalid GRAVITINO_OUT_FILE_KEEP '${keep}', use 5 instead"
+    keep=5
+  fi
+
+  # Remove files beyond the limit, including those left by a larger earlier limit.
+  for rotated in "${out_file}".*; do
+    index="${rotated##*.}"
+    if [[ -f "${rotated}" && "${index}" =~ ^[0-9]+$ ]] && (( 10#${index} >= keep )); then
+      rm -f "${rotated}"
+    fi
+  done
+
+  if [[ ! -f "${out_file}" ]]; then
+    return 0
+  fi
+  if (( keep == 0 )); then
+    rm -f "${out_file}"
+    return 0
+  fi
+
+  for (( index = keep - 1; index >= 1; index-- )); do
+    if [[ -f "${out_file}.${index}" ]]; then
+      mv -f "${out_file}.${index}" "${out_file}.$((index + 1))"
+    fi
+  done
+  mv -f "${out_file}" "${out_file}.1"
+}
+
 if [[ -z "${GRAVITINO_MEM}" ]]; then
   export GRAVITINO_MEM="-Xms1024m -Xmx1024m -XX:MaxMetaspaceSize=512m"
 fi
@@ -116,6 +153,69 @@ if [[ -n "${JAVA_HOME}" ]]; then
 else
   export JAVA_RUNNER=java
 fi
+
+# Returns 0 if the process is still running. A zombie, a process that has exited but whose
+# parent has not reaped it yet, counts as stopped: "kill -0" still succeeds for it. If the state
+# cannot be read, "kill -0" decides.
+function is_process_running() {
+  local pid=$1
+  kill -0 "${pid}" > /dev/null 2>&1 || return 1
+  local state
+  state=$(ps -o stat= -p "${pid}" 2> /dev/null)
+  if [[ "${state}" == Z* ]]; then
+    return 1
+  fi
+  if [[ -z "${state}" ]]; then
+    kill -0 "${pid}" > /dev/null 2>&1
+    return
+  fi
+  return 0
+}
+
+# Returns the PIDs among the arguments that are still running.
+function running_processes() {
+  local pid
+  for pid in "$@"; do
+    if is_process_running "${pid}"; then
+      echo "${pid}"
+    fi
+  done
+}
+
+# Stops processes by PID: sends SIGTERM to all of them at once, waits up to the timeout (in seconds)
+# for them to exit, then sends SIGKILL to those still running. Only these PIDs are signalled, so a
+# process started meanwhile is not touched. Returns 0 once all of them have exited, 1 otherwise.
+#
+# Usage: stop_processes_and_wait <timeout> <pid>...
+function stop_processes_and_wait() {
+  local timeout=$1
+  shift
+  local deadline=$(( $(date "+%s") + timeout ))
+  local remaining
+
+  [[ $# -eq 0 ]] && return 0
+  kill "$@" > /dev/null 2>&1
+  remaining=$(running_processes "$@")
+  while [[ -n "${remaining}" ]]; do
+    if [[ $(date "+%s") -ge ${deadline} ]]; then
+      kill -9 ${remaining} > /dev/null 2>&1
+      break
+    fi
+    sleep 0.2
+    remaining=$(running_processes ${remaining})
+  done
+
+  # SIGKILL is asynchronous, so confirm that the processes are gone.
+  local attempt
+  for attempt in $(seq 1 25); do
+    remaining=$(running_processes ${remaining})
+    if [[ -z "${remaining}" ]]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
+}
 
 function printArt() {
   local lineLength=70

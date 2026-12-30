@@ -71,6 +71,14 @@ The current implementation materializes all view results on the Spark driver usi
 SELECT * FROM employee_view;
 ```
 
+## Dynamic Partition Pruning
+
+Dynamic partition pruning (DPP) is supported for partitioned Hive tables read through the Hive SerDe reader and through Spark's native Parquet and ORC readers.
+
+With the default settings, Parquet and ORC tables use the native readers and support DPP. Setting `spark.sql.kyuubi.hive.connector.read.convertMetastoreParquet` or `spark.sql.kyuubi.hive.connector.read.convertMetastoreOrc` to `false` switches the corresponding format to the Hive SerDe reader, which also supports DPP.
+
+DPP only prunes partitions, and the query must also meet Spark's own conditions for dynamic partition pruning, see `spark.sql.optimizer.dynamicPartitionPruning.enabled` in [Spark configuration](https://spark.apache.org/docs/latest/configuration.html#runtime-sql-configuration).
+
 ## Catalog Properties
 
 Gravitino spark connector will transform below property names which are defined in catalog properties to Spark Hive connector configuration.
@@ -91,4 +99,4 @@ When using the `spark-sql` shell client, you must explicitly set the `spark.bypa
 
 ### S3
 
-Refer to [Hive catalog with s3](../hive-catalog-with-cloud-storage.md) to set up a Hive catalog with s3 storage. To query the data stored in s3, you need to add s3 secret to the Spark configuration using `spark.sql.catalog.${hive_catalog_name}.fs.s3a.access.key` and `spark.sql.catalog.${hive_catalog_name}.fs.s3a.secret.key`. Additionally, download [hadoop aws jar](https://mvnrepository.com/artifact/org.apache.hadoop/hadoop-aws), [aws java sdk jar](https://mvnrepository.com/artifact/com.amazonaws/aws-java-sdk-bundle) and place them in the classpath of Spark.
+Refer to [Hive catalog with s3](../hive-catalog-with-cloud-storage.md) to set up a Hive catalog with s3 storage. To query the data stored in s3, you need to add s3 secret to the Spark configuration using `spark.sql.catalog.${hive_catalog_name}.fs.s3a.access.key` and `spark.sql.catalog.${hive_catalog_name}.fs.s3a.secret.key`. Additionally, download [hadoop aws jar](https://mvnrepository.com/artifact/org.apache.hadoop/hadoop-aws), the AWS SDK jar that matches the Hadoop version of Spark ([aws java sdk v1 jar](https://mvnrepository.com/artifact/com.amazonaws/aws-java-sdk-bundle) for Hadoop 3.3, [aws java sdk v2 jar](https://mvnrepository.com/artifact/software.amazon.awssdk/bundle) for Hadoop 3.4 and later) and place them in the classpath of Spark.

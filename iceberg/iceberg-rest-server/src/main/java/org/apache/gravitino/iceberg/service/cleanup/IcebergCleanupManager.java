@@ -19,8 +19,8 @@
 
 package org.apache.gravitino.iceberg.service.cleanup;
 
-import com.google.common.base.Throwables;
 import com.google.common.collect.Iterators;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -38,7 +38,6 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongPredicate;
 import org.apache.gravitino.iceberg.common.IcebergConfig;
 import org.apache.iceberg.BaseTable;
@@ -54,6 +53,8 @@ import org.apache.iceberg.TableMetadataParser;
 import org.apache.iceberg.exceptions.NotFoundException;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.FileIO;
+import org.apache.iceberg.io.SupportsBulkOperations;
+import org.apache.iceberg.util.Tasks;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -78,8 +79,7 @@ public class IcebergCleanupManager implements AutoCloseable {
   // worker reads it for the terminal CAS; refreshHeartbeats drops the entry once a peer reclaims.
   private final Map<Long, Long> ownedHeartbeats = new ConcurrentHashMap<>();
 
-  private final AtomicBoolean running = new AtomicBoolean(false);
-  private final AtomicBoolean closed = new AtomicBoolean(false);
+  private volatile boolean closed;
   private ExecutorService workers;
   private ScheduledExecutorService scheduler;
 
@@ -137,13 +137,12 @@ public class IcebergCleanupManager implements AutoCloseable {
   }
 
   /** Starts worker threads and the heartbeat/prune scheduler. */
-  public void start() {
-    if (closed.get()) {
+  public synchronized void start() {
+    if (closed) {
       throw new IllegalStateException("Iceberg cleanup manager is already closed");
     }
 
-    // compareAndSet keeps concurrent or repeated start() calls from each allocating a pool.
-    if (!running.compareAndSet(false, true)) {
+    if (workers != null) {
       return;
     }
 
@@ -169,26 +168,47 @@ public class IcebergCleanupManager implements AutoCloseable {
     scheduler.scheduleAtFixedRate(this::prune, 1L, 1L, TimeUnit.HOURS);
   }
 
+  /** Stops cleanup and hands unfinished jobs back to the queue once deletion has stopped. */
   @Override
-  public void close() {
-    if (!closed.compareAndSet(false, true)) {
+  public synchronized void close() {
+    if (closed) {
       return;
     }
 
-    running.set(false);
+    closed = true;
     if (scheduler != null) {
-      scheduler.shutdownNow();
+      // Let an in-flight heartbeat commit so we release with the latest ownership token.
+      scheduler.shutdown();
     }
     if (workers != null) {
       workers.shutdownNow();
       awaitTermination(workers);
     }
     deleteExecutor.shutdownNow();
-    // Wait for in-flight delete batches to observe the interrupt and stop, matching the workers
-    // above, so close() does not return while file deletions are still running on a dying pool.
     awaitTermination(deleteExecutor);
-    // The job store is backed by the entity store's shared relational backend, which owns the
-    // connection pool lifecycle, so there is nothing to close here.
+    if (scheduler != null) {
+      awaitTermination(scheduler);
+    }
+
+    // A worker can exit while its delete batches are still running. A peer must not finish
+    // cleanup and allow name reuse while those batches could still delete files.
+    if ((workers != null && !workers.isTerminated())
+        || !deleteExecutor.isTerminated()
+        || (scheduler != null && !scheduler.isTerminated())) {
+      LOG.warn("Cleanup threads did not stop in time; leaving jobs for heartbeat recovery");
+      return;
+    }
+    ownedHeartbeats.forEach(
+        (id, heartbeat) -> {
+          try {
+            if (store.releaseJob(id, heartbeat)) {
+              LOG.info("Released cleanup job {} on shutdown", id);
+            }
+          } catch (RuntimeException e) {
+            LOG.warn("Could not release cleanup job {}; leaving it for heartbeat recovery", id, e);
+          }
+        });
+    ownedHeartbeats.clear();
   }
 
   void cleanupFiles(FileIO io, String metadataLocation) {
@@ -231,29 +251,30 @@ public class IcebergCleanupManager implements AutoCloseable {
     List<Future<?>> futures = new ArrayList<>();
     Iterators.partition(files.iterator(), deleteBatchSize)
         .forEachRemaining(
-            batch ->
-                futures.add(
-                    deleteExecutor.submit(
-                        () -> CatalogUtil.deleteFiles(io, batch, "cleanup", true))));
+            batch -> futures.add(deleteExecutor.submit(() -> deleteBatch(io, batch))));
 
-    for (Future<?> future : futures) {
-      try {
-        future.get();
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        throw new RuntimeException("Interrupted during bulk delete", e);
-      } catch (ExecutionException e) {
-        if (Throwables.getCausalChain(e).stream().anyMatch(NotFoundException.class::isInstance)) {
-          LOG.debug("Ignoring already-deleted file during async cleanup", e);
-          continue;
-        }
-        throw new RuntimeException("Bulk delete batch failed", e);
-      }
-    }
+    // On deletion failures, wait for every submitted batch before propagating the error and closing
+    // the FileIO. Interruption is an exception: restoring the interrupt flag prevents further
+    // blocking waits, so runJob may close the FileIO while unfinished batches are still running.
+    Tasks.foreach(futures)
+        .noRetry()
+        .throwFailureWhenFinished()
+        .run(
+            future -> {
+              try {
+                future.get();
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RuntimeException("Interrupted during bulk delete", e);
+              } catch (ExecutionException e) {
+                throw new RuntimeException(
+                    "Failed to delete cleanup files: " + e.getCause().getMessage(), e.getCause());
+              }
+            });
   }
 
   private void workerLoop() {
-    while (running.get()) {
+    while (!closed) {
       try {
         long now = System.currentTimeMillis();
         Optional<IcebergCleanupJob> job =
@@ -264,8 +285,14 @@ public class IcebergCleanupManager implements AutoCloseable {
         }
 
         ownedHeartbeats.put(job.get().id(), now);
+        if (closed) {
+          return; // The claim raced with shutdown. Leave it for close() to release.
+        }
         runJob(job.get());
       } catch (Throwable t) {
+        if (closed) {
+          return;
+        }
         // The loop is submitted once, so if it exits the worker is gone for good. Catch everything
         // (including Errors) so a fault only backs off instead of killing the worker.
         if (t instanceof InterruptedException) {
@@ -283,12 +310,19 @@ public class IcebergCleanupManager implements AutoCloseable {
     // closed on every path: success, transient failure, and the early return inside cleanupFiles.
     try (FileIO io = CatalogUtil.loadFileIO(job.fileIOImpl(), job.fileIOProperties(), null)) {
       cleanupFiles(io, job.metadataLocation());
-      finishJob(id, heartbeat -> store.markSucceeded(id, heartbeat));
+      if (!closed) {
+        finishJob(id, heartbeat -> store.markSucceeded(id, heartbeat));
+      }
     } catch (RuntimeException e) {
+      if (closed) {
+        return; // Shutdown is not a failed attempt. Let close() release the claim.
+      }
       LOG.warn("Cleanup job {} failed transiently; will retry", id, e);
       finishJob(id, heartbeat -> store.recordFailure(id, e.getMessage(), maxAttempts, heartbeat));
     } finally {
-      ownedHeartbeats.remove(id);
+      if (!closed) {
+        ownedHeartbeats.remove(id);
+      }
     }
   }
 
@@ -309,7 +343,9 @@ public class IcebergCleanupManager implements AutoCloseable {
       long id = entry.getKey();
       try {
         long previousHeartbeat = entry.getValue();
-        ownedHeartbeats.put(id, now);
+        if (!ownedHeartbeats.replace(id, previousHeartbeat, now)) {
+          continue;
+        }
         if (!store.heartbeat(id, previousHeartbeat, now)) {
           LOG.warn("Lost ownership of cleanup job {}", id);
           ownedHeartbeats.remove(id, now);
@@ -356,11 +392,35 @@ public class IcebergCleanupManager implements AutoCloseable {
         } catch (NotFoundException manifestGone) {
           // Manifests are deleted after their data files, so a missing one has no data files left.
           LOG.debug("Manifest {} already gone; skipping", manifest.path());
-        } catch (Exception e) {
+        } catch (IOException e) {
           throw new RuntimeException("Failed to read manifest " + manifest.path(), e);
         }
       }
     }
+  }
+
+  // CatalogUtil.deleteFiles suppresses failures, but async cleanup must retry or fail the job.
+  private static void deleteBatch(FileIO io, List<String> batch) {
+    if (io instanceof SupportsBulkOperations) {
+      try {
+        ((SupportsBulkOperations) io).deleteFiles(batch);
+      } catch (NotFoundException alreadyGone) {
+        LOG.debug("Ignoring already-deleted files during async cleanup", alreadyGone);
+      }
+      return;
+    }
+
+    Tasks.foreach(batch)
+        .noRetry()
+        .throwFailureWhenFinished()
+        .run(
+            file -> {
+              try {
+                io.deleteFile(file);
+              } catch (NotFoundException alreadyGone) {
+                LOG.debug("Ignoring already-deleted file {} during async cleanup", file);
+              }
+            });
   }
 
   private static void awaitTermination(ExecutorService pool) {

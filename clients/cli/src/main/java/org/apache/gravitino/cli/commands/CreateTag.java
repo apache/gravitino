@@ -32,8 +32,10 @@ import org.apache.gravitino.exceptions.TagAlreadyExistsException;
 public class CreateTag extends Command {
   /** The name of the metalake. */
   protected final String metalake;
+
   /** The names of the tags. */
   protected final String[] tags;
+
   /** The comment of the tag. */
   protected final String comment;
 

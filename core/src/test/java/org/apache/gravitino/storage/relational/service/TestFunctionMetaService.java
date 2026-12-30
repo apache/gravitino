@@ -20,9 +20,14 @@ package org.apache.gravitino.storage.relational.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
@@ -35,6 +40,15 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import org.apache.commons.lang3.reflect.FieldUtils;
+import org.apache.gravitino.Config;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.NameIdentifier;
@@ -43,16 +57,32 @@ import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.Privileges;
 import org.apache.gravitino.authorization.SecurableObject;
 import org.apache.gravitino.authorization.SecurableObjects;
+import org.apache.gravitino.cache.NoOpsCache;
+import org.apache.gravitino.catalog.CatalogManager;
+import org.apache.gravitino.catalog.FunctionOperationDispatcher;
+import org.apache.gravitino.catalog.SchemaOperationDispatcher;
+import org.apache.gravitino.exceptions.FunctionAlreadyExistsException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
+import org.apache.gravitino.function.FunctionChange;
 import org.apache.gravitino.integration.test.util.GravitinoITUtils;
 import org.apache.gravitino.meta.FunctionEntity;
 import org.apache.gravitino.meta.RoleEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.meta.UserEntity;
+import org.apache.gravitino.secret.SecretManager;
+import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.RandomIdGenerator;
+import org.apache.gravitino.storage.relational.RelationalEntityStore;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
+import org.apache.gravitino.storage.relational.mapper.FunctionMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.FunctionVersionMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.SchemaMetaMapper;
+import org.apache.gravitino.storage.relational.po.FunctionPO;
+import org.apache.gravitino.storage.relational.po.SchemaPO;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
+import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
 import org.apache.ibatis.session.SqlSession;
@@ -69,6 +99,22 @@ public class TestFunctionMetaService extends TestJDBCBackend {
     createAndInsertMakeLake(metalakeName);
     createAndInsertCatalog(metalakeName, catalogName);
     createAndInsertSchema(metalakeName, catalogName, schemaName);
+  }
+
+  /** Dropping the old parent after a move must preserve every historical version. */
+  @TestTemplate
+  public void testMovedFunctionHistorySurvivesSourceCascade() throws IOException {
+    for (String parent : new String[] {"schema", "catalog", "metalake"}) {
+      assertMovedFunctionHistoryCascade(parent, true);
+    }
+  }
+
+  /** Dropping the current parent must delete versions created under previous parents too. */
+  @TestTemplate
+  public void testMovedFunctionHistoryIsDeletedWithDestination() throws IOException {
+    for (String parent : new String[] {"schema", "catalog", "metalake"}) {
+      assertMovedFunctionHistoryCascade(parent, false);
+    }
   }
 
   @TestTemplate
@@ -90,6 +136,189 @@ public class TestFunctionMetaService extends TestJDBCBackend {
     assertThrows(
         EntityAlreadyExistsException.class,
         () -> FunctionMetaService.getInstance().insertFunction(functionCopy, false));
+  }
+
+  @TestTemplate
+  void concurrentRegistrationsPublishOneFunctionAndVersion() throws Exception {
+    FunctionEntity definition = functionForRace();
+    CountDownLatch allocating = new CountDownLatch(2);
+    long firstId = RandomIdGenerator.INSTANCE.nextId();
+    long secondId = RandomIdGenerator.INSTANCE.nextId();
+    SchemaOperationDispatcher schemas = mock(SchemaOperationDispatcher.class);
+    FunctionOperationDispatcher first =
+        dispatcher(
+            schemas,
+            () -> {
+              allocating.countDown();
+              await(allocating);
+              return firstId;
+            });
+    FunctionOperationDispatcher second =
+        dispatcher(
+            schemas,
+            () -> {
+              allocating.countDown();
+              await(allocating);
+              return secondId;
+            });
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> a = executor.submit(() -> register(first, definition, "first"));
+      Future<?> b = executor.submit(() -> register(second, definition, "second"));
+      int successes = 0;
+      for (Future<?> registration : List.of(a, b)) {
+        try {
+          registration.get(30, TimeUnit.SECONDS);
+          successes++;
+        } catch (ExecutionException e) {
+          assertInstanceOf(FunctionAlreadyExistsException.class, e.getCause());
+        }
+      }
+      assertEquals(1, successes);
+      FunctionEntity stored =
+          FunctionMetaService.getInstance().getFunctionByIdentifier(definition.nameIdentifier());
+      assertEquals(stored.id().equals(firstId) ? "first" : "second", stored.comment());
+      assertEquals(Map.of(1, 0L), listFunctionVersions(stored.id()));
+      assertTrue(listFunctionVersions(stored.id().equals(firstId) ? secondId : firstId).isEmpty());
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  @TestTemplate
+  void staleAlterCannotModifyRecreatedFunction() throws Exception {
+    FunctionEntity original = functionForRace();
+    NameIdentifier name = original.nameIdentifier();
+    SchemaOperationDispatcher schemas = mock(SchemaOperationDispatcher.class);
+    when(schemas.schemaExists(NameIdentifier.of(name.namespace().levels()))).thenReturn(true);
+    FunctionOperationDispatcher first = dispatcher(schemas, RandomIdGenerator.INSTANCE);
+    FunctionOperationDispatcher second = dispatcher(schemas, RandomIdGenerator.INSTANCE);
+    register(first, original, "original");
+    FunctionPO observed = FunctionMetaService.getInstance().getFunctionPOByIdentifier(name);
+    FunctionChange.UpdateComment change = mock(FunctionChange.UpdateComment.class);
+    CountDownLatch readOld = new CountDownLatch(1);
+    CountDownLatch recreated = new CountDownLatch(1);
+    when(change.newComment())
+        .thenAnswer(
+            call -> {
+              readOld.countDown();
+              await(recreated);
+              return "stale";
+            });
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> alter = executor.submit(() -> first.alterFunction(name, change));
+      assertTrue(readOld.await(30, TimeUnit.SECONDS));
+      assertTrue(second.dropFunction(name));
+      register(second, original, "replacement");
+      recreated.countDown();
+      ExecutionException failure =
+          assertThrows(ExecutionException.class, () -> alter.get(30, TimeUnit.SECONDS));
+      assertInstanceOf(OptimisticLockException.class, failure.getCause());
+      // A drop with the same stale ID/version must also leave the replacement alone.
+      assertThrows(
+          OptimisticLockException.class,
+          () -> FunctionMetaService.getInstance().deleteFunctionWithVersion(name, observed));
+      FunctionEntity replacement = FunctionMetaService.getInstance().getFunctionByIdentifier(name);
+      assertNotEquals(observed.functionId(), replacement.id());
+      assertEquals("replacement", replacement.comment());
+      assertEquals(Map.of(1, 0L), listFunctionVersions(replacement.id()));
+      assertVersionSoftDeleted(listFunctionVersions(observed.functionId()), 1);
+    } finally {
+      recreated.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @TestTemplate
+  void schemaDropAfterExternalValidationRejectsRegistration() throws Exception {
+    FunctionEntity definition = functionForRace();
+    NameIdentifier schema = NameIdentifier.of(definition.namespace().levels());
+    SchemaOperationDispatcher schemas = mock(SchemaOperationDispatcher.class);
+    CountDownLatch validated = new CountDownLatch(1);
+    CountDownLatch dropped = new CountDownLatch(1);
+    when(schemas.loadSchema(schema))
+        .thenAnswer(
+            call -> {
+              assertNotNull(backend.get(schema, Entity.EntityType.SCHEMA));
+              validated.countDown();
+              await(dropped);
+              return null;
+            });
+    FunctionOperationDispatcher first = dispatcher(schemas, definition::id);
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> create = executor.submit(() -> register(first, definition, "new"));
+      assertTrue(validated.await(30, TimeUnit.SECONDS));
+      assertTrue(backend.delete(schema, Entity.EntityType.SCHEMA, false));
+      dropped.countDown();
+      ExecutionException failure =
+          assertThrows(ExecutionException.class, () -> create.get(30, TimeUnit.SECONDS));
+      assertInstanceOf(OptimisticLockException.class, failure.getCause());
+      assertInstanceOf(NoSuchSchemaException.class, failure.getCause().getCause());
+      assertNull(
+          SessionUtils.getWithoutCommit(
+              FunctionMetaMapper.class, m -> m.selectFunctionMetaByIdForUpdate(definition.id())));
+      assertTrue(listFunctionVersions(definition.id()).isEmpty());
+    } finally {
+      dropped.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @TestTemplate
+  void missingSchemaAtValidationStillReturnsNotFound() throws Exception {
+    FunctionEntity definition = functionForRace();
+    NameIdentifier schema = NameIdentifier.of(definition.namespace().levels());
+    SchemaOperationDispatcher schemas = mock(SchemaOperationDispatcher.class);
+    when(schemas.loadSchema(schema))
+        .thenThrow(new NoSuchSchemaException("Missing schema %s", schema));
+    FunctionOperationDispatcher first = dispatcher(schemas, definition::id);
+    assertThrows(NoSuchSchemaException.class, () -> register(first, definition, "new"));
+    assertTrue(listFunctionVersions(definition.id()).isEmpty());
+  }
+
+  @TestTemplate
+  void functionDropWaitsForFilesetSchemaDrop() throws Exception {
+    FunctionEntity definition = functionForRace();
+    FunctionMetaService functions = FunctionMetaService.getInstance();
+    functions.insertFunction(definition, false);
+    NameIdentifier name = definition.nameIdentifier();
+    NameIdentifier schema = NameIdentifier.of(name.namespace().levels());
+    Long schemaId = functions.getFunctionPOByIdentifier(name).schemaId();
+    CountDownLatch started = new CountDownLatch(1);
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      SessionUtils.beginTransaction();
+      Future<?> drop;
+      try {
+        assertNotNull(
+            SessionUtils.getWithoutCommit(
+                SchemaMetaMapper.class, m -> m.selectSchemaMetaByIdForUpdate(schemaId)));
+        drop =
+            executor.submit(
+                () -> {
+                  started.countDown();
+                  return functions.deleteFunction(name);
+                });
+        assertTrue(started.await(30, TimeUnit.SECONDS));
+        assertThrows(TimeoutException.class, () -> drop.get(500, TimeUnit.MILLISECONDS));
+        assertNotNull(SchemaMetaService.getInstance().deleteSchemaAndGet(schema, false, true));
+        SessionUtils.commitTransaction();
+      } finally {
+        if (SessionUtils.isInTransaction()) {
+          SessionUtils.rollbackTransaction();
+        }
+      }
+      ExecutionException failure =
+          assertThrows(ExecutionException.class, () -> drop.get(30, TimeUnit.SECONDS));
+      assertInstanceOf(NoSuchEntityException.class, failure.getCause());
+      assertFalse(backend.exists(schema, Entity.EntityType.SCHEMA));
+      assertFalse(backend.exists(name, Entity.EntityType.FUNCTION));
+      assertVersionSoftDeleted(listFunctionVersions(definition.id()), 1);
+    } finally {
+      executor.shutdownNow();
+    }
   }
 
   @TestTemplate
@@ -243,6 +472,79 @@ public class TestFunctionMetaService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  public void testCreateFunctionWaitsForConcurrentSchemaDelete() throws Exception {
+    SchemaPO observedSchemaPO =
+        SessionUtils.getWithoutCommit(
+            SchemaMetaMapper.class,
+            mapper ->
+                mapper.selectSchemaByFullQualifiedName(metalakeName, catalogName, schemaName));
+    Namespace namespace = NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName);
+    FunctionEntity function =
+        createFunctionEntity(
+            RandomIdGenerator.INSTANCE.nextId(),
+            namespace,
+            GravitinoITUtils.genRandomName("function_parent_delete_race"),
+            AUDIT_INFO);
+
+    CountDownLatch deleteWritten = new CountDownLatch(1);
+    CountDownLatch allowDeleteCommit = new CountDownLatch(1);
+    CountDownLatch createStarted = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    Future<Throwable> deleteResult =
+        executor.submit(
+            () -> {
+              try {
+                SessionUtils.doMultipleWithCommit(
+                    () ->
+                        assertEquals(
+                            Integer.valueOf(1),
+                            SessionUtils.getWithoutCommit(
+                                SchemaMetaMapper.class,
+                                mapper ->
+                                    mapper.softDeleteSchemaMetaBySchemaIdAndVersion(
+                                        observedSchemaPO.getSchemaId(),
+                                        observedSchemaPO.getCurrentVersion()))),
+                    () -> {
+                      deleteWritten.countDown();
+                      await(allowDeleteCommit);
+                    });
+                return null;
+              } catch (Throwable throwable) {
+                return throwable;
+              }
+            });
+
+    try {
+      assertTrue(deleteWritten.await(30, TimeUnit.SECONDS));
+      Future<Throwable> createResult =
+          executor.submit(
+              () -> {
+                createStarted.countDown();
+                try {
+                  FunctionMetaService.getInstance().insertFunction(function, false);
+                  return null;
+                } catch (Throwable throwable) {
+                  return throwable;
+                }
+              });
+      assertTrue(createStarted.await(30, TimeUnit.SECONDS));
+      assertThrows(TimeoutException.class, () -> createResult.get(500, TimeUnit.MILLISECONDS));
+
+      allowDeleteCommit.countDown();
+      assertNull(deleteResult.get(30, TimeUnit.SECONDS));
+      Throwable createFailure = createResult.get(30, TimeUnit.SECONDS);
+      assertTrue(createFailure instanceof NoSuchEntityException, String.valueOf(createFailure));
+    } finally {
+      allowDeleteCommit.countDown();
+      executor.shutdownNow();
+    }
+
+    assertThrows(
+        NoSuchEntityException.class,
+        () -> FunctionMetaService.getInstance().getFunctionByIdentifier(function.nameIdentifier()));
+  }
+
+  @TestTemplate
   public void testUpdateFunctionFailsWhenSchemaIsDeletedConcurrently() throws IOException {
     String functionName = GravitinoITUtils.genRandomName("test_function");
     Namespace namespace = NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName);
@@ -276,7 +578,7 @@ public class TestFunctionMetaService extends TestJDBCBackend {
   }
 
   @TestTemplate
-  public void testUpdateFunctionRollsBackNewVersionAfterConcurrentDelete() throws IOException {
+  public void testUpdateFunctionReportsNoSuchAfterConcurrentDelete() throws IOException {
     String functionName = GravitinoITUtils.genRandomName("test_function");
     Namespace namespace = NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName);
     FunctionEntity function =
@@ -289,7 +591,7 @@ public class TestFunctionMetaService extends TestJDBCBackend {
     FunctionEntity updatedFunction = copyFunctionWithComment(function, "updated comment");
 
     assertThrows(
-        OptimisticLockException.class,
+        NoSuchEntityException.class,
         () ->
             FunctionMetaService.getInstance()
                 .updateFunction(
@@ -306,6 +608,333 @@ public class TestFunctionMetaService extends TestJDBCBackend {
     assertEquals(1, versions.size());
     assertVersionSoftDeleted(versions, 1);
     assertFalse(versions.containsKey(2));
+  }
+
+  @TestTemplate
+  public void testAlterReportsOptimisticLockConflictAndKeepsWinnerVersion() throws IOException {
+    String functionName = GravitinoITUtils.genRandomName("function_alter_conflict");
+    Namespace namespace = NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName);
+    FunctionEntity function =
+        createFunctionEntity(
+            RandomIdGenerator.INSTANCE.nextId(), namespace, functionName, AUDIT_INFO);
+    FunctionMetaService.getInstance().insertFunction(function, false);
+
+    assertThrows(
+        OptimisticLockException.class,
+        () ->
+            FunctionMetaService.getInstance()
+                .updateFunction(
+                    function.nameIdentifier(),
+                    entity -> {
+                      try {
+                        FunctionMetaService.getInstance()
+                            .updateFunction(
+                                function.nameIdentifier(),
+                                competing ->
+                                    copyFunctionWithComment(
+                                        (FunctionEntity) competing, "competing update"));
+                      } catch (IOException e) {
+                        throw new RuntimeException(e);
+                      }
+                      return copyFunctionWithComment((FunctionEntity) entity, "requested update");
+                    }));
+
+    FunctionEntity current =
+        FunctionMetaService.getInstance().getFunctionByIdentifier(function.nameIdentifier());
+    assertEquals("competing update", current.comment());
+    Map<Integer, Long> versions = listFunctionVersions(function.id());
+    assertEquals(2, versions.size());
+    assertTrue(versions.containsKey(2));
+  }
+
+  @TestTemplate
+  public void testAlterRollsBackRootCasWhenVersionInsertFails() throws IOException {
+    String functionName = GravitinoITUtils.genRandomName("function_version_insert_failure");
+    Namespace namespace = NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName);
+    FunctionEntity function =
+        createFunctionEntity(
+            RandomIdGenerator.INSTANCE.nextId(), namespace, functionName, AUDIT_INFO);
+    FunctionMetaService.getInstance().insertFunction(function, false);
+    FunctionPO originalPO =
+        FunctionMetaService.getInstance().getFunctionPOByIdentifier(function.nameIdentifier());
+    FunctionEntity conflictingVersion = copyFunctionWithComment(function, "conflicting version");
+    FunctionPO conflictingPO =
+        FunctionPO.buildFunctionPO(
+            conflictingVersion,
+            FunctionPO.builder()
+                .withMetalakeId(originalPO.metalakeId())
+                .withCatalogId(originalPO.catalogId())
+                .withSchemaId(originalPO.schemaId())
+                .withFunctionLatestVersion(2)
+                .withFunctionCurrentVersion(2),
+            2);
+    SessionUtils.doWithCommit(
+        FunctionVersionMetaMapper.class,
+        mapper -> mapper.insertFunctionVersionMeta(conflictingPO.functionVersionPO()));
+
+    assertThrows(
+        EntityAlreadyExistsException.class,
+        () ->
+            FunctionMetaService.getInstance()
+                .updateFunction(
+                    function.nameIdentifier(),
+                    entity -> copyFunctionWithComment((FunctionEntity) entity, "must roll back")));
+
+    FunctionPO currentPO =
+        FunctionMetaService.getInstance().getFunctionPOByIdentifier(function.nameIdentifier());
+    assertEquals(1, currentPO.functionCurrentVersion());
+    assertEquals(1, currentPO.functionLatestVersion());
+    assertEquals(
+        function.comment(),
+        FunctionMetaService.getInstance()
+            .getFunctionByIdentifier(function.nameIdentifier())
+            .comment());
+  }
+
+  @TestTemplate
+  public void testAlterReportsNoSuchWhenRenamedConcurrently() throws IOException {
+    String functionName = GravitinoITUtils.genRandomName("function_alter_renamed");
+    Namespace namespace = NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName);
+    FunctionEntity function =
+        createFunctionEntity(
+            RandomIdGenerator.INSTANCE.nextId(), namespace, functionName, AUDIT_INFO);
+    FunctionMetaService.getInstance().insertFunction(function, false);
+    NameIdentifier renamedIdentifier = NameIdentifier.of(namespace, functionName + "_winner");
+
+    assertThrows(
+        NoSuchEntityException.class,
+        () ->
+            FunctionMetaService.getInstance()
+                .updateFunction(
+                    function.nameIdentifier(),
+                    entity -> {
+                      try {
+                        FunctionMetaService.getInstance()
+                            .updateFunction(
+                                function.nameIdentifier(),
+                                competing ->
+                                    copyFunction(
+                                        (FunctionEntity) competing,
+                                        renamedIdentifier.name(),
+                                        namespace,
+                                        "renamed winner"));
+                      } catch (IOException e) {
+                        throw new RuntimeException(e);
+                      }
+                      return copyFunctionWithComment((FunctionEntity) entity, "stale update");
+                    }));
+
+    assertThrows(
+        NoSuchEntityException.class,
+        () -> FunctionMetaService.getInstance().getFunctionByIdentifier(function.nameIdentifier()));
+    assertEquals(
+        "renamed winner",
+        FunctionMetaService.getInstance().getFunctionByIdentifier(renamedIdentifier).comment());
+  }
+
+  @TestTemplate
+  public void testAlterReportsNoSuchWhenMovedConcurrently() throws IOException {
+    String targetCatalogName = GravitinoITUtils.genRandomName("function_target_catalog");
+    String targetSchemaName = GravitinoITUtils.genRandomName("function_target_schema");
+    createAndInsertCatalog(metalakeName, targetCatalogName);
+    createAndInsertSchema(metalakeName, targetCatalogName, targetSchemaName);
+    String functionName = GravitinoITUtils.genRandomName("function_alter_moved");
+    Namespace namespace = NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName);
+    Namespace movedNamespace =
+        NamespaceUtil.ofFunction(metalakeName, targetCatalogName, targetSchemaName);
+    FunctionEntity function =
+        createFunctionEntity(
+            RandomIdGenerator.INSTANCE.nextId(), namespace, functionName, AUDIT_INFO);
+    FunctionMetaService.getInstance().insertFunction(function, false);
+    NameIdentifier movedIdentifier = NameIdentifier.of(movedNamespace, functionName);
+
+    assertThrows(
+        NoSuchEntityException.class,
+        () ->
+            FunctionMetaService.getInstance()
+                .updateFunction(
+                    function.nameIdentifier(),
+                    entity -> {
+                      try {
+                        FunctionMetaService.getInstance()
+                            .updateFunction(
+                                function.nameIdentifier(),
+                                competing ->
+                                    copyFunction(
+                                        (FunctionEntity) competing,
+                                        functionName,
+                                        movedNamespace,
+                                        "moved winner"));
+                      } catch (IOException e) {
+                        throw new RuntimeException(e);
+                      }
+                      return copyFunctionWithComment((FunctionEntity) entity, "stale update");
+                    }));
+
+    assertThrows(
+        NoSuchEntityException.class,
+        () -> FunctionMetaService.getInstance().getFunctionByIdentifier(function.nameIdentifier()));
+    assertEquals(
+        "moved winner",
+        FunctionMetaService.getInstance().getFunctionByIdentifier(movedIdentifier).comment());
+    SchemaPO targetSchemaPO =
+        SessionUtils.getWithoutCommit(
+            SchemaMetaMapper.class,
+            mapper ->
+                mapper.selectSchemaByFullQualifiedName(
+                    metalakeName, targetCatalogName, targetSchemaName));
+    FunctionPO movedPO =
+        FunctionMetaService.getInstance().getFunctionPOByIdentifier(movedIdentifier);
+    assertEquals(targetSchemaPO.getSchemaId(), movedPO.schemaId());
+    assertEquals(targetSchemaPO.getCatalogId(), movedPO.catalogId());
+    assertEquals(targetSchemaPO.getMetalakeId(), movedPO.metalakeId());
+  }
+
+  @TestTemplate
+  public void testMoveWaitsForConcurrentTargetSchemaDelete() throws Exception {
+    String targetCatalogName = GravitinoITUtils.genRandomName("function_deleted_target_catalog");
+    String targetSchemaName = GravitinoITUtils.genRandomName("function_deleted_target_schema");
+    createAndInsertCatalog(metalakeName, targetCatalogName);
+    createAndInsertSchema(metalakeName, targetCatalogName, targetSchemaName);
+    SchemaPO targetSchemaPO =
+        SessionUtils.getWithoutCommit(
+            SchemaMetaMapper.class,
+            mapper ->
+                mapper.selectSchemaByFullQualifiedName(
+                    metalakeName, targetCatalogName, targetSchemaName));
+    String functionName = GravitinoITUtils.genRandomName("function_target_delete_race");
+    Namespace sourceNamespace = NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName);
+    Namespace targetNamespace =
+        NamespaceUtil.ofFunction(metalakeName, targetCatalogName, targetSchemaName);
+    FunctionEntity function =
+        createFunctionEntity(
+            RandomIdGenerator.INSTANCE.nextId(), sourceNamespace, functionName, AUDIT_INFO);
+    FunctionMetaService.getInstance().insertFunction(function, false);
+    FunctionEntity moved = copyFunction(function, functionName, targetNamespace, "must not move");
+
+    CountDownLatch deleteWritten = new CountDownLatch(1);
+    CountDownLatch allowDeleteCommit = new CountDownLatch(1);
+    CountDownLatch moveStarted = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    Future<Throwable> deleteResult =
+        executor.submit(
+            () -> {
+              try {
+                SessionUtils.doMultipleWithCommit(
+                    () ->
+                        assertEquals(
+                            Integer.valueOf(1),
+                            SessionUtils.getWithoutCommit(
+                                SchemaMetaMapper.class,
+                                mapper ->
+                                    mapper.softDeleteSchemaMetaBySchemaIdAndVersion(
+                                        targetSchemaPO.getSchemaId(),
+                                        targetSchemaPO.getCurrentVersion()))),
+                    () -> {
+                      deleteWritten.countDown();
+                      await(allowDeleteCommit);
+                    });
+                return null;
+              } catch (Throwable throwable) {
+                return throwable;
+              }
+            });
+
+    try {
+      assertTrue(deleteWritten.await(30, TimeUnit.SECONDS));
+      Future<Throwable> moveResult =
+          executor.submit(
+              () -> {
+                moveStarted.countDown();
+                try {
+                  FunctionMetaService.getInstance()
+                      .updateFunction(function.nameIdentifier(), ignored -> moved);
+                  return null;
+                } catch (Throwable throwable) {
+                  return throwable;
+                }
+              });
+      assertTrue(moveStarted.await(30, TimeUnit.SECONDS));
+      assertThrows(TimeoutException.class, () -> moveResult.get(500, TimeUnit.MILLISECONDS));
+
+      allowDeleteCommit.countDown();
+      assertNull(deleteResult.get(30, TimeUnit.SECONDS));
+      Throwable moveFailure = moveResult.get(30, TimeUnit.SECONDS);
+      assertTrue(moveFailure instanceof NoSuchEntityException, String.valueOf(moveFailure));
+    } finally {
+      allowDeleteCommit.countDown();
+      executor.shutdownNow();
+    }
+
+    assertEquals(
+        function.comment(),
+        FunctionMetaService.getInstance()
+            .getFunctionByIdentifier(function.nameIdentifier())
+            .comment());
+    assertEquals(1, listFunctionVersions(function.id()).size());
+  }
+
+  @TestTemplate
+  public void testDeleteRejectsStaleVersion() throws IOException {
+    String functionName = GravitinoITUtils.genRandomName("function_stale_delete");
+    Namespace namespace = NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName);
+    FunctionEntity function =
+        createFunctionEntity(
+            RandomIdGenerator.INSTANCE.nextId(), namespace, functionName, AUDIT_INFO);
+    FunctionMetaService.getInstance().insertFunction(function, false);
+    TagEntity tag =
+        TagEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName("function_occ_tag")
+            .withNamespace(NamespaceUtil.ofTag(metalakeName))
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    TagMetaService.getInstance().insertTag(tag, false);
+    TagMetaService.getInstance()
+        .associateTagsWithMetadataObject(
+            function.nameIdentifier(),
+            function.type(),
+            new NameIdentifier[] {tag.nameIdentifier()},
+            new NameIdentifier[0]);
+    FunctionPO stalePO =
+        FunctionMetaService.getInstance().getFunctionPOByIdentifier(function.nameIdentifier());
+
+    FunctionMetaService.getInstance()
+        .updateFunction(
+            function.nameIdentifier(),
+            entity -> copyFunctionWithComment((FunctionEntity) entity, "winning update"));
+
+    assertThrows(
+        OptimisticLockException.class,
+        () ->
+            FunctionMetaService.getInstance()
+                .deleteFunctionWithVersion(function.nameIdentifier(), stalePO));
+    assertEquals(
+        "winning update",
+        FunctionMetaService.getInstance()
+            .getFunctionByIdentifier(function.nameIdentifier())
+            .comment());
+    assertEquals(1, countActiveTagRelForMetadataObject(function.id(), "FUNCTION"));
+  }
+
+  @TestTemplate
+  public void testDeleteReportsNoSuchWhenDeletedConcurrently() throws IOException {
+    String functionName = GravitinoITUtils.genRandomName("function_delete_deleted");
+    Namespace namespace = NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName);
+    FunctionEntity function =
+        createFunctionEntity(
+            RandomIdGenerator.INSTANCE.nextId(), namespace, functionName, AUDIT_INFO);
+    FunctionMetaService.getInstance().insertFunction(function, false);
+    FunctionPO stalePO =
+        FunctionMetaService.getInstance().getFunctionPOByIdentifier(function.nameIdentifier());
+
+    FunctionMetaService.getInstance().deleteFunction(function.nameIdentifier());
+
+    assertThrows(
+        NoSuchEntityException.class,
+        () ->
+            FunctionMetaService.getInstance()
+                .deleteFunctionWithVersion(function.nameIdentifier(), stalePO));
   }
 
   @TestTemplate
@@ -612,6 +1241,280 @@ public class TestFunctionMetaService extends TestJDBCBackend {
         FunctionMetaService.getInstance().getFunctionByIdentifier(functionIdent);
     assertEquals("overwritten comment", loadedFunction.comment());
     assertTrue(loadedFunction.deterministic());
+    FunctionPO overwrittenPO =
+        FunctionMetaService.getInstance().getFunctionPOByIdentifier(functionIdent);
+    assertEquals(2, overwrittenPO.functionCurrentVersion());
+    assertEquals(2, overwrittenPO.functionLatestVersion());
+    assertEquals(2, listFunctionVersions(function.id()).size());
+  }
+
+  @TestTemplate
+  public void testOverwriteDoesNotAdoptFunctionFromAnotherSchema() throws IOException {
+    String otherSchemaName = GravitinoITUtils.genRandomName("tst_fn_schema_other");
+    createAndInsertSchema(metalakeName, catalogName, otherSchemaName);
+
+    String functionName = GravitinoITUtils.genRandomName("function_cross_schema_overwrite");
+    Namespace otherNamespace = NamespaceUtil.ofFunction(metalakeName, catalogName, otherSchemaName);
+    FunctionEntity foreign =
+        createFunctionEntity(
+            RandomIdGenerator.INSTANCE.nextId(), otherNamespace, functionName, AUDIT_INFO);
+    FunctionMetaService.getInstance().insertFunction(foreign, false);
+
+    // The overwrite targets a schema that holds no function with this name, but it carries the ID
+    // of a function stored under another schema. Adopting that row would move it out of its own
+    // schema without ever fencing that schema, so the write is rejected instead.
+    Namespace namespace = NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName);
+    FunctionEntity replacement = copyFunction(foreign, functionName, namespace, "replacement");
+    assertThrows(
+        EntityAlreadyExistsException.class,
+        () -> FunctionMetaService.getInstance().insertFunction(replacement, true));
+
+    FunctionEntity stored =
+        FunctionMetaService.getInstance().getFunctionByIdentifier(foreign.nameIdentifier());
+    FunctionPO storedPO =
+        FunctionMetaService.getInstance().getFunctionPOByIdentifier(foreign.nameIdentifier());
+    assertEquals(otherNamespace, stored.namespace());
+    assertEquals(foreign.comment(), stored.comment());
+    assertEquals(1, storedPO.functionCurrentVersion());
+    assertEquals(1, listFunctionVersions(foreign.id()).size());
+  }
+
+  @TestTemplate
+  public void testNaturalKeyOverwriteUsesPersistedFunctionId() throws IOException {
+    String functionName = GravitinoITUtils.genRandomName("function_natural_key_overwrite");
+    Namespace namespace = NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName);
+    FunctionEntity original =
+        createFunctionEntity(
+            RandomIdGenerator.INSTANCE.nextId(), namespace, functionName, AUDIT_INFO);
+    FunctionMetaService.getInstance().insertFunction(original, false);
+    FunctionEntity replacement =
+        copyFunction(
+            createFunctionEntity(
+                RandomIdGenerator.INSTANCE.nextId(), namespace, functionName, AUDIT_INFO),
+            functionName,
+            namespace,
+            "replacement");
+
+    FunctionMetaService.getInstance().insertFunction(replacement, true);
+
+    FunctionEntity stored =
+        FunctionMetaService.getInstance().getFunctionByIdentifier(original.nameIdentifier());
+    FunctionPO storedPO =
+        FunctionMetaService.getInstance().getFunctionPOByIdentifier(original.nameIdentifier());
+    assertEquals(original.id(), stored.id());
+    assertEquals("replacement", stored.comment());
+    assertEquals(2, storedPO.functionCurrentVersion());
+    assertEquals(2, listFunctionVersions(original.id()).size());
+    assertTrue(listFunctionVersions(replacement.id()).isEmpty());
+  }
+
+  @TestTemplate
+  public void testNormalReadRequiresCurrentVersionRow() throws IOException {
+    String functionName = GravitinoITUtils.genRandomName("function_missing_current_version");
+    Namespace namespace = NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName);
+    FunctionEntity function =
+        createFunctionEntity(
+            RandomIdGenerator.INSTANCE.nextId(), namespace, functionName, AUDIT_INFO);
+    FunctionMetaService.getInstance().insertFunction(function, false);
+
+    SessionUtils.doWithCommit(
+        FunctionVersionMetaMapper.class,
+        mapper -> mapper.softDeleteFunctionVersionsByFunctionId(function.id()));
+
+    assertThrows(
+        NoSuchEntityException.class,
+        () -> FunctionMetaService.getInstance().getFunctionByIdentifier(function.nameIdentifier()));
+  }
+
+  /** A deleted ID is a permanent conflict until GC, rather than a retryable concurrent write. */
+  @TestTemplate
+  public void testOverwriteRejectsDeletedFunctionId() throws IOException {
+    Namespace ns = NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName);
+    FunctionEntity function =
+        createFunctionEntity(
+            RandomIdGenerator.INSTANCE.nextId(), ns, "deleted_function_id", AUDIT_INFO);
+    FunctionMetaService service = FunctionMetaService.getInstance();
+    service.insertFunction(function, false);
+    assertTrue(service.deleteFunction(function.nameIdentifier()));
+
+    EntityAlreadyExistsException failure =
+        assertThrows(
+            EntityAlreadyExistsException.class, () -> service.insertFunction(function, true));
+    assertTrue(failure.getMessage().contains("use a new ID"));
+    assertThrows(
+        NoSuchEntityException.class,
+        () -> service.getFunctionByIdentifier(function.nameIdentifier()));
+    listFunctionVersions(function.id()).values().forEach(deletedAt -> assertTrue(deletedAt > 0));
+
+    FunctionEntity replacement =
+        createFunctionEntity(RandomIdGenerator.INSTANCE.nextId(), ns, function.name(), AUDIT_INFO);
+    service.insertFunction(replacement, true);
+    assertEquals(replacement.id(), service.getFunctionByIdentifier(function.nameIdentifier()).id());
+  }
+
+  /** Verifies first-time overwrites either serialize or report a retryable insert conflict. */
+  @TestTemplate
+  public void testConcurrentOverwriteOfMissingFunction() throws Exception {
+    String name = GravitinoITUtils.genRandomName("function_first_overwrite");
+    Namespace ns = NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName);
+    FunctionEntity first =
+        createFunctionEntity(RandomIdGenerator.INSTANCE.nextId(), ns, name, AUDIT_INFO);
+    FunctionEntity second =
+        copyFunction(
+            createFunctionEntity(RandomIdGenerator.INSTANCE.nextId(), ns, name, AUDIT_INFO),
+            name,
+            ns,
+            "second overwrite");
+    CountDownLatch firstWritten = new CountDownLatch(1);
+    CountDownLatch allowCommit = new CountDownLatch(1);
+    CountDownLatch secondStarted = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    Future<Throwable> firstResult =
+        executor.submit(
+            () -> {
+              SessionUtils.beginTransaction();
+              try {
+                FunctionMetaService.getInstance().insertFunction(first, true);
+                firstWritten.countDown();
+                await(allowCommit);
+                SessionUtils.commitTransaction();
+                return null;
+              } catch (Throwable failure) {
+                SessionUtils.rollbackTransaction();
+                return failure;
+              }
+            });
+    try {
+      assertTrue(firstWritten.await(30, TimeUnit.SECONDS));
+      Future<Throwable> secondResult =
+          executor.submit(
+              () -> {
+                secondStarted.countDown();
+                try {
+                  FunctionMetaService.getInstance().insertFunction(second, true);
+                  return null;
+                } catch (Throwable failure) {
+                  return failure;
+                }
+              });
+      assertTrue(secondStarted.await(30, TimeUnit.SECONDS));
+      assertThrows(TimeoutException.class, () -> secondResult.get(500, TimeUnit.MILLISECONDS));
+      allowCommit.countDown();
+      assertNull(firstResult.get(30, TimeUnit.SECONDS));
+      Throwable failure = secondResult.get(30, TimeUnit.SECONDS);
+      // H2 may serialize at the parent lock; MySQL/PostgreSQL can reach the missing-row INSERT.
+      if (failure != null) {
+        assertTrue(
+            failure instanceof OptimisticLockException, () -> "Unexpected failure: " + failure);
+        assertEquals(1, listFunctionVersions(first.id()).size());
+        assertTrue(listFunctionVersions(second.id()).isEmpty());
+        FunctionMetaService.getInstance().insertFunction(second, true);
+      }
+      FunctionEntity stored =
+          FunctionMetaService.getInstance().getFunctionByIdentifier(first.nameIdentifier());
+      assertEquals(first.id(), stored.id());
+      assertEquals("second overwrite", stored.comment());
+      assertEquals(
+          2,
+          FunctionMetaService.getInstance()
+              .getFunctionPOByIdentifier(first.nameIdentifier())
+              .functionCurrentVersion());
+      assertEquals(2, listFunctionVersions(first.id()).size());
+      assertTrue(listFunctionVersions(second.id()).isEmpty());
+    } finally {
+      allowCommit.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @TestTemplate
+  public void testNaturalKeyOverwriteWaitsForConcurrentRename() throws Exception {
+    String functionName = GravitinoITUtils.genRandomName("function_overwrite_rename_race");
+    Namespace namespace = NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName);
+    FunctionEntity original =
+        createFunctionEntity(
+            RandomIdGenerator.INSTANCE.nextId(), namespace, functionName, AUDIT_INFO);
+    FunctionMetaService.getInstance().insertFunction(original, false);
+    FunctionPO observedPO =
+        FunctionMetaService.getInstance().getFunctionPOByIdentifier(original.nameIdentifier());
+    FunctionEntity renamed =
+        copyFunction(original, functionName + "_winner", namespace, "rename winner");
+    FunctionPO renamedPO =
+        FunctionPO.buildFunctionPO(
+            renamed,
+            FunctionPO.builder()
+                .withMetalakeId(observedPO.metalakeId())
+                .withCatalogId(observedPO.catalogId())
+                .withSchemaId(observedPO.schemaId())
+                .withFunctionLatestVersion(2)
+                .withFunctionCurrentVersion(2),
+            2);
+    FunctionEntity replacement =
+        createFunctionEntity(
+            RandomIdGenerator.INSTANCE.nextId(), namespace, functionName, AUDIT_INFO);
+
+    CountDownLatch renameWritten = new CountDownLatch(1);
+    CountDownLatch allowRenameCommit = new CountDownLatch(1);
+    CountDownLatch overwriteStarted = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    Future<Throwable> renameResult =
+        executor.submit(
+            () -> {
+              try {
+                SessionUtils.doMultipleWithCommit(
+                    () ->
+                        assertEquals(
+                            Integer.valueOf(1),
+                            SessionUtils.getWithoutCommit(
+                                FunctionMetaMapper.class,
+                                mapper -> mapper.updateFunctionMeta(renamedPO, observedPO))),
+                    () ->
+                        SessionUtils.doWithoutCommit(
+                            FunctionVersionMetaMapper.class,
+                            mapper ->
+                                mapper.insertFunctionVersionMeta(renamedPO.functionVersionPO())),
+                    () -> {
+                      renameWritten.countDown();
+                      await(allowRenameCommit);
+                    });
+                return null;
+              } catch (Throwable throwable) {
+                return throwable;
+              }
+            });
+
+    try {
+      assertTrue(renameWritten.await(30, TimeUnit.SECONDS));
+      Future<Throwable> overwriteResult =
+          executor.submit(
+              () -> {
+                overwriteStarted.countDown();
+                try {
+                  FunctionMetaService.getInstance().insertFunction(replacement, true);
+                  return null;
+                } catch (Throwable throwable) {
+                  return throwable;
+                }
+              });
+      assertTrue(overwriteStarted.await(30, TimeUnit.SECONDS));
+      assertThrows(TimeoutException.class, () -> overwriteResult.get(500, TimeUnit.MILLISECONDS));
+
+      allowRenameCommit.countDown();
+      assertNull(renameResult.get(30, TimeUnit.SECONDS));
+      assertNull(overwriteResult.get(30, TimeUnit.SECONDS));
+    } finally {
+      allowRenameCommit.countDown();
+      executor.shutdownNow();
+    }
+
+    assertEquals(
+        original.id(),
+        FunctionMetaService.getInstance().getFunctionByIdentifier(renamed.nameIdentifier()).id());
+    assertEquals(
+        replacement.id(),
+        FunctionMetaService.getInstance()
+            .getFunctionByIdentifier(replacement.nameIdentifier())
+            .id());
   }
 
   private int countActiveOwnerRelForMetadataObject(
@@ -677,6 +1580,71 @@ public class TestFunctionMetaService extends TestJDBCBackend {
     }
   }
 
+  private void assertMovedFunctionHistoryCascade(String parent, boolean sourceFirst)
+      throws IOException {
+    String sourceMetalake = "source_function_" + parent + "_" + sourceFirst;
+    String destinationMetalake = "destination_function_" + parent + "_" + sourceFirst;
+    String catalog = "history_catalog";
+    String schema = "history_schema";
+    for (String metalake : new String[] {sourceMetalake, destinationMetalake}) {
+      createAndInsertMakeLake(metalake);
+      createAndInsertCatalog(metalake, catalog);
+      createAndInsertSchema(metalake, catalog, schema);
+    }
+    FunctionMetaService service = FunctionMetaService.getInstance();
+    FunctionEntity original =
+        createFunctionEntity(
+            RandomIdGenerator.INSTANCE.nextId(),
+            NamespaceUtil.ofFunction(sourceMetalake, catalog, schema),
+            "moved_history",
+            AUDIT_INFO);
+    service.insertFunction(original, false);
+    FunctionEntity moved =
+        copyFunction(
+            original,
+            original.name(),
+            NamespaceUtil.ofFunction(destinationMetalake, catalog, schema),
+            "moved");
+    service.updateFunction(original.nameIdentifier(), ignored -> moved);
+    assertEquals(2, listFunctionVersions(original.id()).size());
+
+    if (sourceFirst) {
+      deleteHistoryParent(parent, sourceMetalake, catalog, schema);
+      assertEquals(original.id(), service.getFunctionByIdentifier(moved.nameIdentifier()).id());
+      assertEquals(2, listFunctionVersions(original.id()).size());
+      listFunctionVersions(original.id())
+          .values()
+          .forEach(deletedAt -> assertEquals(0L, deletedAt.longValue()));
+    }
+
+    deleteHistoryParent(parent, destinationMetalake, catalog, schema);
+    assertThrows(
+        NoSuchEntityException.class, () -> service.getFunctionByIdentifier(moved.nameIdentifier()));
+    assertEquals(2, listFunctionVersions(original.id()).size());
+    listFunctionVersions(original.id()).values().forEach(deletedAt -> assertTrue(deletedAt > 0));
+  }
+
+  private void deleteHistoryParent(String parent, String metalake, String catalog, String schema) {
+    switch (parent) {
+      case "schema":
+        assertTrue(
+            SchemaMetaService.getInstance()
+                .deleteSchema(NameIdentifier.of(metalake, catalog, schema), true));
+        break;
+      case "catalog":
+        assertTrue(
+            CatalogMetaService.getInstance()
+                .deleteCatalog(NameIdentifier.of(metalake, catalog), true));
+        break;
+      case "metalake":
+        assertTrue(
+            MetalakeMetaService.getInstance().deleteMetalake(NameIdentifier.of(metalake), true));
+        break;
+      default:
+        throw new AssertionError("Unexpected parent: " + parent);
+    }
+  }
+
   private Map<Integer, Long> listFunctionVersions(Long functionId) {
     Map<Integer, Long> versionDeletedTime = new HashMap<>();
     try (SqlSession sqlSession =
@@ -698,16 +1666,56 @@ public class TestFunctionMetaService extends TestJDBCBackend {
   }
 
   private FunctionEntity copyFunctionWithComment(FunctionEntity function, String comment) {
+    return copyFunction(function, function.name(), function.namespace(), comment);
+  }
+
+  private FunctionEntity copyFunction(
+      FunctionEntity function, String name, Namespace namespace, String comment) {
     return FunctionEntity.builder()
         .withId(function.id())
-        .withName(function.name())
-        .withNamespace(function.namespace())
+        .withName(name)
+        .withNamespace(namespace)
         .withComment(comment)
         .withFunctionType(function.functionType())
         .withDeterministic(function.deterministic())
         .withDefinitions(function.definitions())
         .withAuditInfo(function.auditInfo())
         .build();
+  }
+
+  private FunctionEntity functionForRace() {
+    return createFunctionEntity(
+        RandomIdGenerator.INSTANCE.nextId(),
+        NamespaceUtil.ofFunction(metalakeName, catalogName, schemaName),
+        "shared_function",
+        AUDIT_INFO);
+  }
+
+  private FunctionOperationDispatcher dispatcher(SchemaOperationDispatcher schemas, IdGenerator ids)
+      throws IllegalAccessException {
+    RelationalEntityStore store = new RelationalEntityStore();
+    FieldUtils.writeField(store, "backend", backend, true);
+    FieldUtils.writeField(store, "cache", new NoOpsCache(new Config(false) {}), true);
+    return new FunctionOperationDispatcher(
+        mock(CatalogManager.class), schemas, store, ids, mock(SecretManager.class));
+  }
+
+  private void register(FunctionOperationDispatcher node, FunctionEntity entity, String comment) {
+    node.registerFunction(
+        entity.nameIdentifier(),
+        comment,
+        entity.functionType(),
+        entity.deterministic(),
+        entity.definitions());
+  }
+
+  private void await(CountDownLatch latch) {
+    try {
+      assertTrue(latch.await(30, TimeUnit.SECONDS));
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new RuntimeException(e);
+    }
   }
 
   private void assertVersionActive(Map<Integer, Long> versionDeletedMap, int version) {

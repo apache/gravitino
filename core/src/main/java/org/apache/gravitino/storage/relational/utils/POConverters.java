@@ -21,17 +21,24 @@ package org.apache.gravitino.storage.relational.utils;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.google.common.base.Preconditions;
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.Audit;
 import org.apache.gravitino.Catalog;
+import org.apache.gravitino.Entity;
+import org.apache.gravitino.EntityFieldLimits;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
@@ -63,6 +70,7 @@ import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.meta.TopicEntity;
 import org.apache.gravitino.meta.UserEntity;
+import org.apache.gravitino.policy.AccessControlContent;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyContent;
 import org.apache.gravitino.rel.Column;
@@ -82,8 +90,8 @@ import org.apache.gravitino.storage.relational.po.ModelPO;
 import org.apache.gravitino.storage.relational.po.ModelVersionAliasRelPO;
 import org.apache.gravitino.storage.relational.po.ModelVersionPO;
 import org.apache.gravitino.storage.relational.po.OwnerRelPO;
-import org.apache.gravitino.storage.relational.po.PolicyMetadataObjectRelPO;
 import org.apache.gravitino.storage.relational.po.PolicyPO;
+import org.apache.gravitino.storage.relational.po.PolicyRoleRelPO;
 import org.apache.gravitino.storage.relational.po.PolicyVersionPO;
 import org.apache.gravitino.storage.relational.po.RolePO;
 import org.apache.gravitino.storage.relational.po.SchemaPO;
@@ -689,6 +697,7 @@ public class POConverters {
           .withAuditInfo(JsonUtils.anyFieldMapper().writeValueAsString(filesetEntity.auditInfo()))
           .withCurrentVersion(INIT_VERSION)
           .withLastVersion(INIT_VERSION)
+          .withOccVersion(INIT_VERSION)
           .withDeletedAt(DEFAULT_DELETED_AT)
           .withFilesetVersionPOs(filesetVersionPOs)
           .build();
@@ -698,23 +707,35 @@ public class POConverters {
   }
 
   /**
-   * Update FilesetPO version
+   * Updates fileset metadata, advancing OCC and reusing a known unchanged content snapshot.
    *
    * @param oldFilesetPO the existing {@link FilesetPO} containing the current and last version data
    * @param newFileset the {@link FilesetEntity} with updated metadata and storage locations
    * @param maxStoredVersion the highest version the fileset still has a stored snapshot for, or
-   *     {@code null} when it has none
-   * @return {@code FilesetPO} object with updated version
+   *     {@code null} when it has not been queried or no active snapshot exists
+   * @return the updated fileset row, carrying only newly allocated snapshot rows
    * @throws RuntimeException if JSON serialization of properties fails
    */
   public static FilesetPO updateFilesetPOWithVersion(
       FilesetPO oldFilesetPO, FilesetEntity newFileset, @Nullable Long maxStoredVersion) {
     try {
-      // Every successful fileset alter advances the OCC token. The current version is also the
-      // value used by reads to find the fileset details, so even a rename or audit-only change
-      // needs a complete snapshot at the new version. Alters that change nothing therefore still
-      // write one row per storage location; the version retention job is what removes them again.
-      //
+      // Every successful fileset alter advances the OCC token, which is the value the CAS compares.
+      Long occVersion = oldFilesetPO.getOccVersion() + 1;
+      String props = JsonUtils.anyFieldMapper().writeValueAsString(newFileset.properties());
+
+      // The current version is a different thing: it is the join key reads use to find the fileset
+      // details, so it may only ever point at a version that has a stored snapshot. An alter that
+      // leaves every stored field untouched, such as a rename or an audit-only change, therefore
+      // keeps it where it is and writes no snapshot at all.
+      if (filesetSnapshotUnchanged(oldFilesetPO, newFileset, props)) {
+        return newFilesetPOBuilder(oldFilesetPO, newFileset)
+            .withCurrentVersion(oldFilesetPO.getCurrentVersion())
+            .withLastVersion(oldFilesetPO.getLastVersion())
+            .withOccVersion(occVersion)
+            .withFilesetVersionPOs(Collections.emptyList())
+            .build();
+      }
+
       // The stored snapshots are taken into account as well, because a fileset written before the
       // version reset was fixed can carry snapshots newer than the version its metadata row
       // records. Starting from the metadata row alone would rebuild a version that already exists
@@ -725,7 +746,6 @@ public class POConverters {
         previousVersion = Math.max(previousVersion, maxStoredVersion);
       }
       Long currentVersion = previousVersion + 1;
-      String props = JsonUtils.anyFieldMapper().writeValueAsString(newFileset.properties());
       List<FilesetVersionPO> newFilesetVersionPOs =
           newFileset.storageLocations().entrySet().stream()
               .map(
@@ -743,17 +763,10 @@ public class POConverters {
                           .withDeletedAt(DEFAULT_DELETED_AT)
                           .build())
               .collect(Collectors.toList());
-      return FilesetPO.builder()
-          .withFilesetId(newFileset.id())
-          .withFilesetName(newFileset.name())
-          .withMetalakeId(oldFilesetPO.getMetalakeId())
-          .withCatalogId(oldFilesetPO.getCatalogId())
-          .withSchemaId(oldFilesetPO.getSchemaId())
-          .withType(newFileset.filesetType().name())
-          .withAuditInfo(JsonUtils.anyFieldMapper().writeValueAsString(newFileset.auditInfo()))
+      return newFilesetPOBuilder(oldFilesetPO, newFileset)
           .withCurrentVersion(currentVersion)
           .withLastVersion(currentVersion)
-          .withDeletedAt(DEFAULT_DELETED_AT)
+          .withOccVersion(occVersion)
           .withFilesetVersionPOs(newFilesetVersionPOs)
           .build();
     } catch (JsonProcessingException e) {
@@ -761,64 +774,122 @@ public class POConverters {
     }
   }
 
-  public static boolean checkPolicyVersionNeedUpdate(
-      PolicyVersionPO oldPolicyVersionPO, PolicyEntity newPolicy) {
-    if (!StringUtils.equals(oldPolicyVersionPO.getPolicyComment(), newPolicy.comment())
-        || oldPolicyVersionPO.isEnabled() != newPolicy.enabled()) {
+  private static FilesetPO.Builder newFilesetPOBuilder(
+      FilesetPO oldFilesetPO, FilesetEntity newFileset) throws JsonProcessingException {
+    return FilesetPO.builder()
+        .withFilesetId(newFileset.id())
+        .withFilesetName(newFileset.name())
+        .withMetalakeId(oldFilesetPO.getMetalakeId())
+        .withCatalogId(oldFilesetPO.getCatalogId())
+        .withSchemaId(oldFilesetPO.getSchemaId())
+        .withType(newFileset.filesetType().name())
+        .withAuditInfo(JsonUtils.anyFieldMapper().writeValueAsString(newFileset.auditInfo()))
+        .withDeletedAt(DEFAULT_DELETED_AT);
+  }
+
+  /**
+   * Tells whether an alter leaves every field {@code fileset_version_info} stores untouched.
+   *
+   * <p>Compares exactly the persisted columns: comment, properties, and the storage locations.
+   * Properties are compared by value, because the same map can serialize in a different key order
+   * after a read/write round trip. This decides only whether to write a snapshot, never whether a
+   * concurrent write happened, which is what the OCC version is for; a wrong {@code false} costs
+   * one redundant snapshot, the behaviour every alter used to have.
+   *
+   * @param oldFilesetPO the row being replaced, carrying the snapshot its current version points at
+   * @param newFileset the updated fileset
+   * @param newProperties the updated properties, already serialized
+   * @return true when no stored field changed and no new snapshot is needed
+   */
+  private static boolean filesetSnapshotUnchanged(
+      FilesetPO oldFilesetPO, FilesetEntity newFileset, String newProperties) {
+    List<FilesetVersionPO> storedVersions = oldFilesetPO.getFilesetVersionPOs();
+    if (storedVersions == null || storedVersions.isEmpty()) {
+      // Nothing to point at, so the alter has to write a snapshot whatever it changed.
+      return false;
+    }
+    Map<String, String> storedLocations =
+        storedVersions.stream()
+            .collect(
+                Collectors.toMap(
+                    FilesetVersionPO::getLocationName, FilesetVersionPO::getStorageLocation));
+    if (!storedLocations.equals(newFileset.storageLocations())) {
+      return false;
+    }
+    // Rows for the same snapshot share the comment and properties; only locations differ.
+    FilesetVersionPO snapshot = storedVersions.get(0);
+    return Objects.equals(snapshot.getFilesetComment(), newFileset.comment())
+        && filesetPropertiesUnchanged(
+            snapshot.getProperties(), newProperties, newFileset.properties());
+  }
+
+  private static boolean filesetPropertiesUnchanged(
+      String storedProperties, String newProperties, Map<String, String> newPropertyMap) {
+    if (Objects.equals(storedProperties, newProperties)) {
       return true;
     }
 
+    // The alter path copies properties into a HashMap, so the same map can serialize in a
+    // different key order than the stored snapshot. Compare the maps so a rename does not
+    // allocate a redundant snapshot.
     try {
-      PolicyContent oldContent =
-          JsonUtils.anyFieldMapper()
-              .readValue(oldPolicyVersionPO.getContent(), newPolicy.policyType().contentClass());
-      if (oldContent == null) {
-        return newPolicy.content() != null;
-      }
-      return !oldContent.equals(newPolicy.content());
+      return Objects.equals(
+          JsonUtils.anyFieldMapper().readValue(storedProperties, Map.class), newPropertyMap);
     } catch (JsonProcessingException e) {
-      throw new RuntimeException("Failed to deserialize json object:", e);
+      throw new RuntimeException("Failed to deserialize fileset properties:", e);
     }
   }
 
-  public static PolicyPO updatePolicyPOWithVersion(
-      PolicyPO oldPolicyPO, PolicyEntity newPolicy, boolean needUpdateVersion) {
+  /**
+   * Updates policy metadata, advancing OCC and reusing a known unchanged content snapshot.
+   *
+   * <p>The row keeps the ID it already has: {@code oldPolicyPO} is the row being replaced, and its
+   * ID is what the version snapshots and every relation row point at. An alter cannot change the
+   * ID, because {@code PolicyMetaService.updatePolicy} rejects an updater that returns a different
+   * one; an overwrite of a name held by another row deliberately updates that row rather than
+   * inserting a second one under the same name, so the ID the caller supplied is dropped.
+   *
+   * @param oldPolicyPO The policy row observed by the caller.
+   * @param newPolicy The policy values to persist.
+   * @return The updated policy row and the content snapshot it points at.
+   */
+  public static PolicyPO updatePolicyPOWithVersion(PolicyPO oldPolicyPO, PolicyEntity newPolicy) {
     try {
-      Long lastVersion = oldPolicyPO.getLastVersion();
-      Long currentVersion;
-      PolicyVersionPO newPolicyVersionPO;
-      // Will set the version to the last version + 1
-      if (needUpdateVersion) {
-        lastVersion++;
-        currentVersion = lastVersion;
-        newPolicyVersionPO =
-            PolicyVersionPO.builder()
-                .withMetalakeId(oldPolicyPO.getMetalakeId())
-                .withPolicyId(newPolicy.id())
-                .withVersion(currentVersion)
-                .withPolicyComment(newPolicy.comment())
-                .withEnabled(newPolicy.enabled())
-                .withContent(JsonUtils.anyFieldMapper().writeValueAsString(newPolicy.content()))
-                .withDeletedAt(DEFAULT_DELETED_AT)
-                .build();
-      } else {
-        currentVersion = oldPolicyPO.getCurrentVersion();
-        newPolicyVersionPO = oldPolicyPO.getPolicyVersionPO();
-      }
-      return PolicyPO.builder()
-          .withPolicyId(newPolicy.id())
-          .withPolicyName(newPolicy.name())
-          .withPolicyType(newPolicy.policyType().policyType())
-          .withMetalakeId(oldPolicyPO.getMetalakeId())
-          .withAuditInfo(JsonUtils.anyFieldMapper().writeValueAsString(newPolicy.auditInfo()))
-          .withCurrentVersion(currentVersion)
-          .withLastVersion(lastVersion)
-          .withDeletedAt(DEFAULT_DELETED_AT)
-          .withPolicyVersionPO(newPolicyVersionPO)
-          .build();
+      return buildNextPolicyPOVersion(
+          oldPolicyPO,
+          newPolicy.name(),
+          newPolicy.policyType().policyType(),
+          JsonUtils.anyFieldMapper().writeValueAsString(newPolicy.auditInfo()),
+          newPolicy.comment(),
+          newPolicy.enabled(),
+          JsonUtils.anyFieldMapper().writeValueAsString(newPolicy.content()));
     } catch (JsonProcessingException e) {
       throw new RuntimeException("Failed to serialize json object:", e);
     }
+  }
+
+  /**
+   * Updates a policy from values that were serialized before acquiring a row lock.
+   *
+   * <p>This overload is used by overwrite: the initialized replacement already contains the
+   * serialized audit and content values, so advancing the locked row does not repeat CPU-bound JSON
+   * serialization while other writers wait for the lock.
+   *
+   * @param oldPolicyPO The locked policy row being replaced.
+   * @param replacementPolicyPO The initialized replacement values.
+   * @return The updated policy row and the content snapshot it points at.
+   */
+  public static PolicyPO updatePolicyPOWithVersion(
+      PolicyPO oldPolicyPO, PolicyPO replacementPolicyPO) {
+    PolicyVersionPO replacementVersionPO = replacementPolicyPO.getPolicyVersionPO();
+    return buildNextPolicyPOVersion(
+        oldPolicyPO,
+        replacementPolicyPO.getPolicyName(),
+        replacementPolicyPO.getPolicyType(),
+        replacementPolicyPO.getAuditInfo(),
+        replacementVersionPO.getPolicyComment(),
+        replacementVersionPO.isEnabled(),
+        replacementVersionPO.getContent());
   }
 
   /**
@@ -944,8 +1015,6 @@ public class POConverters {
       return builder
           .withUserId(userEntity.id())
           .withUserName(userEntity.name())
-          .withExternalId(userEntity.externalId())
-          .withEnabled(userEntity.enabled())
           .withAuditInfo(JsonUtils.anyFieldMapper().writeValueAsString(userEntity.auditInfo()))
           .withCurrentVersion(INIT_VERSION)
           .withLastVersion(INIT_VERSION)
@@ -970,8 +1039,6 @@ public class POConverters {
           .withUserId(oldUserPO.getUserId())
           .withUserName(newUser.name())
           .withMetalakeId(oldUserPO.getMetalakeId())
-          .withExternalId(newUser.externalId())
-          .withEnabled(newUser.enabled())
           .withAuditInfo(JsonUtils.anyFieldMapper().writeValueAsString(newUser.auditInfo()))
           .withCurrentVersion(nextVersion)
           .withLastVersion(nextVersion)
@@ -1001,8 +1068,6 @@ public class POConverters {
               .withId(userPO.getUserId())
               .withName(userPO.getUserName())
               .withNamespace(namespace)
-              .withExternalId(userPO.getExternalId())
-              .withEnabled(userPO.getEnabled())
               .withAuditInfo(
                   JsonUtils.anyFieldMapper().readValue(userPO.getAuditInfo(), AuditInfo.class));
       if (!roleNames.isEmpty()) {
@@ -1031,8 +1096,6 @@ public class POConverters {
               .withId(userPO.getUserId())
               .withName(userPO.getUserName())
               .withNamespace(namespace)
-              .withExternalId(userPO.getExternalId())
-              .withEnabled(userPO.getEnabled())
               .withAuditInfo(
                   JsonUtils.anyFieldMapper().readValue(userPO.getAuditInfo(), AuditInfo.class));
       if (StringUtils.isNotBlank(userPO.getRoleNames())) {
@@ -1089,7 +1152,6 @@ public class POConverters {
               .withId(groupPO.getGroupId())
               .withName(groupPO.getGroupName())
               .withNamespace(namespace)
-              .withExternalId(groupPO.getExternalId())
               .withAuditInfo(
                   JsonUtils.anyFieldMapper().readValue(groupPO.getAuditInfo(), AuditInfo.class));
       if (!roleNames.isEmpty()) {
@@ -1118,7 +1180,6 @@ public class POConverters {
               .withId(groupPO.getGroupId())
               .withName(groupPO.getGroupName())
               .withNamespace(namespace)
-              .withExternalId(groupPO.getExternalId())
               .withAuditInfo(
                   JsonUtils.anyFieldMapper().readValue(groupPO.getAuditInfo(), AuditInfo.class));
 
@@ -1173,7 +1234,8 @@ public class POConverters {
                 .withUserId(userEntity.id())
                 .withRoleId(roleId)
                 .withAuditInfo(
-                    JsonUtils.anyFieldMapper().writeValueAsString(userEntity.auditInfo()))
+                    JsonUtils.anyFieldMapper()
+                        .writeValueAsString(roleAssignmentAudit(userEntity.auditInfo())))
                 .withCurrentVersion(INIT_VERSION)
                 .withLastVersion(INIT_VERSION)
                 .withDeletedAt(DEFAULT_DELETED_AT)
@@ -1224,7 +1286,6 @@ public class POConverters {
       return builder
           .withGroupId(groupEntity.id())
           .withGroupName(groupEntity.name())
-          .withExternalId(groupEntity.externalId())
           .withAuditInfo(JsonUtils.anyFieldMapper().writeValueAsString(groupEntity.auditInfo()))
           .withCurrentVersion(INIT_VERSION)
           .withLastVersion(INIT_VERSION)
@@ -1248,7 +1309,6 @@ public class POConverters {
       return GroupPO.builder()
           .withGroupId(oldGroupPO.getGroupId())
           .withGroupName(newGroup.name())
-          .withExternalId(newGroup.externalId())
           .withMetalakeId(oldGroupPO.getMetalakeId())
           .withAuditInfo(JsonUtils.anyFieldMapper().writeValueAsString(newGroup.auditInfo()))
           .withCurrentVersion(nextVersion)
@@ -1277,7 +1337,8 @@ public class POConverters {
                 .withGroupId(groupEntity.id())
                 .withRoleId(roleId)
                 .withAuditInfo(
-                    JsonUtils.anyFieldMapper().writeValueAsString(groupEntity.auditInfo()))
+                    JsonUtils.anyFieldMapper()
+                        .writeValueAsString(roleAssignmentAudit(groupEntity.auditInfo())))
                 .withCurrentVersion(INIT_VERSION)
                 .withLastVersion(INIT_VERSION)
                 .withDeletedAt(DEFAULT_DELETED_AT)
@@ -1435,10 +1496,7 @@ public class POConverters {
   }
 
   public static TagPO updateTagPOWithVersion(TagPO oldTagPO, TagEntity newEntity) {
-    Long lastVersion = oldTagPO.getLastVersion();
-    // TODO: set the version to the last version + 1 when having some fields need be multiple
-    // version
-    Long nextVersion = lastVersion;
+    Long nextVersion = oldTagPO.getCurrentVersion() + 1;
     try {
       return TagPO.builder()
           .withTagId(oldTagPO.getTagId())
@@ -1486,12 +1544,34 @@ public class POConverters {
 
   public static TagMetadataObjectRelPO initializeTagMetadataObjectRelPOWithVersion(
       Long tagId, Long metadataObjectId, String metadataObjectType, String tagValue) {
+    return initializeTagMetadataObjectRelPOWithVersion(
+        tagId, metadataObjectId, metadataObjectType, tagValue, null);
+  }
+
+  /**
+   * Builds a tag assignment with explicit creation audit metadata.
+   *
+   * @param tagId The tag ID.
+   * @param metadataObjectId The object ID.
+   * @param metadataObjectType The object type.
+   * @param tagValue The optional assignment value.
+   * @param audit The audit to preserve, or null to use the current principal and time.
+   * @return The initialized relation row.
+   */
+  public static TagMetadataObjectRelPO initializeTagMetadataObjectRelPOWithVersion(
+      Long tagId,
+      Long metadataObjectId,
+      String metadataObjectType,
+      String tagValue,
+      @Nullable Audit audit) {
     try {
-      AuditInfo auditInfo =
-          AuditInfo.builder()
-              .withCreator(PrincipalUtils.getCurrentPrincipal().getName())
-              .withCreateTime(Instant.now())
-              .build();
+      Audit auditInfo =
+          audit == null
+              ? AuditInfo.builder()
+                  .withCreator(PrincipalUtils.getCurrentPrincipal().getName())
+                  .withCreateTime(Instant.now())
+                  .build()
+              : audit;
 
       return TagMetadataObjectRelPO.builder()
           .withTagId(tagId)
@@ -1511,6 +1591,8 @@ public class POConverters {
   public static PolicyEntity fromPolicyPO(PolicyPO policyPO, Namespace namespace) {
     try {
       Policy.BuiltInType policyType = Policy.BuiltInType.fromPolicyType(policyPO.getPolicyType());
+      // Skip PolicyContent.validate() so stricter checks added after write do not break load,
+      // rename, comment, or enable of already-stored policies. Create/UpdateContent still validate.
       return PolicyEntity.builder()
           .withId(policyPO.getPolicyId())
           .withName(policyPO.getPolicyName())
@@ -1523,7 +1605,7 @@ public class POConverters {
                   .readValue(policyPO.getPolicyVersionPO().getContent(), policyType.contentClass()))
           .withAuditInfo(
               JsonUtils.anyFieldMapper().readValue(policyPO.getAuditInfo(), AuditInfo.class))
-          .build();
+          .buildSkippingContentValidation();
     } catch (JsonProcessingException e) {
       throw new RuntimeException("Failed to deserialize json object:", e);
     }
@@ -1554,6 +1636,7 @@ public class POConverters {
           .withAuditInfo(JsonUtils.anyFieldMapper().writeValueAsString(policyEntity.auditInfo()))
           .withCurrentVersion(INIT_VERSION)
           .withLastVersion(INIT_VERSION)
+          .withOccVersion(INIT_VERSION)
           .withDeletedAt(DEFAULT_DELETED_AT)
           .withPolicyVersionPO(policyVersionPO)
           .build();
@@ -1562,27 +1645,62 @@ public class POConverters {
     }
   }
 
-  public static PolicyMetadataObjectRelPO initializePolicyMetadataObjectRelPOWithVersion(
-      Long policyId, Long metadataObjectId, String metadataObjectType) {
-    try {
-      AuditInfo auditInfo =
-          AuditInfo.builder()
-              .withCreator(PrincipalUtils.getCurrentPrincipal().getName())
-              .withCreateTime(Instant.now())
-              .build();
-
-      return PolicyMetadataObjectRelPO.builder()
-          .withPolicyId(policyId)
-          .withMetadataObjectId(metadataObjectId)
-          .withMetadataObjectType(metadataObjectType)
-          .withAuditInfo(JsonUtils.anyFieldMapper().writeValueAsString(auditInfo))
-          .withCurrentVersion(INIT_VERSION)
-          .withLastVersion(INIT_VERSION)
-          .withDeletedAt(DEFAULT_DELETED_AT)
-          .build();
-    } catch (JsonProcessingException e) {
-      throw new RuntimeException("Failed to serialize json object:", e);
+  /**
+   * Builds the role reference rows derived from a policy's content.
+   *
+   * <p>Only access control content names roles, so every other policy type yields no rows. Exact
+   * duplicate names in the content collapse to one row. Names that differ as strings but compare
+   * equal under the backend's collation, such as "analyst" and "analyst " on MySQL, are not
+   * collapsed here; the insert rejects them as naming one role twice, the same way the role table
+   * would.
+   *
+   * <p>A role name longer than the role table allows is rejected here rather than left to the
+   * database, so every backend reports it the same way and none can store a shortened name.
+   *
+   * @param policyId the ID of the policy row the references belong to
+   * @param policyEntity the policy being written
+   * @return the references the content currently names
+   * @throws IllegalArgumentException if a role name is longer than a role name can be
+   */
+  public static List<PolicyRoleRelPO> initializePolicyRoleRelPOs(
+      Long policyId, PolicyEntity policyEntity) {
+    ImmutableList.Builder<PolicyRoleRelPO> relations = ImmutableList.builder();
+    for (String roleName : policyRoleNames(policyEntity)) {
+      relations.add(
+          PolicyRoleRelPO.builder()
+              .withPolicyId(policyId)
+              .withRoleName(roleName)
+              .withCurrentVersion(INIT_VERSION)
+              .withLastVersion(INIT_VERSION)
+              .withDeletedAt(DEFAULT_DELETED_AT)
+              .build());
     }
+    return relations.build();
+  }
+
+  /**
+   * Returns the role names a policy's content names, in content order and without exact duplicates.
+   * See {@link #initializePolicyRoleRelPOs} for how names are validated.
+   *
+   * @param policyEntity the policy being written
+   * @return the role names, empty for content other than access control
+   * @throws IllegalArgumentException if a role name is longer than a role name can be
+   */
+  public static Set<String> policyRoleNames(PolicyEntity policyEntity) {
+    PolicyContent content = policyEntity.content();
+    if (!(content instanceof AccessControlContent)) {
+      return ImmutableSet.of();
+    }
+
+    Set<String> roleNames = new LinkedHashSet<>(((AccessControlContent) content).applicableRoles());
+    for (String roleName : roleNames) {
+      EntityFieldLimits.checkMaxLength(
+          roleName,
+          EntityFieldLimits.MAX_NAME_LENGTH,
+          "applicable role name",
+          Entity.EntityType.POLICY);
+    }
+    return Collections.unmodifiableSet(roleNames);
   }
 
   public static OwnerRelPO initializeOwnerRelPOsWithVersion(
@@ -1832,6 +1950,100 @@ public class POConverters {
                     .withDeletedAt(DEFAULT_DELETED_AT)
                     .build())
         .collect(Collectors.toList());
+  }
+
+  private static PolicyPO buildNextPolicyPOVersion(
+      PolicyPO oldPolicyPO,
+      String policyName,
+      String policyType,
+      String auditInfo,
+      String policyComment,
+      boolean enabled,
+      String content) {
+    // Every successful policy alter advances the OCC token, which is the value the CAS compares.
+    Long occVersion = oldPolicyPO.getOccVersion() + 1;
+
+    // The current version is the join key reads use to find the policy content, so it may only
+    // point at a version that has a stored snapshot. An alter that leaves comment, enabled and
+    // content untouched keeps it where it is and writes no snapshot, so the row keeps pointing at
+    // the one it already has.
+    PolicyVersionPO storedVersionPO = oldPolicyPO.getPolicyVersionPO();
+    if (storedVersionPO != null
+        && Objects.equals(storedVersionPO.getPolicyComment(), policyComment)
+        && storedVersionPO.isEnabled() == enabled
+        && Objects.equals(oldPolicyPO.getPolicyType(), policyType)
+        && policyContentUnchanged(storedVersionPO.getContent(), content, policyType)) {
+      return PolicyPO.builder()
+          .withPolicyId(oldPolicyPO.getPolicyId())
+          .withPolicyName(policyName)
+          .withPolicyType(policyType)
+          .withMetalakeId(oldPolicyPO.getMetalakeId())
+          .withAuditInfo(auditInfo)
+          .withCurrentVersion(oldPolicyPO.getCurrentVersion())
+          .withLastVersion(oldPolicyPO.getLastVersion())
+          .withOccVersion(occVersion)
+          .withDeletedAt(DEFAULT_DELETED_AT)
+          .withPolicyVersionPO(storedVersionPO)
+          .build();
+    }
+
+    Long nextVersion = Math.max(oldPolicyPO.getCurrentVersion(), oldPolicyPO.getLastVersion()) + 1;
+    PolicyVersionPO newPolicyVersionPO =
+        PolicyVersionPO.builder()
+            .withMetalakeId(oldPolicyPO.getMetalakeId())
+            .withPolicyId(oldPolicyPO.getPolicyId())
+            .withVersion(nextVersion)
+            .withPolicyComment(policyComment)
+            .withEnabled(enabled)
+            .withContent(content)
+            .withDeletedAt(DEFAULT_DELETED_AT)
+            .build();
+    return PolicyPO.builder()
+        .withPolicyId(oldPolicyPO.getPolicyId())
+        .withPolicyName(policyName)
+        .withPolicyType(policyType)
+        .withMetalakeId(oldPolicyPO.getMetalakeId())
+        .withAuditInfo(auditInfo)
+        .withCurrentVersion(nextVersion)
+        .withLastVersion(nextVersion)
+        .withOccVersion(occVersion)
+        .withDeletedAt(DEFAULT_DELETED_AT)
+        .withPolicyVersionPO(newPolicyVersionPO)
+        .build();
+  }
+
+  private static AuditInfo roleAssignmentAudit(AuditInfo principalAudit) {
+    // New relations are created by the principal mutation, rather than its original creation.
+    // Initial assignments on principal creation have no modification audit yet.
+    return AuditInfo.builder()
+        .withCreator(
+            principalAudit.lastModifier() != null
+                ? principalAudit.lastModifier()
+                : principalAudit.creator())
+        .withCreateTime(
+            principalAudit.lastModifiedTime() != null
+                ? principalAudit.lastModifiedTime()
+                : principalAudit.createTime())
+        .build();
+  }
+
+  private static boolean policyContentUnchanged(
+      String storedContent, String newContent, String policyType) {
+    if (Objects.equals(storedContent, newContent)) {
+      return true;
+    }
+
+    // Sets in policy content can serialize in a different order after a read/write round trip.
+    // Compare the content objects so an audit-only update does not allocate a redundant snapshot.
+    try {
+      Class<? extends PolicyContent> contentClass =
+          Policy.BuiltInType.fromPolicyType(policyType).contentClass();
+      return Objects.equals(
+          JsonUtils.anyFieldMapper().readValue(storedContent, contentClass),
+          JsonUtils.anyFieldMapper().readValue(newContent, contentClass));
+    } catch (JsonProcessingException e) {
+      throw new RuntimeException("Failed to deserialize policy content:", e);
+    }
   }
 
   private static ModelVersionAliasRelPO createAliasRelPO(Long modelId, int version, String alias) {

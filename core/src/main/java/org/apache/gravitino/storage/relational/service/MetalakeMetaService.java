@@ -24,17 +24,23 @@ import static org.apache.gravitino.metrics.source.MetricsSource.GRAVITINO_RELATI
 import com.google.common.base.Preconditions;
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.domain.Domain;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NonEmptyEntityException;
 import org.apache.gravitino.meta.BaseMetalake;
+import org.apache.gravitino.meta.DomainEntity;
 import org.apache.gravitino.metrics.Monitored;
+import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.storage.relational.mapper.CatalogMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.DomainMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.DomainRelMapper;
 import org.apache.gravitino.storage.relational.mapper.FilesetMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.FilesetVersionMapper;
 import org.apache.gravitino.storage.relational.mapper.FunctionMetaMapper;
@@ -49,27 +55,36 @@ import org.apache.gravitino.storage.relational.mapper.ModelVersionAliasRelMapper
 import org.apache.gravitino.storage.relational.mapper.ModelVersionMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.PolicyMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.PolicyRoleRelMapper;
 import org.apache.gravitino.storage.relational.mapper.PolicyTagRelMapper;
 import org.apache.gravitino.storage.relational.mapper.PolicyVersionMapper;
 import org.apache.gravitino.storage.relational.mapper.RoleMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.SchemaMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.SecurableObjectMapper;
+import org.apache.gravitino.storage.relational.mapper.SemanticModelMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.SemanticModelMetricMapper;
+import org.apache.gravitino.storage.relational.mapper.SemanticModelSourceMapper;
+import org.apache.gravitino.storage.relational.mapper.SemanticModelVersionInfoMapper;
 import org.apache.gravitino.storage.relational.mapper.StatisticMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.TableColumnMapper;
 import org.apache.gravitino.storage.relational.mapper.TableMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.TableVersionMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper;
 import org.apache.gravitino.storage.relational.mapper.TopicMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.UserMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.UserRoleRelMapper;
 import org.apache.gravitino.storage.relational.mapper.ViewMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.ViewVersionInfoMapper;
 import org.apache.gravitino.storage.relational.po.CatalogPO;
+import org.apache.gravitino.storage.relational.po.DomainPO;
 import org.apache.gravitino.storage.relational.po.MetalakePO;
 import org.apache.gravitino.storage.relational.po.SchemaPO;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.storage.relational.utils.POConverters;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.utils.NameIdentifierUtil;
+import org.apache.gravitino.utils.NamespaceUtil;
 
 /**
  * The service class for metalake metadata. It provides the basic database operations for metalake.
@@ -109,21 +124,32 @@ public class MetalakeMetaService {
     return metalakeId;
   }
 
+  /**
+   * Returns the metalake PO for the given name.
+   *
+   * @param metalakeName the metalake name
+   * @return the metalake PO
+   * @throws NoSuchEntityException if the metalake does not exist
+   */
+  public MetalakePO requireMetalakeByName(String metalakeName) {
+    MetalakePO metalakePO =
+        SessionUtils.getWithoutCommit(
+            MetalakeMetaMapper.class, mapper -> mapper.selectMetalakeMetaByName(metalakeName));
+    if (metalakePO == null) {
+      throw new NoSuchEntityException(
+          NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
+          Entity.EntityType.METALAKE.name().toLowerCase(),
+          metalakeName);
+    }
+    return metalakePO;
+  }
+
   @Monitored(
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "getMetalakeByIdentifier")
   public BaseMetalake getMetalakeByIdentifier(NameIdentifier ident) {
     NameIdentifierUtil.checkMetalake(ident);
-    MetalakePO metalakePO =
-        SessionUtils.getWithoutCommit(
-            MetalakeMetaMapper.class, mapper -> mapper.selectMetalakeMetaByName(ident.name()));
-    if (metalakePO == null) {
-      throw new NoSuchEntityException(
-          NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
-          Entity.EntityType.METALAKE.name().toLowerCase(),
-          ident.toString());
-    }
-    return POConverters.fromMetalakePO(metalakePO);
+    return POConverters.fromMetalakePO(requireMetalakeByName(ident.name()));
   }
 
   @Monitored(
@@ -135,12 +161,39 @@ public class MetalakeMetaService {
       SessionUtils.doWithCommit(
           MetalakeMetaMapper.class,
           mapper -> {
+            // Fence concurrent metalake creation against cross-metalake shared-resource cleanup,
+            // which holds FOR UPDATE on all active metalakes in ascending ID order.
+            mapper.selectFirstMetalakeMetaForShare();
             MetalakePO po = POConverters.initializeMetalakePOWithVersion(baseMetalake);
             if (overwrite) {
               mapper.insertMetalakeMetaOnDuplicateKeyUpdate(po);
             } else {
               mapper.insertMetalakeMeta(po);
             }
+            long lakeId =
+                overwrite
+                    ? mapper.selectMetalakeIdMetaByName(baseMetalake.name())
+                    : baseMetalake.id();
+            SessionUtils.doWithoutCommit(
+                DomainMetaMapper.class,
+                domains -> {
+                  if (!overwrite
+                      || domains.selectDomainMetaByMetalakeIdAndName(lakeId, Domain.GENERAL)
+                          == null) {
+                    DomainEntity general =
+                        DomainEntity.builder()
+                            .withId(RandomIdGenerator.INSTANCE.nextId())
+                            .withName(Domain.GENERAL)
+                            .withNamespace(NamespaceUtil.ofDomain(baseMetalake.name()))
+                            .withProperties(Map.of())
+                            .withStatus(Domain.Status.PUBLISHED)
+                            .withAuditInfo(baseMetalake.auditInfo())
+                            .build();
+                    domains.insertDomainMeta(DomainPO.initializeDomainPO(general, lakeId));
+                    Preconditions.checkState(
+                        domains.markGeneral(general.id()) == 1, "Failed to provision General");
+                  }
+                });
           });
     } catch (RuntimeException re) {
       ExceptionUtils.checkSQLException(
@@ -155,15 +208,7 @@ public class MetalakeMetaService {
   public <E extends Entity & HasIdentifier> BaseMetalake updateMetalake(
       NameIdentifier ident, Function<E, E> updater) throws IOException {
     NameIdentifierUtil.checkMetalake(ident);
-    MetalakePO oldMetalakePO =
-        SessionUtils.getWithoutCommit(
-            MetalakeMetaMapper.class, mapper -> mapper.selectMetalakeMetaByName(ident.name()));
-    if (oldMetalakePO == null) {
-      throw new NoSuchEntityException(
-          NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
-          Entity.EntityType.METALAKE.name().toLowerCase(),
-          ident.toString());
-    }
+    MetalakePO oldMetalakePO = requireMetalakeByName(ident.name());
 
     BaseMetalake oldMetalakeEntity = POConverters.fromMetalakePO(oldMetalakePO);
     BaseMetalake newMetalakeEntity = (BaseMetalake) updater.apply((E) oldMetalakeEntity);
@@ -203,15 +248,7 @@ public class MetalakeMetaService {
       baseMetricName = "deleteMetalake")
   public boolean deleteMetalake(NameIdentifier ident, boolean cascade) {
     NameIdentifierUtil.checkMetalake(ident);
-    MetalakePO metalakePO =
-        SessionUtils.getWithoutCommit(
-            MetalakeMetaMapper.class, mapper -> mapper.selectMetalakeMetaByName(ident.name()));
-    if (metalakePO == null) {
-      throw new NoSuchEntityException(
-          NoSuchEntityException.NO_SUCH_ENTITY_MESSAGE,
-          Entity.EntityType.METALAKE.name().toLowerCase(),
-          ident.toString());
-    }
+    MetalakePO metalakePO = requireMetalakeByName(ident.name());
     Long metalakeId = metalakePO.getMetalakeId();
     Long currentVersion = metalakePO.getCurrentVersion();
     if (metalakeId != null) {
@@ -228,6 +265,10 @@ public class MetalakeMetaService {
                 SessionUtils.doWithoutCommit(
                     TableMetaMapper.class,
                     mapper -> mapper.softDeleteTableMetasByMetalakeId(metalakeId)),
+            () ->
+                SessionUtils.doWithoutCommit(
+                    TableVersionMapper.class,
+                    mapper -> mapper.softDeleteTableVersionsByMetalakeId(metalakeId)),
             () ->
                 SessionUtils.doWithoutCommit(
                     TableColumnMapper.class,
@@ -268,22 +309,33 @@ public class MetalakeMetaService {
                 SessionUtils.doWithoutCommit(
                     GroupMetaMapper.class,
                     mapper -> mapper.softDeleteGroupMetasByMetalakeId(metalakeId)),
-            () ->
-                SessionUtils.doWithoutCommit(
-                    RoleMetaMapper.class,
-                    mapper -> mapper.softDeleteRoleMetasByMetalakeId(metalakeId)),
+            // Securable objects and tag relations find their rows through a live role or tag, so
+            // they are removed before the roles and tags themselves.
             () ->
                 SessionUtils.doWithoutCommit(
                     SecurableObjectMapper.class,
                     mapper -> mapper.softDeleteSecurableObjectsByMetalakeId(metalakeId)),
             () ->
                 SessionUtils.doWithoutCommit(
-                    TagMetaMapper.class,
-                    mapper -> mapper.softDeleteTagMetasByMetalakeId(metalakeId)),
+                    RoleMetaMapper.class,
+                    mapper -> mapper.softDeleteRoleMetasByMetalakeId(metalakeId)),
+            () ->
+                SessionUtils.doWithoutCommit(
+                    DomainMetaMapper.class,
+                    mapper -> mapper.softDeleteDomainMetasByMetalakeId(metalakeId)),
+            () ->
+                SessionUtils.doWithoutCommit(
+                    DomainRelMapper.class,
+                    mapper -> mapper.softDeleteDomainRelsByMetalakeId(metalakeId)),
             () ->
                 SessionUtils.doWithoutCommit(
                     TagMetadataObjectRelMapper.class,
                     mapper -> mapper.softDeleteTagMetadataObjectRelsByMetalakeId(metalakeId)),
+            () ->
+                SessionUtils.doWithoutCommit(
+                    TagMetaMapper.class,
+                    mapper -> mapper.softDeleteTagMetasByMetalakeId(metalakeId)),
+            () -> KnowledgeBaseArticleMetaService.getInstance().dropMetalake(metalakeId),
             () ->
                 SessionUtils.doWithoutCommit(
                     PolicyTagRelMapper.class, mapper -> mapper.softDeleteByMetalakeId(metalakeId)),
@@ -291,6 +343,10 @@ public class MetalakeMetaService {
                 SessionUtils.doWithoutCommit(
                     PolicyMetaMapper.class,
                     mapper -> mapper.softDeletePolicyMetasByMetalakeId(metalakeId)),
+            // Must follow the policy delete, which waits for an in-flight policy update to commit.
+            () ->
+                SessionUtils.doWithoutCommit(
+                    PolicyRoleRelMapper.class, mapper -> mapper.softDeleteByMetalakeId(metalakeId)),
             () ->
                 SessionUtils.doWithoutCommit(
                     PolicyVersionMapper.class,
@@ -326,7 +382,32 @@ public class MetalakeMetaService {
             () ->
                 SessionUtils.doWithoutCommit(
                     ViewMetaMapper.class,
-                    mapper -> mapper.softDeleteViewMetasByMetalakeId(metalakeId)));
+                    mapper -> mapper.softDeleteViewMetasByMetalakeId(metalakeId)),
+            () ->
+                SessionUtils.doWithoutCommit(
+                    ViewVersionInfoMapper.class,
+                    mapper -> mapper.softDeleteViewVersionsByMetalakeId(metalakeId)),
+            () ->
+                SessionUtils.doWithoutCommit(
+                    SemanticModelMetaMapper.class,
+                    mapper -> mapper.softDeleteSemanticModelMetasByMetalakeId(metalakeId)),
+            () ->
+                SessionUtils.doWithoutCommit(
+                    SemanticModelVersionInfoMapper.class,
+                    mapper -> mapper.softDeleteSemanticModelVersionsByMetalakeId(metalakeId)),
+            () -> OntologyMetaService.getInstance().cascadeMetalake(metalakeId),
+            () ->
+                SessionUtils.doWithoutCommit(
+                    SemanticModelMetricMapper.class,
+                    mapper -> mapper.softDeleteSemanticModelMetricsByMetalakeId(metalakeId)),
+            () ->
+                SessionUtils.doWithoutCommit(
+                    SemanticModelSourceMapper.class,
+                    mapper -> mapper.softDeleteByMetalakeId(metalakeId)),
+            // Retire glossary terms and bindings last so every metadata endpoint lock (including
+            // model, view, and semantic model rows) is acquired before locking glossary_term_meta,
+            // preserving the global endpoint -> term lock order.
+            () -> GlossaryTermMetaService.getInstance().dropMetalake(metalakeId));
       } else {
         SessionUtils.doMultipleWithCommit(
             () -> {
@@ -346,6 +427,7 @@ public class MetalakeMetaService {
                     "Entity %s has sub-entities, you should remove sub-entities first", ident);
               }
             },
+            () -> OntologyMetaService.getInstance().cascadeMetalake(metalakeId),
             () ->
                 SessionUtils.doWithoutCommit(
                     UserRoleRelMapper.class,
@@ -362,25 +444,48 @@ public class MetalakeMetaService {
                 SessionUtils.doWithoutCommit(
                     GroupMetaMapper.class,
                     mapper -> mapper.softDeleteGroupMetasByMetalakeId(metalakeId)),
-            () ->
-                SessionUtils.doWithoutCommit(
-                    RoleMetaMapper.class,
-                    mapper -> mapper.softDeleteRoleMetasByMetalakeId(metalakeId)),
+            // Securable objects and tag relations find their rows through a live role or tag, so
+            // they are removed before the roles and tags themselves.
             () ->
                 SessionUtils.doWithoutCommit(
                     SecurableObjectMapper.class,
                     mapper -> mapper.softDeleteSecurableObjectsByMetalakeId(metalakeId)),
             () ->
                 SessionUtils.doWithoutCommit(
-                    TagMetaMapper.class,
-                    mapper -> mapper.softDeleteTagMetasByMetalakeId(metalakeId)),
+                    RoleMetaMapper.class,
+                    mapper -> mapper.softDeleteRoleMetasByMetalakeId(metalakeId)),
+            () ->
+                SessionUtils.doWithoutCommit(
+                    DomainMetaMapper.class,
+                    mapper -> mapper.softDeleteDomainMetasByMetalakeId(metalakeId)),
+            () ->
+                SessionUtils.doWithoutCommit(
+                    DomainRelMapper.class,
+                    mapper -> mapper.softDeleteDomainRelsByMetalakeId(metalakeId)),
             () ->
                 SessionUtils.doWithoutCommit(
                     TagMetadataObjectRelMapper.class,
                     mapper -> mapper.softDeleteTagMetadataObjectRelsByMetalakeId(metalakeId)),
             () ->
                 SessionUtils.doWithoutCommit(
+                    TagMetaMapper.class,
+                    mapper -> mapper.softDeleteTagMetasByMetalakeId(metalakeId)),
+            () -> KnowledgeBaseArticleMetaService.getInstance().dropMetalake(metalakeId),
+            () ->
+                SessionUtils.doWithoutCommit(
                     PolicyTagRelMapper.class, mapper -> mapper.softDeleteByMetalakeId(metalakeId)),
+            () ->
+                SessionUtils.doWithoutCommit(
+                    PolicyMetaMapper.class,
+                    mapper -> mapper.softDeletePolicyMetasByMetalakeId(metalakeId)),
+            // Must follow the policy delete, which waits for an in-flight policy update to commit.
+            () ->
+                SessionUtils.doWithoutCommit(
+                    PolicyRoleRelMapper.class, mapper -> mapper.softDeleteByMetalakeId(metalakeId)),
+            () ->
+                SessionUtils.doWithoutCommit(
+                    PolicyVersionMapper.class,
+                    mapper -> mapper.softDeletePolicyVersionsByMetalakeId(metalakeId)),
             () ->
                 SessionUtils.doWithoutCommit(
                     OwnerMetaMapper.class,
@@ -396,7 +501,8 @@ public class MetalakeMetaService {
             () ->
                 SessionUtils.doWithoutCommit(
                     JobMetaMapper.class,
-                    mapper -> mapper.softDeleteJobMetasByMetalakeId(metalakeId)));
+                    mapper -> mapper.softDeleteJobMetasByMetalakeId(metalakeId)),
+            () -> GlossaryTermMetaService.getInstance().dropMetalake(metalakeId));
       }
     }
     return true;
@@ -409,6 +515,19 @@ public class MetalakeMetaService {
                 MetalakeMetaMapper.class,
                 mapper -> mapper.softDeleteMetalakeMetaByMetalakeId(metalakeId, currentVersion)),
         () -> metalakeWriteFailure(identifier, metalakeId, identifier.name()));
+  }
+
+  /** Locks and validates a metalake while inserting a child in the current transaction. */
+  void lockMetalakeForChildWrite(String name, Long metalakeId) {
+    OccWriteSupport.lockParentForChildWrite(
+        name,
+        Entity.EntityType.METALAKE,
+        () ->
+            SessionUtils.getWithoutCommit(
+                MetalakeMetaMapper.class,
+                mapper -> mapper.selectMetalakeMetaByIdForShare(metalakeId)),
+        null,
+        current -> Objects.equals(current.getMetalakeName(), name));
   }
 
   private RuntimeException metalakeWriteFailure(
