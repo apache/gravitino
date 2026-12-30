@@ -52,6 +52,15 @@ computing `custom-data-file-mse` and the rewrite-eligible file metrics.
 `rewriteStrategy` and `sortOrder` are **not** part of `rewriteOptions`. Iceberg treats them as procedure
 parameters separate from the `options` map.
 
+## Upgrade from Gravitino 2.0
+
+Gravitino 2.0 persisted `system_iceberg_compaction` content with `minDataFileMse`.
+This release stores `targetFileSizeBytes` and `tolerance`, and derives `minDataFileMse` from those fields.
+Stored `minDataFileMse` is ignored on read.
+A policy that omits `targetFileSizeBytes` loads with the default 128 MiB target.
+If that policy also stored a different `rewriteOptions.target-file-size-bytes`, the load fails because the two values must be equal.
+After upgrading, recreate each existing compaction policy with the intended `targetFileSizeBytes` and `tolerance`, then restore its tag associations.
+
 ## Generated Rules and Properties
 
 Typed content fields on CREATE/GET are the REST payload. The optimizer (and other consumers)
