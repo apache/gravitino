@@ -85,8 +85,33 @@ response headers and response bodies. The default traceback suppresses the under
 HTTP and decoding exception chain. Existing domain error messages are unchanged.
 This replaces the decoding or validation exceptions previously exposed for invalid HTTP
 error responses, and bypasses custom error handlers for empty or invalid error responses.
-Connection failures and timeouts before an HTTP error response retain their existing behavior.
-The client does not retry requests as part of this error handling.
+
+By default, the client makes one attempt. With [retries enabled](./how-to-use-gravitino-client.md#python-client-configuration)
+on the default `urllib` transport,
+only `get_server_version`, `load_metalake`, `list_catalogs` and `load_catalog` can retry.
+Each read has its own budget, including the version check and metalake lookup during
+client construction. Writes, token requests, job polling and Fileset location requests
+remain single-attempt. Pooled requests also use a single attempt, even when retries
+are enabled. Applications still handle optimistic lock conflicts.
+
+The client retries connection refusals, connection resets and network timeouts during
+these reads. When using a proxy, the client does not retry connection failures or
+timeouts that occur before it receives the response headers. A timeout while reading
+the body of a successful response can still trigger a retry.
+
+The client also retries HTTP 503 with Gravitino code 1013, and HTTP 429, 502, 503
+or 504 without a usable error response. Other domain errors stop retries, including
+catalog connection failures (HTTP 502 with code 1007). Authentication failures also
+stop retries. When attempts run out, the last failure retains its usual exception type.
+
+The budget includes authentication, requests, response reads and backoff. The client
+uses exponential backoff with jitter and honors a longer `Retry-After` delay given in
+seconds or as an HTTP date. If the delay would use up the remaining time, the client
+returns the last error immediately. Each attempt's socket timeout is capped by the
+remaining budget. No new attempt starts after expiry. An operation already in progress
+can finish later, for example when a response arrives in small chunks. A late success
+is returned normally. If the budget expires before the first request can be sent, the
+client raises `TimeoutError`.
 
 ### Runtime dependency ranges
 

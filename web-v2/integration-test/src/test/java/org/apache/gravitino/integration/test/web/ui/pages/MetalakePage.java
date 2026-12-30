@@ -22,7 +22,6 @@ package org.apache.gravitino.integration.test.web.ui.pages;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import org.apache.gravitino.integration.test.web.ui.utils.BaseWebIT;
 import org.openqa.selenium.By;
 import org.openqa.selenium.JavascriptExecutor;
@@ -497,30 +496,23 @@ public class MetalakePage extends BaseWebIT {
     }
   }
 
-  public boolean verifyLinkInNewWindow(
-      String originalWindowHandle, String expectedUrl, boolean contains) {
+  /**
+   * Verify that a footer link is visible, points to the expected URL, and opens in a new tab.
+   *
+   * @param linkElement The footer link element to check.
+   * @param expectedUrl The expected href value of the footer link.
+   * @return True if the link is displayed with the expected href and {@code _blank} target.
+   */
+  public boolean verifyFooterLink(WebElement linkElement, String expectedUrl) {
     try {
-      Set<String> allWindowHandles = driver.getWindowHandles();
-      for (String windowHandle : allWindowHandles) {
-        if (!windowHandle.equals(originalWindowHandle)) {
-          driver.switchTo().window(windowHandle);
-          break;
-        }
-      }
-
-      String actualUrl = driver.getCurrentUrl();
-
-      if (contains) {
-        return expectedUrl.contains(actualUrl.replaceAll("/[^/]+/$", "/"));
-      }
-      return actualUrl.equals(expectedUrl);
-
+      WebDriverWait wait = new WebDriverWait(driver, Duration.ofSeconds(MAX_TIMEOUT));
+      WebElement link = wait.until(ExpectedConditions.visibilityOf(linkElement));
+      String href = link.getAttribute("href");
+      String target = link.getAttribute("target");
+      return expectedUrl.equals(href) && "_blank".equals(target);
     } catch (Exception e) {
       LOG.error(e.getMessage(), e);
       return false;
-    } finally {
-      driver.close();
-      driver.switchTo().window(originalWindowHandle);
     }
   }
 }

@@ -384,7 +384,6 @@ class TestHTTPClientErrors(unittest.TestCase):
             for thread in threads:
                 thread.join(timeout=2)
 
-
     @staticmethod
     def _capturing_build_opener(captured_errors):
         real_build_opener = http_client.build_opener
@@ -408,7 +407,6 @@ class TestHTTPClientErrors(unittest.TestCase):
     def test_malformed_redirect_location_is_sanitized_and_closed(self):
         source = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
         source.target_requests = []
-        source.redirect_to = "http://127.0.0.1/landing"
         thread = threading.Thread(target=source.serve_forever, daemon=True)
         thread.start()
         try:
@@ -422,9 +420,7 @@ class TestHTTPClientErrors(unittest.TestCase):
             capturing_build_opener = self._capturing_build_opener(captured_errors)
             with patch.dict(os.environ, env, clear=True):
                 client = HTTPClient(f"http://127.0.0.1:{source.server_port}")
-                with patch.object(
-                    http_client, "build_opener", capturing_build_opener
-                ):
+                with patch.object(http_client, "build_opener", capturing_build_opener):
                     with self.assertRaises(HTTPResponseException) as raised:
                         client.get("redirect-malformed")
             self.assertEqual(302, raised.exception.status_code)
