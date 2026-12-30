@@ -432,7 +432,7 @@ public class PaimonCatalogOperations
    * @param changes The changes to apply to the table.
    * @return The altered {@link GravitinoPaimonTable} instance.
    * @throws NoSuchTableException If the table with the provided identifier does not exist.
-   * @throws IllegalArgumentException This exception will not be thrown in this method.
+   * @throws UnsupportedOperationException If Paimon does not support the requested change.
    */
   @Override
   public GravitinoPaimonTable alterTable(NameIdentifier identifier, TableChange... changes)
@@ -691,6 +691,8 @@ public class PaimonCatalogOperations
       throw new NoSuchTableException(e, NO_SUCH_TABLE_EXCEPTION, paimonNameIdentifier);
     } catch (Catalog.ColumnNotExistException e) {
       throw new NoSuchColumnException(e, NO_SUCH_COLUMN_EXCEPTION, paimonNameIdentifier);
+    } catch (UnsupportedOperationException | IllegalArgumentException e) {
+      throw e;
     } catch (Exception e) {
       throw new RuntimeException(e);
     }

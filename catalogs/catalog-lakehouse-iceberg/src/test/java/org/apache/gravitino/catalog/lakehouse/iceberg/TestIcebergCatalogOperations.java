@@ -20,13 +20,18 @@ package org.apache.gravitino.catalog.lakehouse.iceberg;
 
 import com.google.common.collect.ImmutableMap;
 import java.util.Arrays;
+import java.util.Map;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.connector.SupportsExternalId;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.gravitino.iceberg.common.IcebergConfig;
 import org.apache.gravitino.iceberg.common.utils.IcebergCatalogUtil;
+import org.apache.gravitino.rel.Column;
+import org.apache.gravitino.rel.Table;
+import org.apache.gravitino.rel.types.Types;
 import org.apache.iceberg.exceptions.BadRequestException;
 import org.apache.iceberg.exceptions.RESTException;
 import org.apache.iceberg.exceptions.ServiceUnavailableException;
@@ -116,6 +121,35 @@ public class TestIcebergCatalogOperations {
     Assertions.assertTrue(Arrays.stream(result).anyMatch(id -> "db1".equals(id.name())));
     Assertions.assertTrue(Arrays.stream(result).anyMatch(id -> "db2".equals(id.name())));
     backend.close();
+  }
+
+  @Test
+  void testCreateTableReturnsOverriddenFormatVersion() {
+    try (IcebergCatalogOperations operations = new IcebergCatalogOperations()) {
+      operations.backend =
+          IcebergBackend.create(
+              Map.of(
+                  IcebergConstants.CATALOG_BACKEND,
+                  "memory",
+                  "table-override.format-version",
+                  "3"));
+      operations.createSchema(NameIdentifier.of(METALAKE, CATALOG, "db"), "", Map.of());
+      NameIdentifier ident = NameIdentifier.of(METALAKE, CATALOG, "db", "tbl");
+      String formatVersion = IcebergTablePropertiesMetadata.FORMAT_VERSION;
+      Table created =
+          operations.createTable(
+              ident,
+              new Column[] {Column.of("id", Types.IntegerType.get())},
+              "",
+              Map.of(formatVersion, "2"));
+
+      IcebergTable loaded = (IcebergTable) operations.loadTable(ident);
+      Assertions.assertNotNull(loaded.externalId());
+      Assertions.assertEquals(loaded.externalId(), ((IcebergTable) created).externalId());
+      Assertions.assertEquals("1", ((SupportsExternalId) created.columns()[0]).externalId());
+      Assertions.assertEquals("3", loaded.properties().get(formatVersion));
+      Assertions.assertEquals("3", created.properties().get(formatVersion));
+    }
   }
 
   @Test

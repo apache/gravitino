@@ -34,8 +34,6 @@ import org.apache.gravitino.spark.connector.SparkTypeConverter;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.expressions.Transform;
 import org.apache.spark.sql.types.DataTypes;
-import org.apache.spark.sql.types.Metadata;
-import org.apache.spark.sql.types.MetadataBuilder;
 import org.apache.spark.sql.types.StructField;
 import org.apache.spark.sql.types.StructType;
 
@@ -74,22 +72,7 @@ public class GravitinoTableInfoHelper {
   public StructType schema() {
     List<StructField> structs =
         Arrays.stream(gravitinoTable.columns())
-            .map(
-                column -> {
-                  String comment = column.comment();
-                  Metadata metadata = Metadata.empty();
-                  if (comment != null) {
-                    metadata =
-                        new MetadataBuilder()
-                            .putString(ConnectorConstants.COMMENT, comment)
-                            .build();
-                  }
-                  return StructField.apply(
-                      column.name(),
-                      sparkTypeConverter.toSparkType(column.dataType()),
-                      column.nullable(),
-                      metadata);
-                })
+            .map(sparkTypeConverter::toSparkField)
             .collect(Collectors.toList());
     return DataTypes.createStructType(structs);
   }

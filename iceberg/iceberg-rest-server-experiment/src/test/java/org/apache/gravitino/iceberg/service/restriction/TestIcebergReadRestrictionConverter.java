@@ -206,12 +206,32 @@ public class TestIcebergReadRestrictionConverter {
   }
 
   @Test
+  void testLikeWithWildcardEscapeCharacters() {
+    ReadRestrictions like = filter("region STRING", "region LIKE 'A__%' ESCAPE '_'");
+    Assertions.assertTrue(eval(like, row(2, "A_1")));
+    Assertions.assertFalse(eval(like, row(2, "AB1")));
+    ReadRestrictions notLike = filter("region STRING", "region NOT LIKE 'A__%' ESCAPE '_'");
+    Assertions.assertFalse(eval(notLike, row(2, "A_1")));
+    Assertions.assertTrue(eval(notLike, row(2, "AB1")));
+    Assertions.assertFalse(eval(notLike, row(2, null)));
+
+    // The final percent is a dangling escape, so there is no trailing wildcard.
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> filter("region STRING", "region LIKE 'A%%%' ESCAPE '%'"));
+  }
+
+  @Test
   void testRangesPrefixAndNaN() {
     Assertions.assertTrue(eval(filter("id INTEGER", "id BETWEEN 1 AND 3"), row(1, 1)));
     Assertions.assertTrue(eval(filter("id INTEGER", "id NOT BETWEEN 1 AND 3"), row(1, 4)));
     Assertions.assertTrue(
         eval(filter("region STRING", "region LIKE 'Acme%'"), row(2, "Acme Corp")));
     Assertions.assertFalse(eval(filter("region STRING", "region NOT LIKE 'Acme%'"), row(2, null)));
+    ReadRestrictions escaped = filter("region STRING", "region LIKE 'US!_EAST!%%' ESCAPE '!'");
+    Assertions.assertTrue(eval(escaped, row(2, "US_EAST%1")));
+    Assertions.assertFalse(eval(escaped, row(2, "USXEAST%1")));
+    Assertions.assertFalse(eval(escaped, row(2, "US_EASTx1")));
     Assertions.assertTrue(eval(filter("score FLOAT", "is_nan(score)"), row(8, Float.NaN)));
     Assertions.assertFalse(eval(filter("score FLOAT", "NOT is_nan(score)"), row(8, null)));
     Assertions.assertTrue(eval(filter("score FLOAT", "is_nan(score) = FALSE"), row(8, 0.5F)));
@@ -299,6 +319,60 @@ public class TestIcebergReadRestrictionConverter {
         Optional.of(filter), Collections.singletonMap(2, mask), SCHEMA, context);
     Assertions.assertEquals(1, users.get());
     Assertions.assertEquals(1, groups.get());
+  }
+
+  @Test
+  void testAttributesBindAsTypedConstantsAndSelectProjections() {
+    SqlDefinition filter = parse("region STRING", "region = user_attribute('country')");
+    SqlDefinition mask =
+        mask(
+            "STRING",
+            "CASE WHEN user_attribute('department') = 'HR' AND request_attribute('client_id') = 'hr-portal' "
+                + "THEN value ELSE mask_to_fixed_value(value) END");
+    for (String department : new String[] {"HR", "Sales"}) {
+      for (String client : new String[] {"hr-portal", "sql-editor"}) {
+        BindingContext context =
+            attributes(
+                "alice",
+                Map.of("country", "O'Brien", "department", department),
+                Map.of("client_id", client));
+        ReadRestrictions result =
+            IcebergReadRestrictionConverter.convert(
+                Optional.of(filter), Map.of(9, mask), SCHEMA, context);
+        Assertions.assertTrue(eval(result, row(2, "O'Brien")));
+        Assertions.assertFalse(eval(result, row(2, "O'BRIEN")));
+        Assertions.assertEquals(
+            department.equals("HR") && client.equals("hr-portal"),
+            result.columnProjections().isEmpty());
+        String json = ReadRestrictionsParser.toJson(result);
+        Assertions.assertFalse(json.contains(client));
+        Assertions.assertFalse(json.contains(department));
+      }
+    }
+  }
+
+  @Test
+  void testUnavailableAttributesFailOnlyWhenEvaluated() {
+    String call = "request_attribute('client_id')";
+    Assertions.assertTrue(
+        filter("", "CASE WHEN TRUE THEN TRUE ELSE " + call + " = 'portal' END").isEmpty());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            masks(2, mask("STRING", "CASE WHEN " + call + " = 'editor' THEN NULL ELSE value END")));
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> filter("", "user_attribute('removed') IS NULL"));
+    for (String invalid : new String[] {" ", "\0", "\uD800", "private-value".repeat(400)}) {
+      IllegalArgumentException failure =
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  convert(
+                      "",
+                      call + " = 'editor'",
+                      attributes("alice", Map.of(), Map.of("client_id", invalid))));
+      Assertions.assertFalse(failure.getMessage().contains("private-value"));
+    }
   }
 
   @Test
@@ -664,7 +738,22 @@ public class TestIcebergReadRestrictionConverter {
   }
 
   private static BindingContext context(String user) {
+    return attributes(user, Map.of(), Map.of());
+  }
+
+  private static BindingContext attributes(
+      String user, Map<String, String> subject, Map<String, String> request) {
     return new BindingContext() {
+      @Override
+      public Optional<String> userAttribute(String key) {
+        return Optional.ofNullable(subject.get(key));
+      }
+
+      @Override
+      public Optional<String> requestAttribute(String key) {
+        return Optional.ofNullable(request.get(key));
+      }
+
       @Override
       public String sessionUser() {
         return user;

@@ -116,6 +116,7 @@ import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.meta.ViewEntity;
 import org.apache.gravitino.metalake.MetalakeDispatcher;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Representation;
 import org.apache.gravitino.rel.types.Types;
@@ -653,6 +654,58 @@ public class TestPolicyManager {
   }
 
   @Test
+  void testAttributeAllowlistsApplyOnlyToPolicyContentWrites() {
+    Config config = new Config(false) {};
+    config.set(Configs.OAUTH_USER_ATTRIBUTES, List.of("country"));
+    config.set(Configs.OAUTH_REQUEST_ATTRIBUTES, List.of("client_id"));
+    PolicyManager configured =
+        new PolicyManager(idGenerator, entityStore, new PolicyAttributeAllowlists(config));
+    String name = "attributes_" + UUID.randomUUID().toString().replace("-", "");
+    PolicyContent row =
+        PolicyContents.rowFilter(
+            "(country STRING) RETURNS BOOLEAN -> country = user_attribute('country')");
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            policyManager.createPolicy(
+                METALAKE, name, Policy.BuiltInType.ROW_FILTER, null, true, row));
+    configured.createPolicy(METALAKE, name, Policy.BuiltInType.ROW_FILTER, null, true, row);
+    Assertions.assertEquals(
+        row,
+        policyManager
+            .alterPolicy(METALAKE, name, PolicyChange.updateComment("still readable"))
+            .content());
+    for (String call :
+        new String[] {
+          "user_attribute('Country')",
+          "user_attribute('country_code')",
+          "user_attribute('client_id')",
+          "request_attribute('azp')",
+          "request_attribute('country')"
+        }) {
+      PolicyContent invalid =
+          PolicyContents.rowFilter(
+              "() RETURNS BOOLEAN -> CASE WHEN TRUE THEN TRUE ELSE " + call + " = 'x' END");
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              configured.alterPolicy(
+                  METALAKE, name, PolicyChange.updateContent("system_row_filter", invalid)));
+    }
+    Assertions.assertEquals(row, configured.getPolicy(METALAKE, name).content());
+    PolicyContent mask =
+        PolicyContents.columnMask(
+            "(value STRING) RETURNS STRING -> CASE WHEN request_attribute('client_id') = 'portal' THEN value ELSE NULL END");
+    configured.createPolicy(
+        METALAKE, name + "_mask", Policy.BuiltInType.COLUMN_MASK, null, true, mask);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            policyManager.alterPolicy(
+                METALAKE, name + "_mask", PolicyChange.updateContent("system_column_mask", mask)));
+  }
+
+  @Test
   public void testCreateUpdateAndGetRowFilterPolicy() {
     String policyName = "row_filter_" + UUID.randomUUID().toString().replace("-", "");
     PolicyContent originalContent =
@@ -700,6 +753,37 @@ public class TestPolicyManager {
                         "(value STRING) RETURNS STRING -> replace_with_null(value)"))));
     Assertions.assertEquals(
         updatedContent, policyManager.getPolicy(METALAKE, policyName).content());
+  }
+
+  @Test
+  public void testUnusedRowFilterParameterRejectedOnCreateAndUpdate() {
+    String name = "unused_filter_" + UUID.randomUUID().toString().replace("-", "");
+    PolicyContent invalid = PolicyContents.rowFilter("(region STRING) RETURNS BOOLEAN -> TRUE");
+    IllegalArgumentException error =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                policyManager.createPolicy(
+                    METALAKE, name, Policy.BuiltInType.ROW_FILTER, null, true, invalid));
+    Assertions.assertTrue(error.getMessage().contains("REGION"));
+    PolicyContent valid =
+        PolicyContents.rowFilter("(region STRING) RETURNS BOOLEAN -> region = 'US'");
+    policyManager.createPolicy(METALAKE, name, Policy.BuiltInType.ROW_FILTER, null, true, valid);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            policyManager.alterPolicy(
+                METALAKE, name, PolicyChange.updateContent("system_row_filter", invalid)));
+    Assertions.assertEquals(valid, policyManager.getPolicy(METALAKE, name).content());
+    Assertions.assertDoesNotThrow(
+        () ->
+            policyManager.createPolicy(
+                METALAKE,
+                name + "_constant",
+                Policy.BuiltInType.ROW_FILTER,
+                null,
+                true,
+                PolicyContents.rowFilter("() RETURNS BOOLEAN -> TRUE")));
   }
 
   @Test
@@ -932,6 +1016,31 @@ public class TestPolicyManager {
             () -> policyManager.listPoliciesForMetadataObject(METALAKE, nonExistentObject));
     Assertions.assertTrue(
         e.getMessage().contains("non_existent_catalog"), "Actual message: " + e.getMessage());
+  }
+
+  @Test
+  void testInvalidPolicyLookupTargets() {
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> policyManager.listPolicyInfosForMetadataObject(METALAKE, null));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> policyManager.listPolicyInfosForMetadataObjects(METALAKE, null));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            policyManager.listPolicyInfosForMetadataObjects(
+                METALAKE, Collections.singletonList(null)));
+
+    // Unsupported object types (e.g. TAG) are rejected with IllegalArgumentException instead of
+    // throwing a ClassCastException from TAG_METADATA_OBJECT_REL.
+    MetadataObject tagObject = MetadataObjects.of(null, "sales_tag", MetadataObject.Type.TAG);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> policyManager.listPolicyInfosForMetadataObject(METALAKE, tagObject));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> policyManager.listPolicyInfosForMetadataObjects(METALAKE, List.of(tagObject)));
   }
 
   @ParameterizedTest

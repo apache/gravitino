@@ -40,6 +40,7 @@ public class TableSnapshotMetricsPO {
   private Long metricsId;
   private Long tableId;
   private Long policyId;
+  private String policyType;
   private Long snapshotId;
   private String metricsValue;
   private Long createdAt;

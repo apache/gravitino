@@ -67,7 +67,11 @@ public interface LanceTableOperations {
       byte[] arrowStreamBody);
 
   /**
-   * Declare a table without touching storage.
+   * Declares a table after a read-only check for a Lance dataset at the target location.
+   *
+   * <p>The server's Lance session needs read access to the location even when the client has its
+   * own storage credentials. If a dataset already exists, the REST service returns HTTP 409 without
+   * publishing the declaration. A successful declaration creates only catalog metadata.
    *
    * @param tableId table ids are in the format of "{namespace}{delimiter}{table_name}"
    * @param delimiter the delimiter used in the namespace

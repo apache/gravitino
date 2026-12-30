@@ -90,6 +90,8 @@ final class SqlTypeValidator {
     if (node instanceof FunctionCall) {
       FunctionCall call = (FunctionCall) node;
       switch (call.function()) {
+        case USER_ATTRIBUTE:
+        case REQUEST_ATTRIBUTE:
         case CURRENT_USER:
           return SqlType.STRING;
         case IS_GROUP_MEMBER:
@@ -161,6 +163,14 @@ final class SqlTypeValidator {
     SqlExpression arg = args.get(0);
     SqlType type = naturalType(arg);
     switch (node.function()) {
+      case USER_ATTRIBUTE:
+      case REQUEST_ATTRIBUTE:
+        require(
+            arg instanceof Literal
+                && ((Literal) arg).literalType() == LiteralType.STRING
+                && !((Literal) arg).value().isBlank(),
+            "attribute key must be a nonblank string literal");
+        return;
       case IS_GROUP_MEMBER:
         require(
             arg instanceof Literal

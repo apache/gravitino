@@ -17,9 +17,11 @@
 
 from fastmcp import Context, FastMCP
 
+from mcp_server.tools.annotations import ADDITIVE, DESTRUCTIVE, READ_ONLY
+
 
 def load_policy_tools(mcp: FastMCP):
-    @mcp.tool(tags={"policy"})
+    @mcp.tool(tags={"policy"}, annotations=READ_ONLY)
     async def get_list_of_policies(
         ctx: Context,
     ) -> str:
@@ -68,7 +70,7 @@ def load_policy_tools(mcp: FastMCP):
         client = ctx.request_context.lifespan_context.rest_client()
         return await client.as_policy_operation().get_list_of_policies()
 
-    @mcp.tool(tags={"policy"})
+    @mcp.tool(tags={"policy"}, annotations=READ_ONLY)
     async def get_policy_detail_information(
         ctx: Context,
         policy_name: str,
@@ -132,7 +134,7 @@ def load_policy_tools(mcp: FastMCP):
         client = ctx.request_context.lifespan_context.rest_client()
         return await client.as_policy_operation().load_policy(policy_name)
 
-    @mcp.tool(tags={"policy", "tag"})
+    @mcp.tool(tags={"policy", "tag"}, annotations=READ_ONLY)
     async def list_policies_for_tag(ctx: Context, tag_name: str) -> str:
         """List the policies directly associated with a tag.
 
@@ -167,7 +169,7 @@ def load_policy_tools(mcp: FastMCP):
             tag_name
         )
 
-    @mcp.tool(tags={"policy", "tag"})
+    @mcp.tool(tags={"policy", "tag"}, annotations=ADDITIVE)
     async def associate_policy_with_tag(
         ctx: Context,
         tag_name: str,
@@ -205,7 +207,7 @@ def load_policy_tools(mcp: FastMCP):
             tag_name, policy_name, selector
         )
 
-    @mcp.tool(tags={"policy", "tag"})
+    @mcp.tool(tags={"policy", "tag"}, annotations=DESTRUCTIVE)
     async def disassociate_policy_from_tag(
         ctx: Context, tag_name: str, policy_name: str
     ) -> str:
@@ -231,7 +233,7 @@ def load_policy_tools(mcp: FastMCP):
             tag_name, policy_name
         )
 
-    @mcp.tool(tags={"policy", "tag"})
+    @mcp.tool(tags={"policy", "tag"}, annotations=READ_ONLY)
     async def list_tags_for_policy(ctx: Context, policy_name: str) -> str:
         """List the tags directly associated with a policy.
 

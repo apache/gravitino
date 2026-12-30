@@ -18,3 +18,4 @@
 #
 
 org.apache.gravitino.flink.connector.store.GravitinoCatalogStoreFactory
+org.apache.gravitino.flink.connector.store.GravitinoRestEndpointFactory

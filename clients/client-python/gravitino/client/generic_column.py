@@ -67,6 +67,9 @@ class GenericColumn(Column, SupportsTags):
     def auto_increment(self) -> bool:
         return self._internal_column.auto_increment()
 
+    def generated(self) -> bool:
+        return self._internal_column.generated()
+
     def default_value(self) -> Expression:
         return self._internal_column.default_value()
 

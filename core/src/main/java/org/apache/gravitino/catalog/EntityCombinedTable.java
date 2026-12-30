@@ -58,6 +58,8 @@ public final class EntityCombinedTable implements Table {
   // unique id, and based on this id, we can label and control the access to the entities.
   private boolean imported;
 
+  private ExternalTableIdentity identity = ExternalTableIdentity.NONE;
+
   // Present only when this create request inserted the metadata object. Loading an existing table
   // (including EXIST_OK) must never make its caller the owner, even if that table has no owner.
   private OptionalLong createdTableId = OptionalLong.empty();
@@ -96,6 +98,15 @@ public final class EntityCombinedTable implements Table {
   EntityCombinedTable withColumns(Column[] columns) {
     this.columnsOverride = columns;
     return this;
+  }
+
+  EntityCombinedTable withIdentity(ExternalTableIdentity identity) {
+    this.identity = identity;
+    return this;
+  }
+
+  ExternalTableIdentity identity() {
+    return identity;
   }
 
   public EntityCombinedTable withImported(boolean imported) {

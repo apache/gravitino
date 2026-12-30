@@ -158,7 +158,7 @@ fun generatePypiProjectHomePage() {
 tasks {
   val pipInstall by registering(VenvTask::class) {
     venvExec = "pip"
-    args = listOf("install", "-e", ".[dev]")
+    args = listOf("install", "-e", ".[dev,http]")
   }
 
   val black by registering(VenvTask::class) {
@@ -531,7 +531,7 @@ tasks {
     workingDir(projectDir)
     environment("UV_PROJECT_ENVIRONMENT", uvEnvironment.get().asFile.absolutePath)
     commandLine(
-      "uv", "sync", "--locked", "--extra", "dev", "--python",
+      "uv", "sync", "--locked", "--extra", "dev", "--extra", "http", "--python",
       rootProject.extra["pythonVersion"].toString()
     )
   }

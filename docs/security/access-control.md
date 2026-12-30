@@ -908,7 +908,7 @@ contains, and any object absent from it is dropped.
 ### Java Client
 
 Most calls map directly onto a `GravitinoClient` method and are covered by the
-[Java doc](https://gravitino.apache.org/docs/latest/api/java/org/apache/gravitino/client/GravitinoClient.html).
+[Java doc](pathname:///docs/2.1.0-SNAPSHOT/api/java/org/apache/gravitino/client/GravitinoClient.html).
 Three take arguments that are hard to derive from the signature alone.
 
 A role's objects are built as a nested path rather than a dotted string:
@@ -949,7 +949,7 @@ client.setOwner(schema, "analyst", Owner.Type.USER);
   request and response schemas of every user, group, role, permission, and owner endpoint
 - [Java Client](../how-to-use-gravitino-client.md) and
   [Python Client](../how-to-use-python-client.md), for calling those endpoints from a client library
-- [`org.apache.gravitino.authorization`](https://gravitino.apache.org/docs/latest/api/java/org/apache/gravitino/authorization/package-summary.html),
+- [`org.apache.gravitino.authorization`](pathname:///docs/2.1.0-SNAPSHOT/api/java/org/apache/gravitino/authorization/package-summary.html),
   the Java classes behind this page: `Privilege`, `Privileges`, `SecurableObject`, and `Owner`
 - [Authorization Pushdown](authorization-pushdown.md), for pushing enforcement down to the underlying
   data source or to an external system such as Apache Ranger

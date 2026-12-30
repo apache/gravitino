@@ -700,9 +700,11 @@ precondition for a comment, property, or rename request.
 
 A regular load or Ossie export uses the active revision. By default every save publishes
 immediately. A deployment with a deferred publication policy saves drafts and keeps the previous
-published revision active. With authorization enabled, only callers with modify access can see
-drafts in the revision history. If `latest` is a draft, `GET /revisions/latest` returns HTTP 404
-to a read-only caller. The regular model URL returns the active revision when one exists.
+published revision active. With authorization enabled, only callers with modify access—or callers
+permitted by a `SemanticModelDraftVisibilityPolicy` registered via `ServiceLoader`—can see drafts
+in the revision history, tag listings, Domain listings, and single-object governance endpoints
+(owner, tags, and policies). If `latest` is a draft, `GET /revisions/latest` returns HTTP 404 to a
+read-only caller. The regular model URL returns the active revision when one exists.
 Each model keeps its newest 100 revisions by default. The server setting
 `gravitino.entity.store.semanticModel.versionRetentionCount` accepts 1 through 1000.
 The active revision is always retained. Explicitly published revisions stay readable for the

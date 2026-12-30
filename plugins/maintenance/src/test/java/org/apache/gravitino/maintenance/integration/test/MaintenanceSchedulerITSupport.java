@@ -98,9 +98,18 @@ final class MaintenanceSchedulerITSupport {
             IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
             Map.of(),
             timeTrigger,
+            timeTrigger == null ? null : "UTC",
             commitTrigger,
             /* minIntervalMs= */ null,
-            Map.of("spark_executor_memory", "2g"),
+            Map.of(
+                "spark_executor_memory",
+                "2g",
+                "catalog_type",
+                "rest",
+                "catalog_uri",
+                "http://127.0.0.1:9001/iceberg",
+                "warehouse_location",
+                catalogName),
             Map.of()));
     metalake.addPolicyForTag(tagName, policyName, AllValuesSelector.get());
 

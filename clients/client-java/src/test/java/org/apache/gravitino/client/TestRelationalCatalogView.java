@@ -129,6 +129,27 @@ public class TestRelationalCatalogView extends TestRelationalCatalog {
   }
 
   @Test
+  void testLoadHiveViewWithExpandedSql() throws JsonProcessingException {
+    NameIdentifier ident = NameIdentifier.of(SCHEMA_NAME, "view1");
+    Namespace namespace = Namespace.of(metalakeName, catalogName, SCHEMA_NAME);
+    String path =
+        withSlash(RelationalCatalog.formatViewRequestPath(namespace) + "/" + ident.name());
+    SQLRepresentationDTO hive =
+        SQLRepresentationDTO.builder()
+            .withDialect(Dialects.HIVE)
+            .withSql("SELECT id FROM src")
+            .withExpandedSql("SELECT id FROM db.src")
+            .build();
+    ViewDTO view = newViewDTO("view1", "comment", defaultColumns(), new RepresentationDTO[] {hive});
+    buildMockResource(Method.GET, path, null, new ViewResponse(view), SC_OK);
+
+    View loaded = catalog.asViewCatalog().loadView(ident);
+    SQLRepresentation sql = loaded.sqlFor(Dialects.HIVE).get();
+    Assertions.assertEquals(hive.sql(), sql.sql());
+    Assertions.assertEquals(hive.expandedSql(), sql.expandedSql());
+  }
+
+  @Test
   public void testCreateView() throws JsonProcessingException {
     NameIdentifier ident = NameIdentifier.of(SCHEMA_NAME, "view1");
     Namespace fullNamespace = Namespace.of(metalakeName, catalogName, SCHEMA_NAME);

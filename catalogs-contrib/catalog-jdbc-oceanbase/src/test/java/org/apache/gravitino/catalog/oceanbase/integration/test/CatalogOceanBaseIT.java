@@ -663,7 +663,7 @@ public class CatalogOceanBaseIT extends BaseIT {
           Assertions.assertEquals(Types.StringType.get(), column.dataType());
           break;
         case "binary_col":
-          Assertions.assertEquals(Types.BinaryType.get(), column.dataType());
+          Assertions.assertEquals(Types.ExternalType.of("binary(1)"), column.dataType());
           break;
         case "blob_col":
           Assertions.assertEquals(Types.ExternalType.of("BLOB"), column.dataType());

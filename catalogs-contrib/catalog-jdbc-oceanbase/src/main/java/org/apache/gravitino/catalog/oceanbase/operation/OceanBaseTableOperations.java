@@ -43,7 +43,7 @@ import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcColumnDefaultValueConverter;
-import org.apache.gravitino.catalog.jdbc.operation.JdbcTableOperations;
+import org.apache.gravitino.catalog.jdbc.operation.MysqlCompatibleTableOperations;
 import org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils;
 import org.apache.gravitino.exceptions.NoSuchColumnException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
@@ -58,7 +58,7 @@ import org.apache.gravitino.rel.indexes.Indexes;
 import org.apache.gravitino.rel.types.Types;
 
 /** Table operations for OceanBase. */
-public class OceanBaseTableOperations extends JdbcTableOperations {
+public class OceanBaseTableOperations extends MysqlCompatibleTableOperations {
 
   private static final String BACK_QUOTE = "`";
   private static final String OCEANBASE_AUTO_INCREMENT = "AUTO_INCREMENT";
@@ -214,6 +214,17 @@ public class OceanBaseTableOperations extends JdbcTableOperations {
   public void alterTable(String databaseName, String tableName, TableChange... changes)
       throws NoSuchTableException {
     LOG.info("Attempting to alter table {} from database {}", tableName, databaseName);
+    // Each statement commits independently. Reject unsupported types before the first DDL,
+    // but still generate each statement against the schema left by the preceding changes.
+    if (changes.length > 1) {
+      for (TableChange change : changes) {
+        if (change instanceof TableChange.AddColumn) {
+          typeConverter.fromGravitino(((TableChange.AddColumn) change).getDataType());
+        } else if (change instanceof TableChange.UpdateColumnType) {
+          typeConverter.fromGravitino(((TableChange.UpdateColumnType) change).getNewDataType());
+        }
+      }
+    }
     for (TableChange change : changes) {
       // Generate each statement before borrowing the connection that executes it, as the
       // generator may load the table through another connection. Each change is generated after
@@ -248,7 +259,7 @@ public class OceanBaseTableOperations extends JdbcTableOperations {
         setProperties.add(((TableChange.SetProperty) change));
       } else if (change instanceof TableChange.RemoveProperty) {
         // OceanBase does not support deleting table attributes, it can be replaced by Set Property
-        throw new IllegalArgumentException("Remove property is not supported yet");
+        throw new UnsupportedOperationException("Remove property is not supported yet");
       } else if (change instanceof TableChange.AddColumn) {
         TableChange.AddColumn addColumn = (TableChange.AddColumn) change;
         lazyLoadTable = getOrCreateTable(databaseName, tableName, lazyLoadTable);

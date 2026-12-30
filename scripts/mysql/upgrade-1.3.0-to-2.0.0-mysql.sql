@@ -705,6 +705,7 @@ CREATE TABLE IF NOT EXISTS `table_maintenance_action` (
     `job_id` BIGINT(20) UNSIGNED NULL COMMENT 'job run id, maps to job_run_meta.job_run_id',
     `table_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'table id from table_meta',
     `policy_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'policy id from policy_meta',
+    `policy_type` VARCHAR(64) NOT NULL COMMENT 'policy type snapshot, kept after the policy is deleted',
     `before_metrics_id` BIGINT(20) UNSIGNED NULL COMMENT 'table_snapshot_metrics.metrics_id for S0 sample',
     `after_metrics_id` BIGINT(20) UNSIGNED NULL COMMENT 'table_snapshot_metrics.metrics_id for S1 sample',
     `created_at` BIGINT(20) UNSIGNED NOT NULL COMMENT 'creation timestamp in milliseconds',
@@ -722,6 +723,7 @@ CREATE TABLE IF NOT EXISTS `table_snapshot_metrics` (
     `metrics_id` BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'metrics row id',
     `table_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'table id from table_meta',
     `policy_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'policy id from policy_meta',
+    `policy_type` VARCHAR(64) NOT NULL COMMENT 'policy type snapshot, kept after the policy is deleted',
     `snapshot_id` BIGINT(20) NOT NULL COMMENT 'Iceberg snapshot id',
     `metrics_value` MEDIUMTEXT NOT NULL COMMENT 'metrics value as JSON',
     `created_at` BIGINT(20) UNSIGNED NOT NULL COMMENT 'creation timestamp in milliseconds',
@@ -1294,3 +1296,30 @@ WHERE a.`deleted_at` = 0
       WHERE r.`metalake_id` = a.`metalake_id` AND r.`member_type` = 'KNOWLEDGE_BASE_ARTICLE'
         AND r.`member_id` = a.`article_id` AND r.`deleted_at` = 0
   );
+
+-- Snapshot policy type onto maintenance history so metrics stay interpretable after policy deletion.
+SET @ddl = IF(EXISTS(SELECT 1 FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'table_maintenance_action' AND column_name = 'policy_type'),
+    'SELECT 1',
+    'ALTER TABLE `table_maintenance_action` ADD COLUMN `policy_type` VARCHAR(64) NOT NULL DEFAULT '''' COMMENT ''policy type snapshot, kept after the policy is deleted'' AFTER `policy_id`');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @ddl = IF(EXISTS(SELECT 1 FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'table_snapshot_metrics' AND column_name = 'policy_type'),
+    'SELECT 1',
+    'ALTER TABLE `table_snapshot_metrics` ADD COLUMN `policy_type` VARCHAR(64) NOT NULL DEFAULT '''' COMMENT ''policy type snapshot, kept after the policy is deleted'' AFTER `policy_id`');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+UPDATE `table_maintenance_action` a
+JOIN `policy_meta` p ON a.`policy_id` = p.`policy_id`
+SET a.`policy_type` = p.`policy_type`
+WHERE a.`policy_type` = '';
+
+UPDATE `table_snapshot_metrics` m
+JOIN `policy_meta` p ON m.`policy_id` = p.`policy_id`
+SET m.`policy_type` = p.`policy_type`
+WHERE m.`policy_type` = '';

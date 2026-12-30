@@ -135,7 +135,10 @@ gravitino.maintenance.gravitinoAuth.oauthScope = openid profile email
 
 Open prefix for Spark jobs that talk to Iceberg REST: any non-empty suffix under the prefix is
 stripped and overlaid onto `jobOptions`. Prefer Iceberg catalog properties (`rest.auth.*`, and
-related OAuth keys such as `credential` / `oauth2-server-uri` / `scope`).
+related OAuth keys such as `credential` / `oauth2-server-uri` / `scope`). Catalog connection
+settings (`type`, `uri`, `warehouse`) also belong here or in policy `jobOptions`. TMS does not
+infer them from the Gravitino catalog, and submit fails closed when any of the three is missing.
+For Gravitino IRC, set `warehouse` to the catalog name.
 
 Gravitino Iceberg REST (IRC) shares `gravitino.authenticators` with the Gravitino server
 (`simple`, `basic`, `oauth`, `kerberos`), but **IRC does not support Kerberos** (see
@@ -483,14 +486,17 @@ The adapter supplies `table_identifier`, `older_than`, `location`, and `dry_run`
   "content": {
     "olderThanDays": 3,
     "dryRun": true,
-    "timeTrigger": "0 0 3 * * ?"
+    "timeTrigger": "0 0 3 * * ?",
+    "timeZone": "UTC"
   }
 }
 ```
 
-Optional TMS peer fields on content (`timeTrigger`, `commitTrigger`, `minIntervalMs`, `jobOptions`,
-`updaterOptions`) are shared with other maintenance policy types. A policy may set at most one of
-`timeTrigger` or `commitTrigger=true`. `minIntervalMs` is allowed only with `commitTrigger=true`.
+Optional TMS peer fields on content (`timeTrigger`, `timeZone`, `commitTrigger`,
+`minIntervalMs`, `jobOptions`, `updaterOptions`) are shared with other maintenance policy types. A
+policy may set at most one of a non-blank `timeTrigger` or `commitTrigger=true`. `timeZone`
+is required with a non-blank `timeTrigger`. `minIntervalMs` is allowed only with `commitTrigger=true`.
+See [Time Trigger](./service.md#time-trigger).
 Orphan cleanup is timeTrigger-only (`commitTrigger=true` and therefore `minIntervalMs` are
 rejected). See [Iceberg compaction policy](../iceberg-compaction-policy.md),
 [Iceberg snapshot expiration policy](../iceberg-snapshot-expiration-policy.md), and

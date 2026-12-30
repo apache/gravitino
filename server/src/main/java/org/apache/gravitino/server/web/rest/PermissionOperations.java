@@ -361,8 +361,8 @@ public class PermissionOperations {
     if (request == null) {
       return ExceptionHandlers.handleRolePermissionOperationException(
           OperationType.UPDATE,
+          "",
           role,
-          metalake,
           new IllegalArgumentException("Request body cannot be null"));
     }
 
@@ -404,7 +404,7 @@ public class PermissionOperations {
           });
     } catch (Exception e) {
       return ExceptionHandlers.handleRolePermissionOperationException(
-          OperationType.UPDATE, role, metalake, e);
+          OperationType.UPDATE, "", role, e);
     }
   }
 }

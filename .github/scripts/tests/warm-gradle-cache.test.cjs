@@ -33,6 +33,52 @@ test('looks up the exact verified key across branches before accepting a prefix 
   assert.match(fallback, /restore-keys: \|\s+verified-gradle-/);
 });
 
+const setup = fs.readFileSync(path.resolve(__dirname, '../../actions/setup-java-with-cache/action.yml'), 'utf8');
+const [warmLookup, java, legacyKey, legacy, verified, fallback] = setup.split(/^    - /m).slice(1);
+
+test('fork Gradle jobs only read caches, including on a cold miss', () => {
+  assert.ok(java.includes("(!github.event.repository.fork || inputs.cache != 'gradle') && inputs.cache || ''"));
+  assert.doesNotMatch(setup, /uses: actions\/cache(?:\/save)?@/);
+  for (const step of [legacy, verified]) {
+    assert.match(step, /uses: actions\/cache\/restore@/);
+    assert.doesNotMatch(step, /restore-keys:/);
+  }
+});
+
+test('prefer verified exact, setup-java exact, verified prefix, then default branch', () => {
+  const condition = step => step.match(/^ +if: (.+)$/m)[1];
+  const fork = "github.event.repository.fork && inputs.cache == 'gradle'";
+  const legacyMiss = "steps.legacy.outputs.cache-hit != 'true'";
+  assert.equal(condition(warmLookup), fork);
+  assert.equal(condition(legacyKey), fork + " && steps.warm.outputs.cache-hit != 'true'");
+  assert.equal(condition(legacy), "steps.legacy-key.outputs.key != ''");
+  assert.equal(condition(verified), "steps.warm.outputs.matched-key != '' && " + legacyMiss);
+  assert.match(verified, /key: .*steps\.warm\.outputs\.matched-key/);
+  assert.equal(condition(fallback), fork + ' && ' + legacyMiss + " && steps.verified.outputs.cache-hit != 'true'");
+  assert.match(fallback, /uses: .*restore-default-gradle-cache/);
+});
+
+test('restore setup-java v4 archives with the original key and absolute paths', (t) => {
+  const patterns = legacyKey.match(/hashFiles\((.+)\)/)[1].split(', ');
+  assert.deepEqual(patterns, [
+    "'**/*.gradle*'", "'**/gradle-wrapper.properties'", "'buildSrc/**/Versions.kt'",
+    "'buildSrc/**/Dependencies.kt'", "'gradle/*.versions.toml'", "'**/versions.properties'",
+  ]);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-java-cache-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const output = path.join(dir, 'outputs');
+  const hash = 'a'.repeat(64);
+  const result = spawnSync('bash', ['-e', '-c', legacyKey.split('run: |')[1]], {
+    encoding: 'utf8',
+    env: { ...process.env, HOME: dir, RUNNER_OS: 'Linux', FILE_HASH: hash, GITHUB_OUTPUT: output },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(output, 'utf8'),
+    `key=setup-java-Linux-${process.arch}-gradle-${hash}\ngradle-home=${dir}/.gradle\n`);
+  assert.match(legacy, /key: .*steps\.legacy-key\.outputs\.key/);
+  assert.match(legacy, /gradle-home }}\/caches\s+.*gradle-home }}\/wrapper/);
+});
+
 test('new verified archives start cold even when setup-java or older verified caches exist', () => {
   const workflow = fs.readFileSync(path.resolve(__dirname, '../../workflows/warm-gradle-cache.yml'), 'utf8');
   const producer = workflow.split(/^  restore-and-build:/m)[0];

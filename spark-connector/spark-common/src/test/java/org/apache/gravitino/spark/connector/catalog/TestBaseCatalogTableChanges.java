@@ -47,6 +47,7 @@ import org.apache.spark.SparkConf;
 import org.apache.spark.sql.connector.catalog.ColumnDefaultValue;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.Table;
+import org.apache.spark.sql.connector.catalog.TableCatalogCapability;
 import org.apache.spark.sql.connector.catalog.TableChange;
 import org.apache.spark.sql.connector.expressions.LiteralValue;
 import org.apache.spark.sql.connector.expressions.Transform;
@@ -119,6 +120,28 @@ public class TestBaseCatalogTableChanges {
             any(),
             any());
     Assertions.assertTrue(properties.getValue().isEmpty());
+  }
+
+  @Test
+  void testCreateTablePreservesDefaultsOnlyForCatalogsThatSupportThem() throws Exception {
+    StructType schema =
+        new StructType()
+            .add(
+                DataTypes.createStructField("v", DataTypes.IntegerType, true)
+                    .withCurrentDefaultValue("42"));
+    TestCatalog supportsDefaults = Mockito.spy(catalog);
+    Mockito.doReturn(Collections.singleton(TableCatalogCapability.SUPPORT_COLUMN_DEFAULT_VALUE))
+        .when(supportsDefaults)
+        .capabilities();
+    catalog.createGravitinoTable(IDENT, schema, new Transform[0], Collections.emptyMap());
+    supportsDefaults.createGravitinoTable(IDENT, schema, new Transform[0], Collections.emptyMap());
+    ArgumentCaptor<Column[]> columns = ArgumentCaptor.forClass(Column[].class);
+    verify(gravitinoTableCatalog, Mockito.times(2))
+        .createTable(eq(GRAVITINO_IDENT), columns.capture(), any(), any(), any(), any(), any());
+    Assertions.assertEquals(
+        Column.DEFAULT_VALUE_NOT_SET, columns.getAllValues().get(0)[0].defaultValue());
+    Assertions.assertEquals(
+        Literals.integerLiteral(42), columns.getAllValues().get(1)[0].defaultValue());
   }
 
   @Test

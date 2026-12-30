@@ -111,18 +111,6 @@ public class BaseIT {
 
   protected boolean ignoreLanceAuxRestService = true;
 
-  public static String DOWNLOAD_MYSQL_JDBC_DRIVER_URL =
-      "https://repo1.maven.org/maven2/mysql/mysql-connector-java/8.0.26/mysql-connector-java-8.0.26.jar";
-
-  public static final String DOWNLOAD_POSTGRESQL_JDBC_DRIVER_URL =
-      "https://jdbc.postgresql.org/download/postgresql-42.7.14.jar";
-
-  public static final String DOWNLOAD_CLICKHOUSE_JDBC_DRIVER_URL =
-      "https://repo1.maven.org/maven2/com/clickhouse/clickhouse-jdbc/0.7.1/clickhouse-jdbc-0.7.1-all.jar";
-
-  public static final String DOWNLOAD_SQLITE_JDBC_DRIVER_URL =
-      "https://repo1.maven.org/maven2/org/xerial/sqlite-jdbc/3.42.0.0/sqlite-jdbc-3.42.0.0.jar";
-
   public static final String GRAVITINO_ICEBERG_REST_PREFIX = "gravitino.iceberg-rest.";
 
   public static final Map<String, Pattern> SUPPORTED_CLEAN_CONFLICTS_DRIVER_TYPES =
@@ -203,42 +191,13 @@ public class BaseIT {
     }
   }
 
-  private void setupJdbcDrivers() throws IOException {
-    String[] driverUrls = {
-      DOWNLOAD_MYSQL_JDBC_DRIVER_URL,
-      DOWNLOAD_POSTGRESQL_JDBC_DRIVER_URL,
-      DOWNLOAD_CLICKHOUSE_JDBC_DRIVER_URL,
-      DOWNLOAD_SQLITE_JDBC_DRIVER_URL
-    };
-    String[] dirs = getJdbcDriverDownloadDirs();
-    downloadJdbcDrivers(driverUrls, dirs);
-    cleanJdbcDriverConflicts(driverUrls, dirs);
-  }
-
-  private String[] getJdbcDriverDownloadDirs() {
-    String gravitinoHome = System.getenv("GRAVITINO_HOME");
-    if (!ITUtils.EMBEDDED_TEST_MODE.equals(testMode)) {
-      return new String[] {
-        ITUtils.joinPath(gravitinoHome, "libs"),
-        ITUtils.joinPath(gravitinoHome, "catalogs", "lakehouse-iceberg", "libs")
-      };
-    } else {
-      return new String[] {
-        Paths.get(gravitinoHome, "catalogs", "catalog-lakehouse-iceberg", "build", "libs")
-            .toString()
-      };
-    }
-  }
-
-  private void downloadJdbcDrivers(String[] driverUrls, String[] dirs) throws IOException {
-    for (String driverUrl : driverUrls) {
-      DownloaderUtils.downloadFile(driverUrl, dirs);
-    }
-  }
-
-  private void cleanJdbcDriverConflicts(String[] driverUrls, String[] dirs) throws IOException {
-    for (String driverUrl : driverUrls) {
-      checkAndCleanDriverConflicts(driverUrl, dirs);
+  @VisibleForTesting
+  static void setupJdbcDrivers(Path driverDir, Path home) throws IOException {
+    Path[] destinations = {home.resolve("libs"), home.resolve("catalogs/lakehouse-iceberg/libs")};
+    for (Path destination : destinations) {
+      for (String name : ITUtils.installJdbcDrivers(driverDir, destination, "")) {
+        checkAndCleanDriverConflicts(name, destination);
+      }
     }
   }
 
@@ -422,7 +381,7 @@ public class BaseIT {
       rewriteGravitinoServerConfig();
       serverConfig.loadFromFile(GravitinoServer.CONF_FILE);
 
-      setupJdbcDrivers();
+      setupJdbcDrivers(ITUtils.getJdbcDriverDir(), Paths.get(System.getenv("GRAVITINO_HOME")));
 
       JettyServerConfig configuredJetty =
           JettyServerConfig.fromConfig(serverConfig, WEBSERVER_CONF_PREFIX);
@@ -640,24 +599,14 @@ public class BaseIT {
     }
   }
 
-  /**
-   * Check and clean driver version conflicts in directories
-   *
-   * @param targetUrl Target driver URL
-   * @param directories Directories to check
-   * @throws IOException If file operations fail
-   */
-  private static void checkAndCleanDriverConflicts(String targetUrl, String... directories)
+  private static void checkAndCleanDriverConflicts(String expectedFileName, Path dirPath)
       throws IOException {
-    String expectedFileName = DownloaderUtils.getFileName(targetUrl);
     String expectedVersion = extractVersion(expectedFileName);
     String driverType = getDriverType(expectedFileName);
 
     // expectedVersion and driverType can be null when the driver type is not currently supported
     if (expectedVersion == null || driverType == null) {
-      LOG.warn(
-          "Unable to extract driver version or type from URL: {}. Only mysql and postgresql drivers are currently supported.",
-          targetUrl);
+      LOG.warn("Unable to extract driver version or type from {}", expectedFileName);
       return;
     }
 
@@ -665,19 +614,6 @@ public class BaseIT {
         "Starting driver version conflict check, expected version: {} - {}",
         driverType,
         expectedVersion);
-
-    for (String directory : directories) {
-      cleanConflictingDrivers(directory, driverType, expectedVersion);
-    }
-  }
-
-  /** Clean conflicting drivers in the specified directory */
-  private static void cleanConflictingDrivers(
-      String directory, String driverType, String expectedVersion) throws IOException {
-    Path dirPath = Paths.get(directory);
-    if (!Files.exists(dirPath)) {
-      return;
-    }
 
     File[] files = dirPath.toFile().listFiles();
     if (files == null) {

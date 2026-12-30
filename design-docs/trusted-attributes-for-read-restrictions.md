@@ -71,35 +71,33 @@ one column and cannot choose a projection based on a second column.
 
 ## Which attributes can a policy use?
 
-Administrators map attribute keys to trusted, top-level JWT claims. Both allowlists
-default to empty. The examples above use these proposed
-[OAuth settings](../docs/security/how-to-authenticate.md#oauth-mode).
+Administrators select the top-level JWT claims that policies can use. Each
+[OAuth allowlist](../docs/security/how-to-authenticate.md#read-restriction-attributes)
+defaults to empty. The examples above use these settings.
 
 ```properties
-gravitino.authenticator.oauth.userAttributes=country=country_code,department=department
-gravitino.authenticator.oauth.requestAttributes=client_id=client_id
+gravitino.authenticator.oauth.userAttributes=country,department
+gravitino.authenticator.oauth.requestAttributes=client_id
 ```
 
-Each entry in the comma-separated lists maps a case-sensitive attribute key
-to an exact claim name. Split each entry at the first `=`. Reject blank names, duplicate
-keys within a list and malformed entries at startup. A user attribute cannot satisfy a
-request attribute lookup. The request list initially supports only `client_id`.
-OAuth validators continue to check `aud` against the configured service audience during
-authentication. Neither attribute list may map `aud` into a policy.
+Policy authors use the exact, case-sensitive claim names from the corresponding
+list. For example, `user_attribute('country')` reads the `country` claim. If the issuer
+uses `country_code`, list `country_code` and write `user_attribute('country_code')`.
+Reject blank names, duplicates within a list and `alias=claim` entries at startup.
+Reserve `aud` for service audience validation.
 
-Keep the mapping definition in core so both the policy manager and server authenticators
-can consume it without a dependency from core on server code. At startup,
-`GravitinoEnv` passes the allowed keys to `PolicyManager`. The authenticator
-uses the claim names. For example, a policy refers to `country`, and the validator
-reads `country_code` from the verified token.
+Define both lists in core so the policy manager and authenticators share the same
+rules. At startup, `GravitinoEnv` passes the allowlists to `PolicyManager`. Each
+function checks its own list. When OAuth is enabled, `GET /configs` exposes both
+lists of claim names as JSON arrays. Claim values stay out of that response.
 
-- **User attributes** describe the effective subject. Map only claims that the identity
+- **User attributes** describe the effective subject. Allow only claims that the identity
   provider controls. A signed, user-editable profile field is unsuitable for access decisions.
-- **Request attributes** describe the authenticated call. Use the issuer's verified
+- **Request attributes** describe the authenticated call. Allow `client_id` for the issuer's
   [access-token client ID](https://www.rfc-editor.org/rfc/rfc9068.html#section-2.2).
-  If the issuer documents `azp` as the client ID for its access tokens, configure
-  `client_id=azp` explicitly. Never fall back to another claim, a tool name supplied
-  by the caller, `User-Agent`, or Gravitino's own configured web client ID.
+  If the issuer documents `azp` as its access-token client ID, explicitly allow `azp`
+  and use `request_attribute('azp')`. These are the only supported request claims.
+  Never fall back to a different claim, a caller-supplied header or Gravitino's web client ID.
 
 A shared query engine or MCP gateway using one service credential identifies only that
 client. To distinguish tools behind it, use separate client registrations and preserve
@@ -118,7 +116,7 @@ string comparisons. There is no implicit conversion of numbers, lists, objects o
    configured list, including calls in unselected branches. Reject unknown names before
    saving. Keep parsing independent of any user's claims. Renames and comment edits
    retain their existing behavior.
-2. **Authentication.** The built-in static-key and JWKS validators extract mapped values
+2. **Authentication.** The built-in static-key and JWKS validators extract allowlisted values
    only after verifying the access token's signature, expected issuer, service audience
    and validity period. If either list is enabled, require an explicit expected issuer
    through `gravitino.authenticator.oauth.authority` and enforce it in both validators.
@@ -139,7 +137,7 @@ string comparisons. There is no implicit conversion of numbers, lists, objects o
 
 ```text
 Verified OAuth claims
-  -> UserPrincipal with an immutable snapshot of mapped attributes
+  -> UserPrincipal with an immutable snapshot of allowlisted attributes
   -> existing table authorization and effective tag resolution
   -> IdentityBindingContext for this load
   -> typed constants in the row filter or mask condition
@@ -181,27 +179,26 @@ change. Claim updates take effect with a new validated token and a fresh load.
 
 The proposed change extends the [initial read-restriction design](tag-based-read-restrictions-for-iceberg-rest.md#non-goals).
 It requires no new policy type, metadata migration, REST field or Iceberg expression.
-Existing policies continue to work without attribute mappings. The stable Iceberg runtime
+Existing policies continue to work with empty allowlists. The stable Iceberg runtime
 does not gain restriction enforcement through this proposal.
 
-Upgrade all policy writers and enforcing servers before deploying identical mappings and
+Upgrade all policy writers and enforcing servers before deploying identical allowlists and
 enabling attribute-dependent policies. Older parsers reject the new functions. To roll back,
 replace dependent expressions with equivalent or more restrictive rules before removing
-mappings. A removed mapping makes the corresponding lookup unavailable. Operators must
-review a mapping change as a policy change because it can alter results without editing SQL.
+a claim from an allowlist. Removing a claim makes the corresponding lookup unavailable.
 
 ## Verification plan
 
 - **Parser and policy writes.** Test both examples, wrong arity, dynamic keys, case
-  differences, unknown aliases and changes to unrelated policy metadata.
+  differences, unlisted claims and changes to unrelated policy metadata.
 - **Authentication.** Exercise both JWT validators with and without groups, wrong issuer
   or audience, expired tokens, invalid signatures, forged headers and non-string claims.
   Verify that forwarding and active-role selection preserve the snapshot.
 - **Client identity.** Query as the same user through two OAuth clients and verify
-  the mask selected for each. Repeat with an explicitly mapped `azp`. Verify that a
+  the mask selected for each. Repeat with an explicitly allowed `azp`. Verify that a
   missing client ID fails the load when the policy evaluates `request_attribute('client_id')`.
 - **Conversion.** Exercise the mask table above, missing and oversized values, unselected
-  `CASE` arms, removed mappings and a claim containing a single quote. Verify that no
+  `CASE` arms, removed claims and a claim containing a single quote. Verify that no
   sensitive values enter diagnostics and that existing username and group policies still work.
 - **Iceberg REST and Spark.** Load the same tagged table concurrently as the same user
   with different countries and clients. Check the rows and masked values. Repeat

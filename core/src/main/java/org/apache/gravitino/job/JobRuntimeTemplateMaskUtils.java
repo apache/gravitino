@@ -34,10 +34,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Display-masks credentials before a runtime template is returned by an API, placed on an event, or
- * written to a local-executor INFO log. Sensitive-named keys are replaced with {@link
- * HiddenPropertyMaskUtils#MASKED_VALUE}. This is not encryption: the stored runtime template and
- * the command list / map passed to job execution stay plaintext.
+ * Masks credentials before a runtime template is stored with a job, returned by an API, placed on
+ * an event, or written to a local-executor INFO log. Sensitive-named keys are replaced with {@link
+ * HiddenPropertyMaskUtils#MASKED_VALUE}. This is not encryption: the command list / map passed to
+ * job execution stays plaintext.
  *
  * <p>What {@link #maskSensitiveArguments} masks on a command or argument list:
  *

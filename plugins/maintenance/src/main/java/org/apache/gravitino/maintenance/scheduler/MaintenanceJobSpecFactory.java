@@ -113,7 +113,7 @@ public final class MaintenanceJobSpecFactory {
             MaintenanceJobTemplates.isIcebergMaintenance(policy.policyType()),
             "unsupported policy type %s",
             policy.policyType());
-        MaintenanceJobConfBuilder.ScheduleConf built = jobConfBuilder.build(policy, catalogName);
+        MaintenanceJobConfBuilder.PolicyConf built = jobConfBuilder.build(policy, catalogName);
         if (firstPolicy) {
           updaterOptions = built.updaterOptions();
           if (built.sparkConf() != null && !built.sparkConf().isBlank()) {

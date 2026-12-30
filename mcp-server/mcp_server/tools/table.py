@@ -17,9 +17,11 @@
 
 from fastmcp import Context, FastMCP
 
+from mcp_server.tools.annotations import ADDITIVE, DESTRUCTIVE, READ_ONLY
+
 
 def load_table_tools(mcp: FastMCP):
-    @mcp.tool(tags={"table"})
+    @mcp.tool(tags={"table"}, annotations=READ_ONLY)
     async def get_list_of_tables(
         ctx: Context,
         catalog_name: str,
@@ -76,7 +78,7 @@ def load_table_tools(mcp: FastMCP):
             catalog_name, schema_name
         )
 
-    @mcp.tool(tags={"table"})
+    @mcp.tool(tags={"table"}, annotations=READ_ONLY)
     async def get_table_metadata_details(
         ctx: Context, catalog_name: str, schema_name: str, table_name: str
     ):
@@ -258,7 +260,7 @@ def load_table_tools(mcp: FastMCP):
             catalog_name, schema_name, table_name
         )
 
-    @mcp.tool(tags={"table"})
+    @mcp.tool(tags={"table"}, annotations=ADDITIVE)
     # pylint: disable=too-many-positional-arguments
     async def create_table(
         ctx: Context,
@@ -323,7 +325,7 @@ def load_table_tools(mcp: FastMCP):
             indexes,
         )
 
-    @mcp.tool(tags={"table"})
+    @mcp.tool(tags={"table"}, annotations=DESTRUCTIVE)
     async def alter_table(
         ctx: Context,
         catalog_name: str,
@@ -354,7 +356,7 @@ def load_table_tools(mcp: FastMCP):
             catalog_name, schema_name, table_name, updates
         )
 
-    @mcp.tool(tags={"table"})
+    @mcp.tool(tags={"table"}, annotations=DESTRUCTIVE)
     async def drop_table(
         ctx: Context,
         catalog_name: str,

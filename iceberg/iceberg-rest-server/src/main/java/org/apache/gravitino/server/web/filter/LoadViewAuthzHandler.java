@@ -114,7 +114,7 @@ public class LoadViewAuthzHandler implements AuthorizationHandler {
       IcebergCatalogWrapper catalogWrapper,
       TableIdentifier viewIdentifier,
       NameIdentifier viewId) {
-    IcebergLoadAuthzHandlerHelper.authorizeLoadEntity(
+    IcebergLoadAuthzHandlerHelper.authorizeEntity(
         nameIdentifierMap,
         IcebergLoadAuthzHandlerHelper.resolveExpression(
             authorizationExpression,
@@ -125,7 +125,7 @@ public class LoadViewAuthzHandler implements AuthorizationHandler {
                 .ICEBERG_LOAD_VIEW_EXISTENCE_CHECK_AUTHORIZATION_EXPRESSION),
         () -> catalogWrapper.viewExists(viewIdentifier),
         () -> new NoSuchViewException("View %s not found", viewIdentifier.name()),
-        "view",
+        "load view",
         viewId);
   }
 }
