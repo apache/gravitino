@@ -119,6 +119,16 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
   /** Upper bound (inclusive) of the randomized backoff slept between lost-CAS retries. */
   private static final long REPAIR_RETRY_MAX_BACKOFF_MS = 100;
 
+  private static final Set<String> RESERVED_LANCE_TABLE_PROPERTIES =
+      Set.of(
+          Table.PROPERTY_LOCATION,
+          Table.PROPERTY_TABLE_FORMAT,
+          Table.PROPERTY_EXTERNAL,
+          LanceConstants.LANCE_TABLE_VERSION,
+          LanceConstants.LANCE_TABLE_DECLARED,
+          LANCE_TABLE_REGISTER,
+          LANCE_CREATION_MODE);
+
   public enum CreationMode {
     CREATE,
     EXIST_OK,
@@ -307,6 +317,16 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
   @Override
   public Table alterTable(NameIdentifier ident, TableChange... changes)
       throws NoSuchSchemaException, TableAlreadyExistsException {
+    validateLanceTableChanges(changes);
+    TableChange[] datasetChanges =
+        Arrays.stream(changes)
+            .filter(LanceTableOperations::isLanceDatasetChange)
+            .toArray(TableChange[]::new);
+    if (datasetChanges.length == 0) {
+      // Metadata-only changes (comment and custom properties) are stored in Gravitino's entity
+      // store and do not modify the underlying Lance dataset.
+      return super.alterTable(ident, changes);
+    }
 
     // Hydrate an empty stored schema before changing the dataset. Otherwise this method can write
     // the latest lance.version while leaving columns empty, making that incomplete metadata look
@@ -323,7 +343,7 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
               + ident
               + " because its dataset schema is not initialized or could not be loaded");
     }
-    long version = handleLanceTableChange(loadedTable, changes);
+    long version = handleLanceTableChange(loadedTable, datasetChanges);
     // After making changes to the Lance dataset, we need to update the table metadata in
     // Gravitino. If there's any failure during this process, the code will throw an exception
     // and the update won't be applied in Gravitino.
@@ -1068,6 +1088,13 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
     return changesToApply;
   }
 
+  private static boolean isLanceDatasetChange(TableChange change) {
+    return change instanceof TableChange.AddColumn
+        || change instanceof TableChange.DeleteColumn
+        || change instanceof TableChange.RenameColumn
+        || change instanceof TableChange.AddIndex;
+  }
+
   private static void validateLanceTableChanges(TableChange[] changes) {
     for (TableChange change : changes) {
       if (change instanceof TableChange.AddColumn addColumn) {
@@ -1104,8 +1131,23 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
             fieldName.length == 1,
             "Lance only supports dropping or renaming top-level columns: %s",
             String.join(".", fieldName));
+      } else if (change instanceof TableChange.UpdateComment) {
+        // Metadata-only change persisted in Gravitino's entity store.
+      } else if (change instanceof TableChange.SetProperty setProperty) {
+        Preconditions.checkArgument(
+            !RESERVED_LANCE_TABLE_PROPERTIES.contains(setProperty.getProperty()),
+            "Cannot modify reserved Lance table property: %s",
+            setProperty.getProperty());
+      } else if (change instanceof TableChange.RemoveProperty removeProperty) {
+        Preconditions.checkArgument(
+            !RESERVED_LANCE_TABLE_PROPERTIES.contains(removeProperty.getProperty()),
+            "Cannot modify reserved Lance table property: %s",
+            removeProperty.getProperty());
+      } else if (change instanceof TableChange.RenameTable) {
+        throw new UnsupportedOperationException("Renaming Lance tables is not supported");
       } else if (!(change instanceof TableChange.AddIndex)) {
-        // Currently, only column add/drop/rename and index addition are supported.
+        // Currently, only column add/drop/rename, index addition, comment update, and custom
+        // property changes are supported.
         // TODO: Support change column type once we have a clear knowledge about the means of
         // castTo in Lance.
         throw new UnsupportedOperationException(
