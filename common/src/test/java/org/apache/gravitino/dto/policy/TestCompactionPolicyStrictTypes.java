@@ -33,7 +33,9 @@ class TestCompactionPolicyStrictTypes {
     "maxPartitionNum,7.9",
     "maxPartitionNum,\"50\"",
     "maxPartitionNum,true",
-    "minDataFileMse,1.5",
+    "targetFileSizeBytes,1.5",
+    "targetFileSizeBytes,\"134217728\"",
+    "tolerance,\"0.15\"",
     "minDeleteFileNumber,\"2\"",
     "dataFileMseWeight,0.5",
     "deleteFileNumberWeight,3.0",
@@ -64,6 +66,12 @@ class TestCompactionPolicyStrictTypes {
         "{\"updaterOptions\":{\"metalake\":true}}"
       })
   void rejectNonStringMapEntryValues(String content) {
+    assertRejected(content);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"{\"minDataFileMse\":7}"})
+  void rejectRemovedMinDataFileMse(String content) {
     assertRejected(content);
   }
 

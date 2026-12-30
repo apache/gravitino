@@ -53,7 +53,11 @@ _CONTENT_ROUND_TRIP_CASES = [
         },
         CustomContentDTO,
     ),
-    ("system_iceberg_compaction", {"minDataFileMse": 7}, IcebergCompactionContentDTO),
+    (
+        "system_iceberg_compaction",
+        {"targetFileSizeBytes": 1048576},
+        IcebergCompactionContentDTO,
+    ),
     (
         "system_iceberg_orphan_file_removal",
         {"olderThanDays": 10, "location": "s3://b/t", "dryRun": True},
