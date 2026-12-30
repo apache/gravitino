@@ -19,6 +19,7 @@
 package org.apache.gravitino.catalog;
 
 import static org.apache.gravitino.Entity.EntityType.FILESET;
+import static org.apache.gravitino.Entity.EntityType.FUNCTION;
 import static org.apache.gravitino.Entity.EntityType.SCHEMA;
 import static org.apache.gravitino.catalog.PropertiesMetadataHelpers.validatePropertyForCreate;
 import static org.apache.gravitino.utils.NameIdentifierUtil.getCatalogIdentifier;
@@ -33,6 +34,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.commons.lang3.tuple.Triple;
@@ -56,6 +58,7 @@ import org.apache.gravitino.lock.LockType;
 import org.apache.gravitino.lock.TreeLockUtils;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.FilesetEntity;
+import org.apache.gravitino.meta.FunctionEntity;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.secret.SecretAlterChanges;
 import org.apache.gravitino.secret.SecretBinding;
@@ -241,7 +244,10 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
                             c.doWithSchemaOps(
                                 s -> {
                                   Schema created =
-                                      s.createSchema(ident, comment, updatedProperties);
+                                      mutateSchema(
+                                          c,
+                                          ident,
+                                          () -> s.createSchema(ident, comment, updatedProperties));
                                   createdInCatalog.set(true);
                                   return created;
                                 }),
@@ -507,6 +513,16 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
     }
   }
 
+  private <T> T mutateSchema(
+      CatalogManager.CatalogWrapper wrapper, NameIdentifier ident, Supplier<T> mutation) {
+    // Hive writes the entire database on alter, including its location. Even a catalog
+    // without pushdown can address the same HMS as a Ranger-enabled peer.
+    if ("default".equalsIgnoreCase(ident.name()) && "hive".equals(wrapper.catalog().provider())) {
+      return store.withWarehouseSchemaChange(wrapper.catalog().entity(), mutation);
+    }
+    return mutation.get();
+  }
+
   private Triple<Schema, SchemaChange[], SecretVersionChanges> alterExternalSchemaUnderLock(
       NameIdentifier ident, NameIdentifier catalogIdent, SchemaChange... changes)
       throws NoSuchSchemaException {
@@ -566,7 +582,9 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
       Schema alteredSchema =
           doWithCatalog(
               catalogIdent,
-              c -> c.doWithSchemaOps(s -> s.alterSchema(ident, effectiveChanges)),
+              c ->
+                  c.doWithSchemaOps(
+                      s -> mutateSchema(c, ident, () -> s.alterSchema(ident, effectiveChanges))),
               NoSuchSchemaException.class);
       alterCommitted = true;
       if (schemaEntityForSecrets == null) {
@@ -632,10 +650,23 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
             schemaProperties = new HashMap<>(schemaEntity.properties());
           }
 
+          boolean hasProtectedObjects = !cascade && hasGravitinoOnlyObjects(ident);
+          if (hasProtectedObjects
+              && doWithCatalog(
+                  catalogIdent,
+                  c -> c.doWithSchemaOps(s -> s.schemaExists(ident)),
+                  RuntimeException.class)) {
+            throw new NonEmptySchemaException(
+                "Schema %s contains functions or Semantic Models. Drop them first or use cascade.",
+                ident);
+          }
+
           boolean droppedFromCatalog =
               doWithCatalog(
                   catalogIdent,
-                  c -> c.doWithSchemaOps(s -> s.dropSchema(ident, cascade)),
+                  c ->
+                      c.doWithSchemaOps(
+                          s -> mutateSchema(c, ident, () -> s.dropSchema(ident, cascade))),
                   NonEmptySchemaException.class,
                   RuntimeException.class);
 
@@ -663,20 +694,38 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
             }
           }
 
-          SchemaEntityCleaner.deleteOrphanedSchemaEntities(
-              store,
-              ident,
-              false,
-              schemaIdent ->
-                  doWithCatalog(
-                      catalogIdent,
-                      c -> c.doWithSchemaOps(s -> s.schemaExists(schemaIdent)),
-                      RuntimeException.class));
+          // Deleting an orphaned ancestor would also delete the missing schema's protected objects.
+          if (droppedFromCatalog || !hasProtectedObjects) {
+            SchemaEntityCleaner.deleteOrphanedSchemaEntities(
+                store,
+                ident,
+                false,
+                schemaIdent ->
+                    doWithCatalog(
+                        catalogIdent,
+                        c -> c.doWithSchemaOps(s -> s.schemaExists(schemaIdent)),
+                        RuntimeException.class));
+          }
           if (droppedFromCatalog || droppedFromStore) {
             secretManager.deleteSecretsFromProperties(schemaProperties);
           }
           return droppedFromCatalog || droppedFromStore;
         });
+  }
+
+  private boolean hasGravitinoOnlyObjects(NameIdentifier ident) {
+    Namespace schemaNs =
+        Namespace.of(ident.namespace().level(0), ident.namespace().level(1), ident.name());
+    try {
+      // External catalogs cannot see functions or Semantic Models, including unpublished drafts.
+      return !store.list(schemaNs, FunctionEntity.class, FUNCTION).isEmpty()
+          || !store.listSemanticModelIdentifiers(schemaNs).isEmpty();
+    } catch (NoSuchEntityException e) {
+      return false;
+    } catch (IOException e) {
+      throw new RuntimeException(
+          "Failed to list functions or Semantic Models under schema " + ident, e);
+    }
   }
 
   /**

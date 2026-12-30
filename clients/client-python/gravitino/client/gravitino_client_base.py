@@ -19,6 +19,7 @@ import logging
 import configparser
 import os
 import os.path
+from contextlib import contextmanager, suppress
 
 from gravitino.auth.auth_data_provider import AuthDataProvider
 from gravitino.client.gravitino_metalake import GravitinoMetalake
@@ -67,14 +68,29 @@ class GravitinoClientBase:
         client_version = self.get_client_version().version()
         if client_version is not None:
             new_headers[self.CLIENT_VERSION_HEADER] = client_version.strip()
-        self._rest_client = HTTPClient(
-            uri,
-            auth_data_provider=auth_data_provider,
-            request_headers=new_headers,
-            client_config=client_config,
-        )
-        if check_version and not self._is_version_check_disabled_by_env():
-            self.check_version()
+        self._rest_client = None
+        with self._close_on_init_failure(auth_data_provider):
+            self._rest_client = HTTPClient(
+                uri,
+                auth_data_provider=auth_data_provider,
+                request_headers=new_headers,
+                client_config=client_config,
+            )
+            if check_version and not self._is_version_check_disabled_by_env():
+                self.check_version()
+
+    @contextmanager
+    def _close_on_init_failure(self, provider=None):
+        """Release resources without hiding the original initialization error."""
+        try:
+            yield
+        except BaseException:
+            with suppress(Exception):
+                if self._rest_client is not None:
+                    self._rest_client.close()
+                elif provider is not None:
+                    provider.close()
+            raise
 
     def _is_version_check_disabled_by_env(self) -> bool:
         env_value = os.getenv(self.VERSION_CHECK_DISABLED_ENV)
@@ -97,6 +113,7 @@ class GravitinoClientBase:
         response = self._rest_client.get(
             GravitinoClientBase.API_METALAKES_IDENTIFIER_PATH + encode_string(name),
             error_handler=METALAKE_ERROR_HANDLER,
+            retry_safe=True,
         )
         metalake_response = MetalakeResponse.from_json(
             response.body, infer_missing=True
@@ -147,7 +164,9 @@ class GravitinoClientBase:
         Returns:
             A GravitinoVersion instance representing the version of the Gravitino API.
         """
-        resp = self._rest_client.get("api/version", error_handler=REST_ERROR_HANDLER)
+        resp = self._rest_client.get(
+            "api/version", error_handler=REST_ERROR_HANDLER, retry_safe=True
+        )
         version_response = VersionResponse.from_json(resp.body, infer_missing=True)
         version_response.validate()
 

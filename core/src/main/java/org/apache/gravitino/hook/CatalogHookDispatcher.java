@@ -37,6 +37,7 @@ import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NonEmptyEntityException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.secret.SecretBinding;
 import org.apache.gravitino.secret.SecretReference;
 import org.apache.gravitino.utils.NameIdentifierUtil;
@@ -128,6 +129,14 @@ public class CatalogHookDispatcher implements CatalogDispatcher {
                   return null;
                 });
       }
+    } catch (OptimisticLockException conflict) {
+      // A delayed grant can discover that its original catalog was replaced. A force drop
+      // by name could then delete the replacement along with its newly published grants.
+      LOG.warn(
+          "Catalog creation conflicted during authorization for {}. Check the current catalog before retrying. Skipping rollback by name.",
+          ident,
+          conflict);
+      throw conflict;
     } catch (Exception postHookException) {
       LOG.warn(
           "Failed to execute post hook operations, rolling back catalog " + ident,

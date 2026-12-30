@@ -80,6 +80,12 @@ public class LanceMetadataAuthorizationMethodInterceptor
   protected AuthorizationTarget resolveAuthorizationTarget(
       Method method, AuthorizationExpression annotation, Parameter[] parameters, Object[] args) {
     Optional<String> namespaceId = pathArgument(parameters, args, "id");
+    String delimiter =
+        queryArgument(parameters, args, "delimiter")
+            .orElse(NamespaceWrapper.NAMESPACE_DELIMITER_DEFAULT);
+    if (delimiter.isEmpty()) {
+      throw new InvalidInputException("Delimiter cannot be empty", "", namespaceId.orElse(""));
+    }
     boolean rootNamespace = method.isAnnotationPresent(LanceRootNamespace.class);
     if (rootNamespace) {
       if (namespaceId.isPresent()) {
@@ -97,26 +103,18 @@ public class LanceMetadataAuthorizationMethodInterceptor
                 new IllegalStateException(
                     "An authorized Lance operation must declare @PathParam(\"id\") or "
                         + "@LanceRootNamespace"));
-    String delimiter =
-        queryArgument(parameters, args, "delimiter")
-            .orElse(NamespaceWrapper.NAMESPACE_DELIMITER_DEFAULT);
     // The REST protocol encodes the root as the delimiter itself. Only namespace listing can
     // address that root through an ID; other operations must still reject empty identifiers.
     if (method.getDeclaringClass() == LanceNamespaceOperations.class
         && "listNamespaces".equals(method.getName())
-        && !delimiter.isEmpty()
         && delimiter.equals(targetId)) {
       return new AuthorizationTarget(baseIdentifiers(), Entity.EntityType.METALAKE);
     }
     ObjectIdentifier identifier = ObjectIdentifier.of(targetId, Pattern.quote(delimiter));
-    if (identifier.levels() == 0 || identifier.levels() > maxIdentifierLevels(method)) {
+    if (!acceptsDepth(method, identifier.levels())) {
       throw unsupportedIdentifier(targetId);
     }
 
-    // A Lance identifier carries its depth rather than its kind, so the addressed entity type
-    // follows from the level count: one level is a catalog, two a schema, three a table. An
-    // identifier of the wrong depth for an operation matches no branch of that operation's
-    // expression and is therefore denied rather than silently authorized against another type.
     Map<Entity.EntityType, NameIdentifier> identifiers = baseIdentifiers();
     String catalogName = identifier.levelAtListPos(0);
     identifiers.put(
@@ -140,17 +138,16 @@ public class LanceMetadataAuthorizationMethodInterceptor
     return new AuthorizationTarget(identifiers, Entity.EntityType.TABLE);
   }
 
-  /**
-   * Returns the deepest identifier the given operation can address. Only the table resource accepts
-   * a table identifier; every namespace operation stops at a schema, so a deeper identifier is
-   * rejected as unsupported before any expression sees it. Anything else falls back to the
-   * shallower bound, so a resource added later cannot widen its own reach by omission.
-   *
-   * @param method invoked protocol method
-   * @return the maximum number of levels the operation's identifier may carry
-   */
-  private static int maxIdentifierLevels(Method method) {
-    return isTableOperation(method) ? TABLE_IDENTIFIER_LEVELS : SCHEMA_NAMESPACE_LEVELS;
+  private static boolean acceptsDepth(Method method, int levels) {
+    if (isTableOperation(method)) {
+      return levels == TABLE_IDENTIFIER_LEVELS;
+    }
+    // ListTables addresses a schema even though it is served by the namespace resource.
+    if (method.getDeclaringClass() == LanceNamespaceOperations.class
+        && "listTables".equals(method.getName())) {
+      return levels == SCHEMA_NAMESPACE_LEVELS;
+    }
+    return levels == CATALOG_NAMESPACE_LEVELS || levels == SCHEMA_NAMESPACE_LEVELS;
   }
 
   private static boolean isTableOperation(Method method) {
