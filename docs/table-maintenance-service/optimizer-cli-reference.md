@@ -698,9 +698,11 @@ Expire Snapshots Results:
 
 `builtin-iceberg-remove-orphan-files` scans the table once with Iceberg `SparkActions.deleteOrphanFiles`.
 It lists files in the scan location that are no longer referenced by table metadata, measures each
-path with `table.io()`, and deletes those same paths when `dry_run` is `false`. The standalone
-template and the orphan path of `builtin-iceberg-maintenance-task` share this pass. Direct
-submission and policy-driven submission are both available.
+path with `table.io()`, and deletes those same paths with the table FileIO when `dry_run` is
+`false`. FileIOs that implement `SupportsBulkOperations` use `deleteFiles`; others fall back to
+per-path `deleteFile`. The standalone template and the orphan path of
+`builtin-iceberg-maintenance-task` share this pass. Direct submission and policy-driven submission
+are both available.
 
 | Property   | Value                                                                       |
 | ---------- | --------------------------------------------------------------------------- |

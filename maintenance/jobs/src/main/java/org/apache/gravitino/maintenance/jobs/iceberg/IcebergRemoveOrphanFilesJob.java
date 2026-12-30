@@ -26,6 +26,7 @@ import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableList;
 import java.io.IOException;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -43,6 +44,7 @@ import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.actions.DeleteOrphanFiles;
 import org.apache.iceberg.io.FileIO;
+import org.apache.iceberg.io.SupportsBulkOperations;
 import org.apache.iceberg.io.SupportsPrefixOperations;
 import org.apache.iceberg.spark.actions.DeleteOrphanFilesSparkAction;
 import org.apache.iceberg.spark.actions.SparkActions;
@@ -166,8 +168,8 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
 
   /**
    * Shared cleanup used by the standalone job and the maintenance task. Scans once with {@link
-   * SparkActions#deleteOrphanFiles(Table)}, measures each reported path, then deletes only when
-   * {@code dryRun} is false.
+   * SparkActions#deleteOrphanFiles(Table)}, measures each reported path, then deletes those paths
+   * with the table FileIO only when {@code dryRun} is false.
    */
   static OrphanCleanupResult executeWithMetrics(
       SparkSession spark,
@@ -193,7 +195,7 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
       action.olderThan(olderThanMillis);
     }
     action.usePrefixListing(Boolean.TRUE.equals(resolvedPrefixListing));
-    // Scan only; this job measures sizes and optionally deletes with table.io() afterwards.
+    // Scan only; this job measures sizes first, then deletes with table FileIO bulk ops.
     action.deleteWith(path -> {});
     LOG.info(
         "Scanning Iceberg orphan files for {}.{} location {} dryRun={} prefixListing={}",
@@ -204,17 +206,19 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
         resolvedPrefixListing);
     DeleteOrphanFiles.Result scan = action.execute();
 
+    List<String> orphanPaths = new ArrayList<>();
     long files = 0L;
     long bytes = 0L;
     for (String orphanPath : scan.orphanFileLocations()) {
       files++;
+      orphanPaths.add(orphanPath);
       if (dryRun) {
         LOG.info("Orphan file (dry-run): {}", orphanPath);
       }
       bytes += sizeOf(table, orphanPath);
-      if (!dryRun) {
-        table.io().deleteFile(orphanPath);
-      }
+    }
+    if (!dryRun) {
+      deleteOrphanFiles(table.io(), orphanPaths);
     }
     LOG.info(
         "Orphan file cleanup completed: {} files {}, {} bytes, table {}.{}",
@@ -322,6 +326,28 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
       return Boolean.TRUE;
     }
     return null;
+  }
+
+  /**
+   * Deletes scanned orphan paths with {@code fileIO}. Uses {@link
+   * SupportsBulkOperations#deleteFiles} when the FileIO supports it so object stores keep Iceberg's
+   * batched deletes and Hadoop retries. Otherwise falls back to per-path {@link
+   * FileIO#deleteFile(String)}.
+   *
+   * @param fileIO table FileIO
+   * @param paths orphan paths collected from the scan
+   */
+  @VisibleForTesting
+  static void deleteOrphanFiles(FileIO fileIO, Iterable<String> paths) {
+    Preconditions.checkNotNull(fileIO, "table.io()");
+    Preconditions.checkNotNull(paths, "orphan paths");
+    if (fileIO instanceof SupportsBulkOperations) {
+      ((SupportsBulkOperations) fileIO).deleteFiles(paths);
+      return;
+    }
+    for (String path : paths) {
+      fileIO.deleteFile(path);
+    }
   }
 
   /**

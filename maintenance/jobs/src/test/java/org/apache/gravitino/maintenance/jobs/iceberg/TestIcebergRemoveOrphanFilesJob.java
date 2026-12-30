@@ -29,15 +29,18 @@ import java.io.File;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import org.apache.gravitino.maintenance.jobs.BuiltInJobTemplateProvider;
 import org.apache.gravitino.maintenance.optimizer.common.util.OrphanFileLocationUtils;
 import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
+import org.apache.iceberg.io.BulkDeletionFailureException;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.io.FileInfo;
 import org.apache.iceberg.io.InputFile;
 import org.apache.iceberg.io.OutputFile;
+import org.apache.iceberg.io.SupportsBulkOperations;
 import org.apache.iceberg.io.SupportsPrefixOperations;
 import org.junit.jupiter.api.Test;
 
@@ -105,6 +108,36 @@ public class TestIcebergRemoveOrphanFilesJob {
             .contains("{{prefix_listing:-}}"));
   }
 
+  /**
+   * Verifies bulk FileIO deletes use {@code deleteFiles} instead of per-path {@code deleteFile}.
+   */
+  @Test
+  public void testDeleteOrphanFilesUsesBulkApiWhenSupported() {
+    RecordingBulkFileIO io = new RecordingBulkFileIO();
+    IcebergRemoveOrphanFilesJob.deleteOrphanFiles(io, Arrays.asList("a", "b"));
+    assertEquals(Arrays.asList("a", "b"), io.bulkDeleted);
+    assertTrue(io.singleDeleted.isEmpty());
+  }
+
+  /** Verifies FileIO without bulk support still deletes each scanned path. */
+  @Test
+  public void testDeleteOrphanFilesFallsBackToDeleteFile() {
+    RecordingFileIO io = new RecordingFileIO();
+    IcebergRemoveOrphanFilesJob.deleteOrphanFiles(io, Arrays.asList("a", "b"));
+    assertEquals(Arrays.asList("a", "b"), io.singleDeleted);
+  }
+
+  /** Verifies a bulk delete failure fails the job instead of reporting files as removed. */
+  @Test
+  public void testBulkDeleteFailurePropagates() {
+    RecordingBulkFileIO io = new RecordingBulkFileIO();
+    io.failBulk = true;
+    assertThrows(
+        BulkDeletionFailureException.class,
+        () -> IcebergRemoveOrphanFilesJob.deleteOrphanFiles(io, Collections.singletonList("a")));
+    assertTrue(io.singleDeleted.isEmpty());
+  }
+
   /** Verifies explicit and FileIO-based prefix_listing resolution. */
   @Test
   public void testResolvePrefixListing() {
@@ -135,6 +168,31 @@ public class TestIcebergRemoveOrphanFilesJob {
     @Override
     public void deleteFile(String path) {
       throw new UnsupportedOperationException();
+    }
+  }
+
+  private static class RecordingFileIO extends StubFileIO {
+    final List<String> singleDeleted = new ArrayList<>();
+
+    @Override
+    public void deleteFile(String path) {
+      singleDeleted.add(path);
+    }
+  }
+
+  private static final class RecordingBulkFileIO extends RecordingFileIO
+      implements SupportsBulkOperations {
+    final List<String> bulkDeleted = new ArrayList<>();
+    boolean failBulk;
+
+    @Override
+    public void deleteFiles(Iterable<String> pathsToDelete) {
+      if (failBulk) {
+        throw new BulkDeletionFailureException(1);
+      }
+      for (String path : pathsToDelete) {
+        bulkDeleted.add(path);
+      }
     }
   }
 

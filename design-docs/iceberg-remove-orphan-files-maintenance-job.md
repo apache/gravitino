@@ -437,7 +437,8 @@ implementation:
 3. Call `SparkActions.get(spark).deleteOrphanFiles(table)` with `location`, `olderThan`, and
    `usePrefixListing`. Use a no-op `deleteWith` so the action only reports orphan paths.
 4. For each reported path, measure size with `table.io()`. When `dry_run` is `false`, delete
-   that same path with `table.io()`.
+   the scanned paths with the table FileIO: `SupportsBulkOperations.deleteFiles` when available,
+   otherwise per-path `deleteFile`.
 
 ```java
 DeleteOrphanFilesSparkAction action =
