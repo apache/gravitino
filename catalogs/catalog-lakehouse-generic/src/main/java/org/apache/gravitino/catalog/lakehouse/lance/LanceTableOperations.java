@@ -140,15 +140,15 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
    *
    * <p><b>Zero-column Lance dataset:</b> when the dataset has no columns, Gravitino records the
    * checked dataset version ({@code lance.version}) without modifying stored columns. Subsequent
-   * {@code loadTable} calls skip the dataset open because the stored version acts as a "confirmed
-   * empty" marker. The dataset is re-examined only after the stored version changes (for example
-   * via an explicit {@code alterTable}) or when the mode is switched to {@link #VERSION_CHECK}.
+   * {@code loadTable} calls still inspect the dataset while stored columns remain empty so tables
+   * whose dataset later gains columns (or whose stored columns were lost) can recover, while
+   * skipping redundant metadata writes when the dataset is still empty at the same version.
    */
   public enum SchemaRefreshMode {
     /**
      * Default mode. Refreshes stored columns from the Lance dataset for declared tables ({@code
-     * lance.declared=true}) and for tables whose Gravitino column list is empty. Also repairs
-     * empty-column tables that were registered before their schema was captured.
+     * lance.declared=true}) and for tables whose Gravitino column list is empty, regardless of
+     * whether {@code lance.version} is already set.
      */
     DECLARED_AND_EMPTY,
     /**
@@ -599,16 +599,6 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
     if (!declaredOnly && !emptySchema && refreshMode == SchemaRefreshMode.DECLARED_AND_EMPTY) {
       return table;
     }
-    // Empty-schema table that was already confirmed against a stored version: skip the dataset
-    // open during ordinary loads. An alter must recheck it so an externally initialized schema is
-    // hydrated before the latest dataset version is persisted.
-    if (!forAlter
-        && !declaredOnly
-        && emptySchema
-        && StringUtils.isNotBlank(table.properties().get(LanceConstants.LANCE_TABLE_VERSION))
-        && refreshMode == SchemaRefreshMode.DECLARED_AND_EMPTY) {
-      return table;
-    }
 
     String location = table.properties().get(Table.PROPERTY_LOCATION);
     if (StringUtils.isBlank(location)) {
@@ -644,10 +634,10 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
     }
 
     if (columns.length == 0) {
-      // Dataset is genuinely empty: record the checked version so future DECLARED_AND_EMPTY loads
-      // can skip the dataset open (see the early-return above). Declared tables are excluded
-      // because their lance.declared flag is the authoritative "not yet written" signal.
-      if (!declaredOnly) {
+      // Dataset is genuinely empty: record the checked version only when it changed to avoid
+      // redundant metadata writes. Declared tables are excluded because their lance.declared flag
+      // is the authoritative "not yet written" signal.
+      if (!declaredOnly && isDatasetVersionChanged(table, datasetVersion)) {
         return recordCheckedEmptyVersion(observed, storageOptions, datasetVersion);
       }
       return table;
