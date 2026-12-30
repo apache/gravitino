@@ -174,6 +174,8 @@ List<PartitionStatistics> statistics = orders.supportsPartitionStatistics().list
 </TabItem>
 <TabItem value="python" label="Python">
 
+This example assumes that `orders` is a `Table` object already loaded from the catalog.
+
 ```python
 from gravitino.api.stats.partition_range import PartitionRange
 
