@@ -190,6 +190,34 @@ class TestPolicyDTO(unittest.TestCase):
         )
         self.assertEqual(policy, PolicyDTO.from_json(policy.to_json()))
 
+    def test_scheduled_execution_peers_round_trip(self) -> None:
+        policy = PolicyDTO.from_json(
+            _policy_json(
+                "system_iceberg_compaction",
+                {
+                    "timeTrigger": "0 0 2 * * ?",
+                    "timeZone": "UTC",
+                },
+            )
+        )
+        content = policy.content()
+        self.assertIsInstance(content, IcebergCompactionContentDTO)
+        spec = content.execution_spec()
+        self.assertEqual("0 0 2 * * ?", spec.time_trigger())
+        self.assertEqual("UTC", spec.time_zone())
+        self.assertIsNone(spec.commit_trigger())
+        domain = content.to_domain_content()
+        self.assertEqual(
+            PolicyContents.iceberg_data_compaction(
+                time_trigger="0 0 2 * * ?",
+                time_zone="UTC",
+            ),
+            domain,
+        )
+        restored = PolicyDTO.from_json(policy.to_json())
+        self.assertEqual(policy, restored)
+        self.assertIn('"timeZone": "UTC"', policy.to_json())
+
     def test_orphan_file_removal_round_trip(self) -> None:
         policy = PolicyDTO.from_json(
             _policy_json(
