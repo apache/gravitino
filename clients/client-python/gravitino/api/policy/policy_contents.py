@@ -124,6 +124,7 @@ class PolicyContents:
         sort_order: str | None = None,
         rewrite_options: dict[str, str] | None = None,
         time_trigger: str | None = None,
+        time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
         job_options: dict[str, str] | None = None,
@@ -142,6 +143,7 @@ class PolicyContents:
             rewrite_options,
             PolicyExecutionSpec.of(
                 time_trigger,
+                time_zone,
                 commit_trigger,
                 min_interval_ms,
                 job_options,
@@ -156,6 +158,7 @@ class PolicyContents:
         dry_run: bool | None = None,
         prefix_listing: bool | None = None,
         time_trigger: str | None = None,
+        time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
         job_options: dict[str, str] | None = None,
@@ -170,6 +173,7 @@ class PolicyContents:
             prefix_listing,
             PolicyExecutionSpec.of(
                 time_trigger,
+                time_zone,
                 commit_trigger,
                 min_interval_ms,
                 job_options,
@@ -183,6 +187,7 @@ class PolicyContents:
         spec_id: int | None = None,
         use_caching: bool | None = None,
         time_trigger: str | None = None,
+        time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
         job_options: dict[str, str] | None = None,
@@ -196,6 +201,7 @@ class PolicyContents:
             use_caching,
             PolicyExecutionSpec.of(
                 time_trigger,
+                time_zone,
                 commit_trigger,
                 min_interval_ms,
                 job_options,
@@ -209,6 +215,7 @@ class PolicyContents:
         retain_last: int | None = None,
         stream_results: bool | None = None,
         time_trigger: str | None = None,
+        time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
         job_options: dict[str, str] | None = None,
@@ -222,6 +229,7 @@ class PolicyContents:
             stream_results,
             PolicyExecutionSpec.of(
                 time_trigger,
+                time_zone,
                 commit_trigger,
                 min_interval_ms,
                 job_options,

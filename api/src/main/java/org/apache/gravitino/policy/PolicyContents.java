@@ -149,6 +149,7 @@ public class PolicyContents {
         null,
         null,
         null,
+        null,
         null);
   }
 
@@ -165,6 +166,7 @@ public class PolicyContents {
    * @param sortOrder Iceberg rewrite_data_files top-level sort_order
    * @param rewriteOptions rewrite options forwarded as job.options.*
    * @param timeTrigger optional cron expression
+   * @param timeZone optional IANA time zone; required when {@code timeTrigger} is set
    * @param commitTrigger optional commit-trigger flag
    * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
    * @param jobOptions optional job options
@@ -181,6 +183,7 @@ public class PolicyContents {
       String sortOrder,
       Map<String, String> rewriteOptions,
       @Nullable String timeTrigger,
+      @Nullable String timeZone,
       @Nullable Boolean commitTrigger,
       @Nullable Long minIntervalMs,
       @Nullable Map<String, String> jobOptions,
@@ -195,7 +198,7 @@ public class PolicyContents {
         sortOrder,
         rewriteOptions,
         PolicyExecutionSpec.of(
-            timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
+            timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
   }
 
   /**
@@ -219,7 +222,7 @@ public class PolicyContents {
   public static PolicyContent icebergOrphanFileRemoval(
       long olderThanDays, @Nullable String location, boolean dryRun) {
     return icebergOrphanFileRemoval(
-        olderThanDays, location, dryRun, null, null, null, null, null, null);
+        olderThanDays, location, dryRun, null, null, null, null, null, null, null);
   }
 
   /**
@@ -229,6 +232,7 @@ public class PolicyContents {
    * @param location optional scan location within the table
    * @param dryRun whether to list candidates without deleting them
    * @param timeTrigger optional cron expression
+   * @param timeZone optional IANA time zone; required when {@code timeTrigger} is set
    * @param commitTrigger optional commit-trigger flag (must not be {@code true})
    * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
    * @param jobOptions optional job options
@@ -240,6 +244,7 @@ public class PolicyContents {
       @Nullable String location,
       boolean dryRun,
       @Nullable String timeTrigger,
+      @Nullable String timeZone,
       @Nullable Boolean commitTrigger,
       @Nullable Long minIntervalMs,
       @Nullable Map<String, String> jobOptions,
@@ -250,6 +255,7 @@ public class PolicyContents {
         dryRun,
         null,
         timeTrigger,
+        timeZone,
         commitTrigger,
         minIntervalMs,
         jobOptions,
@@ -264,6 +270,7 @@ public class PolicyContents {
    * @param dryRun whether to list candidates without deleting them
    * @param prefixListing optional Iceberg {@code prefix_listing}; {@code null} leaves auto
    * @param timeTrigger optional cron expression
+   * @param timeZone optional IANA time zone; required when {@code timeTrigger} is set
    * @param commitTrigger optional commit-trigger flag (must not be {@code true})
    * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
    * @param jobOptions optional job options
@@ -276,6 +283,7 @@ public class PolicyContents {
       boolean dryRun,
       @Nullable Boolean prefixListing,
       @Nullable String timeTrigger,
+      @Nullable String timeZone,
       @Nullable Boolean commitTrigger,
       @Nullable Long minIntervalMs,
       @Nullable Map<String, String> jobOptions,
@@ -286,7 +294,7 @@ public class PolicyContents {
         dryRun,
         prefixListing,
         PolicyExecutionSpec.of(
-            timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
+            timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
   }
 
   /**
@@ -313,7 +321,7 @@ public class PolicyContents {
       @Nullable Integer specId,
       @Nullable Boolean useCaching) {
     return icebergRewriteManifests(
-        manifestCountThreshold, specId, useCaching, null, null, null, null, null);
+        manifestCountThreshold, specId, useCaching, null, null, null, null, null, null);
   }
 
   /**
@@ -341,6 +349,7 @@ public class PolicyContents {
    *     evaluation
    * @param useCaching caching option, or null for the Iceberg default
    * @param timeTrigger optional cron expression
+   * @param timeZone optional IANA time zone; required when {@code timeTrigger} is set
    * @param commitTrigger optional commit-trigger flag
    * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
    * @param jobOptions optional job options
@@ -352,6 +361,7 @@ public class PolicyContents {
       @Nullable Integer specId,
       @Nullable Boolean useCaching,
       @Nullable String timeTrigger,
+      @Nullable String timeZone,
       @Nullable Boolean commitTrigger,
       @Nullable Long minIntervalMs,
       @Nullable Map<String, String> jobOptions,
@@ -361,7 +371,7 @@ public class PolicyContents {
         specId,
         useCaching,
         PolicyExecutionSpec.of(
-            timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
+            timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
   }
 
   /**
@@ -384,7 +394,7 @@ public class PolicyContents {
   public static IcebergSnapshotExpirationContent icebergSnapshotExpiration(
       @Nullable Long olderThanDays, @Nullable Long retainLast, @Nullable Boolean streamResults) {
     return icebergSnapshotExpiration(
-        olderThanDays, retainLast, streamResults, null, null, null, null, null);
+        olderThanDays, retainLast, streamResults, null, null, null, null, null, null);
   }
 
   /**
@@ -394,6 +404,7 @@ public class PolicyContents {
    * stays unambiguous.
    *
    * @param timeTrigger optional cron expression
+   * @param timeZone optional IANA time zone; required when {@code timeTrigger} is set
    * @param commitTrigger optional commit-trigger flag
    * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
    * @param jobOptions optional job options
@@ -402,12 +413,21 @@ public class PolicyContents {
    */
   public static PolicyContent icebergSnapshotExpiration(
       @Nullable String timeTrigger,
+      @Nullable String timeZone,
       @Nullable Boolean commitTrigger,
       @Nullable Long minIntervalMs,
       @Nullable Map<String, String> jobOptions,
       @Nullable Map<String, String> updaterOptions) {
     return icebergSnapshotExpiration(
-        null, null, null, timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
+        null,
+        null,
+        null,
+        timeTrigger,
+        timeZone,
+        commitTrigger,
+        minIntervalMs,
+        jobOptions,
+        updaterOptions);
   }
 
   /**
@@ -418,6 +438,7 @@ public class PolicyContents {
    * @param retainLast minimum recent snapshots to keep, or null for the default
    * @param streamResults whether to stream intermediate delete results, or null for the default
    * @param timeTrigger optional cron expression
+   * @param timeZone optional IANA time zone; required when {@code timeTrigger} is set
    * @param commitTrigger optional commit-trigger flag
    * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
    * @param jobOptions optional job options
@@ -429,6 +450,7 @@ public class PolicyContents {
       @Nullable Long retainLast,
       @Nullable Boolean streamResults,
       @Nullable String timeTrigger,
+      @Nullable String timeZone,
       @Nullable Boolean commitTrigger,
       @Nullable Long minIntervalMs,
       @Nullable Map<String, String> jobOptions,
@@ -438,7 +460,7 @@ public class PolicyContents {
         retainLast,
         streamResults,
         PolicyExecutionSpec.of(
-            timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
+            timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
   }
 
   /**

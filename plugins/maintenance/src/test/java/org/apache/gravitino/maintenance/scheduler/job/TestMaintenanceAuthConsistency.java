@@ -100,6 +100,7 @@ class TestMaintenanceAuthConsistency {
                 "",
                 Map.of(),
                 null,
+                null,
                 true,
                 null,
                 jobOptions,
