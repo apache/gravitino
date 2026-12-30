@@ -222,20 +222,6 @@ public final class MaintenanceJobSpecFactory {
   }
 
   /**
-   * Assembles the Spark {@code runJob} map for every task in {@code spec} (cron single-table, cron
-   * snapshot-expiry batch, or commit chain): shared {@code updater_options}/{@code spark_conf} plus
-   * a {@link MaintenanceJobTemplates#TASKS_KEY} JSON array. Each task keeps its own {@code params}
-   * and {@code rules}; procedure arguments are not flattened across tasks.
-   *
-   * <p>{@code action_id} is not set here; {@link
-   * MaintenanceJobConfBuilder#applyActionIdsFromClaims} stamps soft-slot claim ids onto {@code
-   * tasks[]} immediately before {@code runJob}. Commit chains must not list the same policy twice;
-   * batch acquire dedupes policy ids and would otherwise shrink the claim list.
-   *
-   * @param spec schedule spec (non-empty tasks)
-   * @return mutable jobConf (caller resolves secrets)
-   */
-  /**
    * Whether {@code policyType} has nothing to do on a table with no current snapshot.
    *
    * @param policyType {@link Policy.BuiltInType#policyType()}
@@ -278,6 +264,20 @@ public final class MaintenanceJobSpecFactory {
     return new MaintenanceJobSpec(kept, spec.getUpdaterOptions(), spec.getSparkConf());
   }
 
+  /**
+   * Assembles the Spark {@code runJob} map for every task in {@code spec} (cron single-table, cron
+   * snapshot-expiry batch, or commit chain): shared {@code updater_options}/{@code spark_conf} plus
+   * a {@link MaintenanceJobTemplates#TASKS_KEY} JSON array. Each task keeps its own {@code params}
+   * and {@code rules}; procedure arguments are not flattened across tasks.
+   *
+   * <p>{@code action_id} is not set here; {@link
+   * MaintenanceJobConfBuilder#applyActionIdsFromClaims} stamps soft-slot claim ids onto {@code
+   * tasks[]} immediately before {@code runJob}. Commit chains must not list the same policy twice;
+   * batch acquire dedupes policy ids and would otherwise shrink the claim list.
+   *
+   * @param spec schedule spec (non-empty tasks)
+   * @return mutable jobConf (caller resolves secrets)
+   */
   public static Map<String, String> jobConfForSpec(MaintenanceJobSpec spec) {
     Preconditions.checkNotNull(spec, "spec");
     List<Task> tasks = spec.getTasks();
