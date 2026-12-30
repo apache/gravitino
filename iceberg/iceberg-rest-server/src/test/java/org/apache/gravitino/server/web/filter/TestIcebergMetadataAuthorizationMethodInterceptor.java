@@ -145,6 +145,32 @@ public class TestIcebergMetadataAuthorizationMethodInterceptor {
   }
 
   @ParameterizedTest
+  @ValueSource(strings = {"", "default_catalog", "default_catalog/"})
+  void testDefaultCatalogAliasIsAuthorizedAsConfiguredCatalog(String catalogParam)
+      throws Exception {
+    // The dynamic provider executes the alias on the configured default catalog, so privileges must
+    // be checked there and not on a user-created catalog that is named "default_catalog".
+    Method method =
+        TestOperations.class.getMethod(
+            "testTableOperation", String.class, String.class, String.class);
+
+    Map<Entity.EntityType, NameIdentifier> identifiers =
+        new IcebergMetadataAuthorizationMethodInterceptor()
+            .extractNameIdentifierFromParameters(
+                method.getParameters(), new Object[] {catalogParam, TEST_SCHEMA, "tbl"});
+
+    assertEquals(
+        NameIdentifierUtil.ofCatalog(TEST_METALAKE, TEST_CATALOG),
+        identifiers.get(Entity.EntityType.CATALOG));
+    assertEquals(
+        NameIdentifierUtil.ofSchema(TEST_METALAKE, TEST_CATALOG, TEST_SCHEMA),
+        identifiers.get(Entity.EntityType.SCHEMA));
+    assertEquals(
+        NameIdentifierUtil.ofTable(TEST_METALAKE, TEST_CATALOG, TEST_SCHEMA, "tbl"),
+        identifiers.get(Entity.EntityType.TABLE));
+  }
+
+  @ParameterizedTest
   @ValueSource(strings = {"table.with.dots", "table%2Ewith%2Edots", "table%2ewith%2edots"})
   void testLoadDottedTableReturnsBadRequestDuringAuthorization(String table) throws Throwable {
     IcebergCatalogWrapperManager wrapperManager = Mockito.mock(IcebergCatalogWrapperManager.class);

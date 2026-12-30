@@ -32,7 +32,6 @@ import javax.ws.rs.HttpMethod;
 import javax.ws.rs.core.UriInfo;
 import org.aopalliance.intercept.MethodInterceptor;
 import org.aopalliance.intercept.MethodInvocation;
-import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.NameIdentifier;
@@ -127,9 +126,9 @@ public class IcebergMetadataAuthorizationMethodInterceptor
           case CATALOG:
             // A path prefix ends with '/'; the config endpoint's warehouse is a plain catalog name.
             catalog =
-                StringUtils.isBlank(value) || value.endsWith("/")
+                value.endsWith("/")
                     ? IcebergRESTUtils.getCatalogName(value)
-                    : value;
+                    : IcebergRESTUtils.resolveCatalogName(value);
             if (catalog.contains(".")) {
               // CatalogNormalizeDispatcher rejects dots when creating or renaming catalogs.
               throw new BadRequestException(
