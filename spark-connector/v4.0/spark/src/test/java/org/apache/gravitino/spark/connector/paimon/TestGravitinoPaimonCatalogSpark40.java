@@ -20,11 +20,12 @@ package org.apache.gravitino.spark.connector.paimon;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
@@ -42,8 +43,10 @@ import org.apache.gravitino.authorization.Privilege;
 import org.apache.gravitino.client.GravitinoClient;
 import org.apache.gravitino.credential.Credential;
 import org.apache.gravitino.credential.S3SecretKeyCredential;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Table;
+import org.apache.gravitino.rel.TableCatalog;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
@@ -51,12 +54,15 @@ import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.spark.connector.catalog.GravitinoCatalogManager;
 import org.apache.paimon.spark.SparkCatalog;
 import org.apache.paimon.spark.extensions.PaimonSparkSessionExtensions;
+import org.apache.paimon.spark.procedure.Procedure;
 import org.apache.spark.SparkConf;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.RowFactory;
 import org.apache.spark.sql.SparkSession;
+import org.apache.spark.sql.catalyst.expressions.GenericInternalRow;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.util.CaseInsensitiveStringMap;
+import org.apache.spark.unsafe.types.UTF8String;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -160,16 +166,47 @@ public class TestGravitinoPaimonCatalogSpark40 {
               spark.sessionState().catalogManager().catalog("gp"));
       assertInstanceOf(
           SparkPaimonTable.class, wrapper.loadTable(Identifier.of(new String[] {"db"}, "records")));
-      assertNotNull(wrapper.loadProcedure(Identifier.of(new String[] {"sys"}, "compact")));
+      assertThrows(
+          UnsupportedOperationException.class,
+          () -> wrapper.loadProcedure(Identifier.of(new String[] {"sys"}, "compact_database")));
+      Procedure compact = wrapper.loadProcedure(Identifier.of(new String[] {"sys"}, "compact"));
+      NameIdentifier target = NameIdentifier.of("db", "records");
+      Set<Privilege.Name> writePrivilege = Set.of(Privilege.Name.MODIFY_TABLE);
+      TableCatalog tableCatalog = catalog.asTableCatalog();
+      clearInvocations(tableCatalog);
+      when(tableCatalog.loadTable(target, writePrivilege))
+          .thenThrow(new ForbiddenException("write permission required"))
+          .thenReturn(table);
+
+      assertThrows(
+          ForbiddenException.class,
+          () ->
+              compact.call(
+                  new GenericInternalRow(new Object[] {UTF8String.fromString("db.records")})));
+      verify(tableCatalog).loadTable(target, writePrivilege);
+      clearInvocations(tableCatalog);
+
+      Procedure cleanup =
+          wrapper.loadProcedure(Identifier.of(new String[] {"sys"}, "remove_orphan_files"));
+      when(tableCatalog.loadTable(target, writePrivilege))
+          .thenThrow(new ForbiddenException("write permission required"))
+          .thenReturn(table);
+      assertThrows(
+          ForbiddenException.class,
+          () ->
+              cleanup.call(
+                  new GenericInternalRow(new Object[] {UTF8String.fromString("db.records")})));
+      verify(tableCatalog).loadTable(target, writePrivilege);
+      clearInvocations(tableCatalog);
+
       spark.sql("CALL gp.sys.compact(table => 'db.records')").collectAsList();
+      verify(tableCatalog).loadTable(target, writePrivilege);
       assertEquals(expected, spark.sql(query).collectAsList());
       assertEquals(
           expected,
           spark.sql("SELECT id, value FROM backend.db.records ORDER BY id").collectAsList());
       verify(catalog.asTableCatalog(), atLeastOnce())
           .loadTable(NameIdentifier.of("db", "records"), Set.of(Privilege.Name.SELECT_TABLE));
-      verify(catalog.asTableCatalog(), atLeastOnce())
-          .loadTable(NameIdentifier.of("db", "records"), Set.of(Privilege.Name.MODIFY_TABLE));
     } finally {
       spark.stop();
       SparkSession.clearActiveSession();

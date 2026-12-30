@@ -20,15 +20,18 @@
 package org.apache.gravitino.spark.connector.paimon;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.ImmutableSet;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.authorization.Privilege;
 import org.apache.gravitino.catalog.lakehouse.paimon.PaimonConstants;
 import org.apache.gravitino.catalog.lakehouse.paimon.PaimonPropertiesUtils;
 import org.apache.gravitino.credential.CredentialPropertyUtils;
@@ -52,11 +55,15 @@ import org.apache.paimon.catalog.Catalog;
 import org.apache.paimon.spark.SparkCatalog;
 import org.apache.paimon.spark.SparkProcedures;
 import org.apache.paimon.spark.SparkTable;
+import org.apache.paimon.spark.SparkUtils;
 import org.apache.paimon.spark.analysis.NoSuchProcedureException;
 import org.apache.paimon.spark.catalog.ProcedureCatalog;
 import org.apache.paimon.spark.catalog.WithPaimonCatalog;
 import org.apache.paimon.spark.procedure.Procedure;
 import org.apache.paimon.spark.procedure.ProcedureBuilder;
+import org.apache.paimon.spark.procedure.ProcedureParameter;
+import org.apache.spark.sql.SparkSession;
+import org.apache.spark.sql.catalyst.InternalRow;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.Table;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
@@ -66,6 +73,7 @@ import org.apache.spark.sql.connector.expressions.IdentityTransform;
 import org.apache.spark.sql.connector.expressions.SortedBucketTransform;
 import org.apache.spark.sql.connector.expressions.Transform;
 import org.apache.spark.sql.internal.SQLConf;
+import org.apache.spark.sql.types.DataTypes;
 import org.apache.spark.sql.types.StructField;
 import org.apache.spark.sql.types.StructType;
 import org.apache.spark.sql.util.CaseInsensitiveStringMap;
@@ -73,11 +81,14 @@ import org.apache.spark.sql.util.CaseInsensitiveStringMap;
 public class GravitinoPaimonCatalog extends BaseCatalog
     implements ProcedureCatalog, WithPaimonCatalog {
 
+  private static final String PRIMARY_KEY_INDEX_NAME = "PAIMON_PRIMARY_KEY_INDEX";
+
+  private static final Set<String> SINGLE_TABLE_WRITE_PROCEDURES =
+      ImmutableSet.of("compact", "remove_orphan_files");
+
   // Whether the Paimon catalog uses the Hive backend, the only Paimon backend that can create
   // format tables.
   private boolean hiveBackend;
-
-  private static final String PRIMARY_KEY_INDEX_NAME = "PAIMON_PRIMARY_KEY_INDEX";
 
   /**
    * Creates Paimon table metadata with structured primary keys and bucket distribution.
@@ -245,9 +256,9 @@ public class GravitinoPaimonCatalog extends BaseCatalog
   }
 
   /**
-   * Exposes the underlying Paimon catalog. Paimon procedures that work on the catalog rather than
-   * on a single loaded table, such as {@code remove_orphan_files}, {@code repair} or {@code
-   * compact_database}, cast the catalog they are called on to {@link WithPaimonCatalog}.
+   * Exposes the underlying Paimon catalog used by the {@code remove_orphan_files} procedure.
+   *
+   * @return the underlying Paimon catalog
    */
   @Override
   public Catalog paimonCatalog() {
@@ -264,20 +275,87 @@ public class GravitinoPaimonCatalog extends BaseCatalog
   }
 
   /**
-   * Procedures will validate the equality of the catalog registered to Spark catalogManager and the
-   * catalog passed to {@code ProcedureBuilder} which invokes {@code loadProcedure()}. To meet the
-   * requirement, override the method to pass {@code GravitinoPaimonCatalog} to the {@code
-   * ProcedureBuilder} instead of the internal spark catalog.
+   * Loads a Paimon procedure whose table can be checked against Gravitino write permissions.
+   *
+   * @param identifier the procedure identifier in the system namespace
+   * @return a procedure that authorizes the target table before executing
+   * @throws NoSuchProcedureException if the procedure does not exist
    */
   @Override
   public Procedure loadProcedure(Identifier identifier) throws NoSuchProcedureException {
-    if (Catalog.SYSTEM_DATABASE_NAME.equals(identifier.namespace()[0])) {
-      ProcedureBuilder builder = SparkProcedures.newBuilder(identifier.name());
-      if (builder != null) {
-        return builder.withTableCatalog(this).build();
-      }
+    if (identifier.namespace().length != 1
+        || !Catalog.SYSTEM_DATABASE_NAME.equals(identifier.namespace()[0])) {
+      throw new NoSuchProcedureException(identifier);
     }
-    throw new NoSuchProcedureException(identifier);
+    String name = identifier.name().toLowerCase(Locale.ROOT);
+    ProcedureBuilder builder = SparkProcedures.newBuilder(name);
+    if (builder == null) {
+      throw new NoSuchProcedureException(identifier);
+    }
+    if (!SINGLE_TABLE_WRITE_PROCEDURES.contains(name)) {
+      throw new UnsupportedOperationException(
+          "Gravitino does not support authorization for Paimon procedure " + name);
+    }
+    // Paimon validates the catalog's identity when it resolves the procedure's target.
+    Procedure procedure = builder.withTableCatalog(this).build();
+    ProcedureParameter[] parameters = procedure.parameters();
+    Preconditions.checkState(
+        parameters.length > 0
+            && "table".equals(parameters[0].name())
+            && parameters[0].required()
+            && DataTypes.StringType.equals(parameters[0].dataType()),
+        "Paimon procedure %s must have a required table parameter first",
+        name);
+    return new Procedure() {
+      @Override
+      public ProcedureParameter[] parameters() {
+        return parameters;
+      }
+
+      @Override
+      public StructType outputType() {
+        return procedure.outputType();
+      }
+
+      @Override
+      public InternalRow[] call(InternalRow arguments) {
+        Preconditions.checkArgument(!arguments.isNullAt(0), "A Paimon procedure requires a table");
+        authorizeProcedureTable(name, arguments.getString(0));
+        return procedure.call(arguments);
+      }
+
+      @Override
+      public String description() {
+        return procedure.description();
+      }
+    };
+  }
+
+  private void authorizeProcedureTable(String procedure, String table) {
+    Preconditions.checkArgument(
+        !table.endsWith(".*"), "A Gravitino Paimon procedure requires a single table");
+    SparkUtils.CatalogAndIdentifier target =
+        SparkUtils.catalogAndIdentifier("table", SparkSession.active(), table, this);
+    Identifier ident = target.identifier();
+    Preconditions.checkArgument(
+        target.catalog() == this && !"*".equals(ident.name()),
+        "A Gravitino Paimon procedure requires a single table in catalog %s",
+        name());
+    String database = getDatabase(ident);
+    if ("remove_orphan_files".equals(procedure)) {
+      // This procedure also resolves the Spark identifier through Paimon's native catalog.
+      org.apache.paimon.catalog.Identifier nativeTable =
+          org.apache.paimon.catalog.Identifier.fromString(ident.toString());
+      Preconditions.checkArgument(
+          database.equals(nativeTable.getDatabaseName())
+              && ident.name().equals(nativeTable.getObjectName()),
+          "Paimon cleanup must resolve the same table as Gravitino authorization");
+    }
+    gravitinoCatalog()
+        .asTableCatalog()
+        .loadTable(
+            NameIdentifier.of(database, ident.name()),
+            ImmutableSet.of(Privilege.Name.MODIFY_TABLE));
   }
 
   private static String[] parseColumns(

@@ -35,6 +35,8 @@ The Paimon runtime is optional for applications that do not use this catalog.
   - Supports primary keys and bucket options through `TBLPROPERTIES`.
   - Supports fixed buckets through `CLUSTERED BY ... INTO ... BUCKETS`.
   - Doesn't support sort orders.
+- For Hive-backed format tables, use ORC, Parquet, CSV, or JSON. Spark 4.0's Paimon runtime also recognizes `text`, which the Gravitino Hive backend does not support.
+- Single-table `compact` and `remove_orphan_files` procedures require `MODIFY_TABLE` on the target table.
 - `DROP TABLE`
 - `ALTER TABLE`
 - `LIST TABLE`
@@ -45,7 +47,7 @@ The Paimon runtime is optional for applications that do not use this catalog.
 - `PARTITION MANAGEMENT`, such as `LIST PARTITIONS`, `ALTER TABLE ... DROP PARTITION ...`
 
 :::info
-Only supports Paimon FilesystemCatalog on HDFS now.
+The Paimon FilesystemCatalog uses HDFS.
 :::
 
 #### Unsupported Operations
@@ -55,10 +57,10 @@ Only supports Paimon FilesystemCatalog on HDFS now.
 - Row Level operations, such as `MERGE INTO`, `DELETE`, `UPDATE`, `TRUNCATE`
 - Metadata tables, such as `{paimon_catalog}.{paimon_database}.{paimon_table}$snapshots`
 - Other Paimon extension SQLs, such as `Tag`
-- Call Statements
+- Call statements other than single-table `compact` and `remove_orphan_files`
 - View
 - Time Travel
-- Hive and Jdbc backend, and Object Storage for FilesystemCatalog
+- JDBC backend and object storage for FilesystemCatalog
 
 ## SQL Example
 

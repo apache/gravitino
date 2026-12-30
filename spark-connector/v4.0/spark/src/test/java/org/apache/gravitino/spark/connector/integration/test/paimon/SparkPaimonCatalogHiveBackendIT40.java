@@ -26,6 +26,19 @@ import org.junit.jupiter.api.Test;
 public class SparkPaimonCatalogHiveBackendIT40 extends SparkPaimonCatalogHiveBackendIT {
 
   @Test
+  void testHiveBackendRejectsTextFormatFromNewerSparkRuntime() {
+    String tableName = "test_text_format_on_older_hive_backend";
+    dropTableIfExists(tableName);
+    UnsupportedOperationException failure =
+        Assertions.assertThrows(
+            UnsupportedOperationException.class,
+            () -> sql("CREATE TABLE " + tableName + " (value STRING) USING text"));
+    Assertions.assertEquals(
+        "Gravitino's Paimon Hive backend does not support format text", failure.getMessage());
+    Assertions.assertFalse(tableExists(tableName));
+  }
+
+  @Test
   void testCatalogClassName() {
     String catalogClass =
         getSparkSession()

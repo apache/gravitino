@@ -20,9 +20,11 @@
 package org.apache.gravitino.spark.connector.paimon;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.ImmutableSet;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.catalog.lakehouse.paimon.PaimonConstants;
 import org.apache.gravitino.catalog.lakehouse.paimon.PaimonPropertiesUtils;
@@ -31,6 +33,9 @@ import org.apache.paimon.spark.SparkSource;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
 
 public class PaimonPropertiesConverter implements PropertiesConverter {
+
+  // The Gravitino Hive backend uses Paimon 1.2, even when Spark uses a newer Paimon runtime.
+  private static final Set<String> HIVE_FORMATS = ImmutableSet.of("orc", "parquet", "csv", "json");
 
   public static class PaimonPropertiesConverterHolder {
     private static final PaimonPropertiesConverter INSTANCE = new PaimonPropertiesConverter();
@@ -71,10 +76,10 @@ public class PaimonPropertiesConverter implements PropertiesConverter {
   /**
    * Converts the Spark table properties of a table created in a Paimon catalog with the Hive
    * backend, the only Paimon backend that can create format tables. It follows Paimon's own
-   * SparkCatalog: a provider from the USING clause that Paimon supports as a format table format
-   * ({@code SparkSource.FORMAT_NAMES}, which depends on the Paimon version) makes a format table of
-   * that format; any other provider, "paimon" or no provider keeps a Paimon table; and LOCATION
-   * becomes the Paimon table path. Other backends keep the properties as they are.
+   * SparkCatalog when both the Spark runtime and the Gravitino Hive backend support the format. A
+   * format supported only by the Spark runtime is rejected before contacting the server. An
+   * unrecognized provider, "paimon", or an absent provider keeps a Paimon table. LOCATION becomes
+   * the Paimon table path. Other backends keep the properties as they are.
    *
    * @param properties the Spark table properties, already converted by {@link
    *     #toGravitinoTableProperties(Map)}.
@@ -91,6 +96,13 @@ public class PaimonPropertiesConverter implements PropertiesConverter {
           PaimonPropertiesConstants.PAIMON_TABLE_TYPE_FORMAT_TABLE);
       tableProperties.put(
           PaimonPropertiesConstants.PAIMON_FILE_FORMAT, provider.toLowerCase(Locale.ROOT));
+    }
+    String format = tableProperties.get(PaimonPropertiesConstants.PAIMON_FILE_FORMAT);
+    if (PaimonPropertiesConstants.PAIMON_TABLE_TYPE_FORMAT_TABLE.equals(
+            tableProperties.get(PaimonPropertiesConstants.PAIMON_TABLE_TYPE))
+        && (format == null || !HIVE_FORMATS.contains(format.toLowerCase(Locale.ROOT)))) {
+      throw new UnsupportedOperationException(
+          "Gravitino's Paimon Hive backend does not support format " + format);
     }
     String location = tableProperties.remove(TableCatalog.PROP_LOCATION);
     if (StringUtils.isNotBlank(location)) {
