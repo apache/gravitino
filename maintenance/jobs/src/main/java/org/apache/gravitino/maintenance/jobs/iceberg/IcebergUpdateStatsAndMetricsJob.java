@@ -63,7 +63,7 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
 
   private static final String NAME =
       JobTemplateProvider.BUILTIN_NAME_PREFIX + "iceberg-update-stats";
-  private static final String VERSION = "v7";
+  private static final String VERSION = "v8";
   private static final String DEFAULT_STATISTICS_UPDATER = "gravitino-statistics-updater";
   private static final String DEFAULT_METRICS_UPDATER = "gravitino-metrics-updater";
   private static final long SMALL_FILE_THRESHOLD_BYTES = 32L * 1024 * 1024;
@@ -394,6 +394,10 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
     return "COUNT(*) AS `file-number`, "
         + "SUM(CASE WHEN content = 0 THEN 1 ELSE 0 END) AS `data-file-number`, "
         + "SUM(CASE WHEN content = 0 THEN file_size_in_bytes ELSE 0 END) AS `data-total-size`, "
+        + "SUM(CASE WHEN content = 0 AND file_size_in_bytes < "
+        + SMALL_FILE_THRESHOLD_BYTES
+        + " THEN 1 ELSE 0 END) AS `data-small-number`, "
+        + "AVG(CASE WHEN content = 0 THEN file_size_in_bytes END) AS `data-avg-size`, "
         + "SUM(CASE WHEN "
         + rewriteEligible
         + " THEN 1 ELSE 0 END) AS `rewrite-file-number`, "
@@ -445,6 +449,14 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
         new StatisticEntryImpl<>(
             CUSTOM_STAT_PREFIX + "data-total-size",
             StatisticValues.longValue(toLongValue(row, "data-total-size"))));
+    statistics.add(
+        new StatisticEntryImpl<>(
+            CUSTOM_STAT_PREFIX + "data-small-number",
+            StatisticValues.longValue(toLongValue(row, "data-small-number"))));
+    statistics.add(
+        new StatisticEntryImpl<>(
+            CUSTOM_STAT_PREFIX + "data-avg-size",
+            StatisticValues.doubleValue(toDoubleValue(row, "data-avg-size"))));
     statistics.add(
         new StatisticEntryImpl<>(
             CUSTOM_STAT_PREFIX + "rewrite-file-number",

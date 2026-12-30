@@ -86,13 +86,15 @@ public class TestIcebergUpdateStatsJobWithSpark {
   private static final String JOB_TEMPLATE_NAME = "builtin-iceberg-update-stats";
   private static final String SPARK_CATALOG_NAME = "rest_catalog";
   private static final String METALAKE_NAME = "test";
-  private static final int EXPECTED_METRIC_COUNT_PER_SCOPE = 12;
+  private static final int EXPECTED_METRIC_COUNT_PER_SCOPE = 14;
   private static final Set<String> EXPECTED_METRIC_NAMES =
       new HashSet<>(
           Arrays.asList(
               "custom-file-number",
               "custom-data-file-number",
               "custom-data-total-size",
+              "custom-data-small-number",
+              "custom-data-avg-size",
               "custom-rewrite-file-number",
               "custom-rewrite-total-size",
               "custom-position-delete-file-number",
@@ -329,7 +331,7 @@ public class TestIcebergUpdateStatsJobWithSpark {
 
     assertEquals(NameIdentifier.of(catalogName, "db", "non_partitioned"), updater.tableIdentifier);
     assertNotNull(updater.tableStatistics);
-    assertEquals(12, updater.tableStatistics.size());
+    assertEquals(14, updater.tableStatistics.size());
     assertTrue(updater.partitionStatistics.isEmpty());
 
     Map<String, Object> stats =
@@ -337,6 +339,8 @@ public class TestIcebergUpdateStatsJobWithSpark {
             .collect(Collectors.toMap(StatisticEntry::name, stat -> stat.value().value()));
     assertTrue((Long) stats.get("custom-file-number") > 0L);
     assertTrue((Long) stats.get("custom-data-file-number") > 0L);
+    assertTrue((Long) stats.get("custom-data-small-number") >= 0L);
+    assertTrue((Double) stats.get("custom-data-avg-size") >= 0D);
     assertTrue((Long) stats.get("custom-rewrite-file-number") >= 0L);
     assertTrue((Long) stats.get("custom-rewrite-total-size") >= 0L);
     assertTrue((Long) stats.get("custom-delete-file-number") >= 0L);
@@ -440,7 +444,7 @@ public class TestIcebergUpdateStatsJobWithSpark {
         "db.non_partitioned",
         IdentifierUtils.DEFAULT_SCHEMA_SEPARATOR);
 
-    assertEquals(12, metricsUpdater.tableMetrics.size());
+    assertEquals(14, metricsUpdater.tableMetrics.size());
     assertTrue(
         metricsUpdater.tableMetrics.stream()
             .allMatch(metric -> metric.scope() == DataScope.Type.TABLE));
@@ -467,9 +471,9 @@ public class TestIcebergUpdateStatsJobWithSpark {
     assertEquals(
         NameIdentifier.of(catalogName, "db", "non_partitioned"), statisticsUpdater.tableIdentifier);
     assertNotNull(statisticsUpdater.tableStatistics);
-    assertEquals(12, statisticsUpdater.tableStatistics.size());
+    assertEquals(14, statisticsUpdater.tableStatistics.size());
 
-    assertEquals(12, metricsUpdater.tableMetrics.size());
+    assertEquals(14, metricsUpdater.tableMetrics.size());
     assertTrue(
         metricsUpdater.tableMetrics.stream()
             .allMatch(metric -> metric.scope() == DataScope.Type.TABLE));
@@ -518,7 +522,7 @@ public class TestIcebergUpdateStatsJobWithSpark {
         List<MetricPoint> partitionMetrics =
             repository.getMetrics(
                 DataScope.forPartition(identifier, partitionPath), now - 300, now + 300);
-        assertEquals(12, partitionMetrics.size());
+        assertEquals(14, partitionMetrics.size());
       } finally {
         repository.close();
       }

@@ -117,6 +117,18 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   public static final String DATA_TOTAL_SIZE_METRIC = "custom-data-total-size";
 
   /**
+   * Metric name for data files smaller than 32 MiB. Inventory metric; not used by the default
+   * trigger.
+   */
+  public static final String DATA_SMALL_NUMBER_METRIC = "custom-data-small-number";
+
+  /**
+   * Metric name for average data file size in bytes. Inventory metric; not used by the default
+   * trigger.
+   */
+  public static final String DATA_AVG_SIZE_METRIC = "custom-data-avg-size";
+
+  /**
    * Metric name for data files Iceberg {@code rewrite_data_files} would select by size. Used by the
    * default compaction {@code trigger-expr}.
    */

@@ -26,11 +26,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import org.apache.gravitino.job.JobTemplateProvider;
 import org.apache.gravitino.job.SparkJobTemplate;
+import org.apache.gravitino.maintenance.optimizer.api.common.StatisticEntry;
 import org.apache.gravitino.maintenance.optimizer.common.conf.OptimizerConfig;
 import org.apache.gravitino.maintenance.optimizer.common.util.GravitinoClientUtils;
+import org.apache.spark.sql.catalyst.expressions.GenericRowWithSchema;
+import org.apache.spark.sql.types.DataTypes;
+import org.apache.spark.sql.types.StructType;
 import org.junit.jupiter.api.Test;
 
 public class TestIcebergUpdateStatsJob {
@@ -43,7 +49,7 @@ public class TestIcebergUpdateStatsJob {
     assertNotNull(template);
     assertEquals("builtin-iceberg-update-stats", template.name());
     assertTrue(template.name().matches(JobTemplateProvider.BUILTIN_NAME_PATTERN));
-    assertEquals("v7", template.customFields().get(JobTemplateProvider.PROPERTY_VERSION_KEY));
+    assertEquals("v8", template.customFields().get(JobTemplateProvider.PROPERTY_VERSION_KEY));
   }
 
   @Test
@@ -119,6 +125,10 @@ public class TestIcebergUpdateStatsJob {
     assertTrue(tableSql.contains("AS `data-file-mse`"));
     assertTrue(tableSql.contains("AS `data-file-number`"));
     assertTrue(tableSql.contains("AS `data-total-size`"));
+    assertTrue(tableSql.contains("AS `data-small-number`"));
+    assertTrue(tableSql.contains("AS `data-avg-size`"));
+    assertTrue(tableSql.contains("content = 0 AND file_size_in_bytes < 33554432"));
+    assertTrue(tableSql.contains("AVG(CASE WHEN content = 0 THEN file_size_in_bytes END)"));
     assertTrue(tableSql.contains("AS `rewrite-file-number`"));
     assertTrue(tableSql.contains("AS `rewrite-total-size`"));
     assertTrue(tableSql.contains("AS `delete-file-number`"));
@@ -132,6 +142,8 @@ public class TestIcebergUpdateStatsJob {
     assertTrue(partitionSql.startsWith("SELECT partition"));
     assertTrue(partitionSql.contains("file_size_in_bytes < 33554432"));
     assertTrue(partitionSql.contains("134217728 - LEAST(134217728, file_size_in_bytes)"));
+    assertTrue(partitionSql.contains("AS `data-small-number`"));
+    assertTrue(partitionSql.contains("AS `data-avg-size`"));
     assertTrue(partitionSql.contains("AS `rewrite-file-number`"));
     assertTrue(partitionSql.contains("file_size_in_bytes < 100663296"));
     assertTrue(partitionSql.contains("file_size_in_bytes > 241591910"));
@@ -150,6 +162,42 @@ public class TestIcebergUpdateStatsJob {
     assertEquals(
         268435456L,
         IcebergJobUtils.resolveTargetFileSizeBytes("{\"target-file-size-bytes\":\"268435456\"}"));
+  }
+
+  @Test
+  public void testToStatisticsIncludesDataOnlySmallAndAvgMetrics() {
+    StructType schema =
+        new StructType()
+            .add("file-number", DataTypes.LongType)
+            .add("data-file-number", DataTypes.LongType)
+            .add("data-total-size", DataTypes.LongType)
+            .add("data-small-number", DataTypes.LongType)
+            .add("data-avg-size", DataTypes.DoubleType)
+            .add("rewrite-file-number", DataTypes.LongType)
+            .add("rewrite-total-size", DataTypes.LongType)
+            .add("position-delete-file-number", DataTypes.LongType)
+            .add("equality-delete-file-number", DataTypes.LongType)
+            .add("delete-file-number", DataTypes.LongType)
+            .add("small-file-number", DataTypes.LongType)
+            .add("data-file-mse", DataTypes.DoubleType)
+            .add("avg-file-size", DataTypes.DoubleType)
+            .add("total-file-size", DataTypes.LongType);
+    List<StatisticEntry<?>> statistics =
+        IcebergUpdateStatsAndMetricsJob.toStatistics(
+            new GenericRowWithSchema(
+                new Object[] {
+                  5L, 3L, 300L, 2L, 100.0D, 3L, 300L, 1L, 1L, 2L, 4L, 10.0D, 80.0D, 400L
+                },
+                schema));
+    Map<String, Object> stats =
+        statistics.stream()
+            .collect(Collectors.toMap(StatisticEntry::name, stat -> stat.value().value()));
+
+    assertEquals(14, statistics.size());
+    assertEquals(2L, stats.get("custom-data-small-number"));
+    assertEquals(100.0D, stats.get("custom-data-avg-size"));
+    assertEquals(4L, stats.get("custom-small-file-number"));
+    assertEquals(80.0D, stats.get("custom-avg-file-size"));
   }
 
   @Test

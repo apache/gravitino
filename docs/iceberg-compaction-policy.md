@@ -106,8 +106,9 @@ The rewrite-total-size check uses `>`.
 
 The MSE branch counts only data files Iceberg `rewrite_data_files` would select by size:
 files smaller than `min-file-size-bytes` or larger than `max-file-size-bytes`. Those defaults
-are `0.75` and `1.8` times `targetFileSizeBytes`. `custom-data-file-number` and
-`custom-data-total-size` remain inventory metrics and do not drive the default trigger.
+are `0.75` and `1.8` times `targetFileSizeBytes`. `custom-data-file-number`,
+`custom-data-total-size`, `custom-data-small-number`, and `custom-data-avg-size` remain inventory
+metrics and do not drive the default trigger.
 The MSE branch fires when `custom-rewrite-file-number >= minInputFiles`,
 or when `custom-rewrite-total-size > targetFileSizeBytes` so a small rewrite-eligible group
 can still compact once the combined rewrite size already exceeds the target.

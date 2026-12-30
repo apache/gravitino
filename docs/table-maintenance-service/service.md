@@ -193,6 +193,8 @@ If `trigger-expr` is false, the job skips rewrite and does not report after-metr
 | Before and After | `custom-delete-file-number`  | File inventory (also drives `trigger-expr`)               |
 | Before and After | `custom-data-file-number`    | Data file inventory                                       |
 | Before and After | `custom-data-total-size`     | Data file inventory                                       |
+| Before and After | `custom-data-small-number`   | Data file inventory (data files smaller than 32 MiB)      |
+| Before and After | `custom-data-avg-size`       | Data file inventory                                       |
 | Before and After | `custom-rewrite-file-number` | Rewrite-eligible data files (also drives `trigger-expr`)  |
 | Before and After | `custom-rewrite-total-size`  | Rewrite-eligible data size (also drives `trigger-expr`)   |
 | Before and After | `custom-avg-file-size`       | File inventory                                            |

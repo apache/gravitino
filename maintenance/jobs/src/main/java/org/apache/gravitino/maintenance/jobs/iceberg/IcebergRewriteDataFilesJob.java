@@ -549,7 +549,7 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
             catalogName, tableIdentifier, targetFileSizeBytes, minFileSizeBytes, maxFileSizeBytes);
     Row[] rows = (Row[]) spark.sql(sql).collect();
     if (rows.length == 0) {
-      return compactionMetrics(0D, 0L, 0L, 0L, 0L, 0L, 0D, 0L, 0L, 0L);
+      return compactionMetrics(0D, 0L, 0L, 0L, 0L, 0D, 0L, 0L, 0D, 0L, 0L, 0L);
     }
     return compactionMetricsFromStatsRow(rows[0]);
   }
@@ -593,17 +593,21 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
     long deleteFiles = 0L;
     long dataFileNumber = 0L;
     long dataFileSize = 0L;
+    long dataSmallNumber = 0L;
     long rewriteFileNumber = 0L;
     long rewriteFileSize = 0L;
     long fileNumber = 0L;
     long smallFileNumber = 0L;
     long totalFileSize = 0L;
     double weightedAvgNumerator = 0D;
+    double weightedDataAvgNumerator = 0D;
     for (Row row : rows) {
       maxMse = Math.max(maxMse, numberAsDouble(row, "data-file-mse"));
       deleteFiles += numberAsLong(row, "delete-file-number");
-      dataFileNumber += numberAsLong(row, "data-file-number");
+      long partitionDataFiles = numberAsLong(row, "data-file-number");
+      dataFileNumber += partitionDataFiles;
       dataFileSize += numberAsLong(row, "data-total-size");
+      dataSmallNumber += numberAsLong(row, "data-small-number");
       rewriteFileNumber += numberAsLong(row, "rewrite-file-number");
       rewriteFileSize += numberAsLong(row, "rewrite-total-size");
       long partitionFiles = numberAsLong(row, "file-number");
@@ -611,13 +615,17 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
       smallFileNumber += numberAsLong(row, "small-file-number");
       totalFileSize += numberAsLong(row, "total-file-size");
       weightedAvgNumerator += numberAsDouble(row, "avg-file-size") * partitionFiles;
+      weightedDataAvgNumerator += numberAsDouble(row, "data-avg-size") * partitionDataFiles;
     }
     double avgFileSize = fileNumber == 0L ? 0D : weightedAvgNumerator / fileNumber;
+    double dataAvgSize = dataFileNumber == 0L ? 0D : weightedDataAvgNumerator / dataFileNumber;
     return compactionMetrics(
         maxMse,
         deleteFiles,
         dataFileNumber,
         dataFileSize,
+        dataSmallNumber,
+        dataAvgSize,
         rewriteFileNumber,
         rewriteFileSize,
         avgFileSize,
@@ -632,6 +640,8 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
         numberAsLong(row, "delete-file-number"),
         numberAsLong(row, "data-file-number"),
         numberAsLong(row, "data-total-size"),
+        numberAsLong(row, "data-small-number"),
+        numberAsDouble(row, "data-avg-size"),
         numberAsLong(row, "rewrite-file-number"),
         numberAsLong(row, "rewrite-total-size"),
         numberAsDouble(row, "avg-file-size"),
@@ -645,6 +655,8 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
       long deleteFileNumber,
       long dataFileNumber,
       long dataFileSize,
+      long dataSmallNumber,
+      double dataAvgSize,
       long rewriteFileNumber,
       long rewriteFileSize,
       double avgFileSize,
@@ -656,6 +668,8 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
     metrics.put(IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC, deleteFileNumber);
     metrics.put(IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC, dataFileNumber);
     metrics.put(IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC, dataFileSize);
+    metrics.put(IcebergDataCompactionContent.DATA_SMALL_NUMBER_METRIC, dataSmallNumber);
+    metrics.put(IcebergDataCompactionContent.DATA_AVG_SIZE_METRIC, dataAvgSize);
     metrics.put(IcebergDataCompactionContent.REWRITE_FILE_NUMBER_METRIC, rewriteFileNumber);
     metrics.put(IcebergDataCompactionContent.REWRITE_TOTAL_SIZE_METRIC, rewriteFileSize);
     metrics.put(IcebergDataCompactionContent.AVG_FILE_SIZE_METRIC, avgFileSize);
