@@ -93,17 +93,17 @@ The client does not retry requests as part of this error handling.
 The metadata client and optional HTTP, storage or Lance integrations use these runtime
 requirements. Development and standard integration-test dependencies are pinned separately.
 
-| Installation | Runtime requirements |
-| --- | --- |
-| Core | `dataclasses-json>=0.6.7,<0.7`, `simplejson>=3.20.1,<5`, `tzdata>=2024.1` |
-| HTTP connection pooling | `urllib3>=2.8.1,<3` |
-| GVFS shared | `cachetools>=7.1.4,<8`, `fsspec>=2023.12.1`, `readerwriterlock>=1.0.9,<2` |
-| HDFS | `pyarrow>=17.0.0,<27` |
-| S3 | `s3fs>=2023.12.1` |
-| GCS | `gcsfs>=2023.12.1` |
-| OSS | `ossfs>=2025.5.0` |
-| Azure | `adlfs>=2026.2.0` |
-| Lance | `ray>=2.55.1`, `lance-ray>=0.3.0,<1` |
+| Installation            | Runtime requirements                                                      |
+| ----------------------- | ------------------------------------------------------------------------- |
+| Core                    | `dataclasses-json>=0.6.7,<0.7`, `simplejson>=3.20.1,<5`, `tzdata>=2024.1` |
+| HTTP connection pooling | `urllib3>=2.8.1,<3`                                                       |
+| GVFS shared             | `cachetools>=7.1.4,<8`, `fsspec>=2023.12.1`, `readerwriterlock>=1.0.9,<2` |
+| HDFS                    | `pyarrow>=17.0.0,<27`                                                     |
+| S3                      | `s3fs>=2023.12.1`                                                         |
+| GCS                     | `gcsfs>=2023.12.1`                                                        |
+| OSS                     | `ossfs>=2025.5.0`                                                         |
+| Azure                   | `adlfs>=2026.2.0`                                                         |
+| Lance                   | `ray>=2.55.1`, `lance-ray>=0.3.0,<1`                                      |
 
 Backend libraries also constrain their dependencies. For example, s3fs and gcsfs
 2023.12.1 both require fsspec 2023.12.1. The installer selects a compatible combination

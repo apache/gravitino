@@ -303,10 +303,10 @@ PK is `(task_name, task_instance)`. Each table uses upstream db-scheduler DDL (M
 `task_name` is the registered handler kind (kebab-case, fixed). `task_instance` encodes the
 subject as `key:value` pairs separated by `;` (`:` only inside a pair):
 
-| `task_name`     | `task_instance`                       | Notes                                           |
-| --------------- | ------------------------------------- | ----------------------------------------------- |
-| `policy-expand` | `policy:{policy_id}`                  | One long-lived lease per policy                 |
-| `cron-job`      | `table:{table_id};policy:{policy_id}` | One table + one policy                          |
+| `task_name`     | `task_instance`                       | Notes                                        |
+| --------------- | ------------------------------------- | -------------------------------------------- |
+| `policy-expand` | `policy:{policy_id}`                  | One long-lived lease per policy              |
+| `cron-job`      | `table:{table_id};policy:{policy_id}` | One table + one policy                       |
 | `cron-job`      | `batch:{batch_id};policy:{policy_id}` | Snapshot-expiry merge; tables in `task_data` |
 | `commit-job`    | `table:{table_id}`                    | One merge key per table (no policy segment)  |
 
@@ -557,7 +557,7 @@ onCommit does not. HTTP / Kafka commit ingress is out of scope.
 | `gravitino.maintenance.scheduler.pollingIntervalMs`     | `10000` | Poll interval                 |
 | `gravitino.maintenance.scheduler.heartbeatIntervalMs`   | `60000` | Heartbeat while callback runs |
 | `gravitino.maintenance.scheduler.missedHeartbeatsLimit` | `6`     | Misses before dead            |
-| `gravitino.maintenance.expand.scheduleBatchSize`         | `100`   | Max cron-jobs per expand pick |
+| `gravitino.maintenance.expand.scheduleBatchSize`        | `100`   | Max cron-jobs per expand pick |
 
 ### 7.3 Minimum interval
 
@@ -567,11 +567,11 @@ applies to **that policy’s maintenance type** on the commit-job path. When omi
 (`timeTrigger=true`) paths do not use it. Orphan cleanup cannot set `commitTrigger` and has **no**
 `minIntervalMs` peer or server cooldown config.
 
-| Task type          | Code-default `minIntervalMs` | Rationale                                         |
-| ------------------ | ---------------------------- | ------------------------------------------------- |
-| `compaction`       | `3600000` (1h)               | Cooldown after commit storms (`commitTrigger`)        |
-| `manifest-rewrite` | `3600000` (1h)               | Same — with compaction / snapshot-expiry              |
-| `snapshot-expiry`  | `3600000` (1h)               | Same                                                  |
+| Task type          | Code-default `minIntervalMs` | Rationale                                      |
+| ------------------ | ---------------------------- | ---------------------------------------------- |
+| `compaction`       | `3600000` (1h)               | Cooldown after commit storms (`commitTrigger`) |
+| `manifest-rewrite` | `3600000` (1h)               | Same — with compaction / snapshot-expiry       |
+| `snapshot-expiry`  | `3600000` (1h)               | Same                                           |
 
 **Resolution** for `commitTrigger=true` types (first hit wins):
 
