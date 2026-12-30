@@ -26,7 +26,7 @@ from contextlib import nullcontext
 from importlib import import_module
 from threading import Lock
 from http.client import IncompleteRead
-from urllib.request import Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from urllib.parse import urlencode, urlsplit
 
 from urllib.error import HTTPError
@@ -45,6 +45,13 @@ from gravitino.exceptions.base import (
     UnknownError,
 )
 from gravitino.exceptions.handlers.error_handler import ErrorHandler
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    """Refuse redirects so credentials are never forwarded to another origin."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class Response:
@@ -178,9 +185,18 @@ class HTTPClient:
             return self._make_pooled_request(request, timeout)
 
         try:
-            return (True, Response(build_opener().open(request, timeout=timeout)))
+            return (
+                True,
+                Response(
+                    build_opener(_NoRedirectHandler()).open(request, timeout=timeout)
+                ),
+            )
         except HTTPError as err:
             try:
+                if 300 <= err.code < 400:
+                    raise self._http_response_exception(
+                        err.code, request, "Redirects are disabled"
+                    ) from None
                 return (False, self._read_error_response(err, request))
             finally:
                 try:
