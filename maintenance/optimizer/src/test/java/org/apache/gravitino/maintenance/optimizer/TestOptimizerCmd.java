@@ -528,8 +528,6 @@ class TestOptimizerCmd {
             "submit-update-stats-job",
             "--identifiers",
             "ab.t1",
-            "--options",
-            "{\"target-file-size-bytes\":\"134217728\"}",
             "--dry-run",
             "--conf-path",
             confPath.toString());
@@ -538,6 +536,9 @@ class TestOptimizerCmd {
     Assertions.assertTrue(output[0].contains("jobTemplate=builtin-iceberg-update-stats"));
     Assertions.assertTrue(output[0].contains("update_mode=stats"));
     Assertions.assertTrue(output[0].contains("table_identifier=ab.t1"));
+    Assertions.assertFalse(
+        output[0].contains(", options="),
+        "Omitted --options must leave jobConf.options unset so the job uses defaults");
     // Without a configured master, the job executor decides it.
     Assertions.assertTrue(EMPTY_SPARK_MASTER.matcher(output[0]).find(), output[0]);
     Assertions.assertTrue(output[0].contains("catalog_type=rest"));
@@ -634,6 +635,8 @@ class TestOptimizerCmd {
             "--conf-path",
             confPath.toString());
     Assertions.assertTrue(output[1].isEmpty(), "stderr=" + output[1] + ", stdout=" + output[0]);
+    Assertions.assertTrue(output[0].contains(", options="));
+    Assertions.assertTrue(output[0].contains("target-file-size-bytes"));
     Assertions.assertTrue(output[0].contains("custom-metrics-updater"));
     Assertions.assertTrue(output[0].contains("spark.sql.catalog.rest"));
     // The master of spark_conf isn't passed as the spark_master parameter, and the user is told.
@@ -654,8 +657,6 @@ class TestOptimizerCmd {
             "submit-update-stats-job",
             "--identifiers",
             "rest.ab.t1",
-            "--options",
-            "{\"target-file-size-bytes\":\"134217728\"}",
             "--dry-run",
             "--conf-path",
             confPath.toString());

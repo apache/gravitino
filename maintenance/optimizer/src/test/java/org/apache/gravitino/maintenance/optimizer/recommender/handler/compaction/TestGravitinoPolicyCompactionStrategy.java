@@ -23,9 +23,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.maintenance.optimizer.api.common.PartitionPath;
 import org.apache.gravitino.maintenance.optimizer.api.common.StatisticEntry;
 import org.apache.gravitino.maintenance.optimizer.api.recommender.StrategyEvaluation;
 import org.apache.gravitino.maintenance.optimizer.api.recommender.StrategyHandlerContext;
+import org.apache.gravitino.maintenance.optimizer.common.PartitionEntryImpl;
 import org.apache.gravitino.maintenance.optimizer.common.StatisticEntryImpl;
 import org.apache.gravitino.maintenance.optimizer.common.util.IdentifierUtils;
 import org.apache.gravitino.maintenance.optimizer.recommender.job.GravitinoCompactionJobAdapter;
@@ -37,6 +39,7 @@ import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
+import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.stats.StatisticValues;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -177,6 +180,200 @@ class TestGravitinoPolicyCompactionStrategy {
             + IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES
             + "\",\"target-file-size-bytes\":\"1048576\"}",
         jobConfig.get("options"));
+  }
+
+  @Test
+  void testRewriteAllSubmitsUnpartitionedTableWhenScoreIsZero() {
+    GravitinoStrategy strategy = strategyWithRewriteAll(true);
+    CompactionStrategyHandler handler =
+        handlerForUnpartitionedTable(strategy, healthyZeroScoreStats());
+
+    Assertions.assertTrue(handler.shouldTrigger());
+    StrategyEvaluation evaluation = handler.evaluate();
+    Assertions.assertEquals(0L, evaluation.score());
+    CompactionJobContext jobContext =
+        (CompactionJobContext) evaluation.jobExecutionContext().orElseThrow();
+    Assertions.assertTrue(jobContext.getPartitions().isEmpty());
+    Assertions.assertEquals(
+        "true", jobContext.jobOptions().get(IcebergDataCompactionContent.REWRITE_ALL_OPTION));
+  }
+
+  @Test
+  void testRewriteAllSubmitsUnpartitionedTableWhenScoreStatsAreMissing() {
+    GravitinoStrategy strategy = strategyWithRewriteAll(true);
+    CompactionStrategyHandler handler = handlerForUnpartitionedTable(strategy, List.of());
+
+    Assertions.assertTrue(handler.shouldTrigger());
+    StrategyEvaluation evaluation = handler.evaluate();
+    Assertions.assertEquals(0L, evaluation.score());
+    Assertions.assertTrue(evaluation.jobExecutionContext().isPresent());
+  }
+
+  @Test
+  void testDefaultPolicySkipsUnpartitionedTableWhenScoreIsZero() {
+    GravitinoStrategy strategy = strategyWithRewriteAll(false);
+    CompactionStrategyHandler handler =
+        handlerForUnpartitionedTable(strategy, healthyZeroScoreStats());
+
+    Assertions.assertFalse(handler.shouldTrigger());
+    Assertions.assertTrue(handler.evaluate().jobExecutionContext().isEmpty());
+  }
+
+  @Test
+  void testRewriteAllRewritesWholePartitionedTableWhenScoresAreZero() {
+    GravitinoStrategy strategy = strategyWithRewriteAll(true);
+    NameIdentifier tableId = NameIdentifier.of("db", "table");
+    Table tableMetadata = partitionedTable();
+    Map<PartitionPath, List<StatisticEntry<?>>> partitionStats =
+        Map.of(
+            PartitionPath.of(List.of(new PartitionEntryImpl("p", "1"))),
+            healthyZeroScoreStats(),
+            PartitionPath.of(List.of(new PartitionEntryImpl("p", "2"))),
+            healthyZeroScoreStats());
+
+    CompactionStrategyHandler handler =
+        handlerForPartitionedTable(tableId, tableMetadata, strategy, partitionStats);
+
+    Assertions.assertTrue(handler.shouldTrigger());
+    StrategyEvaluation evaluation = handler.evaluate();
+    Assertions.assertEquals(0L, evaluation.score());
+    CompactionJobContext jobContext =
+        (CompactionJobContext) evaluation.jobExecutionContext().orElseThrow();
+    Assertions.assertTrue(
+        jobContext.getPartitions().isEmpty(),
+        "rewrite-all must submit a whole-table rewrite even when every partition scores 0");
+  }
+
+  @Test
+  void testRewriteAllRewritesWholePartitionedTableWhenSomePartitionsHavePositiveScores() {
+    GravitinoStrategy strategy = strategyWithRewriteAll(true);
+    NameIdentifier tableId = NameIdentifier.of("db", "table");
+    Table tableMetadata = partitionedTable();
+    PartitionPath healthyPartition = PartitionPath.of(List.of(new PartitionEntryImpl("p", "1")));
+    PartitionPath duePartition = PartitionPath.of(List.of(new PartitionEntryImpl("p", "2")));
+    Map<PartitionPath, List<StatisticEntry<?>>> partitionStats =
+        Map.of(
+            healthyPartition,
+            healthyZeroScoreStats(),
+            duePartition,
+            List.of(
+                new StatisticEntryImpl("custom-data-file-mse", StatisticValues.longValue(3000L)),
+                new StatisticEntryImpl(
+                    "custom-delete-file-number", StatisticValues.longValue(0L))));
+
+    CompactionStrategyHandler handler =
+        handlerForPartitionedTable(tableId, tableMetadata, strategy, partitionStats);
+
+    Assertions.assertTrue(handler.shouldTrigger());
+    CompactionJobContext jobContext =
+        (CompactionJobContext) handler.evaluate().jobExecutionContext().orElseThrow();
+    Assertions.assertTrue(
+        jobContext.getPartitions().isEmpty(),
+        "rewrite-all must rewrite the whole partitioned table instead of selected partitions");
+  }
+
+  @Test
+  void testRewriteAllSubmitsPartitionedTableWhenScoreStatsAreMissing() {
+    GravitinoStrategy strategy = strategyWithRewriteAll(true);
+    NameIdentifier tableId = NameIdentifier.of("db", "table");
+    Table tableMetadata = partitionedTable();
+    Map<PartitionPath, List<StatisticEntry<?>>> partitionStats =
+        Map.of(PartitionPath.of(List.of(new PartitionEntryImpl("p", "1"))), List.of());
+
+    CompactionStrategyHandler handler =
+        handlerForPartitionedTable(tableId, tableMetadata, strategy, partitionStats);
+
+    Assertions.assertTrue(handler.shouldTrigger());
+    StrategyEvaluation evaluation = handler.evaluate();
+    Assertions.assertEquals(0L, evaluation.score());
+    CompactionJobContext jobContext =
+        (CompactionJobContext) evaluation.jobExecutionContext().orElseThrow();
+    Assertions.assertTrue(jobContext.getPartitions().isEmpty());
+  }
+
+  @Test
+  void testDefaultPolicySkipsPartitionedTableWhenAllScoresAreZero() {
+    GravitinoStrategy strategy = strategyWithRewriteAll(false);
+    NameIdentifier tableId = NameIdentifier.of("db", "table");
+    Table tableMetadata = partitionedTable();
+    Map<PartitionPath, List<StatisticEntry<?>>> partitionStats =
+        Map.of(
+            PartitionPath.of(List.of(new PartitionEntryImpl("p", "1"))), healthyZeroScoreStats());
+
+    CompactionStrategyHandler handler =
+        handlerForPartitionedTable(tableId, tableMetadata, strategy, partitionStats);
+
+    Assertions.assertFalse(handler.shouldTrigger());
+    Assertions.assertTrue(handler.evaluate().jobExecutionContext().isEmpty());
+  }
+
+  private static GravitinoStrategy strategyWithRewriteAll(boolean rewriteAll) {
+    Map<String, String> rewriteOptions = new LinkedHashMap<>();
+    rewriteOptions.put("target-file-size-bytes", "1048576");
+    if (rewriteAll) {
+      rewriteOptions.put(IcebergDataCompactionContent.REWRITE_ALL_OPTION, "true");
+    }
+    PolicyContent content =
+        PolicyContents.icebergDataCompaction(
+            1048576L,
+            IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+            1L,
+            2L,
+            10L,
+            20L,
+            rewriteOptions);
+    Policy policy = Mockito.mock(Policy.class);
+    Mockito.when(policy.name()).thenReturn("iceberg-compaction-rewrite-all-policy");
+    Mockito.when(policy.content()).thenReturn(content);
+    return new GravitinoStrategy(policy);
+  }
+
+  private static CompactionStrategyHandler handlerForUnpartitionedTable(
+      GravitinoStrategy strategy, List<StatisticEntry<?>> tableStatistics) {
+    NameIdentifier tableId = NameIdentifier.of("db", "table");
+    Table tableMetadata = Mockito.mock(Table.class);
+    Mockito.when(tableMetadata.partitioning()).thenReturn(new Transform[0]);
+    Mockito.when(tableMetadata.columns()).thenReturn(new Column[0]);
+    StrategyHandlerContext context =
+        StrategyHandlerContext.builder(tableId, strategy)
+            .withTableMetadata(tableMetadata)
+            .withTableStatistics(tableStatistics)
+            .build();
+    CompactionStrategyHandler handler = new CompactionStrategyHandler();
+    handler.initialize(context);
+    return handler;
+  }
+
+  private static CompactionStrategyHandler handlerForPartitionedTable(
+      NameIdentifier tableId,
+      Table tableMetadata,
+      GravitinoStrategy strategy,
+      Map<PartitionPath, List<StatisticEntry<?>>> partitionStats) {
+    StrategyHandlerContext context =
+        StrategyHandlerContext.builder(tableId, strategy)
+            .withTableMetadata(tableMetadata)
+            .withTableStatistics(List.of())
+            .withPartitionStatistics(partitionStats)
+            .build();
+    CompactionStrategyHandler handler = new CompactionStrategyHandler();
+    handler.initialize(context);
+    return handler;
+  }
+
+  private static Table partitionedTable() {
+    Table tableMetadata = Mockito.mock(Table.class);
+    Mockito.when(tableMetadata.partitioning())
+        .thenReturn(new Transform[] {Transforms.identity("p")});
+    Mockito.when(tableMetadata.columns()).thenReturn(new Column[0]);
+    return tableMetadata;
+  }
+
+  private static List<StatisticEntry<?>> healthyZeroScoreStats() {
+    return List.of(
+        new StatisticEntryImpl("custom-data-file-mse", StatisticValues.longValue(0L)),
+        new StatisticEntryImpl("custom-delete-file-number", StatisticValues.longValue(0L)),
+        new StatisticEntryImpl("custom-rewrite-file-number", StatisticValues.longValue(1L)),
+        new StatisticEntryImpl("custom-rewrite-total-size", StatisticValues.longValue(1024L)));
   }
 
   private static Map<String, String> expectedJobOptions(String... keyValues) {

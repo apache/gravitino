@@ -24,7 +24,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -39,9 +38,6 @@ import org.apache.gravitino.maintenance.optimizer.common.conf.OptimizerConfig;
 import org.apache.gravitino.maintenance.optimizer.common.util.GravitinoClientUtils;
 import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfigUtils;
 import org.apache.gravitino.maintenance.optimizer.common.util.IdentifierUtils;
-import org.apache.gravitino.policy.IcebergDataCompactionContent;
-import org.apache.gravitino.policy.Policy;
-import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.secret.SecretPropertyUtils;
 
 /**
@@ -112,7 +108,7 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
     }
 
     boolean dryRun = context.dryRun();
-    if (dryRun && explicitOptions != null) {
+    if (dryRun) {
       printDryRunJobs(
           context,
           tableTargets,
@@ -129,10 +125,6 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
         GravitinoClientUtils.createClient(context.optimizerEnv(), updaterOptions)) {
       int submitted = 0;
       for (TableTarget tableTarget : tableTargets) {
-        Map<String, String> options =
-            explicitOptions != null
-                ? explicitOptions
-                : resolvePolicyRewriteOptions(client, tableTarget);
         Map<String, String> jobConfig =
             buildJobConfig(
                 tableTarget,
@@ -141,15 +133,7 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
                 sparkConfigs,
                 submitterConfigs,
                 schemaSeparator,
-                options);
-        if (dryRun) {
-          context
-              .output()
-              .printf(
-                  "DRY-RUN: identifier=%s jobTemplate=%s jobConfig=%s%n",
-                  tableTarget.fullIdentifier, JOB_TEMPLATE_NAME, redactJobConfigForLog(jobConfig));
-          continue;
-        }
+                explicitOptions);
         JobHandle jobHandle = client.runJob(JOB_TEMPLATE_NAME, jobConfig);
         submitted++;
         context
@@ -161,17 +145,11 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
                 jobHandle.jobId(),
                 redactJobConfigForLog(jobConfig));
       }
-      if (dryRun) {
-        context
-            .output()
-            .printf("SUMMARY: submit-update-stats-job total=%d dryRun=true%n", tableTargets.size());
-      } else {
-        context
-            .output()
-            .printf(
-                "SUMMARY: submit-update-stats-job total=%d submitted=%d dryRun=false%n",
-                tableTargets.size(), submitted);
-      }
+      context
+          .output()
+          .printf(
+              "SUMMARY: submit-update-stats-job total=%d submitted=%d dryRun=false%n",
+              tableTargets.size(), submitted);
     }
   }
 
@@ -183,7 +161,7 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
       Map<String, String> sparkConfigs,
       Map<String, String> submitterConfigs,
       String schemaSeparator,
-      Map<String, String> options) {
+      @Nullable Map<String, String> options) {
     for (TableTarget tableTarget : tableTargets) {
       Map<String, String> jobConfig =
           buildJobConfig(
@@ -213,6 +191,7 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
       Map<String, String> submitterConfigs,
       String schemaSeparator,
       @Nullable Map<String, String> options) {
+    // Omitted --options leaves jobConf.options unset so the Spark job uses code defaults.
     Map<String, String> jobConfig = new LinkedHashMap<>();
     jobConfig.put("catalog_name", tableTarget.catalogName);
     jobConfig.putAll(
@@ -231,32 +210,6 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
       jobConfig.put(OPTION_OPTIONS, toCanonicalJson(options));
     }
     return jobConfig;
-  }
-
-  @Nullable
-  static Map<String, String> resolvePolicyRewriteOptions(
-      GravitinoClient client, TableTarget tableTarget) {
-    try {
-      Table table =
-          client
-              .loadCatalog(tableTarget.catalogName)
-              .asTableCatalog()
-              .loadTable(NameIdentifier.of(tableTarget.schemaName, tableTarget.tableName));
-      for (Policy policy : table.supportsPolicies().listPolicyInfos()) {
-        if (policy != null
-            && policy.enabled()
-            && policy.content() instanceof IcebergDataCompactionContent) {
-          Map<String, String> rewriteOptions =
-              ((IcebergDataCompactionContent) policy.content()).rewriteOptions();
-          return rewriteOptions == null || rewriteOptions.isEmpty()
-              ? null
-              : Collections.unmodifiableMap(new LinkedHashMap<>(rewriteOptions));
-        }
-      }
-    } catch (RuntimeException ignored) {
-      // Stats collection still runs with the job default when policy lookup is unavailable.
-    }
-    return null;
   }
 
   /**

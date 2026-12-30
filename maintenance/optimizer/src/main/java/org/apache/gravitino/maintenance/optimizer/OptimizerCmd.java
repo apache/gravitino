@@ -535,8 +535,8 @@ public class OptimizerCmd {
         CliOptionArgType.SINGLE,
         null,
         "JSON map of Iceberg rewrite options for submit-update-stats-job; "
-            + "same bag as builtin-iceberg-rewrite-data-files. When omitted, submit uses the "
-            + "table compaction policy rewriteOptions");
+            + "same bag as builtin-iceberg-rewrite-data-files. When omitted, the job uses "
+            + "default target and min/max file sizes");
 
     private final String longOpt;
     private final CliOptionArgType argType;

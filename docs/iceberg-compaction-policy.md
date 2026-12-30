@@ -122,6 +122,7 @@ Files with matching deletes still compact through the delete-file branch.
 
 When `rewriteOptions.rewrite-all` is `true`, the generated `trigger-expr` is `true`, so compaction
 runs even if the table is below the MSE, file-count, size, and delete-file thresholds.
+The optimizer ignores the score and rewrites the whole table.
 
 Unpartitioned tables evaluate `trigger-expr` against table-level statistics.
 Partitioned tables evaluate each partition separately and fire when any partition matches.
@@ -129,7 +130,7 @@ The optimizer then selects up to `maxPartitionNum` matching partitions for rewri
 TMS re-evaluates the same trigger in the Spark job and rewrites only the matching partitions.
 That rewrite uses the same partition `where` helper as `builtin-iceberg-rewrite-data-files`.
 A caller-supplied `where` keeps that predicate.
-`rewrite-all=true` rewrites the whole table.
+`rewrite-all=true` rewrites the whole table and does not use the score to skip the job.
 
 The default trigger needs `custom-rewrite-file-number` and `custom-rewrite-total-size`. After
 upgrading, re-run `builtin-iceberg-update-stats` so those statistics are present. If they are

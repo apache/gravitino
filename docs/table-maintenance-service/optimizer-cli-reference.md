@@ -44,7 +44,7 @@ directory. Use `--conf-path` only when you need a custom config file.
 | `--update-mode`        | Controls what built-in update job updates: `stats`, `metrics`, or `all` (default).                                                                              | `submit-update-stats-job`                         |
 | `--updater-options`    | Flat JSON for updater logic; see [submit-update-stats-job](#submit-built-in-update-stats-jobs).                                                                 | `submit-update-stats-job`                         |
 | `--spark-conf`         | Flat JSON map of Spark and Iceberg catalog configs used by the job.                                                                                             | `submit-update-stats-job`                         |
-| `--options`            | Same Iceberg rewrite `options` JSON as `builtin-iceberg-rewrite-data-files`. When omitted, submit and dry-run use the table compaction policy `rewriteOptions`. | `submit-update-stats-job`                         |
+| `--options`            | Same Iceberg rewrite `options` JSON as `builtin-iceberg-rewrite-data-files`. When omitted, the job uses the default 128 MiB target and Iceberg min/max file-size defaults. | `submit-update-stats-job`                         |
 
 Global option:
 
@@ -190,9 +190,7 @@ Notes:
 - `--update-mode` supports `stats|metrics|all` (default `all`).
 - `--updater-options` must always include `gravitino_uri`. The CLI and the Spark job both load
   `gravitino.schema.separator` from that server's unauthenticated `GET /configs` endpoint (including
-  `--dry-run`, which does not submit a job but still needs a reachable URI). When `--options` is
-  omitted, `--dry-run` also loads the table compaction policy `rewriteOptions` from Gravitino. For
-  `stats` or `all`,
+  `--dry-run`, which does not submit a job but still needs a reachable URI). For `stats` or `all`,
   also include `metalake`. For `metrics` or `all`, also include non-blank
   `gravitino.optimizer.jdbcMetrics.jdbcUrl`, `gravitino.optimizer.jdbcMetrics.jdbcUser`, and
   `gravitino.optimizer.jdbcMetrics.jdbcDriver` (`jdbcPassword` may be empty). There is no embedded
@@ -202,7 +200,7 @@ Notes:
   `--spark-conf`, which replaces a `spark.jars` default of the k8s job executor, so list the
   Iceberg runtime there too if that default provides it; with the local job executor, by installing
   it into `SPARK_HOME/jars`, as the driver applies `--spark-conf` only after it starts.
-- `--spark-conf`, `--updater-options`, and `--options` are flat JSON maps. `--options` is the same bag rewrite uses; MSE reads `target-file-size-bytes` from it.
+- `--spark-conf`, `--updater-options`, and `--options` are flat JSON maps. `--options` is the same bag rewrite uses; MSE reads `target-file-size-bytes` from it. When `--options` is omitted, the job uses the default 128 MiB target.
 
 ## List Table Metrics
 
