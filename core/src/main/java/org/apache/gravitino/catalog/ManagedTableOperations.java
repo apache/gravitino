@@ -178,6 +178,7 @@ public abstract class ManagedTableOperations implements TableCatalog {
                   TableEntity.class,
                   Entity.EntityType.TABLE,
                   oldEntity -> {
+                    validateTableEntityBeforeAlter(ident, oldEntity);
                     TableEntity updatedEntity = applyChanges(oldEntity, changes);
                     targetIdent.set(updatedEntity.nameIdentifier());
                     return updatedEntity;
@@ -210,6 +211,18 @@ public abstract class ManagedTableOperations implements TableCatalog {
     } catch (IOException e) {
       throw new RuntimeException("Failed to drop metadata for table " + ident, e);
     }
+  }
+
+  /**
+   * Validates the stored table entity inside the {@link EntityStore#update} callback before
+   * applying {@link TableChange} mutations. Subclasses can override this hook to verify invariants
+   * such as table format without introducing a check-then-act race.
+   *
+   * @param ident the table identifier being altered
+   * @param oldEntity the current table entity loaded by the entity store
+   */
+  protected void validateTableEntityBeforeAlter(NameIdentifier ident, TableEntity oldEntity) {
+    // No-op by default.
   }
 
   private TableEntity applyChanges(TableEntity oldTableEntity, TableChange... changes) {

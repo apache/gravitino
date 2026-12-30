@@ -1126,7 +1126,13 @@ public class TestLanceTableOperations {
                     .withPosition(1)
                     .withAuditInfo(AuditInfo.EMPTY)
                     .build()),
-            Map.of(Table.PROPERTY_LOCATION, location, LANCE_TABLE_VERSION, "8"));
+            Map.of(
+                Table.PROPERTY_TABLE_FORMAT,
+                "lance",
+                Table.PROPERTY_LOCATION,
+                location,
+                LANCE_TABLE_VERSION,
+                "8"));
     when(store.get(eq(ident), eq(Entity.EntityType.TABLE), eq(TableEntity.class)))
         .thenReturn(tableEntity);
     when(idGenerator.nextId()).thenReturn(10L, 11L);
@@ -1307,7 +1313,13 @@ public class TestLanceTableOperations {
                     .withPosition(0)
                     .withAuditInfo(AuditInfo.EMPTY)
                     .build()),
-            Map.of(Table.PROPERTY_LOCATION, location, LANCE_TABLE_VERSION, "8"));
+            Map.of(
+                Table.PROPERTY_TABLE_FORMAT,
+                "lance",
+                Table.PROPERTY_LOCATION,
+                location,
+                LANCE_TABLE_VERSION,
+                "8"));
     when(store.get(eq(ident), eq(Entity.EntityType.TABLE), eq(TableEntity.class)))
         .thenReturn(tableEntity);
     when(idGenerator.nextId()).thenReturn(11L, 12L);
@@ -1364,7 +1376,13 @@ public class TestLanceTableOperations {
                     .withPosition(1)
                     .withAuditInfo(columnAudit)
                     .build()),
-            Map.of(Table.PROPERTY_LOCATION, location, LANCE_TABLE_VERSION, "8"));
+            Map.of(
+                Table.PROPERTY_TABLE_FORMAT,
+                "lance",
+                Table.PROPERTY_LOCATION,
+                location,
+                LANCE_TABLE_VERSION,
+                "8"));
     when(store.get(eq(ident), eq(Entity.EntityType.TABLE), eq(TableEntity.class)))
         .thenReturn(tableEntity);
     when(idGenerator.nextId()).thenReturn(12L);
@@ -1533,7 +1551,13 @@ public class TestLanceTableOperations {
                     .withPosition(0)
                     .withAuditInfo(AuditInfo.EMPTY)
                     .build()),
-            Map.of(Table.PROPERTY_LOCATION, location, LANCE_TABLE_VERSION, "8"));
+            Map.of(
+                Table.PROPERTY_TABLE_FORMAT,
+                "lance",
+                Table.PROPERTY_LOCATION,
+                location,
+                LANCE_TABLE_VERSION,
+                "8"));
     TableEntity alreadyRepairedTableEntity =
         tableEntity(
             ident,
@@ -1597,7 +1621,13 @@ public class TestLanceTableOperations {
                     .withPosition(0)
                     .withAuditInfo(AuditInfo.EMPTY)
                     .build()),
-            Map.of(Table.PROPERTY_LOCATION, location, LANCE_TABLE_VERSION, "8"));
+            Map.of(
+                Table.PROPERTY_TABLE_FORMAT,
+                "lance",
+                Table.PROPERTY_LOCATION,
+                location,
+                LANCE_TABLE_VERSION,
+                "8"));
     when(store.get(eq(ident), eq(Entity.EntityType.TABLE), eq(TableEntity.class)))
         .thenReturn(tableEntity);
     AtomicReference<TableEntity> storedTable = new AtomicReference<>();
@@ -1639,6 +1669,8 @@ public class TestLanceTableOperations {
     Map<String, String> properties =
         recordedVersion
             ? Map.of(
+                Table.PROPERTY_TABLE_FORMAT,
+                "lance",
                 Table.PROPERTY_LOCATION,
                 location,
                 LANCE_TABLE_REGISTER,
@@ -1646,7 +1678,12 @@ public class TestLanceTableOperations {
                 LANCE_TABLE_VERSION,
                 "2")
             : Map.of(
-                Table.PROPERTY_LOCATION, location, LANCE_TABLE_REGISTER, Boolean.TRUE.toString());
+                Table.PROPERTY_TABLE_FORMAT,
+                "lance",
+                Table.PROPERTY_LOCATION,
+                location,
+                LANCE_TABLE_REGISTER,
+                Boolean.TRUE.toString());
     AtomicReference<TableEntity> storedTable =
         new AtomicReference<>(tableEntity(ident, List.of(), properties));
     stubMutableTable(ident, storedTable);
@@ -2322,7 +2359,13 @@ public class TestLanceTableOperations {
                     .withPosition(1)
                     .withAuditInfo(AuditInfo.EMPTY)
                     .build()),
-            Map.of(Table.PROPERTY_LOCATION, location, LANCE_TABLE_VERSION, "8"));
+            Map.of(
+                Table.PROPERTY_TABLE_FORMAT,
+                "lance",
+                Table.PROPERTY_LOCATION,
+                location,
+                LANCE_TABLE_VERSION,
+                "8"));
     when(store.get(eq(ident), eq(Entity.EntityType.TABLE), eq(TableEntity.class)))
         .thenReturn(tableEntity);
     when(store.update(eq(ident), eq(TableEntity.class), eq(Entity.EntityType.TABLE), any()))
@@ -3873,7 +3916,10 @@ public class TestLanceTableOperations {
             LANCE_TABLE_VERSION,
             LANCE_TABLE_DECLARED,
             LANCE_TABLE_REGISTER,
-            LANCE_CREATION_MODE)) {
+            LANCE_CREATION_MODE,
+            LANCE_STORAGE_OPTIONS_PREFIX + "endpoint",
+            LANCE_STORAGE_OPTIONS_PREFIX + "region",
+            LANCE_STORAGE_OPTIONS_PREFIX)) {
       Assertions.assertThrows(
           IllegalArgumentException.class,
           () -> lanceTableOps.alterTable(ident, TableChange.setProperty(reserved, "x")));
@@ -3881,14 +3927,59 @@ public class TestLanceTableOperations {
           IllegalArgumentException.class,
           () -> lanceTableOps.alterTable(ident, TableChange.removeProperty(reserved)));
     }
+    // Mixed requests with storage option updates must fail before any dataset or store access.
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            lanceTableOps.alterTable(
+                ident,
+                TableChange.addColumn(new String[] {"extra"}, Types.StringType.get()),
+                TableChange.setProperty(
+                    LANCE_STORAGE_OPTIONS_PREFIX + "endpoint", "http://custom-endpoint")));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            lanceTableOps.alterTable(
+                ident,
+                TableChange.addColumn(new String[] {"extra"}, Types.StringType.get()),
+                TableChange.removeProperty(LANCE_STORAGE_OPTIONS_PREFIX)));
     UnsupportedOperationException renameException =
         Assertions.assertThrows(
             UnsupportedOperationException.class,
             () -> lanceTableOps.alterTable(ident, TableChange.rename("renamed_lance")));
     Assertions.assertTrue(renameException.getMessage().contains("Renaming Lance tables"));
     verify(lanceTableOps, never()).openDataset(any(), any());
+    verify(store, never()).get(eq(ident), eq(Entity.EntityType.TABLE), eq(TableEntity.class));
     verify(store, never())
         .update(eq(ident), eq(TableEntity.class), eq(Entity.EntityType.TABLE), any());
+  }
+
+  @Test
+  void testAlterTableMetadataOnlyRejectsNonLanceStoredEntity() throws Exception {
+    NameIdentifier ident = NameIdentifier.of("schema", "replaced_by_delta");
+    String location = tempDir.resolve("replaced_by_delta").toString();
+    TableEntity deltaEntity = nonLanceTableEntity(ident, location);
+    AtomicReference<TableEntity> stored = new AtomicReference<>(deltaEntity);
+    stubMutableTable(ident, stored);
+
+    IllegalArgumentException exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PrincipalUtils.doAs(
+                    new UserPrincipal("tester"),
+                    () ->
+                        lanceTableOps.alterTable(
+                            ident,
+                            TableChange.updateComment("should not apply"),
+                            TableChange.setProperty("custom.owner", "ml-team"))));
+
+    Assertions.assertTrue(exception.getMessage().contains("Table is not a Lance table"));
+    Assertions.assertSame(deltaEntity, stored.get());
+    Assertions.assertEquals("comment", stored.get().comment());
+    Assertions.assertFalse(stored.get().properties().containsKey("custom.owner"));
+    Assertions.assertEquals("delta", stored.get().properties().get(Table.PROPERTY_TABLE_FORMAT));
+    verify(lanceTableOps, never()).openDataset(any(), any());
   }
 
   private static String md5Hex(byte[] bytes) {

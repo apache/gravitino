@@ -354,6 +354,11 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
   }
 
   @Override
+  protected void validateTableEntityBeforeAlter(NameIdentifier ident, TableEntity oldEntity) {
+    validateLanceTable(ident, oldEntity.properties());
+  }
+
+  @Override
   public boolean purgeTable(NameIdentifier ident) {
     try {
       // Use super.loadTable to avoid triggering an unnecessary schema-refresh (which may open the
@@ -452,8 +457,12 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
   }
 
   private static void validateLanceTable(NameIdentifier ident, Table table) {
-    if (!LancePropertiesUtils.isLanceTableFormat(
-        table.properties().get(Table.PROPERTY_TABLE_FORMAT))) {
+    validateLanceTable(ident, table.properties());
+  }
+
+  private static void validateLanceTable(NameIdentifier ident, Map<String, String> properties) {
+    if (properties == null
+        || !LancePropertiesUtils.isLanceTableFormat(properties.get(Table.PROPERTY_TABLE_FORMAT))) {
       throw new IllegalArgumentException("Table is not a Lance table: " + ident);
     }
   }
@@ -1135,12 +1144,12 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
         // Metadata-only change persisted in Gravitino's entity store.
       } else if (change instanceof TableChange.SetProperty setProperty) {
         Preconditions.checkArgument(
-            !RESERVED_LANCE_TABLE_PROPERTIES.contains(setProperty.getProperty()),
+            !isReservedLanceTableProperty(setProperty.getProperty()),
             "Cannot modify reserved Lance table property: %s",
             setProperty.getProperty());
       } else if (change instanceof TableChange.RemoveProperty removeProperty) {
         Preconditions.checkArgument(
-            !RESERVED_LANCE_TABLE_PROPERTIES.contains(removeProperty.getProperty()),
+            !isReservedLanceTableProperty(removeProperty.getProperty()),
             "Cannot modify reserved Lance table property: %s",
             removeProperty.getProperty());
       } else if (change instanceof TableChange.RenameTable) {
@@ -1154,6 +1163,12 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
             "Unsupported changes to lance table: " + change.getClass().getSimpleName());
       }
     }
+  }
+
+  private static boolean isReservedLanceTableProperty(String property) {
+    return property != null
+        && (RESERVED_LANCE_TABLE_PROPERTIES.contains(property)
+            || property.startsWith(LanceConstants.LANCE_STORAGE_OPTIONS_PREFIX));
   }
 
   Dataset openDataset(String location) {
