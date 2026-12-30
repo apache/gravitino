@@ -739,6 +739,26 @@ public class TestIcebergRewriteDataFilesJob {
   }
 
   @Test
+  public void testExplicitWhereAndRewriteAllDetection() {
+    assertFalse(IcebergRewriteDataFilesJob.hasExplicitWhere(null));
+    assertFalse(IcebergRewriteDataFilesJob.hasExplicitWhere(Collections.emptyMap()));
+    assertFalse(
+        IcebergRewriteDataFilesJob.hasExplicitWhere(Collections.singletonMap("where", "  ")));
+    assertTrue(
+        IcebergRewriteDataFilesJob.hasExplicitWhere(
+            Collections.singletonMap("where", "region = 'due'")));
+
+    assertFalse(IcebergRewriteDataFilesJob.isRewriteAll(null));
+    assertFalse(IcebergRewriteDataFilesJob.isRewriteAll(Collections.emptyMap()));
+    assertTrue(
+        IcebergRewriteDataFilesJob.isRewriteAll(
+            Collections.singletonMap("options", "{\"rewrite-all\":\"true\"}")));
+    assertFalse(
+        IcebergRewriteDataFilesJob.isRewriteAll(
+            Collections.singletonMap("options", "{\"rewrite-all\":\"false\"}")));
+  }
+
+  @Test
   public void testRequireRewriteProgressFailsWhenNothingRewrittenAndFilesFailed() {
     List<Row> results = Collections.singletonList(rewriteResultRow(0, 0, 0L, 12));
 

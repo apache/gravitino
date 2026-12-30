@@ -126,7 +126,10 @@ runs even if the table is below the MSE, file-count, size, and delete-file thres
 Unpartitioned tables evaluate `trigger-expr` against table-level statistics.
 Partitioned tables evaluate each partition separately and fire when any partition matches.
 The optimizer then selects up to `maxPartitionNum` matching partitions for rewrite.
-TMS re-evaluates the same trigger in the Spark job and rewrites the table when any partition matches.
+TMS re-evaluates the same trigger in the Spark job and rewrites only the matching partitions.
+That rewrite uses the same partition `where` helper as `builtin-iceberg-rewrite-data-files`.
+A caller-supplied `where` keeps that predicate.
+`rewrite-all=true` rewrites the whole table.
 
 The default trigger needs `custom-rewrite-file-number` and `custom-rewrite-total-size`. After
 upgrading, re-run `builtin-iceberg-update-stats` so those statistics are present. If they are

@@ -183,7 +183,10 @@ threshold from `targetFileSizeBytes` and `tolerance`. It is stored as a JSON num
 
 After before-metrics are reported, the Spark job evaluates `trigger-expr`.
 An unpartitioned table uses the table-level inventory.
-A partitioned table evaluates each partition separately and rewrites when any partition matches.
+A partitioned table evaluates each partition separately and rewrites only the matching partitions.
+The rewrite `where` clause is built with the same helper as `builtin-iceberg-rewrite-data-files`.
+A caller-supplied `where` keeps that predicate and does not add matching-partition filters.
+`rewrite-all=true` rewrites the whole table.
 Before and after metrics stay table-level.
 If `trigger-expr` is false, the job skips rewrite and does not report after-metrics.
 

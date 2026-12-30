@@ -30,8 +30,11 @@ import javax.annotation.Nullable;
 import org.apache.gravitino.job.JobTemplateProvider;
 import org.apache.gravitino.job.SparkJobTemplate;
 import org.apache.gravitino.maintenance.jobs.BuiltInJob;
+import org.apache.gravitino.maintenance.optimizer.api.common.PartitionPath;
 import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfigUtils;
+import org.apache.gravitino.maintenance.optimizer.recommender.job.PartitionUtils;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
+import org.apache.iceberg.Table;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.SparkSession;
 import org.slf4j.Logger;
@@ -564,6 +567,88 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
       String catalogName,
       String tableIdentifier,
       Map<String, String> argsByName) {
+    List<Map<String, Object>> metrics = new ArrayList<>();
+    for (PartitionCompactionSample sample :
+        collectPartitionCompactionSamples(spark, catalogName, tableIdentifier, argsByName)) {
+      metrics.add(sample.metrics());
+    }
+    return metrics;
+  }
+
+  /**
+   * Resolves TMS rewrite scope for a partitioned table.
+   *
+   * <p>Matching partitions use the same {@link PartitionUtils} {@code where} builder as {@code
+   * builtin-iceberg-rewrite-data-files}. A caller-supplied {@code where} or {@code
+   * rewrite-all=true} keeps whole-table / caller scope: auto partition {@code where} is not
+   * applied.
+   *
+   * @param spark active Spark session
+   * @param catalogName Iceberg Spark catalog
+   * @param tableIdentifier table identifier
+   * @param argsByName procedure arguments
+   * @param rules policy rules
+   * @return skip, whole-table rewrite, or matching-partition {@code where}
+   */
+  @VisibleForTesting
+  static CompactionRewriteScope resolvePartitionedCompactionScope(
+      SparkSession spark,
+      String catalogName,
+      String tableIdentifier,
+      Map<String, String> argsByName,
+      @Nullable Map<String, Object> rules) {
+    List<PartitionCompactionSample> samples =
+        collectPartitionCompactionSamples(spark, catalogName, tableIdentifier, argsByName);
+    List<PartitionPath> matching = new ArrayList<>();
+    for (PartitionCompactionSample sample : samples) {
+      if (MaintenanceTriggerGate.partitionMatches(rules, sample.metrics())) {
+        matching.add(sample.partitionPath());
+      }
+    }
+    if (matching.isEmpty()) {
+      return CompactionRewriteScope.skip();
+    }
+    if (hasExplicitWhere(argsByName) || isRewriteAll(argsByName)) {
+      return CompactionRewriteScope.maintainWithoutAutoWhere();
+    }
+    return CompactionRewriteScope.maintainWithWhere(
+        whereClauseForPartitions(spark, catalogName, tableIdentifier, matching));
+  }
+
+  /**
+   * Builds the Iceberg rewrite {@code where} clause for the given partitions with the same helper
+   * the optimizer uses for {@code builtin-iceberg-rewrite-data-files}.
+   *
+   * @param spark active Spark session
+   * @param catalogName Iceberg Spark catalog
+   * @param tableIdentifier table identifier
+   * @param partitions matching partition paths
+   * @return rewrite {@code where} predicate
+   */
+  @VisibleForTesting
+  static String whereClauseForPartitions(
+      SparkSession spark,
+      String catalogName,
+      String tableIdentifier,
+      List<PartitionPath> partitions) {
+    Table table = IcebergJobUtils.loadIcebergTable(spark, catalogName, tableIdentifier);
+    List<PartitionPath> scoped = new ArrayList<>(partitions.size());
+    for (PartitionPath partition : partitions) {
+      scoped.add(IcebergTableMetadata.withoutVoidFields(partition, table.spec()));
+    }
+    return PartitionUtils.getWhereClauseForPartitions(
+        scoped,
+        IcebergTableMetadata.columns(table.schema()),
+        IcebergTableMetadata.partitioning(table.spec(), table.schema()),
+        catalogName);
+  }
+
+  @VisibleForTesting
+  static List<PartitionCompactionSample> collectPartitionCompactionSamples(
+      SparkSession spark,
+      String catalogName,
+      String tableIdentifier,
+      Map<String, String> argsByName) {
     long targetFileSizeBytes = resolveTargetFileSizeBytes(argsByName);
     long minFileSizeBytes = resolveMinFileSizeBytes(argsByName);
     long maxFileSizeBytes = resolveMaxFileSizeBytes(argsByName);
@@ -571,7 +656,43 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
         IcebergUpdateStatsAndMetricsJob.buildPartitionStatsSql(
             catalogName, tableIdentifier, targetFileSizeBytes, minFileSizeBytes, maxFileSizeBytes);
     Row[] rows = (Row[]) spark.sql(sql).collect();
-    return partitionCompactionMetrics(rows);
+    List<PartitionCompactionSample> samples = new ArrayList<>(rows.length);
+    for (Row row : rows) {
+      samples.add(
+          new PartitionCompactionSample(
+              IcebergUpdateStatsAndMetricsJob.toPartitionPath(row.getAs("partition")),
+              compactionMetricsFromStatsRow(row)));
+    }
+    return samples;
+  }
+
+  /**
+   * @param argsByName procedure arguments
+   * @return whether the caller already supplied a non-blank rewrite {@code where}
+   */
+  static boolean hasExplicitWhere(@Nullable Map<String, String> argsByName) {
+    if (argsByName == null) {
+      return false;
+    }
+    String where = IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("where"));
+    return where != null && !where.trim().isEmpty();
+  }
+
+  /**
+   * @param argsByName procedure arguments
+   * @return whether rewrite {@code options} set {@code rewrite-all=true}
+   */
+  static boolean isRewriteAll(@Nullable Map<String, String> argsByName) {
+    if (argsByName == null) {
+      return false;
+    }
+    String optionsJson = IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("options"));
+    if (optionsJson == null || optionsJson.trim().isEmpty()) {
+      return false;
+    }
+    String rewriteAll =
+        parseOptionsJson(optionsJson).get(IcebergDataCompactionContent.REWRITE_ALL_OPTION);
+    return rewriteAll != null && Boolean.parseBoolean(rewriteAll.trim());
   }
 
   /**
@@ -687,5 +808,56 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
   private static long numberAsLong(Row row, String field) {
     Number number = row.getAs(field);
     return number == null ? 0L : number.longValue();
+  }
+
+  /** One partition's identity and compaction metrics from the {@code files} inventory. */
+  static final class PartitionCompactionSample {
+    private final PartitionPath partitionPath;
+    private final Map<String, Object> metrics;
+
+    private PartitionCompactionSample(PartitionPath partitionPath, Map<String, Object> metrics) {
+      this.partitionPath = partitionPath;
+      this.metrics = metrics;
+    }
+
+    PartitionPath partitionPath() {
+      return partitionPath;
+    }
+
+    Map<String, Object> metrics() {
+      return metrics;
+    }
+  }
+
+  /** TMS rewrite decision for a partitioned compaction table. */
+  static final class CompactionRewriteScope {
+    private final boolean maintain;
+    @Nullable private final String partitionWhere;
+
+    private CompactionRewriteScope(boolean maintain, @Nullable String partitionWhere) {
+      this.maintain = maintain;
+      this.partitionWhere = partitionWhere;
+    }
+
+    static CompactionRewriteScope skip() {
+      return new CompactionRewriteScope(false, null);
+    }
+
+    static CompactionRewriteScope maintainWithoutAutoWhere() {
+      return new CompactionRewriteScope(true, null);
+    }
+
+    static CompactionRewriteScope maintainWithWhere(String partitionWhere) {
+      return new CompactionRewriteScope(true, partitionWhere);
+    }
+
+    boolean maintain() {
+      return maintain;
+    }
+
+    @Nullable
+    String partitionWhere() {
+      return partitionWhere;
+    }
   }
 }

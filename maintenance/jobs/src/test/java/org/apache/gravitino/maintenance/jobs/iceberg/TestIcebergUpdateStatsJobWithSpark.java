@@ -398,7 +398,7 @@ public class TestIcebergUpdateStatsJobWithSpark {
     assertFalse(statisticsUpdater.partitionStatistics.isEmpty());
     assertEquals(2, statisticsUpdater.partitionStatistics.size());
 
-    assertEquals(24, metricsUpdater.tableMetrics.size());
+    assertEquals(2 * EXPECTED_METRIC_COUNT_PER_SCOPE, metricsUpdater.tableMetrics.size());
     assertTrue(
         metricsUpdater.tableMetrics.stream()
             .allMatch(metric -> metric.scope() == DataScope.Type.PARTITION));
@@ -424,7 +424,7 @@ public class TestIcebergUpdateStatsJobWithSpark {
         "db.partitioned",
         IdentifierUtils.DEFAULT_SCHEMA_SEPARATOR);
 
-    assertEquals(24, metricsUpdater.tableMetrics.size());
+    assertEquals(2 * EXPECTED_METRIC_COUNT_PER_SCOPE, metricsUpdater.tableMetrics.size());
     assertTrue(
         metricsUpdater.tableMetrics.stream()
             .allMatch(metric -> metric.scope() == DataScope.Type.PARTITION));

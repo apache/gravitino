@@ -41,7 +41,9 @@ import org.slf4j.LoggerFactory;
  * <p>Only the four Iceberg maintenance {@link Policy.BuiltInType}s are accepted. Snapshot expiry
  * and orphan cleanup always maintain. Compaction / rewrite-manifests evaluate enqueue-time {@code
  * trigger-expr} via {@link TriggerExprEvaluator} after required S0 fields are present. Partitioned
- * compaction evaluates each partition separately and maintains when any partition matches.
+ * compaction evaluates each partition separately and maintains when any partition matches. TMS then
+ * rewrites only those matching partitions unless the caller passed {@code where} or {@code
+ * rewrite-all=true}.
  */
 final class MaintenanceTriggerGate {
 
@@ -105,16 +107,7 @@ final class MaintenanceTriggerGate {
     Map<String, Object> effectiveRules =
         effectiveRules(rules, PolicyContents.icebergDataCompaction().rules());
     for (Map<String, Object> metrics : partitionMetrics) {
-      if (metrics == null
-          || !containsAll(
-              metrics,
-              IcebergDataCompactionContent.DATA_FILE_MSE_METRIC,
-              IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC,
-              IcebergDataCompactionContent.REWRITE_FILE_NUMBER_METRIC,
-              IcebergDataCompactionContent.REWRITE_TOTAL_SIZE_METRIC)) {
-        continue;
-      }
-      if (TriggerExprEvaluator.evaluate(effectiveRules, metrics)) {
+      if (evaluatePartitionMatches(effectiveRules, metrics)) {
         LOG.info(
             "In-Spark recommend type={} expr={} -> MAINTAIN",
             Policy.BuiltInType.ICEBERG_COMPACTION.policyType(),
@@ -128,6 +121,33 @@ final class MaintenanceTriggerGate {
         Policy.BuiltInType.ICEBERG_COMPACTION.policyType(),
         effectiveRules.get(TriggerExprEvaluator.TRIGGER_EXPR_KEY));
     return false;
+  }
+
+  /**
+   * Evaluates the compaction trigger against one partition's metrics.
+   *
+   * @param rules per-task policy {@code rules()} object (may be empty → type defaults)
+   * @param metrics one partition metric map
+   * @return whether that partition matches {@code trigger-expr}
+   */
+  static boolean partitionMatches(
+      @Nullable Map<String, Object> rules, @Nullable Map<String, Object> metrics) {
+    return evaluatePartitionMatches(
+        effectiveRules(rules, PolicyContents.icebergDataCompaction().rules()), metrics);
+  }
+
+  private static boolean evaluatePartitionMatches(
+      Map<String, Object> effectiveRules, @Nullable Map<String, Object> metrics) {
+    if (metrics == null
+        || !containsAll(
+            metrics,
+            IcebergDataCompactionContent.DATA_FILE_MSE_METRIC,
+            IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC,
+            IcebergDataCompactionContent.REWRITE_FILE_NUMBER_METRIC,
+            IcebergDataCompactionContent.REWRITE_TOTAL_SIZE_METRIC)) {
+      return false;
+    }
+    return TriggerExprEvaluator.evaluate(effectiveRules, metrics);
   }
 
   private static boolean evaluateTrigger(

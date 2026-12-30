@@ -97,6 +97,8 @@ public class TestMaintenanceTriggerGate {
             new HashMap<>(), List.of(oneSmallFile, duePartition)));
     assertFalse(MaintenanceTriggerGate.shouldMaintainAnyPartition(new HashMap<>(), List.of()));
     assertFalse(MaintenanceTriggerGate.shouldMaintainAnyPartition(new HashMap<>(), null));
+    assertFalse(MaintenanceTriggerGate.partitionMatches(new HashMap<>(), oneSmallFile));
+    assertTrue(MaintenanceTriggerGate.partitionMatches(new HashMap<>(), duePartition));
   }
 
   @Test
