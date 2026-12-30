@@ -45,4 +45,10 @@ public class IcebergCreateViewPreEvent extends IcebergViewPreEvent
   public OperationType operationType() {
     return OperationType.CREATE_VIEW;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object requestPayload() {
+    return createViewRequest;
+  }
 }

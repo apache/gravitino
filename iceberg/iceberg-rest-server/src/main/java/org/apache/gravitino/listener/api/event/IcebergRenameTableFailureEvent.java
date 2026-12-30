@@ -45,4 +45,10 @@ public class IcebergRenameTableFailureEvent extends IcebergTableFailureEvent {
   public OperationType operationType() {
     return OperationType.RENAME_TABLE;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object requestPayload() {
+    return renameTableRequest;
+  }
 }

@@ -47,4 +47,10 @@ public class IcebergRegisterTableFailureEvent extends IcebergTableFailureEvent {
   public OperationType operationType() {
     return OperationType.REGISTER_TABLE;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object requestPayload() {
+    return registerTableRequest;
+  }
 }

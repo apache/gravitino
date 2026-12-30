@@ -20,6 +20,7 @@
 package org.apache.gravitino.listener.api.event;
 
 import java.util.Map;
+import javax.annotation.Nullable;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.annotation.DeveloperApi;
 
@@ -53,9 +54,27 @@ public abstract class IcebergFailureEvent extends FailureEvent {
     return icebergRequestContext.remoteHostName();
   }
 
-  /** {@inheritDoc} */
+  /**
+   * Returns the Iceberg REST request object carried by this event, or {@code null} when the
+   * operation has no request body.
+   *
+   * @return the request object, or {@code null}
+   */
+  @Nullable
+  protected Object requestPayload() {
+    return null;
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Adds the generic Iceberg request-context facts, and the serialized request when {@link
+   * #requestPayload()} is present, so listeners can read them from {@link #customInfo()} without
+   * loading Iceberg REST classes. Failure events have no successful response.
+   */
   @Override
   protected Map<String, String> ownCustomInfo() {
-    return icebergRequestContext.customInfo();
+    return IcebergEvent.buildCustomInfo(
+        icebergRequestContext.customInfo(), icebergRequestContext, requestPayload());
   }
 }

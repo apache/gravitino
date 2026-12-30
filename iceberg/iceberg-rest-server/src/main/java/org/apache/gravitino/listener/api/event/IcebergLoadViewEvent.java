@@ -46,4 +46,10 @@ public class IcebergLoadViewEvent extends IcebergViewEvent {
   public OperationType operationType() {
     return OperationType.LOAD_VIEW;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object responsePayload() {
+    return loadViewResponse;
+  }
 }

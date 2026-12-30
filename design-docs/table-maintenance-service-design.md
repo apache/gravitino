@@ -153,8 +153,8 @@ task kind” for expand / cron-job / commit-job.
 TMS has two trigger paths that stay separate:
 
 - **crontab** — expand a policy into one-shot Spark submits (one type per submit).
-- **onCommit** — after an IRC commit, schedule one per-table commit-job; one pick runs a
-  chained Spark Job for the allowed types.
+- **onCommit** — after an IRC commit that adds or removes data or delete files, schedule one
+  per-table commit-job; one pick runs a chained Spark Job for the allowed types.
 
 Both paths **build a schedule-time job snapshot** (tables, chain steps, merged `jobConf`) into
 db-scheduler `task_data` before insert. The cron / commit pool pick **consumes that snapshot** —
@@ -194,7 +194,9 @@ only one:
 | `commitTrigger=true`   | IRC → **commit-job** only (skips expand) | Compaction / manifest-rewrite / snapshot-expiry |
 | `timeTrigger`          | **policy-expand** → cron-job             | All four types                                  |
 
-**`commitTrigger`** runs after a successful Iceberg commit through IRC. That fits types that
+**`commitTrigger`** runs after an Iceberg commit through IRC that adds or removes data or delete
+files (`append`, `overwrite`, or `delete` snapshots). Property-only updates, empty writes,
+snapshot expiration, and `replace` commits do not schedule a commit-job. That fits types that
 rewrite or expire data and metadata from the commit stream. **`orphan-cleanup` does not:**
 it scans storage for unreferenced files on a schedule. Running it on every commit would be
 too heavy. Create/alter rejects `commitTrigger = true` for orphan-cleanup; that type is
@@ -235,13 +237,13 @@ Example scheduled content:
 }
 ```
 
-| Field            | Runtime effect                                                         |
-| ---------------- | ---------------------------------------------------------------------- |
-| `commitTrigger`  | IRC upserts commit-job; commit pool submits one chained Job            |
-| `timeTrigger`    | Sets / refreshes next `policy-expand` due time                         |
+| Field            | Runtime effect                                                              |
+| ---------------- | --------------------------------------------------------------------------- |
+| `commitTrigger`  | IRC upserts commit-job; commit pool submits one chained Job                 |
+| `timeTrigger`    | Sets / refreshes next `policy-expand` due time                              |
 | `minIntervalMs`  | Cooldown for this policy's type when `commitTrigger=true`; highest when set |
-| `jobOptions`     | Non-sensitive Spark / IRC client props (`uri`, `type`, memory, …)      |
-| `updaterOptions` | Non-sensitive Gravitino updater props (`gravitino_uri`, `metalake`, …) |
+| `jobOptions`     | Non-sensitive Spark / IRC client props (`uri`, `type`, memory, …)           |
+| `updaterOptions` | Non-sensitive Gravitino updater props (`gravitino_uri`, `metalake`, …)      |
 
 #### 5.1.2 Sensitive credentials
 
@@ -303,8 +305,8 @@ subject as `key:value` pairs separated by `;` (`:` only inside a pair):
 | --------------- | ------------------------------------- | ----------------------------------------------- |
 | `policy-expand` | `policy:{policy_id}`                  | One long-lived lease per policy                 |
 | `cron-job`      | `table:{table_id};policy:{policy_id}` | One table + one policy                          |
-| `cron-job`      | `batch:{batch_id};policy:{policy_id}` | Snapshot-expiry merge; tables in `task_data` |
-| `commit-job`    | `table:{table_id}`                    | One merge key per table (no policy segment)  |
+| `cron-job`      | `batch:{batch_id};policy:{policy_id}` | Snapshot-expiry merge; tables in `task_data`    |
+| `commit-job`    | `table:{table_id}`                    | One merge key per table (no policy segment)     |
 
 Merging extra tables into an open snapshot-expiry row **does not rename** `task_instance`; it
 updates `task_data` (or inserts a new `batch:…` row and cancels the old `table:…` rows).
@@ -537,8 +539,9 @@ gravitino.maintenance.scheduler.commitThreads = 4
 
 `extensionPackages` plus colocated IRC start the TMS Feature and db-scheduler pools. The
 **event-listener** config wakes commit maintenance: on successful IRC `IcebergUpdateTableEvent`,
-the listener upserts `commit-job` / `table:{table_id}`. Without it, the crontab path still works;
-onCommit does not. HTTP / Kafka commit ingress is out of scope.
+the listener upserts `commit-job` / `table:{table_id}` only when the update adds an `append`,
+`overwrite`, or `delete` snapshot with data or delete-file changes. Without it, the crontab path
+still works; onCommit does not. HTTP / Kafka commit ingress is out of scope.
 
 ### 7.2 Scheduler pools
 
@@ -550,7 +553,7 @@ onCommit does not. HTTP / Kafka commit ingress is out of scope.
 | `gravitino.maintenance.scheduler.pollingIntervalMs`     | `10000` | Poll interval                 |
 | `gravitino.maintenance.scheduler.heartbeatIntervalMs`   | `60000` | Heartbeat while callback runs |
 | `gravitino.maintenance.scheduler.missedHeartbeatsLimit` | `6`     | Misses before dead            |
-| `gravitino.maintenance.expand.scheduleBatchSize`         | `100`   | Max cron-jobs per expand pick |
+| `gravitino.maintenance.expand.scheduleBatchSize`        | `100`   | Max cron-jobs per expand pick |
 
 ### 7.3 Minimum interval
 
@@ -562,9 +565,9 @@ applies to **that policy’s maintenance type** on the commit-job path. When omi
 
 | Task type          | Code-default `minIntervalMs` | Rationale                                         |
 | ------------------ | ---------------------------- | ------------------------------------------------- |
-| `compaction`       | `3600000` (1h)               | Cooldown after commit storms (`commitTrigger`)        |
-| `manifest-rewrite` | `3600000` (1h)               | Same — with compaction / snapshot-expiry              |
-| `snapshot-expiry`  | `3600000` (1h)               | Same                                                  |
+| `compaction`       | `3600000` (1h)               | Cooldown after commit storms (`commitTrigger`)    |
+| `manifest-rewrite` | `3600000` (1h)               | Same — with compaction / snapshot-expiry          |
+| `snapshot-expiry`  | `3600000` (1h)               | Same                                              |
 
 **Resolution** for `commitTrigger=true` types (first hit wins):
 

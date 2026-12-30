@@ -44,4 +44,10 @@ public class IcebergRegisterViewPreEvent extends IcebergViewPreEvent {
   public OperationType operationType() {
     return OperationType.REGISTER_VIEW;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object requestPayload() {
+    return registerViewRequest;
+  }
 }

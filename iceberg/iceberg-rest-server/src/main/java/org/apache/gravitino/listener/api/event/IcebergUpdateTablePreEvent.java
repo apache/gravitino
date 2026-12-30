@@ -45,4 +45,10 @@ public class IcebergUpdateTablePreEvent extends IcebergTablePreEvent
   public OperationType operationType() {
     return OperationType.ALTER_TABLE;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object requestPayload() {
+    return updateTableRequest;
+  }
 }

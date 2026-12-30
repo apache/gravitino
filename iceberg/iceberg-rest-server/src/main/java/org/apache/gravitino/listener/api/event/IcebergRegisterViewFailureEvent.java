@@ -47,4 +47,10 @@ public class IcebergRegisterViewFailureEvent extends IcebergViewFailureEvent {
   public OperationType operationType() {
     return OperationType.REGISTER_VIEW;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object requestPayload() {
+    return registerViewRequest;
+  }
 }

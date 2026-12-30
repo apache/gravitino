@@ -58,4 +58,16 @@ public class IcebergUpdateNamespaceEvent extends IcebergNamespaceEvent {
   public OperationType operationType() {
     return OperationType.ALTER_SCHEMA;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object requestPayload() {
+    return updateNamespacePropertiesRequest;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object responsePayload() {
+    return updateNamespacePropertiesResponse;
+  }
 }

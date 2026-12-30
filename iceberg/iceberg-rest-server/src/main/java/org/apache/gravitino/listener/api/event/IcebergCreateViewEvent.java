@@ -56,4 +56,16 @@ public class IcebergCreateViewEvent extends IcebergViewEvent {
   public OperationType operationType() {
     return OperationType.CREATE_VIEW;
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object requestPayload() {
+    return createViewRequest;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Object responsePayload() {
+    return loadViewResponse;
+  }
 }

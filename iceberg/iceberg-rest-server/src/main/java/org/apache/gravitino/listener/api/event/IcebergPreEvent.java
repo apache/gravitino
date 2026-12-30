@@ -20,6 +20,7 @@
 package org.apache.gravitino.listener.api.event;
 
 import java.util.Map;
+import javax.annotation.Nullable;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.annotation.DeveloperApi;
 
@@ -53,8 +54,26 @@ public abstract class IcebergPreEvent extends PreEvent {
     return icebergRequestContext.remoteHostName();
   }
 
+  /**
+   * Returns the Iceberg REST request object carried by this event, or {@code null} when the
+   * operation has no request body.
+   *
+   * @return the request object, or {@code null}
+   */
+  @Nullable
+  protected Object requestPayload() {
+    return null;
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Adds the generic Iceberg request-context facts, and the serialized request when {@link
+   * #requestPayload()} is present. Pre events have no response.
+   */
   @Override
   public Map<String, String> customInfo() {
-    return icebergRequestContext.httpHeaders();
+    return IcebergEvent.buildCustomInfo(
+        icebergRequestContext.httpHeaders(), icebergRequestContext, requestPayload());
   }
 }

@@ -138,7 +138,9 @@ public class TestIcebergTableEventDispatcher {
     // Content equality, not identity: Event.customInfo() now merges in the request's
     // automatically captured query parameters, so the result is always a freshly built map even
     // when that automatic contribution is empty.
-    Assertions.assertEquals(context.httpHeaders(), event.customInfo());
+    assertGenericCustomInfo(event, context);
+    Assertions.assertTrue(event.customInfo().containsKey(IcebergEvent.REQUEST));
+    Assertions.assertTrue(event.customInfo().containsKey(IcebergEvent.RESPONSE));
     Assertions.assertFalse(event.customInfo().containsKey(EXTRA_KEY));
   }
 
@@ -258,8 +260,19 @@ public class TestIcebergTableEventDispatcher {
     // Content equality, not identity: Event.customInfo() now merges in the request's
     // automatically captured query parameters, so the result is always a freshly built map even
     // when that automatic contribution is empty.
+    assertGenericCustomInfo(second, ((IcebergEvent) second).icebergRequestContext());
+    Assertions.assertTrue(second.customInfo().containsKey(IcebergEvent.REQUEST));
+    Assertions.assertTrue(second.customInfo().containsKey(IcebergEvent.RESPONSE));
+  }
+
+  private static void assertGenericCustomInfo(Event event, IcebergRequestContext context) {
+    context
+        .httpHeaders()
+        .forEach((key, value) -> Assertions.assertEquals(value, event.customInfo().get(key), key));
+    Assertions.assertEquals(context.catalogName(), event.customInfo().get(IcebergEvent.CATALOG));
     Assertions.assertEquals(
-        ((IcebergEvent) second).icebergRequestContext().httpHeaders(), second.customInfo());
+        Boolean.toString(context.requestCredentialVending()),
+        event.customInfo().get(IcebergEvent.CREDENTIAL_VENDING));
   }
 
   private static void assertHeadersMergedWithExtras(Event event, String extraValue) {
