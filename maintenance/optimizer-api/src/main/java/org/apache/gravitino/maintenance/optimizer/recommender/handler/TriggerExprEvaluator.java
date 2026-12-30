@@ -21,6 +21,7 @@ package org.apache.gravitino.maintenance.optimizer.recommender.handler;
 import com.google.common.base.Preconditions;
 import java.util.HashMap;
 import java.util.Map;
+import org.apache.gravitino.maintenance.optimizer.common.BuiltInMetricNames;
 import org.apache.gravitino.maintenance.optimizer.recommender.util.ExpressionEvaluator;
 import org.apache.gravitino.maintenance.optimizer.recommender.util.QLExpressionEvaluator;
 import org.slf4j.Logger;
@@ -73,7 +74,11 @@ public final class TriggerExprEvaluator {
             // Non-numeric rule values (expressions, strings) are not QL bindings.
           }
         });
-    context.putAll(metricValues);
+    // Resolve renamed-metric aliases on the metric values before overlaying them, so a
+    // measured value wins over a numeric rule keyed by either form of the metric name.
+    Map<String, Object> aliasedMetricValues = new HashMap<>(metricValues);
+    BuiltInMetricNames.addLegacyAliases(aliasedMetricValues);
+    context.putAll(aliasedMetricValues);
 
     Object trigger = rules.get(TRIGGER_EXPR_KEY);
     String expression =

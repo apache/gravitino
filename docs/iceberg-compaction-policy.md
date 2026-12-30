@@ -25,10 +25,10 @@ The typed content for `system_iceberg_compaction` supports the following fields:
 
 | Field                    | Required | Default           | Description                                                                                            |
 | ------------------------ | -------- | ----------------- | ------------------------------------------------------------------------------------------------------ |
-| `minDataFileMse`         | No       | `405323966463344` | Minimum threshold for metric `custom-data-file-mse`. Must be `>= 0`.                                   |
-| `minDeleteFileNumber`    | No       | `1`               | Minimum threshold for metric `custom-delete-file-number`. Must be `>= 0`.                              |
-| `dataFileMseWeight`      | No       | `1`               | Score weight of `custom-data-file-mse`. Must be `>= 0`.                                                |
-| `deleteFileNumberWeight` | No       | `100`             | Score weight of `custom-delete-file-number`. Must be `>= 0`.                                           |
+| `minDataFileMse`         | No       | `405323966463344` | Minimum threshold for metric `data-file-mse`. Must be `>= 0`.                                   |
+| `minDeleteFileNumber`    | No       | `1`               | Minimum threshold for metric `delete-file-number`. Must be `>= 0`.                              |
+| `dataFileMseWeight`      | No       | `1`               | Score weight of `data-file-mse`. Must be `>= 0`.                                                |
+| `deleteFileNumberWeight` | No       | `100`             | Score weight of `delete-file-number`. Must be `>= 0`.                                           |
 | `maxPartitionNum`        | No       | `50`              | Maximum number of partitions selected by optimizer. Must be `> 0`.                                     |
 | `rewriteStrategy`        | No       | `binpack`         | Iceberg `rewrite_data_files` top-level `strategy`. Supported values: `binpack`, `sort`.                |
 | `sortOrder`              | No       | `""`              | Iceberg `rewrite_data_files` top-level `sort_order`. Required for `sort`; must be empty for `binpack`. |
@@ -59,8 +59,8 @@ Derived properties:
 
 Derived rules:
 
-- `trigger-expr=custom-data-file-mse >= minDataFileMse || custom-delete-file-number >= minDeleteFileNumber`
-- `score-expr=custom-data-file-mse * dataFileMseWeight + custom-delete-file-number * deleteFileNumberWeight`
+- `trigger-expr=data-file-mse >= minDataFileMse || delete-file-number >= minDeleteFileNumber`
+- `score-expr=data-file-mse * dataFileMseWeight + delete-file-number * deleteFileNumberWeight`
 - `max-partition-num=<maxPartitionNum>`
 - `rewriteStrategy=<rewriteStrategy>`
 - `sortOrder=<sortOrder>`
@@ -70,7 +70,7 @@ Derived rules:
 
 ### Metric Unit and Threshold Formula
 
-`custom-data-file-mse` is expected to be in `byte^2`.
+`data-file-mse` is expected to be in `byte^2`.
 
 Use the target file size and a tolerance ratio to set `minDataFileMse`:
 
@@ -95,7 +95,7 @@ The trigger expression uses `>=`.
 
 Score is computed as:
 
-`custom-data-file-mse * dataFileMseWeight + custom-delete-file-number * deleteFileNumberWeight`
+`data-file-mse * dataFileMseWeight + delete-file-number * deleteFileNumberWeight`
 
 - Keep `dataFileMseWeight = 1` as baseline.
 - Increase `deleteFileNumberWeight` if you want partitions with more delete files to be prioritized.

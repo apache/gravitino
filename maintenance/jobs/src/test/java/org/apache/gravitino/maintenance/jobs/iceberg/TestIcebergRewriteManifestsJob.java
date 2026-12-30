@@ -459,16 +459,14 @@ public class TestIcebergRewriteManifestsJob {
 
   @Test
   public void testManifestMetricsSchemaForTms() {
-    assertEquals("custom-manifest-number", IcebergRewriteManifestsContent.MANIFEST_NUMBER_METRIC);
+    assertEquals("manifest-number", IcebergRewriteManifestsContent.MANIFEST_NUMBER_METRIC);
+    assertEquals("avg-manifest-size", IcebergRewriteManifestsContent.AVG_MANIFEST_SIZE_METRIC);
     assertEquals(
-        "custom-avg-manifest-size", IcebergRewriteManifestsContent.AVG_MANIFEST_SIZE_METRIC);
-    assertEquals(
-        "custom-rewritten-manifest-number",
+        "rewritten-manifest-number",
         IcebergRewriteManifestsContent.REWRITTEN_MANIFEST_NUMBER_METRIC);
-    assertEquals("custom-manifest-spec-id", IcebergRewriteManifestsContent.MANIFEST_SPEC_ID_METRIC);
+    assertEquals("manifest-spec-id", IcebergRewriteManifestsContent.MANIFEST_SPEC_ID_METRIC);
     assertEquals(
-        "custom-manifest-partition-spec",
-        IcebergRewriteManifestsContent.MANIFEST_PARTITION_SPEC_METRIC);
+        "manifest-partition-spec", IcebergRewriteManifestsContent.MANIFEST_PARTITION_SPEC_METRIC);
   }
 
   @Test

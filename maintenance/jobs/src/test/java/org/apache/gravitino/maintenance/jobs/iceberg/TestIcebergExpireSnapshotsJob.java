@@ -551,11 +551,9 @@ public class TestIcebergExpireSnapshotsJob {
 
   @Test
   public void testExpireMetricNames() {
-    assertEquals("custom-snapshot-number", IcebergSnapshotExpirationContent.SNAPSHOT_NUMBER_METRIC);
+    assertEquals("snapshot-number", IcebergSnapshotExpirationContent.SNAPSHOT_NUMBER_METRIC);
     assertEquals(
-        "custom-expired-snapshot-number",
-        IcebergSnapshotExpirationContent.EXPIRED_SNAPSHOT_NUMBER_METRIC);
-    assertEquals(
-        "custom-expired-file-size", IcebergSnapshotExpirationContent.EXPIRED_FILE_SIZE_METRIC);
+        "expired-snapshot-number", IcebergSnapshotExpirationContent.EXPIRED_SNAPSHOT_NUMBER_METRIC);
+    assertEquals("expired-file-size", IcebergSnapshotExpirationContent.EXPIRED_FILE_SIZE_METRIC);
   }
 }

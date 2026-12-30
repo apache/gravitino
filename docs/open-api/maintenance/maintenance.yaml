@@ -184,7 +184,7 @@ components:
           type: string
           description: >
             Serialized metrics JSON for table_snapshot_metrics.metrics_value. Contains only
-            metric fields (for example custom-* keys); policy type and snapshot id are not
+            metric fields (for example data-file-mse); policy type and snapshot id are not
             embedded here. Key sets differ by maintenance policy type.
     MaintenanceActionFinishRequest:
       type: object
@@ -207,14 +207,14 @@ components:
         "tableId": 10,
         "policyId": 20,
         "snapshotId": 9001,
-        "metricsJson": "{\"custom-data-file-mse\":1.5,\"custom-delete-file-number\":0,\"custom-avg-file-size\":1048576,\"custom-total-file-size\":3145728,\"custom-file-number\":3,\"custom-small-file-number\":3,\"custom-data-mse-ratio\":3.7}"
+        "metricsJson": "{\"data-file-mse\":1.5,\"delete-file-number\":0,\"avg-file-size\":1048576,\"total-file-size\":3145728,\"file-number\":3,\"small-file-number\":3,\"data-mse-ratio\":3.7}"
       }
     MaintenanceActionAfterMetricsRequest:
       value: {
         "tableId": 10,
         "policyId": 20,
         "snapshotId": 9002,
-        "metricsJson": "{\"custom-data-file-mse\":0.2,\"custom-delete-file-number\":0,\"custom-avg-file-size\":134217728,\"custom-total-file-size\":134217728,\"custom-file-number\":1,\"custom-small-file-number\":0,\"custom-data-mse-ratio\":0.49}"
+        "metricsJson": "{\"data-file-mse\":0.2,\"delete-file-number\":0,\"avg-file-size\":134217728,\"total-file-size\":134217728,\"file-number\":1,\"small-file-number\":0,\"data-mse-ratio\":0.49}"
       }
     MaintenanceActionFinishRequest:
       value: {

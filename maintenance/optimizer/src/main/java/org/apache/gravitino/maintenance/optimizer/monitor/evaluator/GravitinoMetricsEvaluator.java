@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.maintenance.optimizer.monitor.evaluator;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
@@ -33,6 +34,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.maintenance.optimizer.api.common.DataScope;
 import org.apache.gravitino.maintenance.optimizer.api.common.MetricSample;
 import org.apache.gravitino.maintenance.optimizer.api.monitor.MetricsEvaluator;
+import org.apache.gravitino.maintenance.optimizer.common.BuiltInMetricNames;
 import org.apache.gravitino.maintenance.optimizer.common.OptimizerEnv;
 import org.apache.gravitino.maintenance.optimizer.common.conf.OptimizerConfig;
 import org.slf4j.Logger;
@@ -313,7 +315,22 @@ public class GravitinoMetricsEvaluator implements MetricsEvaluator {
     if (metrics.isEmpty()) {
       return List.of();
     }
-    return metrics.getOrDefault(normalizeMetricName(metricName), List.of());
+    String normalized = normalizeMetricName(metricName);
+    List<MetricSample> exact = metrics.getOrDefault(normalized, List.of());
+    // Only renamed built-in metrics alias between their legacy custom- form and current form, so
+    // legacy rules keep evaluating and mixed historical/new samples aggregate together, while
+    // unrelated user-defined metrics are never combined.
+    String alias = BuiltInMetricNames.aliasOf(normalized);
+    List<MetricSample> aliased = alias == null ? List.of() : metrics.getOrDefault(alias, List.of());
+    if (aliased.isEmpty()) {
+      return exact;
+    }
+    if (exact.isEmpty()) {
+      return aliased;
+    }
+    List<MetricSample> combined = new ArrayList<>(exact);
+    combined.addAll(aliased);
+    return combined;
   }
 
   private static OptionalDouble aggregate(List<MetricSample> metrics, AggregationOp operation) {

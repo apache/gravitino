@@ -88,5 +88,15 @@ public class TestManifestRewriteTriggerEvaluator {
     Map<String, Object> metrics = new HashMap<>();
     metrics.put(IcebergRewriteManifestsContent.MANIFEST_NUMBER_METRIC, 100L);
     Assertions.assertTrue(ManifestRewriteTriggerEvaluator.shouldMaintain(rules, metrics));
+
+    // A numeric rule keyed by the literal legacy name must not shadow the measured value either.
+    Map<String, Object> legacyRules = new HashMap<>();
+    legacyRules.put(
+        IcebergRewriteManifestsContent.TRIGGER_EXPR_KEY, "custom-manifest-number >= 100");
+    legacyRules.put("custom-manifest-number", 0L);
+    Assertions.assertTrue(ManifestRewriteTriggerEvaluator.shouldMaintain(legacyRules, metrics));
+
+    metrics.put(IcebergRewriteManifestsContent.MANIFEST_NUMBER_METRIC, 99L);
+    Assertions.assertFalse(ManifestRewriteTriggerEvaluator.shouldMaintain(legacyRules, metrics));
   }
 }

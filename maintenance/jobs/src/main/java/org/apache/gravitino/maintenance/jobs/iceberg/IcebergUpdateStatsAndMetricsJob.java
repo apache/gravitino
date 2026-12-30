@@ -452,7 +452,7 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
     for (StatisticEntry<?> statistic : tableStatistics) {
       requests.add(
           MetricPoint.forTable(
-              tableIdentifier, statistic.name(), statistic.value(), metricTimestamp));
+              tableIdentifier, metricName(statistic.name()), statistic.value(), metricTimestamp));
     }
     return requests;
   }
@@ -468,11 +468,20 @@ public class IcebergUpdateStatsAndMetricsJob implements BuiltInJob {
           MetricPoint.forPartition(
               tableIdentifier,
               partitionPath,
-              statistic.name(),
+              metricName(statistic.name()),
               statistic.value(),
               metricTimestamp));
     }
     return requests;
+  }
+
+  // Statistics keep the custom- prefix required for stored statistic names; built-in metric
+  // names are unprefixed.
+  @VisibleForTesting
+  static String metricName(String statisticName) {
+    return statisticName.startsWith(CUSTOM_STAT_PREFIX)
+        ? statisticName.substring(CUSTOM_STAT_PREFIX.length())
+        : statisticName;
   }
 
   private static String buildFilesTableIdentifier(String catalogName, String tableIdentifier) {

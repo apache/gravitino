@@ -164,9 +164,11 @@ Rule format is `scope:metricName:aggregation:comparison`:
 - `aggregation`: `max|min|avg|latest`
 - `comparison`: `lt|le|gt|ge|eq|ne`
 
-When metrics are produced by `submit-update-stats-job --update-mode metrics`, metric names are
-often `custom-*` (for example `custom-data-file-mse`). Use `list-table-metrics` first and
-configure rules with the exact metric names returned by your environment.
+When metrics are produced by `submit-update-stats-job --update-mode metrics`, built-in metric
+names are unprefixed (for example `data-file-mse`). Existing rules that reference the legacy
+`custom-*` names (for example `custom-data-file-mse`) still evaluate against the same values.
+Use `list-table-metrics` first and configure rules with the exact metric names returned by your
+environment.
 
 ## Submit Built-In Update Stats Jobs
 
@@ -309,7 +311,7 @@ such as the namespace, the image, the service account, Secrets, and volumes: who
 
 ## Update Statistics
 
-`builtin-iceberg-update-stats` reads a table and writes back the statistics and metrics that policies evaluate. Compaction policies read `custom-data-file-mse` and `custom-delete-file-number`, so nothing else will fire until this job has run at least once.
+`builtin-iceberg-update-stats` reads a table and writes back the statistics and metrics that policies evaluate. It persists the statistics as `custom-data-file-mse` and `custom-delete-file-number` and emits the same values as the unprefixed `data-file-mse` and `delete-file-number` metrics that compaction policy expressions read, so nothing else will fire until this job has run at least once.
 
 `updater_options` must include `gravitino_uri` for every `update_mode` (including `metrics`): the job
 loads `gravitino.schema.separator` from that server's `GET /configs` and maps Spark

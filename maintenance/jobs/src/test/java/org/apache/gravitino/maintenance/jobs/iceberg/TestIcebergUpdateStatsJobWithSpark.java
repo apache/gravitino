@@ -90,15 +90,15 @@ public class TestIcebergUpdateStatsJobWithSpark {
   private static final Set<String> EXPECTED_METRIC_NAMES =
       new HashSet<>(
           Arrays.asList(
-              "custom-file-number",
-              "custom-data-file-number",
-              "custom-position-delete-file-number",
-              "custom-equality-delete-file-number",
-              "custom-delete-file-number",
-              "custom-small-file-number",
-              "custom-data-file-mse",
-              "custom-avg-file-size",
-              "custom-total-file-size"));
+              "file-number",
+              "data-file-number",
+              "position-delete-file-number",
+              "equality-delete-file-number",
+              "delete-file-number",
+              "small-file-number",
+              "data-file-mse",
+              "avg-file-size",
+              "total-file-size"));
 
   @TempDir static File tempDir;
 

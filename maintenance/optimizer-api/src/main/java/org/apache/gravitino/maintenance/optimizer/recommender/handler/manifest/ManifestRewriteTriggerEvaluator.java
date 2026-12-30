@@ -35,7 +35,7 @@ public final class ManifestRewriteTriggerEvaluator {
 
   /**
    * @param content rewrite-manifests policy content (provides numeric rules + trigger-expr)
-   * @param metricValues sampled metric name → value (e.g. {@code custom-manifest-number})
+   * @param metricValues sampled metric name → value (e.g. {@code manifest-number})
    * @return whether rewrite manifests should run
    */
   public static boolean shouldMaintain(
