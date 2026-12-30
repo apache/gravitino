@@ -960,7 +960,7 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
         connection.getCatalog(),
         metadataPattern(metaData, schema),
         metadataPattern(metaData, tableName),
-        null);
+        new String[] {"TABLE", "PARTITIONED TABLE"});
   }
 
   @Override

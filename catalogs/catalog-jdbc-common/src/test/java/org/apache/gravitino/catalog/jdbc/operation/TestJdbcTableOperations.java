@@ -249,6 +249,28 @@ public class TestJdbcTableOperations {
   }
 
   @Test
+  void testViewIsNeitherListedNorLoadableAsTable() throws Exception {
+    String baseTable = "view_source_table";
+    String viewName = "view_excluded_from_table_api";
+    try (Connection setup = DATA_SOURCE.getConnection();
+        Statement statement = setup.createStatement()) {
+      statement.executeUpdate("CREATE TABLE " + baseTable + " (id INTEGER)");
+      statement.executeUpdate("CREATE VIEW " + viewName + " AS SELECT id FROM " + baseTable);
+      try {
+        List<String> listed = JDBC_TABLE_OPERATIONS.listTables(DATABASE_NAME);
+        Assertions.assertTrue(listed.contains(baseTable), listed.toString());
+        Assertions.assertFalse(listed.contains(viewName), listed.toString());
+        Assertions.assertNotNull(JDBC_TABLE_OPERATIONS.load(DATABASE_NAME, baseTable));
+        Assertions.assertThrows(
+            NoSuchTableException.class, () -> JDBC_TABLE_OPERATIONS.load(DATABASE_NAME, viewName));
+      } finally {
+        statement.executeUpdate("DROP VIEW IF EXISTS " + viewName);
+        statement.executeUpdate("DROP TABLE IF EXISTS " + baseTable);
+      }
+    }
+  }
+
+  @Test
   public void testOperationTable() {
     String table1 = "table1";
     JdbcColumn[] columns = generateRandomColumn(1, 4);

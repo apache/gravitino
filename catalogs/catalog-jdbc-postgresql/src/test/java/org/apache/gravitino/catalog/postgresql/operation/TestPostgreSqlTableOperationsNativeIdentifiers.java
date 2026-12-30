@@ -18,10 +18,15 @@
  */
 package org.apache.gravitino.catalog.postgresql.operation;
 
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
-/** Regression tests for SQL quoting of existing native identifiers. */
+/** Regression tests for SQL quoting and metadata lookups of PostgreSQL tables. */
 public class TestPostgreSqlTableOperationsNativeIdentifiers extends PostgreSqlTableOperations {
   @Test
   void testDropAndRenameQuoteExistingIdentifiers() {
@@ -31,5 +36,24 @@ public class TestPostgreSqlTableOperationsNativeIdentifiers extends PostgreSqlTa
     Assertions.assertEquals(
         "ALTER TABLE " + quoted + " RENAME TO \"new_table\"",
         generateRenameTableSql(name, "new_table"));
+  }
+
+  @Test
+  void testGetTableFiltersToTableAndPartitionedTableTypes() throws SQLException {
+    Connection connection = Mockito.mock(Connection.class);
+    DatabaseMetaData metaData = Mockito.mock(DatabaseMetaData.class);
+    ResultSet expected = Mockito.mock(ResultSet.class);
+    Mockito.when(connection.getMetaData()).thenReturn(metaData);
+    Mockito.when(connection.getCatalog()).thenReturn("test_db");
+    Mockito.when(metaData.getSearchStringEscape()).thenReturn("\\");
+    Mockito.when(
+            metaData.getTables(
+                Mockito.eq("test_db"),
+                Mockito.eq("public"),
+                Mockito.eq("events"),
+                Mockito.eq(new String[] {"TABLE", "PARTITIONED TABLE"})))
+        .thenReturn(expected);
+
+    Assertions.assertSame(expected, getTable(connection, "public", "events"));
   }
 }
