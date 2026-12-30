@@ -19,7 +19,11 @@ import unittest
 from typing import List
 
 from gravitino.api.rel.expressions.expression import Expression
-from gravitino.api.rel.expressions.named_reference import NamedReference
+from gravitino.api.rel.expressions.named_reference import (
+    FieldReference,
+    NamedReference,
+)
+from gravitino.exceptions.base import IllegalArgumentException
 
 
 class MockExpression(Expression):
@@ -60,3 +64,28 @@ class TestExpression(unittest.TestCase):
         child2 = MockExpression(references=[ref2])
         expr = MockExpression(children=[child1, child2])
         self.assertCountEqual(expr.references(), [ref1, ref2])
+
+
+class TestNamedReference(unittest.TestCase):
+    def test_field_rejects_bare_string(self):
+        for value in ("student", b"student", bytearray(b"student")):
+            with self.assertRaisesRegex(
+                IllegalArgumentException, "field_names must be a list of strings"
+            ):
+                NamedReference.field(value)
+
+        with self.assertRaisesRegex(
+            IllegalArgumentException, "field_names must be a list of strings"
+        ):
+            FieldReference("student")
+
+    def test_field_accepts_list_and_tuple(self):
+        qualified = NamedReference.field(["student", "name"])
+        self.assertEqual(["student", "name"], qualified.field_name())
+
+        single = NamedReference.field(["name"])
+        self.assertEqual(["name"], single.field_name())
+        self.assertEqual(single, NamedReference.field_from_column("name"))
+
+        tuple_ref = NamedReference.field(("student", "name"))
+        self.assertEqual(("student", "name"), tuple_ref.field_name())

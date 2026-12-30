@@ -21,6 +21,7 @@ from gravitino.api.rel.types.types import Types
 from gravitino.dto.rel.expressions.field_reference_dto import FieldReferenceDTO
 from gravitino.dto.rel.expressions.function_arg import FunctionArg
 from gravitino.dto.rel.expressions.literal_dto import LiteralDTO
+from gravitino.exceptions.base import IllegalArgumentException
 
 
 class TestFieldReferenceDTO(unittest.TestCase):
@@ -67,3 +68,15 @@ class TestFieldReferenceDTO(unittest.TestCase):
         dto = FieldReferenceDTO.builder().with_column_name("field_name").build()
         self.assertIsInstance(dto, FieldReferenceDTO)
         self.assertEqual(dto.field_name(), ["field_name"])
+
+    def test_bare_string_field_name_rejected(self):
+        for value in ("field_name", b"field_name", bytearray(b"field_name")):
+            with self.assertRaisesRegex(
+                IllegalArgumentException, "fieldName must be a list of strings"
+            ):
+                FieldReferenceDTO.builder().with_field_name(value).build()
+
+        with self.assertRaisesRegex(
+            IllegalArgumentException, "fieldName must be a list of strings"
+        ):
+            FieldReferenceDTO(field_name="field_name")

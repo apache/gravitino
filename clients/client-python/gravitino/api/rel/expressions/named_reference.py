@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from gravitino.api.rel.expressions.expression import Expression
+from gravitino.exceptions.base import IllegalArgumentException
 
 
 class NamedReference(Expression):
@@ -31,7 +32,8 @@ class NamedReference(Expression):
         Returns a FieldReference for the given field name(s). The array of field name(s) is
         used to reference nested fields. For example, if we have a struct column named "student" with a
         data type of StructType{"name": StringType, "age": IntegerType}, we can reference the field
-        "name" by calling field("student", "name").
+        "name" by calling field(["student", "name"]). For a single column, use
+        field_from_column("student") or pass a one-element list.
 
         @param field_name the field name(s)
         @return a FieldReference for the given field name(s)
@@ -68,6 +70,10 @@ class FieldReference(NamedReference):
 
     def __init__(self, field_names: list[str]):
         super().__init__()
+        # A bare string would be stored as-is and serialized as a JSON string
+        # instead of an array, so reject that shape eagerly.
+        if isinstance(field_names, (str, bytes, bytearray)):
+            raise IllegalArgumentException("field_names must be a list of strings")
         self._field_names = field_names
 
     def field_name(self) -> list[str]:

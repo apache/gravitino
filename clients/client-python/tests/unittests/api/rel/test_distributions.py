@@ -24,6 +24,7 @@ from gravitino.api.rel.expressions.distributions.distributions import (
 )
 from gravitino.api.rel.expressions.distributions.strategy import Strategy
 from gravitino.api.rel.expressions.expression import Expression
+from gravitino.exceptions.base import IllegalArgumentException
 
 
 class MockExpression(Expression):
@@ -89,6 +90,12 @@ class TestDistributions(unittest.TestCase):
         self.assertTrue(
             len(distribution.expressions()) > 0
         )  # Check that fields are converted to expressions
+
+    def test_fields_rejects_bare_string_field_name(self):
+        with self.assertRaisesRegex(
+            IllegalArgumentException, "field_names must be a list of strings"
+        ):
+            Distributions.fields(Strategy.HASH, 5, "a")
 
     def test_distribution_equals(self):
         # Test the equality of two DistributionImpl instances
