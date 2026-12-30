@@ -252,6 +252,7 @@ public interface TagDispatcher {
    * @param tagsToAdd The requested additions.
    * @param tagsToRemove The requested removals.
    * @return The resulting names and assignment deltas.
+   * @throws NoSuchTagException If any tag to associate does not exist. Nothing is changed then.
    */
   default TagAssociationResult associateTagValuesWithResult(
       String metalake,

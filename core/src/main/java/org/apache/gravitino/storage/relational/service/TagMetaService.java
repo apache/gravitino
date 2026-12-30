@@ -783,7 +783,7 @@ public class TagMetaService {
 
       for (TagValue tagValue : tagValuesToAdd) {
         TagPO tagPO = tagPOsByName.get(tagValue.name());
-        if (tagPO != null && tagValue.value().isPresent()) {
+        if (tagValue.value().isPresent()) {
           Preconditions.checkArgument(
               activeValuesByTagId.getOrDefault(tagPO.getTagId(), Collections.emptySet()).size()
                   <= Tag.MAX_ASSIGNMENT_VALUES,
@@ -1193,8 +1193,8 @@ public class TagMetaService {
    *
    * <p>The rows are locked by one statement in tag ID order, like {@link #lockTags}. Unlike that
    * method, a tag that was dropped or renamed after it was resolved is left out instead of failing
-   * the change: an assignment ignores a tag name that does not exist, and whether that name
-   * disappeared before or after it was resolved must not change the outcome.
+   * here, so the caller treats it like a name that never existed: a missing tag to add fails the
+   * change, and a missing tag to remove is ignored.
    */
   @VisibleForTesting
   static List<TagPO> lockTagsForAssignment(List<TagPO> observedTagPOs) {

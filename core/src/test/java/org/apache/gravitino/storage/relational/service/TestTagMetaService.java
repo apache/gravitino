@@ -181,6 +181,15 @@ public class TestTagMetaService extends TestJDBCBackend {
         });
     assertEquals(1, countActiveTagRel(current.id()));
     assertEquals(0, countActiveTagRel(other.id()));
+
+    // A missing tag in both lists cancels out before the check, so the request succeeds.
+    TagValue[] missingValue = {TagValue.of("missing_a", "x")};
+    service.associateTagValuesWithMetadataObject(
+        catalog.nameIdentifier(), catalog.type(), missingValue, missingValue);
+    NameIdentifier[] missingName = {NameIdentifierUtil.ofTag(METALAKE_NAME, "missing_a")};
+    service.associateTagsWithMetadataObject(
+        catalog.nameIdentifier(), catalog.type(), missingName, missingName);
+    assertEquals(1, countActiveTagRel(current.id()));
   }
 
   /** Verifies single-value replacement, idempotence, invalid input rollback, and key-only no-op. */

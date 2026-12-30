@@ -286,6 +286,8 @@ paths:
               examples:
                 NoSuchMetalakeException:
                   $ref: "./metalakes.yaml#/components/examples/NoSuchMetalakeException"
+                NoSuchTagException:
+                  $ref: "#/components/examples/NoSuchTagException"
         "409":
           description: Conflict - The target tag already associated with the specified metadata object
           content:
