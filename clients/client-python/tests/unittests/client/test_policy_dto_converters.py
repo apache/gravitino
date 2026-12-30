@@ -107,9 +107,7 @@ class TestPolicyDTOConverters(unittest.TestCase):
                 )
                 dto = DTOConverters.to_policy_content_dto(content)
                 self.assertEqual(prefix_listing, dto.prefix_listing())
-                self.assertEqual(
-                    content, DTOConverters.from_policy_content_dto(dto)
-                )
+                self.assertEqual(content, DTOConverters.from_policy_content_dto(dto))
                 if prefix_listing is None:
                     self.assertNotIn("prefixListing", dto.to_json())
                 else:

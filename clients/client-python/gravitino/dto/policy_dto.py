@@ -150,6 +150,7 @@ class ExecutionPeersDTO:
         """Assembles the execution peers into a PolicyExecutionSpec."""
         return PolicyExecutionSpec.of(
             self._time_trigger,
+            self._time_zone,
             self._commit_trigger,
             self._min_interval_ms,
             self._job_options,
@@ -158,6 +159,9 @@ class ExecutionPeersDTO:
 
     def time_trigger(self) -> str | None:
         return self._time_trigger
+
+    def time_zone(self) -> str | None:
+        return self._time_zone
 
     def commit_trigger(self) -> bool | None:
         return self._commit_trigger
@@ -251,6 +255,7 @@ class IcebergCompactionContentDTO(
     _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
+    _time_zone: str | None = field(default=None, metadata=config(field_name="timeZone"))
     _commit_trigger: bool | None = field(
         default=None, metadata=config(field_name="commitTrigger")
     )
@@ -373,6 +378,7 @@ class IcebergOrphanFileRemovalContentDTO(
     _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
+    _time_zone: str | None = field(default=None, metadata=config(field_name="timeZone"))
     _commit_trigger: bool | None = field(
         default=None, metadata=config(field_name="commitTrigger")
     )
@@ -459,6 +465,7 @@ class IcebergRewriteManifestsContentDTO(
     _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
+    _time_zone: str | None = field(default=None, metadata=config(field_name="timeZone"))
     _commit_trigger: bool | None = field(
         default=None, metadata=config(field_name="commitTrigger")
     )
@@ -538,6 +545,7 @@ class IcebergSnapshotExpirationContentDTO(
     _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
+    _time_zone: str | None = field(default=None, metadata=config(field_name="timeZone"))
     _commit_trigger: bool | None = field(
         default=None, metadata=config(field_name="commitTrigger")
     )
