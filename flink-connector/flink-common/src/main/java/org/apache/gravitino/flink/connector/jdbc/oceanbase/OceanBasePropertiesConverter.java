@@ -19,8 +19,13 @@
 
 package org.apache.gravitino.flink.connector.jdbc.oceanbase;
 
+import java.util.Locale;
+import java.util.Map;
+import org.apache.flink.configuration.Configuration;
 import org.apache.gravitino.flink.connector.jdbc.GravitinoJdbcCatalogFactoryOptions;
+import org.apache.gravitino.flink.connector.jdbc.JdbcPropertiesConstants;
 import org.apache.gravitino.flink.connector.jdbc.JdbcPropertiesConverter;
+import org.apache.gravitino.flink.connector.jdbc.mysql.MysqlPropertiesConverter;
 
 /**
  * Property converter for OceanBase JDBC catalogs in MySQL-compatible mode, reusing the shared
@@ -28,10 +33,27 @@ import org.apache.gravitino.flink.connector.jdbc.JdbcPropertiesConverter;
  */
 public class OceanBasePropertiesConverter extends JdbcPropertiesConverter {
 
+  private static final String MYSQL_JDBC_URL_PREFIX = "jdbc:mysql://";
+
   /** Singleton instance of {@link OceanBasePropertiesConverter}. */
   public static final OceanBasePropertiesConverter INSTANCE = new OceanBasePropertiesConverter();
 
   private OceanBasePropertiesConverter() {}
+
+  /** {@inheritDoc} */
+  @Override
+  public Map<String, String> toGravitinoCatalogProperties(Configuration flinkConf) {
+    Map<String, String> gravitinoCatalogProperties = super.toGravitinoCatalogProperties(flinkConf);
+    if (!flinkConf.toMap().containsKey(JdbcPropertiesConstants.FLINK_DRIVER)) {
+      String jdbcUrl = gravitinoCatalogProperties.get(JdbcPropertiesConstants.GRAVITINO_JDBC_URL);
+      if (isMysqlJdbcUrl(jdbcUrl)) {
+        gravitinoCatalogProperties.put(
+            JdbcPropertiesConstants.GRAVITINO_JDBC_DRIVER,
+            MysqlPropertiesConverter.INSTANCE.defaultDriverName());
+      }
+    }
+    return gravitinoCatalogProperties;
+  }
 
   /** {@inheritDoc} */
   @Override
@@ -43,5 +65,9 @@ public class OceanBasePropertiesConverter extends JdbcPropertiesConverter {
   @Override
   public String getFlinkCatalogType() {
     return GravitinoJdbcCatalogFactoryOptions.OCEANBASE_IDENTIFIER;
+  }
+
+  private static boolean isMysqlJdbcUrl(String jdbcUrl) {
+    return jdbcUrl != null && jdbcUrl.toLowerCase(Locale.ROOT).startsWith(MYSQL_JDBC_URL_PREFIX);
   }
 }

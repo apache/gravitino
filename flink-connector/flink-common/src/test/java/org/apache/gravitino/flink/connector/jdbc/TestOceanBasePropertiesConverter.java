@@ -22,7 +22,9 @@ package org.apache.gravitino.flink.connector.jdbc;
 import com.google.common.collect.ImmutableMap;
 import java.util.HashMap;
 import java.util.Map;
+import org.apache.flink.configuration.Configuration;
 import org.apache.flink.table.catalog.ObjectPath;
+import org.apache.gravitino.flink.connector.jdbc.mysql.MysqlPropertiesConverter;
 import org.apache.gravitino.flink.connector.jdbc.oceanbase.OceanBasePropertiesConverter;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -41,6 +43,79 @@ public class TestOceanBasePropertiesConverter extends AbstractJdbcPropertiesConv
         OceanBasePropertiesConverter.INSTANCE.getFlinkCatalogType());
     Assertions.assertEquals(
         "com.oceanbase.jdbc.Driver", OceanBasePropertiesConverter.INSTANCE.defaultDriverName());
+  }
+
+  @Override
+  @Test
+  public void testToGravitinoCatalogProperties() {
+    Configuration configuration =
+        Configuration.fromMap(
+            ImmutableMap.of(
+                JdbcPropertiesConstants.FLINK_JDBC_USER,
+                username,
+                JdbcPropertiesConstants.FLINK_JDBC_PASSWORD,
+                password,
+                JdbcPropertiesConstants.FLINK_JDBC_URL,
+                flinkUrl,
+                JdbcPropertiesConstants.FLINK_JDBC_DEFAULT_DATABASE,
+                defaultDatabase));
+    Map<String, String> properties =
+        getConverter(catalogProperties).toGravitinoCatalogProperties(configuration);
+
+    Assertions.assertEquals(username, properties.get(JdbcPropertiesConstants.GRAVITINO_JDBC_USER));
+    Assertions.assertEquals(
+        password, properties.get(JdbcPropertiesConstants.GRAVITINO_JDBC_PASSWORD));
+    Assertions.assertEquals(flinkUrl, properties.get(JdbcPropertiesConstants.GRAVITINO_JDBC_URL));
+    Assertions.assertEquals(defaultDatabase, properties.get("flink.bypass.default-database"));
+    Assertions.assertEquals(
+        MysqlPropertiesConverter.INSTANCE.defaultDriverName(),
+        properties.get(JdbcPropertiesConstants.GRAVITINO_JDBC_DRIVER));
+  }
+
+  @Test
+  public void testToGravitinoCatalogPropertiesWithOceanBaseUrl() {
+    String oceanBaseUrl = "jdbc:oceanbase://192.168.1.1:2881/";
+    Configuration configuration =
+        Configuration.fromMap(
+            ImmutableMap.of(
+                JdbcPropertiesConstants.FLINK_JDBC_USER,
+                username,
+                JdbcPropertiesConstants.FLINK_JDBC_PASSWORD,
+                password,
+                JdbcPropertiesConstants.FLINK_JDBC_URL,
+                oceanBaseUrl,
+                JdbcPropertiesConstants.FLINK_JDBC_DEFAULT_DATABASE,
+                defaultDatabase));
+    Map<String, String> properties =
+        getConverter(catalogProperties).toGravitinoCatalogProperties(configuration);
+
+    Assertions.assertEquals(
+        oceanBaseUrl, properties.get(JdbcPropertiesConstants.GRAVITINO_JDBC_URL));
+    Assertions.assertEquals(
+        "com.oceanbase.jdbc.Driver", properties.get(JdbcPropertiesConstants.GRAVITINO_JDBC_DRIVER));
+  }
+
+  @Test
+  public void testToGravitinoCatalogPropertiesPreservesExplicitDriverForMysqlUrl() {
+    String explicitDriver = "com.oceanbase.jdbc.Driver";
+    Configuration configuration =
+        Configuration.fromMap(
+            ImmutableMap.of(
+                JdbcPropertiesConstants.FLINK_JDBC_USER,
+                username,
+                JdbcPropertiesConstants.FLINK_JDBC_PASSWORD,
+                password,
+                JdbcPropertiesConstants.FLINK_JDBC_URL,
+                flinkUrl,
+                JdbcPropertiesConstants.FLINK_JDBC_DEFAULT_DATABASE,
+                defaultDatabase,
+                JdbcPropertiesConstants.FLINK_DRIVER,
+                explicitDriver));
+    Map<String, String> properties =
+        getConverter(catalogProperties).toGravitinoCatalogProperties(configuration);
+
+    Assertions.assertEquals(
+        explicitDriver, properties.get(JdbcPropertiesConstants.GRAVITINO_JDBC_DRIVER));
   }
 
   @Test
