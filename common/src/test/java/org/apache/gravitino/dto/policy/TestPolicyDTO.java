@@ -264,6 +264,7 @@ public class TestPolicyDTO {
             .withExecutionSpec(
                 PolicyExecutionSpec.of(
                     null,
+                    null,
                     true,
                     3_600_000L,
                     ImmutableMap.of("spark.executor.memory", "4g"),
@@ -299,11 +300,46 @@ public class TestPolicyDTO {
   }
 
   @Test
+  public void testIcebergCompactionScheduledPeerFieldsSerDe() throws JsonProcessingException {
+    AuditDTO audit = AuditDTO.builder().withCreator("user1").withCreateTime(Instant.now()).build();
+    PolicyContentDTO.IcebergCompactionContentDTO typedContent =
+        PolicyContentDTO.IcebergCompactionContentDTO.builder()
+            .withExecutionSpec(PolicyExecutionSpec.of("0 0 2 * * ?", "UTC", null, null, null, null))
+            .build();
+
+    PolicyDTO policyDTO =
+        PolicyDTO.builder()
+            .withName("iceberg-compaction-schedule")
+            .withComment("scheduled peers")
+            .withPolicyType("system_iceberg_compaction")
+            .withEnabled(true)
+            .withContent(typedContent)
+            .withAudit(audit)
+            .build();
+
+    String serJson = JsonUtils.objectMapper().writeValueAsString(policyDTO);
+    Assertions.assertTrue(serJson.contains("\"timeTrigger\":\"0 0 2 * * ?\""));
+    Assertions.assertTrue(serJson.contains("\"timeZone\":\"UTC\""));
+    Assertions.assertFalse(serJson.contains("\"commitTrigger\""));
+    Assertions.assertFalse(serJson.contains("\"executionSpec\""));
+    PolicyDTO deserPolicyDTO = JsonUtils.objectMapper().readValue(serJson, PolicyDTO.class);
+    Assertions.assertEquals(policyDTO, deserPolicyDTO);
+
+    PolicyContentDTO.IcebergCompactionContentDTO content =
+        (PolicyContentDTO.IcebergCompactionContentDTO) deserPolicyDTO.content();
+    Assertions.assertEquals("0 0 2 * * ?", content.timeTrigger());
+    Assertions.assertEquals("UTC", content.timeZone());
+    Assertions.assertNull(content.commitTrigger());
+    Assertions.assertDoesNotThrow(content::validate);
+  }
+
+  @Test
   public void testExecutionPeerOptionMapsAreUnmodifiableCopies() {
     PolicyContentDTO.IcebergCompactionContentDTO content =
         PolicyContentDTO.IcebergCompactionContentDTO.builder()
             .withExecutionSpec(
                 PolicyExecutionSpec.of(
+                    null,
                     null,
                     null,
                     null,
@@ -325,7 +361,7 @@ public class TestPolicyDTO {
   public void testMaintenancePeerValidateOnDto() {
     PolicyContentDTO.IcebergOrphanFileRemovalContentDTO orphanOnCommit =
         PolicyContentDTO.IcebergOrphanFileRemovalContentDTO.builder()
-            .withExecutionSpec(PolicyExecutionSpec.of(null, true, null, null, null))
+            .withExecutionSpec(PolicyExecutionSpec.of(null, null, true, null, null, null))
             .build();
     IllegalArgumentException orphanEx =
         Assertions.assertThrows(IllegalArgumentException.class, orphanOnCommit::validate);
@@ -334,7 +370,7 @@ public class TestPolicyDTO {
     // Cron syntax is not validated on the policy API; scheduler registration parses it.
     PolicyContentDTO.IcebergCompactionContentDTO opaqueCron =
         PolicyContentDTO.IcebergCompactionContentDTO.builder()
-            .withExecutionSpec(PolicyExecutionSpec.of("a a a a a a", null, null, null, null))
+            .withExecutionSpec(PolicyExecutionSpec.of("a a a a a a", "UTC", null, null, null, null))
             .build();
     Assertions.assertDoesNotThrow(opaqueCron::validate);
   }
@@ -343,7 +379,7 @@ public class TestPolicyDTO {
   public void testRejectsExclusiveTriggerPeersOnCreateAndUpdate() throws JsonProcessingException {
     String bothTriggers =
         "{\"name\":\"p\",\"policyType\":\"system_iceberg_compaction\",\"enabled\":true,"
-            + "\"content\":{\"timeTrigger\":\"0 0 2 * * ?\",\"commitTrigger\":true}}";
+            + "\"content\":{\"timeTrigger\":\"0 0 2 * * ?\",\"timeZone\":\"UTC\",\"commitTrigger\":true}}";
     PolicyCreateRequest createBoth =
         JsonUtils.objectMapper().readValue(bothTriggers, PolicyCreateRequest.class);
     IllegalArgumentException createBothEx =
@@ -352,7 +388,7 @@ public class TestPolicyDTO {
 
     String minWithoutCommit =
         "{\"name\":\"p\",\"policyType\":\"system_iceberg_compaction\",\"enabled\":true,"
-            + "\"content\":{\"timeTrigger\":\"0 0 2 * * ?\",\"minIntervalMs\":1000}}";
+            + "\"content\":{\"timeTrigger\":\"0 0 2 * * ?\",\"timeZone\":\"UTC\",\"minIntervalMs\":1000}}";
     PolicyCreateRequest createMin =
         JsonUtils.objectMapper().readValue(minWithoutCommit, PolicyCreateRequest.class);
     IllegalArgumentException createMinEx =
@@ -361,7 +397,7 @@ public class TestPolicyDTO {
 
     String updateBoth =
         "{\"@type\":\"updateContent\",\"policyType\":\"system_iceberg_compaction\","
-            + "\"newContent\":{\"timeTrigger\":\"0 0 2 * * ?\",\"commitTrigger\":true}}";
+            + "\"newContent\":{\"timeTrigger\":\"0 0 2 * * ?\",\"timeZone\":\"UTC\",\"commitTrigger\":true}}";
     PolicyUpdateRequest update =
         JsonUtils.objectMapper().readValue(updateBoth, PolicyUpdateRequest.class);
     IllegalArgumentException updateEx =
@@ -370,7 +406,7 @@ public class TestPolicyDTO {
 
     String updateMinWithoutCommit =
         "{\"@type\":\"updateContent\",\"policyType\":\"system_iceberg_compaction\","
-            + "\"newContent\":{\"timeTrigger\":\"0 0 2 * * ?\",\"minIntervalMs\":1000}}";
+            + "\"newContent\":{\"timeTrigger\":\"0 0 2 * * ?\",\"timeZone\":\"UTC\",\"minIntervalMs\":1000}}";
     PolicyUpdateRequest updateMin =
         JsonUtils.objectMapper().readValue(updateMinWithoutCommit, PolicyUpdateRequest.class);
     IllegalArgumentException updateMinEx =

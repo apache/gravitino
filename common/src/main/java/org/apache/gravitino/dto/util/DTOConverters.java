@@ -1372,7 +1372,11 @@ public class DTOConverters {
   public static Representation fromDTO(RepresentationDTO representationDTO) {
     if (representationDTO instanceof SQLRepresentationDTO) {
       SQLRepresentationDTO dto = (SQLRepresentationDTO) representationDTO;
-      return SQLRepresentation.builder().withDialect(dto.dialect()).withSql(dto.sql()).build();
+      return SQLRepresentation.builder()
+          .withDialect(dto.dialect())
+          .withSql(dto.sql())
+          .withExpandedSql(dto.expandedSql())
+          .build();
     }
     throw new IllegalArgumentException(
         "Unsupported representation DTO type: " + representationDTO.getClass().getName());

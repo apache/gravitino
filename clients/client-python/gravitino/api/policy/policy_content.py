@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 from typing import ClassVar
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from gravitino.api.authorization.privileges import Privilege
 from gravitino.api.metadata_object import MetadataObject
@@ -39,6 +40,7 @@ class PolicyExecutionSpec:
     def __init__(
         self,
         time_trigger: str | None = None,
+        time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
         job_options: dict[str, str] | None = None,
@@ -49,6 +51,9 @@ class PolicyExecutionSpec:
             if time_trigger is not None and time_trigger.strip() != ""
             else None
         )
+        normalized_time_zone = (
+            time_zone if time_zone is not None and time_zone.strip() != "" else None
+        )
         normalized_job_options = dict(job_options) if job_options else {}
         normalized_updater_options = dict(updater_options) if updater_options else {}
         commit_triggered = commit_trigger is True
@@ -56,6 +61,25 @@ class PolicyExecutionSpec:
             raise IllegalArgumentException(
                 "timeTrigger and commitTrigger=true are mutually exclusive; "
                 "set exactly one trigger mode"
+            )
+        if normalized_time_trigger is not None:
+            if normalized_time_zone is None:
+                raise IllegalArgumentException(
+                    "timeZone is required when timeTrigger is set"
+                )
+            if normalized_time_zone.startswith("SystemV/"):
+                raise IllegalArgumentException(
+                    f"timeZone is invalid: {normalized_time_zone}"
+                )
+            try:
+                ZoneInfo(normalized_time_zone)
+            except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
+                raise IllegalArgumentException(
+                    f"timeZone is invalid: {normalized_time_zone}"
+                ) from exc
+        elif normalized_time_zone is not None:
+            raise IllegalArgumentException(
+                "timeZone is only allowed when timeTrigger is set"
             )
         if min_interval_ms is not None:
             if min_interval_ms < 0:
@@ -67,6 +91,7 @@ class PolicyExecutionSpec:
         self._validate_option_map(normalized_job_options, "jobOptions")
         self._validate_option_map(normalized_updater_options, "updaterOptions")
         self._time_trigger = normalized_time_trigger
+        self._time_zone = normalized_time_zone
         self._commit_trigger = commit_trigger
         self._min_interval_ms = min_interval_ms
         self._job_options = normalized_job_options
@@ -75,6 +100,7 @@ class PolicyExecutionSpec:
     @staticmethod
     def of(
         time_trigger: str | None = None,
+        time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
         job_options: dict[str, str] | None = None,
@@ -84,6 +110,8 @@ class PolicyExecutionSpec:
 
         Args:
             time_trigger: Optional cron expression.
+            time_zone: Optional IANA time zone; required when time_trigger is
+                set.
             commit_trigger: Optional commit-trigger flag; any non-None value
                 (including False) is retained.
             min_interval_ms: Optional cooldown in milliseconds; only valid with
@@ -97,12 +125,15 @@ class PolicyExecutionSpec:
 
         Raises:
             IllegalArgumentException: If time_trigger and commit_trigger=True
-                are both set, if min_interval_ms is set without
-                commit_trigger=True, if min_interval_ms is negative, or if an
-                option map has a blank key or value.
+                are both set, if time_trigger omits time_zone, if time_zone is
+                set without time_trigger, if time_zone is invalid, if
+                min_interval_ms is set without commit_trigger=True, if
+                min_interval_ms is negative, or if an option map has a blank
+                key or value.
         """
         spec = PolicyExecutionSpec(
             time_trigger,
+            time_zone,
             commit_trigger,
             min_interval_ms,
             job_options,
@@ -118,6 +149,10 @@ class PolicyExecutionSpec:
     def time_trigger(self) -> str | None:
         """Returns the cron expression, or None when unset."""
         return self._time_trigger
+
+    def time_zone(self) -> str | None:
+        """Returns the IANA time zone, or None when unset."""
+        return self._time_zone
 
     def commit_trigger(self) -> bool | None:
         """Returns the commit-trigger flag when explicitly supplied (including
@@ -140,6 +175,7 @@ class PolicyExecutionSpec:
         """Returns True when any peer is set."""
         return (
             (self._time_trigger is not None and self._time_trigger.strip() != "")
+            or (self._time_zone is not None and self._time_zone.strip() != "")
             or self._commit_trigger is not None
             or self._min_interval_ms is not None
             or len(self._job_options) > 0
@@ -161,6 +197,7 @@ class PolicyExecutionSpec:
             return False
         return (
             self._time_trigger == other._time_trigger
+            and self._time_zone == other._time_zone
             and self._commit_trigger == other._commit_trigger
             and self._min_interval_ms == other._min_interval_ms
             and self._job_options == other._job_options
@@ -171,6 +208,7 @@ class PolicyExecutionSpec:
         return hash(
             (
                 self._time_trigger,
+                self._time_zone,
                 self._commit_trigger,
                 self._min_interval_ms,
                 frozenset(self._job_options.items()),
@@ -182,6 +220,7 @@ class PolicyExecutionSpec:
         # Never render option map values; credentials may appear in them.
         return (
             f"PolicyExecutionSpec{{timeTrigger='{self._time_trigger}', "
+            f"timeZone='{self._time_zone}', "
             f"commitTrigger={self._commit_trigger}, "
             f"minIntervalMs={self._min_interval_ms}, "
             f"jobOptionsKeys={sorted(self._job_options.keys())}, "
@@ -393,8 +432,18 @@ class AccessControlContent(PolicyContent):
         privileges: list[Privilege.Name] | None,
         applicable_roles: list[str] | None,
     ):
-        # Copied without rejecting nulls so that validate() is the single
-        # place that reports a bad entry, with the offending value named.
+        # A single string would split into one-character entries, so reject
+        # that shape eagerly. Entries are otherwise copied without rejecting
+        # nulls so that validate() is the single place that reports a bad
+        # entry, with the offending value named.
+        if isinstance(privileges, (str, bytes, bytearray)):
+            raise IllegalArgumentException(
+                "privileges must be a list of Privilege.Name"
+            )
+        if isinstance(applicable_roles, (str, bytes, bytearray)):
+            raise IllegalArgumentException(
+                "applicableRoles must be a list of role names"
+            )
         self._privileges = list(privileges) if privileges is not None else []
         self._applicable_roles = (
             list(applicable_roles) if applicable_roles is not None else []

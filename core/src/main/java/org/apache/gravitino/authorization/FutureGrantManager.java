@@ -68,9 +68,12 @@ public class FutureGrantManager {
       Optional<Owner> ownerOptional = ownerDispatcher.getOwner(metalake, metalakeObject);
 
       ownerOptional.ifPresent(
-          owner -> {
-            authorizationPlugin.onOwnerSet(metalakeObject, null, owner);
-          });
+          owner ->
+              AuthorizationUtils.runCatalogCallback(
+                  catalog,
+                  authorizationPlugin,
+                  () -> entityStore,
+                  () -> authorizationPlugin.onOwnerSet(metalakeObject, null, owner)));
 
       Map<UserEntity, Set<RoleEntity>> userGrantRoles = Maps.newHashMap();
       Map<GroupEntity, Set<RoleEntity>> groupGrantRoles = Maps.newHashMap();

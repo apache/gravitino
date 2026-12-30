@@ -99,6 +99,7 @@ final class MaintenanceSchedulerITSupport {
             IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
             Map.of(),
             timeTrigger,
+            timeTrigger == null ? null : "UTC",
             commitTrigger,
             /* minIntervalMs= */ null,
             Map.of(

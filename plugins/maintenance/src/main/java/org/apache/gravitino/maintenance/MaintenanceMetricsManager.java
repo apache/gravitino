@@ -88,6 +88,7 @@ public class MaintenanceMetricsManager {
             : METRICS_SERVICE.insertMetrics(
                 action.tableId(),
                 action.policyId(),
+                action.policyType(),
                 request.getSnapshotId(),
                 request.getMetricsJson());
     ACTION_SERVICE.recordBeforeMetrics(actionId, metricsId);
@@ -130,6 +131,7 @@ public class MaintenanceMetricsManager {
             : METRICS_SERVICE.insertMetrics(
                 action.tableId(),
                 action.policyId(),
+                action.policyType(),
                 request.getSnapshotId(),
                 request.getMetricsJson());
     ACTION_SERVICE.recordAfterMetrics(actionId, metricsId);

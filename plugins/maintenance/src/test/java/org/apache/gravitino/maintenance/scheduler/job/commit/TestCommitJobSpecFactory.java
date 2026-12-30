@@ -144,6 +144,7 @@ class TestCommitJobSpecFactory {
                 "",
                 Map.of(),
                 null,
+                null,
                 true,
                 null,
                 Map.of(
@@ -173,6 +174,7 @@ class TestCommitJobSpecFactory {
                 7L,
                 10L,
                 true,
+                null,
                 null,
                 true,
                 null,

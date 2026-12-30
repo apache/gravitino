@@ -375,6 +375,79 @@ public class TestOntologyMetaService extends TestJDBCBackend {
     assertEquals(unqualified, STORE.loadMapping(MODEL, MAPPING, ignored -> true).definition());
   }
 
+  /** Keeps a live link compatible when its relationship changes without changing arity. */
+  @TestTemplate
+  public void testLinkRoleChangeWithLiveMapping() {
+    String text =
+        """
+        version: dev
+        name: Sales
+        ontology:
+          - concept: Customer
+            type: EntityType
+            identify_by: [id]
+            relationships:
+              - {name: id, roles: [{concept: %s}], verbalizes: [id]}
+        """;
+    OntologyDefinition before =
+        OssieOntologyDocuments.importOntology(OssieDocument.yaml(text.formatted("String")))
+            .definition();
+    OntologyDefinition after =
+        OssieOntologyDocuments.importOntology(OssieDocument.yaml(text.formatted("Integer")))
+            .definition();
+    createOntology(before);
+    String mapping =
+        """
+        version: dev
+        name: sales_mapping
+        ontology_ref: {name: Sales}
+        semantic_model_ref: {name: sales_model}
+        concept_mappings:
+          - concept: Customer
+            link_mappings:
+              - object_mapping: {expression: customer.id}
+                children:
+                  - relationship: id
+                    object_mapping: {concept: String, expression: customer.id}
+        """;
+    OntologyMappingDefinition original =
+        OssieOntologyDocuments.importMapping(OssieDocument.yaml(mapping), MODEL.name())
+            .definition();
+    STORE.createMapping(
+        RandomIdGenerator.INSTANCE,
+        MODEL,
+        MAPPING,
+        null,
+        ONTOLOGY,
+        original,
+        Map.of(),
+        ignored -> {});
+    OntologyChange change = OntologyChange.replaceDefinition(after);
+    assertThrows(
+        OntologyInUseException.class,
+        () -> STORE.alterOntology(METALAKE, ONTOLOGY, (m, published) -> true, change));
+    assertEquals(
+        before, STORE.getEntity(NameIdentifierUtil.ofOntology(METALAKE, ONTOLOGY)).definition());
+    assertEquals(original, STORE.loadMapping(MODEL, MAPPING, ignored -> true).definition());
+
+    // Let the relationship supply the role type before changing it.
+    OntologyMappingDefinition inferred =
+        OssieOntologyDocuments.importMapping(
+                OssieDocument.yaml(mapping.replace("concept: String, ", "")), MODEL.name())
+            .definition();
+    STORE.alterMapping(
+        MODEL, MAPPING, ignored -> {}, OntologyMappingChange.replaceDefinition(inferred));
+    STORE.alterOntology(METALAKE, ONTOLOGY, (m, published) -> true, change);
+    assertEquals(
+        after, STORE.getEntity(NameIdentifierUtil.ofOntology(METALAKE, ONTOLOGY)).definition());
+    assertThrows(
+        IllegalOntologyMappingException.class,
+        () ->
+            STORE.alterMapping(
+                MODEL, MAPPING, ignored -> {}, OntologyMappingChange.replaceDefinition(original)));
+    assertEquals(inferred, STORE.loadMapping(MODEL, MAPPING, ignored -> true).definition());
+  }
+
   /** Verifies that reverse lookup and conflict reporting use the logical schema name. */
   @TestTemplate
   public void testMappingIdentifiersUseLogicalSchemaNames() throws SQLException {
@@ -611,6 +684,49 @@ public class TestOntologyMetaService extends TestJDBCBackend {
             OntologyMappingChange.replaceDefinition(MAPPING_DEFINITION));
     assertEquals("team", mapping.properties().get("owner"));
     assertEquals(1, STORE.retireVersions(true, 1, 100));
+  }
+
+  /** A mapping remains valid when its concept stops repeating an inherited identifier. */
+  @TestTemplate
+  public void testReplaceOntologyWithInheritedIdentifier() {
+    String text =
+        """
+        version: 0.3.0.dev0
+        name: Sales
+        ontology:
+          - concept: Party
+            type: EntityType
+            identify_by: [id]
+            relationships:
+              - {name: id, roles: [{concept: Integer}], verbalizes: ["{Party} has {Integer}"]}
+          - {concept: Customer, type: EntityType, extends: [Party], identify_by: [id]}
+        """;
+    createOntology(OssieOntologyDocuments.importOntology(OssieDocument.yaml(text)).definition());
+    createMapping();
+
+    String inherited = text.replace(", identify_by: [id]", "");
+    OntologyDefinition replacement =
+        OssieOntologyDocuments.importOntology(OssieDocument.yaml(inherited)).definition();
+    STORE.alterOntology(
+        METALAKE, ONTOLOGY, (m, published) -> true, OntologyChange.replaceDefinition(replacement));
+
+    OntologyDefinition missing =
+        OssieOntologyDocuments.importOntology(
+                OssieDocument.yaml(inherited.replace("identify_by: [id]", "")))
+            .definition();
+    assertThrows(
+        OntologyInUseException.class,
+        () ->
+            STORE.alterOntology(
+                METALAKE,
+                ONTOLOGY,
+                (m, published) -> true,
+                OntologyChange.replaceDefinition(missing)));
+    assertEquals(
+        replacement,
+        STORE.getEntity(NameIdentifierUtil.ofOntology(METALAKE, ONTOLOGY)).definition());
+    assertEquals(
+        MAPPING_DEFINITION, STORE.loadMapping(MODEL, MAPPING, ignored -> true).definition());
   }
 
   /** Checks mapping reads and conflict details before and after the model's first publication. */

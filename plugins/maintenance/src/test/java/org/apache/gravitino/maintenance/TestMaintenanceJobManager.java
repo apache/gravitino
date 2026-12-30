@@ -262,7 +262,8 @@ class TestMaintenanceJobManager extends TestJDBCBackend {
     TableEntity table = createAndInsertTableEntity(Namespace.of(metalake, "cat", "sch"), "tbl");
     long policyId = insertPolicy(metalake, policyName).id();
     return TableMaintenanceActionMetaService.getInstance()
-        .tryAcquireInFlight(table.id(), policyId, TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS)
+        .tryAcquireInFlight(
+            table.id(), policyId, "custom", TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS)
         .orElseThrow();
   }
 

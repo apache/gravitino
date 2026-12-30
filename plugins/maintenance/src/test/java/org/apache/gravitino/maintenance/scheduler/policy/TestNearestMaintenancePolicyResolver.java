@@ -135,6 +135,7 @@ class TestNearestMaintenancePolicyResolver {
                 IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
                 null,
                 "0 0 2 * * ?",
+                "UTC",
                 null,
                 null,
                 null,

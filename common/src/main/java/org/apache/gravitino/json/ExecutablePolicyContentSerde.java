@@ -43,8 +43,8 @@ import org.apache.gravitino.policy.PolicyExecutionSpec;
  *
  * <p>Follows the same idea as {@link JsonUtils.DistributionSerializer}: keep an immutable composed
  * value in memory, and map it to or from the flat wire/persistence keys ({@code timeTrigger},
- * {@code commitTrigger}, {@code minIntervalMs}, {@code jobOptions}, {@code updaterOptions}) without
- * nesting an {@code executionSpec} object.
+ * {@code timeZone}, {@code commitTrigger}, {@code minIntervalMs}, {@code jobOptions}, {@code
+ * updaterOptions}) without nesting an {@code executionSpec} object.
  */
 public final class ExecutablePolicyContentSerde {
 
@@ -90,6 +90,9 @@ public final class ExecutablePolicyContentSerde {
     if (spec.timeTrigger() != null) {
       gen.writeStringField("timeTrigger", spec.timeTrigger());
     }
+    if (spec.timeZone() != null) {
+      gen.writeStringField("timeZone", spec.timeZone());
+    }
     if (spec.commitTrigger() != null) {
       gen.writeBooleanField("commitTrigger", spec.commitTrigger());
     }
@@ -116,12 +119,13 @@ public final class ExecutablePolicyContentSerde {
         "Cannot parse execution peers from invalid JSON: %s",
         node);
     String timeTrigger = textOrNull(node, "timeTrigger");
+    String timeZone = textOrNull(node, "timeZone");
     Boolean commitTrigger = booleanOrNull(node, "commitTrigger");
     Long minIntervalMs = longOrNull(node, "minIntervalMs");
     Map<String, String> jobOptions = stringMapOrNull(node, "jobOptions");
     Map<String, String> updaterOptions = stringMapOrNull(node, "updaterOptions");
     return PolicyExecutionSpec.of(
-        timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
+        timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
   }
 
   /**
@@ -203,6 +207,7 @@ public final class ExecutablePolicyContentSerde {
               textOrNull(node, "sortOrder"),
               stringMapOrNull(node, "rewriteOptions"),
               textOrNull(node, "timeTrigger"),
+              textOrNull(node, "timeZone"),
               booleanOrNull(node, "commitTrigger"),
               longOrNull(node, "minIntervalMs"),
               stringMapOrNull(node, "jobOptions"),
@@ -257,6 +262,7 @@ public final class ExecutablePolicyContentSerde {
               dryRun,
               booleanOrNull(node, "prefixListing"),
               textOrNull(node, "timeTrigger"),
+              textOrNull(node, "timeZone"),
               booleanOrNull(node, "commitTrigger"),
               longOrNull(node, "minIntervalMs"),
               stringMapOrNull(node, "jobOptions"),
@@ -300,6 +306,7 @@ public final class ExecutablePolicyContentSerde {
           integerOrNull(node, "specId"),
           booleanOrNull(node, "useCaching"),
           textOrNull(node, "timeTrigger"),
+          textOrNull(node, "timeZone"),
           booleanOrNull(node, "commitTrigger"),
           longOrNull(node, "minIntervalMs"),
           stringMapOrNull(node, "jobOptions"),
@@ -339,6 +346,7 @@ public final class ExecutablePolicyContentSerde {
           longOrNull(node, "retainLast"),
           booleanOrNull(node, "streamResults"),
           textOrNull(node, "timeTrigger"),
+          textOrNull(node, "timeZone"),
           booleanOrNull(node, "commitTrigger"),
           longOrNull(node, "minIntervalMs"),
           stringMapOrNull(node, "jobOptions"),
