@@ -63,6 +63,7 @@ import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.authorization.Privileges;
 import org.apache.gravitino.authorization.SecurableObjects;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
@@ -114,6 +115,73 @@ public class TestTagMetaService extends TestJDBCBackend {
   private static final String METALAKE_NAME = "metalake_for_tag_meta_service_test";
 
   private final Map<String, String> props = ImmutableMap.of("k1", "v1");
+
+  /** Verifies missing tags to add fail the whole change, while missing tags to remove do not. */
+  @TestTemplate
+  public void testAssociateMissingTags() throws IOException {
+    createAndInsertMakeLake(METALAKE_NAME);
+    CatalogEntity catalog = createAndInsertCatalog(METALAKE_NAME, "missing_tag_catalog");
+    TagEntity current = createAssignmentModeTag("current_tag", false);
+    TagEntity other = createAssignmentModeTag("other_tag", false);
+    TagMetaService service = TagMetaService.getInstance();
+    service.associateTagValuesWithMetadataObject(
+        catalog.nameIdentifier(),
+        catalog.type(),
+        new TagValue[] {TagValue.of(current.name(), "v")},
+        null);
+
+    // The valued (v2) path reports every missing tag once and applies nothing.
+    NoSuchTagException valued =
+        Assertions.assertThrows(
+            NoSuchTagException.class,
+            () ->
+                service.associateTagValuesWithMetadataObject(
+                    catalog.nameIdentifier(),
+                    catalog.type(),
+                    new TagValue[] {
+                      TagValue.of("missing_a", "x"),
+                      TagValue.of("missing_a", "y"),
+                      TagValue.of(other.name(), "v"),
+                      TagValue.noValue("missing_b")
+                    },
+                    new TagValue[] {TagValue.of(current.name(), "v")}));
+    assertTrue(valued.getMessage().contains("[missing_a, missing_b]"));
+    assertEquals(1, countActiveTagRel(current.id()));
+    assertEquals(0, countActiveTagRel(other.id()));
+
+    // The valueless (v1) path behaves the same.
+    NoSuchTagException valueless =
+        Assertions.assertThrows(
+            NoSuchTagException.class,
+            () ->
+                service.associateTagsWithMetadataObject(
+                    catalog.nameIdentifier(),
+                    catalog.type(),
+                    new NameIdentifier[] {
+                      other.nameIdentifier(), NameIdentifierUtil.ofTag(METALAKE_NAME, "missing_a")
+                    },
+                    new NameIdentifier[] {current.nameIdentifier()}));
+    assertTrue(valueless.getMessage().contains("[missing_a]"));
+    assertEquals(1, countActiveTagRel(current.id()));
+    assertEquals(0, countActiveTagRel(other.id()));
+
+    // A missing tag to remove is ignored, and the rest of the change is applied.
+    service.associateTagValuesWithMetadataObject(
+        catalog.nameIdentifier(),
+        catalog.type(),
+        new TagValue[] {TagValue.of(other.name(), "v")},
+        new TagValue[] {TagValue.noValue("missing_a")});
+    assertEquals(1, countActiveTagRel(other.id()));
+    service.associateTagsWithMetadataObject(
+        catalog.nameIdentifier(),
+        catalog.type(),
+        null,
+        new NameIdentifier[] {
+          other.nameIdentifier(), NameIdentifierUtil.ofTag(METALAKE_NAME, "missing_a")
+        });
+    assertEquals(1, countActiveTagRel(current.id()));
+    assertEquals(0, countActiveTagRel(other.id()));
+  }
 
   /** Verifies single-value replacement, idempotence, invalid input rollback, and key-only no-op. */
   @TestTemplate
@@ -1664,9 +1732,10 @@ public class TestTagMetaService extends TestJDBCBackend {
 
       allowRenameCommit.countDown();
       Assertions.assertNull(renameResult.get(30, TimeUnit.SECONDS));
-      // The assignment waits for the rename, then treats the old name as a missing tag: it is
-      // ignored like a name that never existed, and nothing is written against the renamed tag.
-      Assertions.assertNull(assignmentResult.get(30, TimeUnit.SECONDS));
+      // The assignment waits for the rename, then reports the old name as a missing tag, and
+      // nothing is written against the renamed tag.
+      Assertions.assertInstanceOf(
+          NoSuchTagException.class, assignmentResult.get(30, TimeUnit.SECONDS));
     } finally {
       allowRenameCommit.countDown();
       executor.shutdownNow();
@@ -2150,9 +2219,15 @@ public class TestTagMetaService extends TestJDBCBackend {
           NameIdentifierUtil.ofTag(METALAKE_NAME, "tag7")
         };
 
+    Assertions.assertThrows(
+        NoSuchTagException.class,
+        () ->
+            tagMetaService.associateTagsWithMetadataObject(
+                catalog.nameIdentifier(), catalog.type(), tagsToAdd1, tagsToRemove1));
+
     List<TagEntity> tagEntities4 =
         tagMetaService.associateTagsWithMetadataObject(
-            catalog.nameIdentifier(), catalog.type(), tagsToAdd1, tagsToRemove1);
+            catalog.nameIdentifier(), catalog.type(), new NameIdentifier[0], tagsToRemove1);
 
     Assertions.assertEquals(2, tagEntities4.size());
     Assertions.assertTrue(containsValuelessTagAssignment(tagEntities4, tagEntity2));

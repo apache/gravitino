@@ -1192,6 +1192,58 @@ public class TestMetadataObjectTagOperations extends BaseOperationsTest {
         response.readEntity(NameListResponse.class).getNames());
   }
 
+  /** Verifies both request formats report missing tags to add as not found. */
+  @Test
+  public void testAssociateMissingTagsForObject() {
+    MetadataObject catalog = MetadataObjects.parse("object1", MetadataObject.Type.CATALOG);
+    String[] tagsToAdd = {"missing1", "missing2"};
+    TagValue[] tagValuesToAdd = {TagValue.noValue("missing1"), TagValue.of("missing2", "v")};
+    NoSuchTagException missing =
+        new NoSuchTagException("Tags [missing1, missing2] under metalake test do not exist");
+    doThrow(missing)
+        .when(tagManager)
+        .associateTagsForMetadataObject(metalake, catalog, tagsToAdd, new String[0]);
+    doThrow(missing)
+        .when(tagManager)
+        .associateTagValuesForMetadataObject(metalake, catalog, tagValuesToAdd, new TagValue[0]);
+
+    assertMissingTags(
+        catalog,
+        new TagsAssociateRequest(tagsToAdd, new String[0]),
+        MediaType.APPLICATION_JSON,
+        "application/vnd.gravitino.v1+json",
+        MediaType.APPLICATION_JSON);
+    assertMissingTags(
+        catalog,
+        new TagValuesAssociateRequest(tagValuesToAdd, new TagValue[0]),
+        "application/vnd.gravitino.v2+json",
+        "application/vnd.gravitino.v2+json",
+        "application/vnd.gravitino.v2+json");
+  }
+
+  private void assertMissingTags(
+      MetadataObject object,
+      Object request,
+      String contentType,
+      String accept,
+      String responseType) {
+    try (Response response =
+        target(basePath(metalake))
+            .path(object.type().toString())
+            .path(object.fullName())
+            .path("tags")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept(accept)
+            .post(Entity.entity(request, contentType))) {
+      Assertions.assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
+      Assertions.assertEquals(MediaType.valueOf(responseType), response.getMediaType());
+      ErrorResponse error = response.readEntity(ErrorResponse.class);
+      Assertions.assertEquals(ErrorConstants.NOT_FOUND_CODE, error.getCode());
+      Assertions.assertEquals(NoSuchTagException.class.getSimpleName(), error.getType());
+      Assertions.assertTrue(error.getMessage().contains("[missing1, missing2]"));
+    }
+  }
+
   /** Allows exact removal of a stored legacy value and rejects re-adding it over REST. */
   @Test
   public void testRemoveLegacyTagValuesForObjectV2() {

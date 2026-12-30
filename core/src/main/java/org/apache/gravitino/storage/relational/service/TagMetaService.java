@@ -570,7 +570,8 @@ public class TagMetaService {
   /**
    * Runs one assignment change in a single transaction, so the tag rows stay locked from the moment
    * they are read until the relation rows are rewritten and read back. A conflict rolls the whole
-   * change back instead of leaving a half-applied assignment set behind.
+   * change back instead of leaving a half-applied assignment set behind. A tag to add that does not
+   * exist fails the change with {@link NoSuchTagException}; a missing tag to remove is ignored.
    *
    * <p>The mapper handed to the callback is unused: the call is only here to open and close the
    * transaction around work that talks to several mappers.
@@ -648,6 +649,9 @@ public class TagMetaService {
         LiveEndpointService.lockLiveEndpoint(objectIdent, objectType, observedEndpoint);
       }
       Map<String, TagPO> tagPOsByName = tagPOsByName(tagPOsToUpdate);
+      // Checked on the locked rows, so a tag dropped or renamed while this change ran counts as
+      // missing too. Missing tags to remove are skipped below: they are already not associated.
+      checkTagsToAddExist(metalake, tagValuesToAdd, tagPOsByName);
 
       List<TagPO> currentTagPOs =
           SessionUtils.getWithoutCommit(
@@ -692,16 +696,15 @@ public class TagMetaService {
       Set<TagValue> replayedValues = new LinkedHashSet<>();
       for (TagValue tagValue : tagValuesToAdd) {
         TagPO tagPO = tagPOsByName.get(tagValue.name());
-        if (tagPO != null
-            && activeValuesByTagId
-                .getOrDefault(tagPO.getTagId(), Collections.emptySet())
-                .contains(tagValue.value())) {
+        if (activeValuesByTagId
+            .getOrDefault(tagPO.getTagId(), Collections.emptySet())
+            .contains(tagValue.value())) {
           replayedValues.add(tagValue);
         }
       }
       Map<String, Set<String>> requestedValues = new LinkedHashMap<>();
       for (TagValue tagValue : tagValuesToAdd) {
-        if (tagValue.value().isPresent() && tagPOsByName.containsKey(tagValue.name())) {
+        if (tagValue.value().isPresent()) {
           requestedValues
               .computeIfAbsent(tagValue.name(), ignored -> new LinkedHashSet<>())
               .add(tagValue.value().get());
@@ -721,10 +724,6 @@ public class TagMetaService {
       List<TagMetadataObjectRelPO> tagRelsToAdd = new ArrayList<>();
       for (TagValue tagValueToAdd : tagValuesToAdd) {
         TagPO tagPO = tagPOsByName.get(tagValueToAdd.name());
-        if (tagPO == null) {
-          continue;
-        }
-
         Set<Optional<String>> activeValues =
             activeValuesByTagId.computeIfAbsent(tagPO.getTagId(), ignored -> new LinkedHashSet<>());
         Optional<String> value = tagValueToAdd.value();
@@ -973,6 +972,18 @@ public class TagMetaService {
     tagsToAdd.stream().map(TagValue::name).forEach(tagNames::add);
     tagsToRemove.stream().map(TagValue::name).forEach(tagNames::add);
     return new ArrayList<>(tagNames);
+  }
+
+  private static void checkTagsToAddExist(
+      String metalake, List<TagValue> tagsToAdd, Map<String, TagPO> tagPOsByName) {
+    Set<String> missingTags =
+        tagsToAdd.stream()
+            .map(TagValue::name)
+            .filter(name -> !tagPOsByName.containsKey(name))
+            .collect(Collectors.toCollection(LinkedHashSet::new));
+    if (!missingTags.isEmpty()) {
+      throw new NoSuchTagException("Tags %s under metalake %s do not exist", missingTags, metalake);
+    }
   }
 
   private static Map<String, TagPO> tagPOsByName(List<TagPO> tagPOs) {
