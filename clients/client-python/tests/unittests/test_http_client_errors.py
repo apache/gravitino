@@ -36,6 +36,7 @@ from gravitino.exceptions.base import (
 from gravitino.exceptions.handlers.error_handler import ErrorHandler
 from gravitino.exceptions.handlers.oauth_error_handler import OAUTH_ERROR_HANDLER
 from gravitino.exceptions.handlers.rest_error_handler import REST_ERROR_HANDLER
+from gravitino.utils import http_client
 from gravitino.utils.http_client import HTTPClient
 
 
@@ -54,6 +55,12 @@ class _RedirectHandler(BaseHTTPRequestHandler):
         if self.path == "/redirect-file":
             self.send_response(302)
             self.send_header("Location", "file:///private-location")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/redirect-malformed":
+            self.send_response(302)
+            self.send_header("Location", "http://[private-location]/")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -376,3 +383,59 @@ class TestHTTPClientErrors(unittest.TestCase):
                 server.server_close()
             for thread in threads:
                 thread.join(timeout=2)
+
+
+    @staticmethod
+    def _capturing_build_opener(captured_errors):
+        real_build_opener = http_client.build_opener
+
+        def build_opener(*handlers):
+            opener = real_build_opener(*handlers)
+            real_open = opener.open
+
+            def capturing_open(*args, **kwargs):
+                try:
+                    return real_open(*args, **kwargs)
+                except HTTPError as err:
+                    captured_errors.append(err)
+                    raise
+
+            opener.open = capturing_open
+            return opener
+
+        return build_opener
+
+    def test_malformed_redirect_location_is_sanitized_and_closed(self):
+        source = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        source.target_requests = []
+        source.redirect_to = "http://127.0.0.1/landing"
+        thread = threading.Thread(target=source.serve_forever, daemon=True)
+        thread.start()
+        try:
+            env = {
+                key: value
+                for key, value in os.environ.items()
+                if key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
+            }
+            env["no_proxy"] = "127.0.0.1"
+            captured_errors = []
+            capturing_build_opener = self._capturing_build_opener(captured_errors)
+            with patch.dict(os.environ, env, clear=True):
+                client = HTTPClient(f"http://127.0.0.1:{source.server_port}")
+                with patch.object(
+                    http_client, "build_opener", capturing_build_opener
+                ):
+                    with self.assertRaises(HTTPResponseException) as raised:
+                        client.get("redirect-malformed")
+            self.assertEqual(302, raised.exception.status_code)
+            self.assertIn("Redirects are disabled", str(raised.exception))
+            diagnostic = "".join(traceback.format_exception(raised.exception))
+            self.assertNotIn("private-location", diagnostic)
+            self.assertNotIn("HTTPError:", diagnostic)
+            self.assertNotIn("ValueError", diagnostic)
+            self.assertEqual(1, len(captured_errors))
+            self.assertTrue(captured_errors[0].fp.closed)
+        finally:
+            source.shutdown()
+            source.server_close()
+            thread.join(timeout=2)

@@ -50,8 +50,14 @@ from gravitino.exceptions.handlers.error_handler import ErrorHandler
 class _NoRedirectHandler(HTTPRedirectHandler):
     """Refuse redirects so credentials are never forwarded to another origin."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+    def http_error_302(self, req, fp, code, msg, headers):
+        # Returning None lets the default HTTP error handler raise HTTPError
+        # for the original request, without parsing the Location header
+        # first. Parsing it here could raise ValueError for a malformed
+        # target, leaking it and bypassing the HTTPError cleanup.
         return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
 class Response:
