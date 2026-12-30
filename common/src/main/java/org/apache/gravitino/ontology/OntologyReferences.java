@@ -282,10 +282,15 @@ public final class OntologyReferences {
     if (isValueType(name)) {
       return true;
     }
-    Concept entity = concepts.get(name);
-    return entity != null
-        && entity.identifiers.size() == 1
-        && isValueType(lastRole(entity.identifiers.iterator().next()));
+    // The first identifier in extends order wins. Its roles were resolved on the declaring concept.
+    for (String ancestor : lineage(name)) {
+      Concept declaring = concepts.get(ancestor);
+      if (declaring != null && !declaring.identifiers.isEmpty()) {
+        return declaring.identifiers.size() == 1
+            && isValueType(lastRole(declaring.identifiers.iterator().next()));
+      }
+    }
+    return false;
   }
 
   private boolean isValueType(@Nullable String name) {
