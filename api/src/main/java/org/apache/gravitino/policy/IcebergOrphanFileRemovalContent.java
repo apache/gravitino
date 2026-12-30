@@ -75,11 +75,19 @@ public class IcebergOrphanFileRemovalContent extends AbstractExecutablePolicyCon
   /** Default execution mode. */
   public static final boolean DEFAULT_DRY_RUN = false;
 
-  /** TMS S1 metric: orphan files removed (or found in dry-run). */
+  /** TMS S1 metric: orphan files removed. Dry-run reports {@code 0}. */
   public static final String REMOVED_FILE_NUMBER_METRIC = "custom-removed-file-number";
 
-  /** TMS S1 metric: bytes of orphan files removed. */
+  /** TMS S1 metric: bytes of orphan files removed. Dry-run reports {@code 0}. */
   public static final String REMOVED_FILE_SIZE_METRIC = "custom-removed-file-size";
+
+  /** TMS S1 metric: orphan files found by a dry-run scan. Omitted when files are deleted. */
+  public static final String FOUND_FILE_NUMBER_METRIC = "custom-found-file-number";
+
+  /**
+   * TMS S1 metric: bytes of orphan files found by a dry-run scan. Omitted when files are deleted.
+   */
+  public static final String FOUND_FILE_SIZE_METRIC = "custom-found-file-size";
 
   private final long olderThanDays;
   @Nullable private final String location;
