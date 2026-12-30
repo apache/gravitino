@@ -19,19 +19,23 @@
 package org.apache.gravitino.maintenance.policy;
 
 import com.google.common.base.Preconditions;
+import java.util.Objects;
 import org.apache.gravitino.maintenance.scheduler.policy.expand.PolicyExpandClient;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.policy.hook.PolicyLifecycleHook;
+import org.apache.gravitino.storage.relational.service.PolicyMetaService;
 
 /**
  * Forwards policy create / alter / delete onto {@link PolicyExpandClient} inside the policy
  * transaction.
  *
  * <p>{@link PolicyExpandClient#sync} schedules or removes the expand row from policy content.
- * Delete removes the row by policy id. Invalid cron on write throws so the policy change rolls
- * back.
+ * Delete removes the row by policy id. Invalid cron on create, content alter, or enable throws so
+ * the policy change rolls back. Disable, rename, and comment do not fail on a stored cron.
  */
 public final class PolicyExpandLifecycleHook implements PolicyLifecycleHook {
+
+  private static final ThreadLocal<PolicyEntity> PREVIOUS_POLICY = new ThreadLocal<>();
 
   private final PolicyExpandClient expandClient;
 
@@ -48,8 +52,19 @@ public final class PolicyExpandLifecycleHook implements PolicyLifecycleHook {
   }
 
   @Override
+  public void beforeUpdate(PolicyEntity policy) {
+    PREVIOUS_POLICY.remove();
+    PREVIOUS_POLICY.set(PolicyMetaService.getInstance().getPolicyById(policy.id()));
+  }
+
+  @Override
   public void afterUpdate(PolicyEntity policy) {
-    expandClient.sync(policy);
+    PolicyEntity previous = PREVIOUS_POLICY.get();
+    PREVIOUS_POLICY.remove();
+    boolean contentChanged =
+        previous == null || !Objects.equals(previous.content(), policy.content());
+    boolean enabling = previous != null && !previous.enabled() && policy.enabled();
+    expandClient.sync(policy, contentChanged || enabling);
   }
 
   @Override

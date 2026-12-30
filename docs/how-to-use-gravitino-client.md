@@ -179,10 +179,30 @@ finally:
 
 | Configuration item | Description | Default value | Required |
 |--------------------|-------------|---------------|----------|
-| `gravitino_client_request_timeout` | An optional client timeout in seconds. | `10` | No |
+| `gravitino_client_request_timeout` | Socket timeout in seconds for one attempt. Must be positive when pooling or retries are enabled. | `10` | No |
 | `gravitino_client_connection_pool_size` | Maximum simultaneous connections to the configured server per client. Requires the `http` extra and a positive integer. | Disabled | No |
+| `gravitino_client_max_attempts` | Positive integer counting the initial request and any retries. Set it above 1 to enable retries for eligible reads. | `1` | No |
+| `gravitino_client_retry_timeout` | Finite positive seconds shared by all attempts and waits for one eligible read. Setting this alone leaves retries disabled. | Effective request timeout | No |
 
 **Note:** Invalid configuration properties will result in exceptions.
+
+Retries apply only to the default `urllib` transport. When connection pooling is enabled, the client makes one attempt per request.
+
+For example, pass this configuration to either Python client to allow up to three attempts per eligible read.
+
+```python
+client_config = {
+    "gravitino_client_request_timeout": 10,
+    "gravitino_client_max_attempts": 3,
+    "gravitino_client_retry_timeout": 25,
+}
+```
+
+If the first attempt takes 10 seconds and the client waits 1 second, 14 seconds remain.
+The next attempt gets a socket timeout of at most 10 seconds. Without the explicit
+25-second budget, the first 10 seconds would exhaust the budget.
+See [HTTP error handling](./how-to-use-python-client.md#http-error-handling) for eligible
+operations, delays and results when time runs out.
 
 #### Reuse Python HTTP connections
 
