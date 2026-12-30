@@ -400,7 +400,6 @@ class TestCronJobClient extends TestJDBCBackend {
                 Map.of(),
                 null,
                 null,
-                null,
                 true,
                 null,
                 Map.of(
@@ -434,7 +433,6 @@ class TestCronJobClient extends TestJDBCBackend {
                 null,
                 null,
                 null,
-                null,
                 Map.of(
                     "catalog_type",
                     "rest",
@@ -457,7 +455,6 @@ class TestCronJobClient extends TestJDBCBackend {
         .withEnabled(true)
         .withContent(
             PolicyContents.icebergSnapshotExpiration(
-                null,
                 null,
                 null,
                 null,

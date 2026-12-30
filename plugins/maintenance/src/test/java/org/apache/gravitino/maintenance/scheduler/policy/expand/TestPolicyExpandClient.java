@@ -99,7 +99,7 @@ class TestPolicyExpandClient extends TestJDBCBackend {
             () ->
                 SessionUtils.doMultipleWithCommit(
                     () -> {
-                      PolicyExpandClient.checkCronTabOnWrite("* * * * * ?", "UTC");
+                      PolicyExpandClient.checkTimeTriggerOnWrite("* * * * * ?", "UTC");
                       schedule(writer, 101L, "* * * * * ?");
                     }));
     Assertions.assertTrue(error.getMessage().contains("once a minute"));
@@ -109,15 +109,15 @@ class TestPolicyExpandClient extends TestJDBCBackend {
   @Test
   void testOnceAMinuteAndSlowerCronsAreAccepted() {
     Assertions.assertDoesNotThrow(
-        () -> PolicyExpandClient.checkCronTabOnWrite("0 * * * * ?", "UTC"));
+        () -> PolicyExpandClient.checkTimeTriggerOnWrite("0 * * * * ?", "UTC"));
     Assertions.assertDoesNotThrow(
-        () -> PolicyExpandClient.checkCronTabOnWrite("0 */5 * * * ?", "UTC"));
+        () -> PolicyExpandClient.checkTimeTriggerOnWrite("0 */5 * * * ?", "UTC"));
     Assertions.assertDoesNotThrow(
-        () -> PolicyExpandClient.checkCronTabOnWrite("15 0 2 * * ?", "UTC"));
+        () -> PolicyExpandClient.checkTimeTriggerOnWrite("15 0 2 * * ?", "UTC"));
     Assertions.assertDoesNotThrow(
-        () -> PolicyExpandClient.checkCronTabOnWrite("0-0 * * * * ?", "UTC"));
+        () -> PolicyExpandClient.checkTimeTriggerOnWrite("0-0 * * * * ?", "UTC"));
     Assertions.assertDoesNotThrow(
-        () -> PolicyExpandClient.checkCronTabOnWrite("0 0,30 * * * ?", "UTC"));
+        () -> PolicyExpandClient.checkTimeTriggerOnWrite("0 0,30 * * * ?", "UTC"));
     Instant next = PolicyExpandClient.nextExecution("0 0 2 * * ?", "UTC");
     Assertions.assertTrue(next.isAfter(Instant.now()));
   }
@@ -142,7 +142,7 @@ class TestPolicyExpandClient extends TestJDBCBackend {
     IllegalArgumentException error =
         Assertions.assertThrows(
             IllegalArgumentException.class,
-            () -> PolicyExpandClient.checkCronTabOnWrite(cron, "UTC"));
+            () -> PolicyExpandClient.checkTimeTriggerOnWrite(cron, "UTC"));
     Assertions.assertTrue(
         error.getMessage().contains("once a minute"),
         () -> "unexpected message for " + cron + ": " + error.getMessage());

@@ -75,9 +75,7 @@ class TestManifestRewritePolicyDTO {
     "commitTrigger,1",
     "commitTrigger,\"true\"",
     "timeTrigger,1",
-    "timeTrigger,\"true\"",
-    "cronTab,true",
-    "timeZone,1",
+    "timeTrigger,true",
     "jobOptions,1",
     "updaterOptions,true"
   })

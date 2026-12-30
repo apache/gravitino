@@ -737,7 +737,7 @@ server, are documented with those services. See
 
 For `commitTrigger=true` policies that omit `minIntervalMs`, the server uses these
 per-type keys, then the code defaults below. Policy content always wins when set. Scheduled
-(`timeTrigger=true`) runs do not apply this cooldown. Orphan cleanup is timeTrigger-only and has no
+(`timeTrigger`) runs do not apply this cooldown. Orphan cleanup is timeTrigger-only and has no
 cooldown config.
 
 | Configuration Item                                     | Description                                                               | Default Value  |

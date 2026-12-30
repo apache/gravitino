@@ -113,23 +113,11 @@ public final class MaintenancePolicyDefinitions {
    * @return {@code timeTrigger} from an executable content, or null when absent
    */
   @Nullable
-  public static Boolean timeTrigger(@Nullable PolicyContent content) {
+  public static String timeTrigger(@Nullable PolicyContent content) {
     if (!(content instanceof ExecutablePolicyContent)) {
       return null;
     }
     return ((ExecutablePolicyContent) content).executionSpec().timeTrigger();
-  }
-
-  /**
-   * @param content policy content, may be null
-   * @return {@code cronTab} from an executable content, or null when absent
-   */
-  @Nullable
-  public static String cronTab(@Nullable PolicyContent content) {
-    if (!(content instanceof ExecutablePolicyContent)) {
-      return null;
-    }
-    return ((ExecutablePolicyContent) content).executionSpec().cronTab();
   }
 
   /**

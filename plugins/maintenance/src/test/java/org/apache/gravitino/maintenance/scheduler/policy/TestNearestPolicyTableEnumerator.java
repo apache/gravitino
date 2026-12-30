@@ -391,7 +391,6 @@ class TestNearestPolicyTableEnumerator {
                 IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
                 IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
                 null,
-                true,
                 "0 0 2 * * ?",
                 "UTC",
                 null,

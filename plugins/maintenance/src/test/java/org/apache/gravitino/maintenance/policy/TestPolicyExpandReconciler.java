@@ -226,7 +226,7 @@ class TestPolicyExpandReconciler extends TestJDBCBackend {
         .getDataSource();
   }
 
-  private static PolicyContent compaction(String cronTab) {
+  private static PolicyContent compaction(String timeTrigger) {
     return PolicyContents.icebergDataCompaction(
         IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
         IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
@@ -236,9 +236,8 @@ class TestPolicyExpandReconciler extends TestJDBCBackend {
         IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
         IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
         IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS,
-        cronTab == null ? null : Boolean.TRUE,
-        cronTab,
-        cronTab == null ? null : "UTC",
+        timeTrigger,
+        timeTrigger == null ? null : "UTC",
         null,
         null,
         null,

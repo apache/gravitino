@@ -97,7 +97,6 @@ class TestOrphanFileRemovalPolicyDTO {
             7L,
             "s3://bucket/table/data",
             true,
-            true,
             "0 0 3 * * ?",
             "UTC",
             null,
@@ -124,17 +123,7 @@ class TestOrphanFileRemovalPolicyDTO {
   void toDtoPreservesPrefixListingOverride() throws Exception {
     PolicyContent forcedTrue =
         PolicyContents.icebergOrphanFileRemoval(
-            7L,
-            "s3://bucket/table/data",
-            true,
-            Boolean.TRUE,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null,
-            null);
+            7L, "s3://bucket/table/data", true, Boolean.TRUE, null, null, null, null, null, null);
     PolicyContentDTO trueDto = DTOConverters.toDTO(forcedTrue);
     Assertions.assertInstanceOf(PolicyContentDTO.IcebergOrphanFileRemovalContentDTO.class, trueDto);
     Assertions.assertEquals(
@@ -146,7 +135,7 @@ class TestOrphanFileRemovalPolicyDTO {
 
     PolicyContent forcedFalse =
         PolicyContents.icebergOrphanFileRemoval(
-            7L, null, false, Boolean.FALSE, null, null, null, null, null, null, null);
+            7L, null, false, Boolean.FALSE, null, null, null, null, null, null);
     PolicyContentDTO falseDto = DTOConverters.toDTO(forcedFalse);
     Assertions.assertEquals(
         Boolean.FALSE,
@@ -178,9 +167,7 @@ class TestOrphanFileRemovalPolicyDTO {
     "location,123",
     "location,true",
     "timeTrigger,1",
-    "timeTrigger,\"true\"",
-    "cronTab,true",
-    "timeZone,1",
+    "timeTrigger,true",
     "jobOptions,1",
     "updaterOptions,true"
   })

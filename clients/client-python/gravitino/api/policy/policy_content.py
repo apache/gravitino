@@ -39,37 +39,33 @@ class PolicyExecutionSpec:
 
     def __init__(
         self,
-        time_trigger: bool | None = None,
-        cron_tab: str | None = None,
+        time_trigger: str | None = None,
         time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
         job_options: dict[str, str] | None = None,
         updater_options: dict[str, str] | None = None,
     ):
-        normalized_cron_tab = (
-            cron_tab if cron_tab is not None and cron_tab.strip() != "" else None
+        normalized_time_trigger = (
+            time_trigger
+            if time_trigger is not None and time_trigger.strip() != ""
+            else None
         )
         normalized_time_zone = (
             time_zone if time_zone is not None and time_zone.strip() != "" else None
         )
         normalized_job_options = dict(job_options) if job_options else {}
         normalized_updater_options = dict(updater_options) if updater_options else {}
-        time_triggered = time_trigger is True
         commit_triggered = commit_trigger is True
-        if time_triggered and commit_triggered:
+        if normalized_time_trigger is not None and commit_triggered:
             raise IllegalArgumentException(
-                "timeTrigger=true and commitTrigger=true are mutually exclusive; "
+                "timeTrigger and commitTrigger=true are mutually exclusive; "
                 "set exactly one trigger mode"
             )
-        if time_triggered:
-            if normalized_cron_tab is None:
-                raise IllegalArgumentException(
-                    "cronTab is required when timeTrigger is true"
-                )
+        if normalized_time_trigger is not None:
             if normalized_time_zone is None:
                 raise IllegalArgumentException(
-                    "timeZone is required when timeTrigger is true"
+                    "timeZone is required when timeTrigger is set"
                 )
             if normalized_time_zone.startswith("SystemV/"):
                 raise IllegalArgumentException(
@@ -81,15 +77,10 @@ class PolicyExecutionSpec:
                 raise IllegalArgumentException(
                     f"timeZone is invalid: {normalized_time_zone}"
                 ) from exc
-        else:
-            if normalized_cron_tab is not None:
-                raise IllegalArgumentException(
-                    "cronTab is only allowed when timeTrigger is true"
-                )
-            if normalized_time_zone is not None:
-                raise IllegalArgumentException(
-                    "timeZone is only allowed when timeTrigger is true"
-                )
+        elif normalized_time_zone is not None:
+            raise IllegalArgumentException(
+                "timeZone is only allowed when timeTrigger is set"
+            )
         if min_interval_ms is not None:
             if min_interval_ms < 0:
                 raise IllegalArgumentException("minIntervalMs must be >= 0")
@@ -99,8 +90,7 @@ class PolicyExecutionSpec:
                 )
         self._validate_option_map(normalized_job_options, "jobOptions")
         self._validate_option_map(normalized_updater_options, "updaterOptions")
-        self._time_trigger = time_trigger
-        self._cron_tab = normalized_cron_tab
+        self._time_trigger = normalized_time_trigger
         self._time_zone = normalized_time_zone
         self._commit_trigger = commit_trigger
         self._min_interval_ms = min_interval_ms
@@ -109,8 +99,7 @@ class PolicyExecutionSpec:
 
     @staticmethod
     def of(
-        time_trigger: bool | None = None,
-        cron_tab: str | None = None,
+        time_trigger: str | None = None,
         time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
@@ -120,10 +109,9 @@ class PolicyExecutionSpec:
         """Creates an immutable execution spec.
 
         Args:
-            time_trigger: Optional time-trigger flag; any non-None value
-                (including False) is retained.
-            cron_tab: Optional Quartz cron; required when time_trigger is True.
-            time_zone: Optional IANA time zone; required when time_trigger is True.
+            time_trigger: Optional cron expression.
+            time_zone: Optional IANA time zone; required when time_trigger is
+                set.
             commit_trigger: Optional commit-trigger flag; any non-None value
                 (including False) is retained.
             min_interval_ms: Optional cooldown in milliseconds; only valid with
@@ -136,17 +124,15 @@ class PolicyExecutionSpec:
                 every peer is unset.
 
         Raises:
-            IllegalArgumentException: If time_trigger=True and
-                commit_trigger=True are both set, if time_trigger=True omits
-                cron_tab or time_zone, if cron_tab or time_zone is set without
-                time_trigger=True, if time_zone is invalid, if
+            IllegalArgumentException: If time_trigger and commit_trigger=True
+                are both set, if time_trigger omits time_zone, if time_zone is
+                set without time_trigger, if time_zone is invalid, if
                 min_interval_ms is set without commit_trigger=True, if
                 min_interval_ms is negative, or if an option map has a blank
                 key or value.
         """
         spec = PolicyExecutionSpec(
             time_trigger,
-            cron_tab,
             time_zone,
             commit_trigger,
             min_interval_ms,
@@ -160,14 +146,9 @@ class PolicyExecutionSpec:
         """Returns the spec with every peer unset."""
         return _EMPTY_SPEC
 
-    def time_trigger(self) -> bool | None:
-        """Returns the time-trigger flag when explicitly supplied (including
-        False), or None when unset."""
+    def time_trigger(self) -> str | None:
+        """Returns the cron expression, or None when unset."""
         return self._time_trigger
-
-    def cron_tab(self) -> str | None:
-        """Returns the Quartz cron expression, or None when unset."""
-        return self._cron_tab
 
     def time_zone(self) -> str | None:
         """Returns the IANA time zone, or None when unset."""
@@ -193,8 +174,7 @@ class PolicyExecutionSpec:
     def has_any(self) -> bool:
         """Returns True when any peer is set."""
         return (
-            self._time_trigger is not None
-            or (self._cron_tab is not None and self._cron_tab.strip() != "")
+            (self._time_trigger is not None and self._time_trigger.strip() != "")
             or (self._time_zone is not None and self._time_zone.strip() != "")
             or self._commit_trigger is not None
             or self._min_interval_ms is not None
@@ -217,7 +197,6 @@ class PolicyExecutionSpec:
             return False
         return (
             self._time_trigger == other._time_trigger
-            and self._cron_tab == other._cron_tab
             and self._time_zone == other._time_zone
             and self._commit_trigger == other._commit_trigger
             and self._min_interval_ms == other._min_interval_ms
@@ -229,7 +208,6 @@ class PolicyExecutionSpec:
         return hash(
             (
                 self._time_trigger,
-                self._cron_tab,
                 self._time_zone,
                 self._commit_trigger,
                 self._min_interval_ms,
@@ -241,8 +219,7 @@ class PolicyExecutionSpec:
     def __repr__(self) -> str:
         # Never render option map values; credentials may appear in them.
         return (
-            f"PolicyExecutionSpec{{timeTrigger={self._time_trigger}, "
-            f"cronTab='{self._cron_tab}', "
+            f"PolicyExecutionSpec{{timeTrigger='{self._time_trigger}', "
             f"timeZone='{self._time_zone}', "
             f"commitTrigger={self._commit_trigger}, "
             f"minIntervalMs={self._min_interval_ms}, "

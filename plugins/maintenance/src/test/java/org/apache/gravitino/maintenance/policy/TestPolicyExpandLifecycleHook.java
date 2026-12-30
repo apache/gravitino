@@ -220,13 +220,13 @@ class TestPolicyExpandLifecycleHook extends TestJDBCBackend {
   }
 
   private static PolicyEntity storedPolicy(
-      String metalake, String name, boolean enabled, String cronTab) {
+      String metalake, String name, boolean enabled, String timeTrigger) {
     return PolicyEntity.builder()
         .withId(RandomIdGenerator.INSTANCE.nextId())
         .withName(name)
         .withNamespace(NamespaceUtil.ofPolicy(metalake))
         .withPolicyType(Policy.BuiltInType.ICEBERG_COMPACTION)
-        .withContent(compaction(cronTab))
+        .withContent(compaction(timeTrigger))
         .withEnabled(enabled)
         .withAuditInfo(AuditInfo.EMPTY)
         .build();
@@ -249,7 +249,7 @@ class TestPolicyExpandLifecycleHook extends TestJDBCBackend {
         .build();
   }
 
-  private static PolicyContent compaction(String cronTab) {
+  private static PolicyContent compaction(String timeTrigger) {
     return PolicyContents.icebergDataCompaction(
         IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
         IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
@@ -259,9 +259,8 @@ class TestPolicyExpandLifecycleHook extends TestJDBCBackend {
         IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
         IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
         IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS,
-        cronTab == null ? null : Boolean.TRUE,
-        cronTab,
-        cronTab == null ? null : "UTC",
+        timeTrigger,
+        timeTrigger == null ? null : "UTC",
         null,
         null,
         null,

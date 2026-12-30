@@ -41,17 +41,16 @@ class TestPolicyExecutionSpec(unittest.TestCase):
         self.assertFalse(spec.has_any())
         self.assertEqual(PolicyExecutionSpec.empty(), spec)
         self.assertIsNone(spec.time_trigger())
-        self.assertIsNone(spec.cron_tab())
         self.assertIsNone(spec.time_zone())
         self.assertIsNone(spec.commit_trigger())
         self.assertIsNone(spec.min_interval_ms())
         self.assertEqual({}, spec.job_options())
         self.assertEqual({}, spec.updater_options())
 
-    def test_time_trigger_false_is_retained(self) -> None:
-        spec = PolicyExecutionSpec.of(time_trigger=False)
-        self.assertEqual(False, spec.time_trigger())
-        self.assertTrue(spec.has_any())
+    def test_blank_time_trigger_normalized_to_none(self) -> None:
+        spec = PolicyExecutionSpec.of(time_trigger="  ")
+        self.assertIsNone(spec.time_trigger())
+        self.assertFalse(spec.has_any())
 
     def test_commit_trigger_false_is_retained(self) -> None:
         spec = PolicyExecutionSpec.of(commit_trigger=False)
@@ -65,20 +64,14 @@ class TestPolicyExecutionSpec(unittest.TestCase):
     def test_rejects_time_trigger_with_commit_trigger_true(self) -> None:
         with self.assertRaises(IllegalArgumentException) as ctx:
             PolicyExecutionSpec.of(
-                time_trigger=True,
-                cron_tab="0 0 * * * ?",
-                time_zone="UTC",
-                commit_trigger=True,
+                time_trigger="0 0 * * *", time_zone="UTC", commit_trigger=True
             )
         self.assertIn("mutually exclusive", str(ctx.exception))
 
     def test_rejects_min_interval_without_commit_trigger(self) -> None:
         with self.assertRaises(IllegalArgumentException) as ctx:
             PolicyExecutionSpec.of(
-                time_trigger=True,
-                cron_tab="0 0 * * * ?",
-                time_zone="UTC",
-                min_interval_ms=1000,
+                time_trigger="0 0 * * *", time_zone="UTC", min_interval_ms=1000
             )
         self.assertIn("minIntervalMs", str(ctx.exception))
         with self.assertRaises(IllegalArgumentException):
@@ -90,53 +83,6 @@ class TestPolicyExecutionSpec(unittest.TestCase):
         self.assertEqual(True, spec.commit_trigger())
         self.assertEqual(1000, spec.min_interval_ms())
 
-    def test_accepts_time_trigger_with_cron_and_zone(self) -> None:
-        spec = PolicyExecutionSpec.of(
-            time_trigger=True, cron_tab="0 0 * * * ?", time_zone="UTC"
-        )
-        self.assertEqual(True, spec.time_trigger())
-        self.assertEqual("0 0 * * * ?", spec.cron_tab())
-        self.assertEqual("UTC", spec.time_zone())
-
-    def test_rejects_time_trigger_true_without_cron_or_zone(self) -> None:
-        with self.assertRaises(IllegalArgumentException) as cron_ctx:
-            PolicyExecutionSpec.of(time_trigger=True, time_zone="UTC")
-        self.assertIn("cronTab", str(cron_ctx.exception))
-        with self.assertRaises(IllegalArgumentException) as zone_ctx:
-            PolicyExecutionSpec.of(time_trigger=True, cron_tab="0 0 * * * ?")
-        self.assertIn("timeZone", str(zone_ctx.exception))
-
-    def test_rejects_cron_or_zone_without_time_trigger(self) -> None:
-        with self.assertRaises(IllegalArgumentException) as cron_ctx:
-            PolicyExecutionSpec.of(cron_tab="0 0 * * * ?")
-        self.assertIn("cronTab", str(cron_ctx.exception))
-        with self.assertRaises(IllegalArgumentException) as zone_ctx:
-            PolicyExecutionSpec.of(time_trigger=False, time_zone="UTC")
-        self.assertIn("timeZone", str(zone_ctx.exception))
-
-    def test_rejects_invalid_time_zone(self) -> None:
-        with self.assertRaises(IllegalArgumentException) as ctx:
-            PolicyExecutionSpec.of(
-                time_trigger=True, cron_tab="0 0 * * * ?", time_zone="Not/AZone"
-            )
-        self.assertIn("timeZone", str(ctx.exception))
-        with self.assertRaises(IllegalArgumentException) as offset_ctx:
-            PolicyExecutionSpec.of(
-                time_trigger=True, cron_tab="0 0 * * * ?", time_zone="+08:00"
-            )
-        self.assertIn("timeZone", str(offset_ctx.exception))
-        with self.assertRaises(IllegalArgumentException) as system_v_ctx:
-            PolicyExecutionSpec.of(
-                time_trigger=True, cron_tab="0 0 * * * ?", time_zone="SystemV/EST5EDT"
-            )
-        self.assertIn("timeZone", str(system_v_ctx.exception))
-
-    def test_accepts_iana_time_zone(self) -> None:
-        spec = PolicyExecutionSpec.of(
-            time_trigger=True, cron_tab="0 0 * * * ?", time_zone="Asia/Shanghai"
-        )
-        self.assertEqual("Asia/Shanghai", spec.time_zone())
-
     def test_blank_option_key_or_value_rejected(self) -> None:
         with self.assertRaises(IllegalArgumentException):
             PolicyExecutionSpec.of(job_options={" ": "v"})
@@ -145,20 +91,42 @@ class TestPolicyExecutionSpec(unittest.TestCase):
 
     def test_equality_and_hash(self) -> None:
         left = PolicyExecutionSpec.of(
-            time_trigger=True,
-            cron_tab="0 0 * * * ?",
-            time_zone="UTC",
-            job_options={"k": "v"},
+            time_trigger="0 0 * * *", time_zone="UTC", job_options={"k": "v"}
         )
         right = PolicyExecutionSpec.of(
-            time_trigger=True,
-            cron_tab="0 0 * * * ?",
-            time_zone="UTC",
-            job_options={"k": "v"},
+            time_trigger="0 0 * * *", time_zone="UTC", job_options={"k": "v"}
         )
         self.assertEqual(left, right)
         self.assertEqual(hash(left), hash(right))
         self.assertNotEqual(left, PolicyExecutionSpec.empty())
+
+    def test_accepts_time_trigger_with_zone(self) -> None:
+        spec = PolicyExecutionSpec.of(time_trigger="0 0 * * * ?", time_zone="UTC")
+        self.assertEqual("0 0 * * * ?", spec.time_trigger())
+        self.assertEqual("UTC", spec.time_zone())
+
+    def test_rejects_time_trigger_without_zone(self) -> None:
+        with self.assertRaises(IllegalArgumentException) as ctx:
+            PolicyExecutionSpec.of(time_trigger="0 0 * * * ?")
+        self.assertIn("timeZone", str(ctx.exception))
+
+    def test_rejects_zone_without_time_trigger(self) -> None:
+        with self.assertRaises(IllegalArgumentException) as ctx:
+            PolicyExecutionSpec.of(time_zone="UTC")
+        self.assertIn("timeZone", str(ctx.exception))
+
+    def test_rejects_invalid_time_zone(self) -> None:
+        with self.assertRaises(IllegalArgumentException) as ctx:
+            PolicyExecutionSpec.of(time_trigger="0 0 * * * ?", time_zone="Not/AZone")
+        self.assertIn("timeZone", str(ctx.exception))
+        with self.assertRaises(IllegalArgumentException) as offset_ctx:
+            PolicyExecutionSpec.of(time_trigger="0 0 * * * ?", time_zone="+08:00")
+        self.assertIn("timeZone", str(offset_ctx.exception))
+        with self.assertRaises(IllegalArgumentException) as system_v_ctx:
+            PolicyExecutionSpec.of(
+                time_trigger="0 0 * * * ?", time_zone="SystemV/EST5EDT"
+            )
+        self.assertIn("timeZone", str(system_v_ctx.exception))
 
 
 class TestReadRestrictionContents(unittest.TestCase):
@@ -295,10 +263,9 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
 
     def test_execution_peers_passed_through(self) -> None:
         scheduled = PolicyContents.iceberg_data_compaction(
-            time_trigger=True, cron_tab="0 0 * * * ?", time_zone="UTC"
+            time_trigger="0 0 * * *", time_zone="UTC"
         )
-        self.assertEqual(True, scheduled.execution_spec().time_trigger())
-        self.assertEqual("0 0 * * * ?", scheduled.execution_spec().cron_tab())
+        self.assertEqual("0 0 * * *", scheduled.execution_spec().time_trigger())
         self.assertEqual("UTC", scheduled.execution_spec().time_zone())
         self.assertIsNone(scheduled.execution_spec().min_interval_ms())
         on_commit = PolicyContents.iceberg_data_compaction(

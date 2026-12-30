@@ -31,24 +31,15 @@ public class TestPolicyExecutionSpec {
   @Test
   void emptyPeersReuseSingleton() {
     Assertions.assertSame(
-        PolicyExecutionSpec.EMPTY,
-        PolicyExecutionSpec.of(null, null, null, null, null, null, null));
+        PolicyExecutionSpec.EMPTY, PolicyExecutionSpec.of(null, null, null, null, null, null));
     Assertions.assertSame(PolicyExecutionSpec.EMPTY, PolicyExecutionSpec.empty());
   }
 
   @Test
   void commitTriggerFalseIsRetainedWhenAlone() {
-    PolicyExecutionSpec spec = PolicyExecutionSpec.of(null, null, null, false, null, null, null);
+    PolicyExecutionSpec spec = PolicyExecutionSpec.of(null, null, false, null, null, null);
     Assertions.assertNotSame(PolicyExecutionSpec.EMPTY, spec);
     Assertions.assertEquals(Boolean.FALSE, spec.commitTrigger());
-    Assertions.assertTrue(spec.hasAny());
-  }
-
-  @Test
-  void timeTriggerFalseIsRetainedWhenAlone() {
-    PolicyExecutionSpec spec = PolicyExecutionSpec.of(false, null, null, null, null, null, null);
-    Assertions.assertNotSame(PolicyExecutionSpec.EMPTY, spec);
-    Assertions.assertEquals(Boolean.FALSE, spec.timeTrigger());
     Assertions.assertTrue(spec.hasAny());
   }
 
@@ -56,7 +47,6 @@ public class TestPolicyExecutionSpec {
   void toStringOmitsOptionValues() {
     PolicyExecutionSpec spec =
         PolicyExecutionSpec.of(
-            null,
             null,
             null,
             true,
@@ -72,20 +62,18 @@ public class TestPolicyExecutionSpec {
   }
 
   @Test
-  void ofAcceptsTimeTriggerWithCronAndZone() {
+  void ofAcceptsTimeTriggerWithZone() {
     PolicyExecutionSpec spec =
         Assertions.assertDoesNotThrow(
             () ->
                 PolicyExecutionSpec.of(
-                    true,
                     CRON,
                     ZONE,
                     null,
                     null,
                     ImmutableMap.of("uri", "http://irc"),
                     ImmutableMap.of("metalake", "ml")));
-    Assertions.assertEquals(Boolean.TRUE, spec.timeTrigger());
-    Assertions.assertEquals(CRON, spec.cronTab());
+    Assertions.assertEquals(CRON, spec.timeTrigger());
     Assertions.assertEquals(ZONE, spec.timeZone());
     Assertions.assertNull(spec.commitTrigger());
     Assertions.assertNull(spec.minIntervalMs());
@@ -99,12 +87,12 @@ public class TestPolicyExecutionSpec {
                 PolicyExecutionSpec.of(
                     null,
                     null,
-                    null,
                     true,
                     100L,
                     ImmutableMap.of("uri", "http://irc"),
                     ImmutableMap.of("metalake", "ml")));
     Assertions.assertNull(spec.timeTrigger());
+    Assertions.assertNull(spec.timeZone());
     Assertions.assertEquals(Boolean.TRUE, spec.commitTrigger());
     Assertions.assertEquals(100L, spec.minIntervalMs());
   }
@@ -114,7 +102,7 @@ public class TestPolicyExecutionSpec {
     Assertions.assertDoesNotThrow(
         () ->
             PolicyExecutionSpec.of(
-                null, null, null, true, null, Collections.emptyMap(), Collections.emptyMap()));
+                null, null, true, null, Collections.emptyMap(), Collections.emptyMap()));
   }
 
   @Test
@@ -122,37 +110,25 @@ public class TestPolicyExecutionSpec {
     IllegalArgumentException ex =
         Assertions.assertThrows(
             IllegalArgumentException.class,
-            () -> PolicyExecutionSpec.of(true, CRON, ZONE, true, null, null, null));
+            () -> PolicyExecutionSpec.of(CRON, ZONE, true, null, null, null));
     Assertions.assertTrue(ex.getMessage().contains("mutually exclusive"));
   }
 
   @Test
-  void ofRejectsTimeTriggerTrueWithoutCronOrZone() {
-    IllegalArgumentException missingCron =
-        Assertions.assertThrows(
-            IllegalArgumentException.class,
-            () -> PolicyExecutionSpec.of(true, null, ZONE, null, null, null, null));
-    Assertions.assertTrue(missingCron.getMessage().contains("cronTab"));
-
+  void ofRejectsTimeTriggerWithoutZone() {
     IllegalArgumentException missingZone =
         Assertions.assertThrows(
             IllegalArgumentException.class,
-            () -> PolicyExecutionSpec.of(true, CRON, null, null, null, null, null));
+            () -> PolicyExecutionSpec.of(CRON, null, null, null, null, null));
     Assertions.assertTrue(missingZone.getMessage().contains("timeZone"));
   }
 
   @Test
-  void ofRejectsCronOrZoneWithoutTimeTrigger() {
-    IllegalArgumentException cron =
-        Assertions.assertThrows(
-            IllegalArgumentException.class,
-            () -> PolicyExecutionSpec.of(null, CRON, null, null, null, null, null));
-    Assertions.assertTrue(cron.getMessage().contains("cronTab"));
-
+  void ofRejectsZoneWithoutTimeTrigger() {
     IllegalArgumentException zone =
         Assertions.assertThrows(
             IllegalArgumentException.class,
-            () -> PolicyExecutionSpec.of(false, null, ZONE, null, null, null, null));
+            () -> PolicyExecutionSpec.of(null, ZONE, null, null, null, null));
     Assertions.assertTrue(zone.getMessage().contains("timeZone"));
   }
 
@@ -161,19 +137,19 @@ public class TestPolicyExecutionSpec {
     IllegalArgumentException ex =
         Assertions.assertThrows(
             IllegalArgumentException.class,
-            () -> PolicyExecutionSpec.of(true, CRON, "Not/AZone", null, null, null, null));
+            () -> PolicyExecutionSpec.of(CRON, "Not/AZone", null, null, null, null));
     Assertions.assertTrue(ex.getMessage().contains("timeZone"));
 
     IllegalArgumentException offset =
         Assertions.assertThrows(
             IllegalArgumentException.class,
-            () -> PolicyExecutionSpec.of(true, CRON, "+08:00", null, null, null, null));
+            () -> PolicyExecutionSpec.of(CRON, "+08:00", null, null, null, null));
     Assertions.assertTrue(offset.getMessage().contains("timeZone"));
 
     IllegalArgumentException systemV =
         Assertions.assertThrows(
             IllegalArgumentException.class,
-            () -> PolicyExecutionSpec.of(true, CRON, "SystemV/EST5EDT", null, null, null, null));
+            () -> PolicyExecutionSpec.of(CRON, "SystemV/EST5EDT", null, null, null, null));
     Assertions.assertTrue(systemV.getMessage().contains("timeZone"));
   }
 
@@ -181,7 +157,7 @@ public class TestPolicyExecutionSpec {
   void ofAcceptsIanaTimeZone() {
     PolicyExecutionSpec spec =
         Assertions.assertDoesNotThrow(
-            () -> PolicyExecutionSpec.of(true, CRON, "Asia/Shanghai", null, null, null, null));
+            () -> PolicyExecutionSpec.of(CRON, "Asia/Shanghai", null, null, null, null));
     Assertions.assertEquals("Asia/Shanghai", spec.timeZone());
   }
 
@@ -190,7 +166,7 @@ public class TestPolicyExecutionSpec {
     IllegalArgumentException ex =
         Assertions.assertThrows(
             IllegalArgumentException.class,
-            () -> PolicyExecutionSpec.of(true, CRON, ZONE, null, 1000L, null, null));
+            () -> PolicyExecutionSpec.of(CRON, ZONE, null, 1000L, null, null));
     Assertions.assertTrue(ex.getMessage().contains("minIntervalMs"));
     Assertions.assertTrue(ex.getMessage().contains("commitTrigger"));
   }
@@ -200,25 +176,25 @@ public class TestPolicyExecutionSpec {
     IllegalArgumentException ex =
         Assertions.assertThrows(
             IllegalArgumentException.class,
-            () -> PolicyExecutionSpec.of(null, null, null, false, 1000L, null, null));
+            () -> PolicyExecutionSpec.of(null, null, false, 1000L, null, null));
     Assertions.assertTrue(ex.getMessage().contains("minIntervalMs"));
   }
 
   @Test
-  void doesNotParseCronTab() {
+  void doesNotParseTimeTriggerCron() {
     // Cron syntax is owned by the scheduler registration path, not this API type.
     Assertions.assertDoesNotThrow(
         () ->
             PolicyExecutionSpec.of(
-                true, "0 2 * *", ZONE, null, null, Collections.emptyMap(), Collections.emptyMap()));
+                "0 2 * *", ZONE, null, null, Collections.emptyMap(), Collections.emptyMap()));
   }
 
   @Test
-  void blankCronAndZoneTreatedAsUnsetWhenTimeTriggerIsNotTrue() {
+  void blankTimeTriggerAndZoneTreatedAsUnset() {
     Assertions.assertSame(
         PolicyExecutionSpec.EMPTY,
         PolicyExecutionSpec.of(
-            null, "   ", "   ", null, null, Collections.emptyMap(), Collections.emptyMap()));
+            "   ", "   ", null, null, Collections.emptyMap(), Collections.emptyMap()));
   }
 
   @Test
@@ -226,7 +202,7 @@ public class TestPolicyExecutionSpec {
     IllegalArgumentException ex =
         Assertions.assertThrows(
             IllegalArgumentException.class,
-            () -> PolicyExecutionSpec.of(null, null, null, true, -1L, null, null));
+            () -> PolicyExecutionSpec.of(null, null, true, -1L, null, null));
     Assertions.assertTrue(ex.getMessage().contains("minIntervalMs"));
   }
 
@@ -236,8 +212,7 @@ public class TestPolicyExecutionSpec {
         Assertions.assertThrows(
             IllegalArgumentException.class,
             () ->
-                PolicyExecutionSpec.of(
-                    null, null, null, null, null, ImmutableMap.of("uri", " "), null));
+                PolicyExecutionSpec.of(null, null, null, null, ImmutableMap.of("uri", " "), null));
     Assertions.assertTrue(ex.getMessage().contains("jobOptions"));
   }
 }

@@ -113,8 +113,7 @@ class TestPolicyCreateRequest(unittest.TestCase):
                     "policyType": "system_iceberg_compaction",
                     "enabled": True,
                     "content": {
-                        "timeTrigger": True,
-                        "cronTab": "0 0 2 * * ?",
+                        "timeTrigger": "0 0 2 * * ?",
                         "timeZone": "UTC",
                         "commitTrigger": True,
                     },
@@ -132,8 +131,7 @@ class TestPolicyCreateRequest(unittest.TestCase):
                     "policyType": "system_iceberg_compaction",
                     "enabled": True,
                     "content": {
-                        "timeTrigger": True,
-                        "cronTab": "0 0 2 * * ?",
+                        "timeTrigger": "0 0 2 * * ?",
                         "timeZone": "UTC",
                         "minIntervalMs": 1000,
                     },
@@ -234,8 +232,7 @@ class TestPolicyUpdateRequest(unittest.TestCase):
                     "@type": "updateContent",
                     "policyType": "system_iceberg_compaction",
                     "newContent": {
-                        "timeTrigger": True,
-                        "cronTab": "0 0 2 * * ?",
+                        "timeTrigger": "0 0 2 * * ?",
                         "timeZone": "UTC",
                         "commitTrigger": True,
                     },
@@ -252,8 +249,7 @@ class TestPolicyUpdateRequest(unittest.TestCase):
                     "@type": "updateContent",
                     "policyType": "system_iceberg_compaction",
                     "newContent": {
-                        "timeTrigger": True,
-                        "cronTab": "0 0 2 * * ?",
+                        "timeTrigger": "0 0 2 * * ?",
                         "timeZone": "UTC",
                         "minIntervalMs": 1000,
                     },

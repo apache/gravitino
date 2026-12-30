@@ -69,6 +69,7 @@ import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.meta.TopicEntity;
 import org.apache.gravitino.meta.UserEntity;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
+import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyContent;
 import org.apache.gravitino.policy.PolicyContents;
@@ -1111,7 +1112,6 @@ public class TestPOConverters {
             ImmutableMap.of("target-file-size-bytes", "134217728"),
             null,
             null,
-            null,
             true,
             3_600_000L,
             ImmutableMap.of("spark.executor.memory", "4g"),
@@ -1155,7 +1155,6 @@ public class TestPOConverters {
             7L,
             "s3://bucket/table/data",
             true,
-            true,
             "0 0 3 * * ?",
             "UTC",
             null,
@@ -1163,6 +1162,9 @@ public class TestPOConverters {
             ImmutableMap.of("spark.executor.cores", "2"),
             ImmutableMap.of("metalake", "ml"));
     assertFlatExecutionPeersPersisted(content, /* expectMinInterval= */ false);
+    String storedJson = JsonUtils.anyFieldMapper().writeValueAsString(content);
+    assertTrue(storedJson.contains("\"timeTrigger\""));
+    assertTrue(storedJson.contains("\"timeZone\""));
 
     PolicyEntity converted =
         POConverters.fromPolicyPO(
@@ -1175,6 +1177,9 @@ public class TestPOConverters {
             NamespaceUtil.ofPolicy("test_metalake"));
     assertEquals(Policy.BuiltInType.ICEBERG_ORPHAN_FILE_REMOVAL, converted.policyType());
     assertEquals(content, converted.content());
+    IcebergOrphanFileRemovalContent loaded = (IcebergOrphanFileRemovalContent) converted.content();
+    assertEquals("0 0 3 * * ?", loaded.executionSpec().timeTrigger());
+    assertEquals("UTC", loaded.executionSpec().timeZone());
   }
 
   @Test
@@ -1182,7 +1187,6 @@ public class TestPOConverters {
       throws JsonProcessingException {
     PolicyContent content =
         PolicyContents.icebergRewriteManifests(
-            null,
             null,
             null,
             null,
@@ -1235,7 +1239,6 @@ public class TestPOConverters {
         PolicyContents.icebergSnapshotExpiration(
             14L,
             5L,
-            true,
             true,
             "0 0 4 * * ?",
             "UTC",

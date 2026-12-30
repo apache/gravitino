@@ -97,10 +97,8 @@ public abstract class AbstractExecutablePolicyContent implements ExecutablePolic
    */
   protected void appendExecutionFields(StringBuilder sb) {
     PolicyExecutionSpec spec = executionSpec();
-    sb.append("timeTrigger=")
+    sb.append("timeTrigger='")
         .append(spec.timeTrigger())
-        .append(", cronTab='")
-        .append(spec.cronTab())
         .append('\'')
         .append(", timeZone='")
         .append(spec.timeZone())

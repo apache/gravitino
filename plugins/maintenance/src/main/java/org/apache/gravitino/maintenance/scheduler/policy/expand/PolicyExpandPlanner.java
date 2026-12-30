@@ -22,6 +22,7 @@ import com.google.common.base.Preconditions;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.maintenance.MaintenanceActionManager;
 import org.apache.gravitino.maintenance.model.TableCandidate;
 import org.apache.gravitino.maintenance.policy.MaintenancePolicyDefinitions;
@@ -92,8 +93,8 @@ public final class PolicyExpandPlanner {
           MaintenancePolicyDefinitions.isMaintenance(policy.content()));
       return Optional.empty();
     }
-    if (!Boolean.TRUE.equals(MaintenancePolicyDefinitions.timeTrigger(policy.content()))) {
-      LOG.info("Removing expand row for policy {} without timeTrigger=true", policyId);
+    if (StringUtils.isBlank(MaintenancePolicyDefinitions.timeTrigger(policy.content()))) {
+      LOG.info("Removing expand row for policy {} without timeTrigger", policyId);
       return Optional.empty();
     }
 
@@ -110,11 +111,11 @@ public final class PolicyExpandPlanner {
     try {
       nextDue =
           PolicyExpandClient.nextExecution(
-              MaintenancePolicyDefinitions.cronTab(policy.content()),
+              MaintenancePolicyDefinitions.timeTrigger(policy.content()),
               MaintenancePolicyDefinitions.timeZone(policy.content()));
     } catch (RuntimeException e) {
       LOG.warn(
-          "Removing expand row for policy {} after this pick; cronTab has no next execution: {}",
+          "Removing expand row for policy {} after this pick; timeTrigger has no next execution: {}",
           policyId,
           e.toString());
       return Optional.empty();

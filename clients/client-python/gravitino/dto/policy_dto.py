@@ -150,7 +150,6 @@ class ExecutionPeersDTO:
         """Assembles the execution peers into a PolicyExecutionSpec."""
         return PolicyExecutionSpec.of(
             self._time_trigger,
-            self._cron_tab,
             self._time_zone,
             self._commit_trigger,
             self._min_interval_ms,
@@ -158,11 +157,8 @@ class ExecutionPeersDTO:
             self._updater_options,
         )
 
-    def time_trigger(self) -> bool | None:
+    def time_trigger(self) -> str | None:
         return self._time_trigger
-
-    def cron_tab(self) -> str | None:
-        return self._cron_tab
 
     def time_zone(self) -> str | None:
         return self._time_zone
@@ -256,10 +252,9 @@ class IcebergCompactionContentDTO(
     _rewrite_options: dict | None = field(
         default=None, metadata=config(field_name="rewriteOptions")
     )
-    _time_trigger: bool | None = field(
+    _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
-    _cron_tab: str | None = field(default=None, metadata=config(field_name="cronTab"))
     _time_zone: str | None = field(default=None, metadata=config(field_name="timeZone"))
     _commit_trigger: bool | None = field(
         default=None, metadata=config(field_name="commitTrigger")
@@ -380,10 +375,9 @@ class IcebergOrphanFileRemovalContentDTO(
     _prefix_listing: bool | None = field(
         default=None, metadata=config(field_name="prefixListing")
     )
-    _time_trigger: bool | None = field(
+    _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
-    _cron_tab: str | None = field(default=None, metadata=config(field_name="cronTab"))
     _time_zone: str | None = field(default=None, metadata=config(field_name="timeZone"))
     _commit_trigger: bool | None = field(
         default=None, metadata=config(field_name="commitTrigger")
@@ -468,10 +462,9 @@ class IcebergRewriteManifestsContentDTO(
     _use_caching: bool | None = field(
         default=None, metadata=config(field_name="use_caching")
     )
-    _time_trigger: bool | None = field(
+    _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
-    _cron_tab: str | None = field(default=None, metadata=config(field_name="cronTab"))
     _time_zone: str | None = field(default=None, metadata=config(field_name="timeZone"))
     _commit_trigger: bool | None = field(
         default=None, metadata=config(field_name="commitTrigger")
@@ -549,10 +542,9 @@ class IcebergSnapshotExpirationContentDTO(
     _stream_results: bool | None = field(
         default=None, metadata=config(field_name="streamResults")
     )
-    _time_trigger: bool | None = field(
+    _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
-    _cron_tab: str | None = field(default=None, metadata=config(field_name="cronTab"))
     _time_zone: str | None = field(default=None, metadata=config(field_name="timeZone"))
     _commit_trigger: bool | None = field(
         default=None, metadata=config(field_name="commitTrigger")

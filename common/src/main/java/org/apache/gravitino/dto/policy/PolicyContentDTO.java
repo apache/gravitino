@@ -69,16 +69,10 @@ public interface PolicyContentDTO extends PolicyContent {
   interface ExecutionPeersDTO {
 
     /**
-     * @return {@code true}/{@code false} when explicitly set, or {@code null} when unset
+     * @return optional cron expression, or {@code null} when unset
      */
     @Nullable
-    Boolean timeTrigger();
-
-    /**
-     * @return optional Quartz cron expression, or {@code null} when unset
-     */
-    @Nullable
-    String cronTab();
+    String timeTrigger();
 
     /**
      * @return optional IANA time zone, or {@code null} when unset
@@ -115,7 +109,6 @@ public interface PolicyContentDTO extends PolicyContent {
     default PolicyExecutionSpec executionSpec() {
       return PolicyExecutionSpec.of(
           timeTrigger(),
-          cronTab(),
           timeZone(),
           commitTrigger(),
           minIntervalMs(),
@@ -158,7 +151,7 @@ public interface PolicyContentDTO extends PolicyContent {
    * Reads a boolean without silently coercing numbers or strings.
    *
    * <p>Shared by Iceberg maintenance policy boolean fields ({@code dryRun}, {@code prefixListing},
-   * {@code streamResults}, {@code use_caching}, {@code timeTrigger}, {@code commitTrigger}).
+   * {@code streamResults}, {@code use_caching}, {@code commitTrigger}).
    */
   class StrictBooleanDeserializer extends JsonDeserializer<Boolean> {
     @Override
@@ -192,7 +185,7 @@ public interface PolicyContentDTO extends PolicyContent {
    * Reads a string without silently coercing numbers or booleans.
    *
    * <p>Shared by Iceberg maintenance policy string fields ({@code rewriteStrategy}, {@code
-   * sortOrder}, orphan {@code location}, peer {@code cronTab}, peer {@code timeZone}).
+   * sortOrder}, orphan {@code location}, peer {@code timeTrigger}).
    */
   class StrictStringDeserializer extends JsonUtils.StrictStringDeserializer {}
 
@@ -311,16 +304,9 @@ public interface PolicyContentDTO extends PolicyContent {
     @EqualsAndHashCode.Exclude
     @Nullable
     @JsonProperty("timeTrigger")
-    @JsonDeserialize(using = StrictBooleanDeserializer.class)
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    private Boolean timeTrigger;
-
-    @EqualsAndHashCode.Exclude
-    @Nullable
-    @JsonProperty("cronTab")
     @JsonDeserialize(using = StrictStringDeserializer.class)
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    private String cronTab;
+    private String timeTrigger;
 
     @EqualsAndHashCode.Exclude
     @Nullable
@@ -444,14 +430,8 @@ public interface PolicyContentDTO extends PolicyContent {
 
     @Override
     @Nullable
-    public Boolean timeTrigger() {
+    public String timeTrigger() {
       return timeTrigger;
-    }
-
-    @Override
-    @Nullable
-    public String cronTab() {
-      return cronTab;
     }
 
     @Override
@@ -485,7 +465,7 @@ public interface PolicyContentDTO extends PolicyContent {
     @EqualsAndHashCode.Include
     private PolicyExecutionSpec executionSpecForEquals() {
       return PolicyExecutionSpec.of(
-          timeTrigger, cronTab, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
+          timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
     }
 
     @Override
@@ -524,7 +504,6 @@ public interface PolicyContentDTO extends PolicyContent {
           sortOrder(),
           rewriteOptions(),
           spec.timeTrigger(),
-          spec.cronTab(),
           spec.timeZone(),
           spec.commitTrigger(),
           spec.minIntervalMs(),
@@ -544,7 +523,6 @@ public interface PolicyContentDTO extends PolicyContent {
           return this;
         }
         this.timeTrigger = executionSpec.timeTrigger();
-        this.cronTab = executionSpec.cronTab();
         this.timeZone = executionSpec.timeZone();
         this.commitTrigger = executionSpec.commitTrigger();
         this.minIntervalMs = executionSpec.minIntervalMs();
@@ -588,16 +566,9 @@ public interface PolicyContentDTO extends PolicyContent {
     @EqualsAndHashCode.Exclude
     @Nullable
     @JsonProperty("timeTrigger")
-    @JsonDeserialize(using = StrictBooleanDeserializer.class)
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    private Boolean timeTrigger;
-
-    @EqualsAndHashCode.Exclude
-    @Nullable
-    @JsonProperty("cronTab")
     @JsonDeserialize(using = StrictStringDeserializer.class)
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    private String cronTab;
+    private String timeTrigger;
 
     @EqualsAndHashCode.Exclude
     @Nullable
@@ -668,14 +639,8 @@ public interface PolicyContentDTO extends PolicyContent {
 
     @Override
     @Nullable
-    public Boolean timeTrigger() {
+    public String timeTrigger() {
       return timeTrigger;
-    }
-
-    @Override
-    @Nullable
-    public String cronTab() {
-      return cronTab;
     }
 
     @Override
@@ -709,7 +674,7 @@ public interface PolicyContentDTO extends PolicyContent {
     @EqualsAndHashCode.Include
     private PolicyExecutionSpec executionSpecForEquals() {
       return PolicyExecutionSpec.of(
-          timeTrigger, cronTab, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
+          timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
     }
 
     @Override
@@ -747,7 +712,6 @@ public interface PolicyContentDTO extends PolicyContent {
           dryRun(),
           prefixListing(),
           spec.timeTrigger(),
-          spec.cronTab(),
           spec.timeZone(),
           spec.commitTrigger(),
           spec.minIntervalMs(),
@@ -767,7 +731,6 @@ public interface PolicyContentDTO extends PolicyContent {
           return this;
         }
         this.timeTrigger = executionSpec.timeTrigger();
-        this.cronTab = executionSpec.cronTab();
         this.timeZone = executionSpec.timeZone();
         this.commitTrigger = executionSpec.commitTrigger();
         this.minIntervalMs = executionSpec.minIntervalMs();
@@ -805,16 +768,9 @@ public interface PolicyContentDTO extends PolicyContent {
     @EqualsAndHashCode.Exclude
     @Nullable
     @JsonProperty("timeTrigger")
-    @JsonDeserialize(using = StrictBooleanDeserializer.class)
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    private Boolean timeTrigger;
-
-    @EqualsAndHashCode.Exclude
-    @Nullable
-    @JsonProperty("cronTab")
     @JsonDeserialize(using = StrictStringDeserializer.class)
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    private String cronTab;
+    private String timeTrigger;
 
     @EqualsAndHashCode.Exclude
     @Nullable
@@ -893,14 +849,8 @@ public interface PolicyContentDTO extends PolicyContent {
 
     @Override
     @Nullable
-    public Boolean timeTrigger() {
+    public String timeTrigger() {
       return timeTrigger;
-    }
-
-    @Override
-    @Nullable
-    public String cronTab() {
-      return cronTab;
     }
 
     @Override
@@ -934,7 +884,7 @@ public interface PolicyContentDTO extends PolicyContent {
     @EqualsAndHashCode.Include
     private PolicyExecutionSpec executionSpecForEquals() {
       return PolicyExecutionSpec.of(
-          timeTrigger, cronTab, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
+          timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
     }
 
     @Override
@@ -968,7 +918,6 @@ public interface PolicyContentDTO extends PolicyContent {
           specId(),
           useCaching(),
           spec.timeTrigger(),
-          spec.cronTab(),
           spec.timeZone(),
           spec.commitTrigger(),
           spec.minIntervalMs(),
@@ -988,7 +937,6 @@ public interface PolicyContentDTO extends PolicyContent {
           return this;
         }
         this.timeTrigger = executionSpec.timeTrigger();
-        this.cronTab = executionSpec.cronTab();
         this.timeZone = executionSpec.timeZone();
         this.commitTrigger = executionSpec.commitTrigger();
         this.minIntervalMs = executionSpec.minIntervalMs();
@@ -1031,16 +979,9 @@ public interface PolicyContentDTO extends PolicyContent {
     @EqualsAndHashCode.Exclude
     @Nullable
     @JsonProperty("timeTrigger")
-    @JsonDeserialize(using = StrictBooleanDeserializer.class)
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    private Boolean timeTrigger;
-
-    @EqualsAndHashCode.Exclude
-    @Nullable
-    @JsonProperty("cronTab")
     @JsonDeserialize(using = StrictStringDeserializer.class)
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    private String cronTab;
+    private String timeTrigger;
 
     @EqualsAndHashCode.Exclude
     @Nullable
@@ -1104,14 +1045,8 @@ public interface PolicyContentDTO extends PolicyContent {
 
     @Override
     @Nullable
-    public Boolean timeTrigger() {
+    public String timeTrigger() {
       return timeTrigger;
-    }
-
-    @Override
-    @Nullable
-    public String cronTab() {
-      return cronTab;
     }
 
     @Override
@@ -1145,7 +1080,7 @@ public interface PolicyContentDTO extends PolicyContent {
     @EqualsAndHashCode.Include
     private PolicyExecutionSpec executionSpecForEquals() {
       return PolicyExecutionSpec.of(
-          timeTrigger, cronTab, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
+          timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
     }
 
     @Override
@@ -1179,7 +1114,6 @@ public interface PolicyContentDTO extends PolicyContent {
           retainLast(),
           streamResults(),
           spec.timeTrigger(),
-          spec.cronTab(),
           spec.timeZone(),
           spec.commitTrigger(),
           spec.minIntervalMs(),
@@ -1199,7 +1133,6 @@ public interface PolicyContentDTO extends PolicyContent {
           return this;
         }
         this.timeTrigger = executionSpec.timeTrigger();
-        this.cronTab = executionSpec.cronTab();
         this.timeZone = executionSpec.timeZone();
         this.commitTrigger = executionSpec.commitTrigger();
         this.minIntervalMs = executionSpec.minIntervalMs();

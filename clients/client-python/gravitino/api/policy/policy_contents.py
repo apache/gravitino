@@ -123,8 +123,7 @@ class PolicyContents:
         rewrite_strategy: str | None = None,
         sort_order: str | None = None,
         rewrite_options: dict[str, str] | None = None,
-        time_trigger: bool | None = None,
-        cron_tab: str | None = None,
+        time_trigger: str | None = None,
         time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
@@ -144,7 +143,6 @@ class PolicyContents:
             rewrite_options,
             PolicyExecutionSpec.of(
                 time_trigger,
-                cron_tab,
                 time_zone,
                 commit_trigger,
                 min_interval_ms,
@@ -154,13 +152,12 @@ class PolicyContents:
         )
 
     @staticmethod
-    def iceberg_orphan_file_removal(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    def iceberg_orphan_file_removal(
         older_than_days: int | None = None,
         location: str | None = None,
         dry_run: bool | None = None,
         prefix_listing: bool | None = None,
-        time_trigger: bool | None = None,
-        cron_tab: str | None = None,
+        time_trigger: str | None = None,
         time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
@@ -176,7 +173,6 @@ class PolicyContents:
             prefix_listing,
             PolicyExecutionSpec.of(
                 time_trigger,
-                cron_tab,
                 time_zone,
                 commit_trigger,
                 min_interval_ms,
@@ -186,12 +182,11 @@ class PolicyContents:
         )
 
     @staticmethod
-    def iceberg_rewrite_manifests(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    def iceberg_rewrite_manifests(
         manifest_count_threshold: int | None = None,
         spec_id: int | None = None,
         use_caching: bool | None = None,
-        time_trigger: bool | None = None,
-        cron_tab: str | None = None,
+        time_trigger: str | None = None,
         time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
@@ -206,7 +201,6 @@ class PolicyContents:
             use_caching,
             PolicyExecutionSpec.of(
                 time_trigger,
-                cron_tab,
                 time_zone,
                 commit_trigger,
                 min_interval_ms,
@@ -216,12 +210,11 @@ class PolicyContents:
         )
 
     @staticmethod
-    def iceberg_snapshot_expiration(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    def iceberg_snapshot_expiration(
         older_than_days: int | None = None,
         retain_last: int | None = None,
         stream_results: bool | None = None,
-        time_trigger: bool | None = None,
-        cron_tab: str | None = None,
+        time_trigger: str | None = None,
         time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
@@ -236,7 +229,6 @@ class PolicyContents:
             stream_results,
             PolicyExecutionSpec.of(
                 time_trigger,
-                cron_tab,
                 time_zone,
                 commit_trigger,
                 min_interval_ms,

@@ -486,19 +486,17 @@ The adapter supplies `table_identifier`, `older_than`, `location`, and `dry_run`
   "content": {
     "olderThanDays": 3,
     "dryRun": true,
-    "timeTrigger": true,
-    "cronTab": "0 0 3 * * ?",
+    "timeTrigger": "0 0 3 * * ?",
     "timeZone": "UTC"
   }
 }
 ```
 
-Optional TMS peer fields on content (`timeTrigger`, `cronTab`, `timeZone`, `commitTrigger`,
+Optional TMS peer fields on content (`timeTrigger`, `timeZone`, `commitTrigger`,
 `minIntervalMs`, `jobOptions`, `updaterOptions`) are shared with other maintenance policy types. A
-policy may set at most one of `timeTrigger=true` or `commitTrigger=true`. `cronTab` and `timeZone`
-are required with `timeTrigger=true`. `minIntervalMs` is allowed only with `commitTrigger=true`.
-Existing policies that stored the cron in a string `timeTrigger` must be migrated to this shape
-before the server starts. See [Time Trigger](./service.md#time-trigger).
+policy may set at most one of a non-blank `timeTrigger` or `commitTrigger=true`. `timeZone`
+is required with a non-blank `timeTrigger`. `minIntervalMs` is allowed only with `commitTrigger=true`.
+See [Time Trigger](./service.md#time-trigger).
 Orphan cleanup is timeTrigger-only (`commitTrigger=true` and therefore `minIntervalMs` are
 rejected). See [Iceberg compaction policy](../iceberg-compaction-policy.md),
 [Iceberg snapshot expiration policy](../iceberg-snapshot-expiration-policy.md), and
