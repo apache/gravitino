@@ -19,6 +19,7 @@
 package org.apache.gravitino.catalog.oceanbase.operation;
 
 import java.sql.Connection;
+import java.sql.Driver;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -27,6 +28,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
+import org.apache.commons.dbcp2.BasicDataSource;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcColumnDefaultValueConverter;
@@ -233,6 +235,49 @@ public class TestOceanBaseTableOperationsSqlGeneration {
     Mockito.verify(connection).abort(Mockito.any());
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testPurgeInvalidatesPooledSessionWhenAbortFails(boolean dropSucceeds) throws SQLException {
+    Driver driver = Mockito.mock(Driver.class);
+    Connection validation = Mockito.mock(Connection.class);
+    Connection damaged = Mockito.mock(Connection.class);
+    Connection fresh = Mockito.mock(Connection.class);
+    Mockito.when(validation.isValid(Mockito.anyInt())).thenReturn(true);
+    Mockito.when(driver.connect(Mockito.anyString(), Mockito.any()))
+        .thenReturn(validation, damaged, fresh);
+    Statement statement = Mockito.mock(Statement.class);
+    mockPurgeSession(damaged, statement, "1");
+    Mockito.when(statement.executeUpdate("SET SESSION recyclebin = ON"))
+        .thenThrow(new SQLException("restore failed"));
+    Mockito.doThrow(new SQLException("abort failed")).when(damaged).abort(Mockito.any());
+
+    try (BasicDataSource pool = new BasicDataSource()) {
+      pool.setDriver(driver);
+      pool.setUrl("jdbc:mock:oceanbase");
+      pool.setMaxTotal(1);
+      pool.setTestOnBorrow(false);
+      OceanBaseTableOperations ops = purgeOperations(pool);
+      if (dropSucceeds) {
+        Assertions.assertTrue(ops.purge("database", "test_table"));
+      } else {
+        SQLException dropFailure = new SQLException("drop failed");
+        Mockito.when(statement.executeUpdate("DROP TABLE `test_table`")).thenThrow(dropFailure);
+        GravitinoRuntimeException failure =
+            Assertions.assertThrows(
+                GravitinoRuntimeException.class, () -> ops.purge("database", "test_table"));
+        Assertions.assertSame(dropFailure, failure.getCause());
+      }
+      Mockito.verify(damaged).abort(Mockito.any());
+      Mockito.verify(damaged).close();
+      Assertions.assertEquals(0, pool.getNumActive());
+      Assertions.assertEquals(0, pool.getNumIdle());
+      Mockito.when(fresh.getCatalog()).thenReturn("fresh");
+      try (Connection next = pool.getConnection()) {
+        Assertions.assertEquals("fresh", next.getCatalog());
+      }
+    }
+  }
+
   @Test
   void testPurgePreservesDropFailureWhenRestoreFails() throws SQLException {
     Connection connection = Mockito.mock(Connection.class);
@@ -411,8 +456,14 @@ public class TestOceanBaseTableOperationsSqlGeneration {
   private static OceanBaseTableOperations purgeOperations(
       Connection connection, Statement statement, String state) throws SQLException {
     DataSource source = Mockito.mock(DataSource.class);
-    ResultSet result = Mockito.mock(ResultSet.class);
     Mockito.when(source.getConnection()).thenReturn(connection);
+    mockPurgeSession(connection, statement, state);
+    return purgeOperations(source);
+  }
+
+  private static void mockPurgeSession(Connection connection, Statement statement, String state)
+      throws SQLException {
+    ResultSet result = Mockito.mock(ResultSet.class);
     Mockito.when(connection.createStatement()).thenReturn(statement);
     PreparedStatement query = Mockito.mock(PreparedStatement.class);
     ResultSet table = Mockito.mock(ResultSet.class);
@@ -424,6 +475,9 @@ public class TestOceanBaseTableOperationsSqlGeneration {
     Mockito.when(statement.executeQuery("SELECT @@SESSION.recyclebin")).thenReturn(result);
     Mockito.when(result.next()).thenReturn(true);
     Mockito.when(result.getString(1)).thenReturn(state);
+  }
+
+  private static OceanBaseTableOperations purgeOperations(DataSource source) {
     OceanBaseTableOperations ops = new OceanBaseTableOperations();
     ops.initialize(
         source,

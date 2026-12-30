@@ -45,6 +45,7 @@ import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcColumnDefaultValueConverter;
 import org.apache.gravitino.catalog.jdbc.operation.MysqlCompatibleTableOperations;
+import org.apache.gravitino.catalog.jdbc.utils.DataSourceUtils;
 import org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils;
 import org.apache.gravitino.exceptions.NoSuchColumnException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
@@ -385,7 +386,7 @@ public class OceanBaseTableOperations extends MysqlCompatibleTableOperations {
     }
   }
 
-  private static void restoreRecycleBin(Connection connection, Statement statement) {
+  private void restoreRecycleBin(Connection connection, Statement statement) {
     try {
       statement.executeUpdate("SET SESSION recyclebin = ON");
     } catch (SQLException e) {
@@ -393,6 +394,12 @@ public class OceanBaseTableOperations extends MysqlCompatibleTableOperations {
         connection.abort(Runnable::run);
       } catch (SQLException | RuntimeException abortFailure) {
         e.addSuppressed(abortFailure);
+        // A normal close could return a still-open session with recyclebin disabled to DBCP.
+        try {
+          DataSourceUtils.invalidateConnection(dataSource, connection);
+        } catch (SQLException | RuntimeException invalidationFailure) {
+          e.addSuppressed(invalidationFailure);
+        }
       }
       LOG.warn("Failed to restore OceanBase recyclebin after purge, discarding session", e);
     }

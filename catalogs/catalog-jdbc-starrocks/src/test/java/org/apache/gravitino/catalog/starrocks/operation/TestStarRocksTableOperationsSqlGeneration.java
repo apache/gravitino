@@ -218,10 +218,21 @@ public class TestStarRocksTableOperationsSqlGeneration {
 
     Mockito.when(table.next()).thenReturn(true, false);
     Mockito.when(table.getString("ENGINE")).thenReturn("StarRocks");
+    ResultSet ddl = Mockito.mock(ResultSet.class);
+    Mockito.when(statement.executeQuery(Mockito.anyString())).thenReturn(ddl);
+    Mockito.when(ddl.next()).thenReturn(true);
+    Mockito.when(ddl.getString("Create Table"))
+        .thenReturn("CREATE EXTERNAL TABLE `remote` (id int)");
+    Assertions.assertThrows(
+        UnsupportedOperationException.class, () -> ops.purge("database", "remote"));
+    Mockito.verify(statement, Mockito.never()).executeUpdate(Mockito.anyString());
+
+    Mockito.when(table.next()).thenReturn(true, false);
+    Mockito.when(ddl.getString("Create Table")).thenReturn("CREATE TABLE `test_table` (id int)");
     Assertions.assertTrue(ops.purge("database", "test_table"));
     Mockito.verify(query).setString(1, "test_table");
     Mockito.verify(statement).executeUpdate("DROP TABLE `test_table` FORCE");
-    Mockito.verify(connection, Mockito.times(3)).close();
+    Mockito.verify(connection, Mockito.times(4)).close();
   }
 
   @Test

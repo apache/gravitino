@@ -353,6 +353,36 @@ public class CatalogStarRocksIT extends BaseIT {
   }
 
   @Test
+  void testPurgeRejectsExternalOlapTable() throws SQLException {
+    NameIdentifier ident = NameIdentifier.of(schemaName, tableName);
+    try (Connection connection =
+            DriverManager.getConnection(jdbcUrl + schemaName, StarRocksContainer.USER_NAME, "");
+        Statement statement = connection.createStatement()) {
+      // StarRocks stores the remote table definition without requiring a live remote cluster.
+      statement.execute(
+          "CREATE EXTERNAL TABLE `"
+              + tableName
+              + "` (id int) ENGINE=OLAP "
+              + "PROPERTIES ('host'='127.0.0.1','port'='1','user'='root','password'='',"
+              + "'database'='remote_db','table'='remote_table')");
+      String show = "SHOW CREATE TABLE `" + tableName + "`";
+      String definition;
+      try (ResultSet result = statement.executeQuery(show)) {
+        assertTrue(result.next());
+        definition = result.getString(2);
+        assertTrue(definition.startsWith("CREATE EXTERNAL TABLE"));
+      }
+
+      assertThrows(
+          UnsupportedOperationException.class, () -> catalog.asTableCatalog().purgeTable(ident));
+      try (ResultSet result = statement.executeQuery(show)) {
+        assertTrue(result.next());
+        assertEquals(definition, result.getString(2));
+      }
+    }
+  }
+
+  @Test
   void testPurgeTable() throws SQLException {
     NameIdentifier ident = NameIdentifier.of(schemaName, tableName);
     TableCatalog tables = catalog.asTableCatalog();
