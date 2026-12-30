@@ -94,20 +94,11 @@ public final class PolicyExpandPlanner {
       return Optional.empty();
     }
 
-    // Resolve next due before any cron-job writes so a bad crontab cannot leave orphans.
-    final Instant nextDue;
-    try {
-      nextDue =
-          PolicyExpandClient.nextExecution(
-              MaintenancePolicyDefinitions.cronTab(policy.content()),
-              MaintenancePolicyDefinitions.timeZone(policy.content()));
-    } catch (RuntimeException e) {
-      LOG.warn(
-          "Removing expand row for policy {} with invalid cronTab or timeZone: {}",
-          policyId,
-          e.toString());
-      return Optional.empty();
-    }
+    // Expand picks only compute the next due. Cron checks belong to policy create and alter.
+    final Instant nextDue =
+        PolicyExpandClient.nextExecution(
+            MaintenancePolicyDefinitions.cronTab(policy.content()),
+            MaintenancePolicyDefinitions.timeZone(policy.content()));
 
     // Expand / cron has no minIntervalMs; overlap is blocked by in-flight / already-queued only.
     List<TableCandidate> toSchedule =

@@ -50,9 +50,9 @@ import org.slf4j.LoggerFactory;
  * cron-job} rows is {@link PolicyExpandPlanner} on pick (via {@link
  * MaintenanceExpandSubmitPipeline}).
  *
- * <p>{@code timeTrigger=true} schedules from {@code cronTab} in {@code timeZone}. This class
- * decides whether the expression has a next fire time and fires at most once a minute; policy
- * content does not parse cron itself.
+ * <p>{@code timeTrigger=true} schedules from {@code cronTab} in {@code timeZone}. Create and alter
+ * reject a {@code cronTab} that fires more often than once a minute. Expand picks only compute the
+ * next fire time. Policy content does not parse cron itself.
  *
  * <p>{@link #joiningCurrentTransaction()} writes through the open MyBatis session. The client must
  * not commit or close that connection, so the policy transaction and the expand row commit
@@ -126,11 +126,10 @@ public final class PolicyExpandClient {
       remove(policy.id());
       return;
     }
-    scheduleAt(
-        policy.id(),
-        nextExecution(
-            MaintenancePolicyDefinitions.cronTab(policy.content()),
-            MaintenancePolicyDefinitions.timeZone(policy.content())));
+    String cronTab = MaintenancePolicyDefinitions.cronTab(policy.content());
+    String timeZone = MaintenancePolicyDefinitions.timeZone(policy.content());
+    checkCronTabOnWrite(cronTab, timeZone);
+    scheduleAt(policy.id(), nextExecution(cronTab, timeZone));
   }
 
   /**
@@ -249,23 +248,32 @@ public final class PolicyExpandClient {
   /**
    * Next fire time for a Quartz cron, strictly after now.
    *
-   * <p>The expression must fire at most once a minute. Cron such as {@code * * * * * ?} is
-   * rejected.
-   *
    * @param cronTab six-field Quartz cron expression
    * @param timeZone IANA time zone used to interpret {@code cronTab}
    * @return next execution instant
+   * @throws IllegalArgumentException if the cron or time zone is invalid, or has no next fire
+   */
+  public static Instant nextExecution(String cronTab, String timeZone) {
+    CronSchedule schedule = cronSchedule(cronTab, timeZone);
+    Instant next = schedule.getNextExecutionTime(ExecutionComplete.simulatedSuccess(Instant.now()));
+    if (next == null || Schedule.NEVER.equals(next)) {
+      throw new IllegalArgumentException("cronTab has no next execution: " + cronTab);
+    }
+    return next;
+  }
+
+  /**
+   * Rejects a {@code cronTab} that fires more often than once a minute.
+   *
+   * <p>Create and alter call this before writing the expand row. Expand picks do not.
+   *
+   * @param cronTab six-field Quartz cron expression
+   * @param timeZone IANA time zone used to interpret {@code cronTab}
    * @throws IllegalArgumentException if the cron or time zone is invalid, has no next fire, or
    *     fires more often than once a minute
    */
-  public static Instant nextExecution(String cronTab, String timeZone) {
-    ZoneId zone;
-    try {
-      zone = ZoneId.of(timeZone);
-    } catch (RuntimeException e) {
-      throw new IllegalArgumentException("timeZone is invalid: " + timeZone, e);
-    }
-    CronSchedule schedule = new CronSchedule(cronTab, zone, CronStyle.QUARTZ);
+  public static void checkCronTabOnWrite(String cronTab, String timeZone) {
+    CronSchedule schedule = cronSchedule(cronTab, timeZone);
     Instant next = schedule.getNextExecutionTime(ExecutionComplete.simulatedSuccess(Instant.now()));
     if (next == null || Schedule.NEVER.equals(next)) {
       throw new IllegalArgumentException("cronTab has no next execution: " + cronTab);
@@ -276,7 +284,16 @@ public final class PolicyExpandClient {
         && following.isBefore(next.plusSeconds(60))) {
       throw new IllegalArgumentException("cronTab fires more often than once a minute: " + cronTab);
     }
-    return next;
+  }
+
+  private static CronSchedule cronSchedule(String cronTab, String timeZone) {
+    ZoneId zone;
+    try {
+      zone = ZoneId.of(timeZone);
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("timeZone is invalid: " + timeZone, e);
+    }
+    return new CronSchedule(cronTab, zone, CronStyle.QUARTZ);
   }
 
   private static TaskInstanceId instanceId(long policyId) {

@@ -497,6 +497,8 @@ Optional TMS peer fields on content (`timeTrigger`, `cronTab`, `timeZone`, `comm
 `minIntervalMs`, `jobOptions`, `updaterOptions`) are shared with other maintenance policy types. A
 policy may set at most one of `timeTrigger=true` or `commitTrigger=true`. `cronTab` and `timeZone`
 are required with `timeTrigger=true`. `minIntervalMs` is allowed only with `commitTrigger=true`.
+Existing policies that stored the cron in a string `timeTrigger` must be migrated to this shape
+before the server starts. See [Time Trigger](./service.md#time-trigger).
 Orphan cleanup is timeTrigger-only (`commitTrigger=true` and therefore `minIntervalMs` are
 rejected). See [Iceberg compaction policy](../iceberg-compaction-policy.md),
 [Iceberg snapshot expiration policy](../iceberg-snapshot-expiration-policy.md), and

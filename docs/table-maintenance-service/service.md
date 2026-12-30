@@ -110,7 +110,9 @@ Create that user under every metalake that runs maintenance jobs. Grant the user
 
 ## Time Trigger
 
-`timeTrigger=true` stores `cronTab` and `timeZone` on the policy. `0 */5 * * * ?` runs at second 0 of every fifth minute in that zone. A five-field Unix cron is not accepted. The schedule must fire at most once a minute; `* * * * * ?` is rejected when the expand row is registered.
+`timeTrigger=true` stores `cronTab` and `timeZone` on the policy. `0 */5 * * * ?` runs at second 0 of every fifth minute in that zone. A five-field Unix cron is not accepted. The schedule must fire at most once a minute; `* * * * * ?` is rejected when the policy is created or altered.
+
+Earlier policy content stored the Quartz cron in `timeTrigger` as a string, for example `"timeTrigger": "0 0 2 * * ?"`. The server does not convert those rows. Before starting this version, migrate each stored policy: set `timeTrigger` to `true`, move the old cron string to `cronTab`, and set `timeZone` to the zone the previous schedule used (the server JVM default). Until that migration, listing or reading a policy that still stores a string `timeTrigger` fails.
 
 Three objects decide which tables run:
 

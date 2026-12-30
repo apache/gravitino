@@ -171,7 +171,7 @@ class TestPolicyExpandReconciler extends TestJDBCBackend {
   }
 
   @TestTemplate
-  void testReconcileRemovesExpandRowForEverySecondCron() {
+  void testReconcileKeepsExpandRowForEverySecondCron() {
     PolicyEntity tooFrequent =
         PolicyEntity.builder()
             .withId(8L)
@@ -199,7 +199,7 @@ class TestPolicyExpandReconciler extends TestJDBCBackend {
 
     Assertions.assertDoesNotThrow(
         () -> new PolicyExpandReconciler(writer, metalakes, policies).reconcileAll());
-    Assertions.assertTrue(reader.scheduledExecutionTime(8L).isEmpty());
+    Assertions.assertTrue(reader.scheduledExecutionTime(8L).isPresent());
   }
 
   @TestTemplate

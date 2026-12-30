@@ -96,19 +96,33 @@ class TestPolicyExpandClient extends TestJDBCBackend {
     IllegalArgumentException error =
         Assertions.assertThrows(
             IllegalArgumentException.class,
-            () -> SessionUtils.doMultipleWithCommit(() -> schedule(writer, 101L, "* * * * * ?")));
+            () ->
+                SessionUtils.doMultipleWithCommit(
+                    () -> {
+                      PolicyExpandClient.checkCronTabOnWrite("* * * * * ?", "UTC");
+                      schedule(writer, 101L, "* * * * * ?");
+                    }));
     Assertions.assertTrue(error.getMessage().contains("once a minute"));
     Assertions.assertTrue(reader.scheduledExecutionTime(101L).isEmpty());
   }
 
   @Test
   void testOnceAMinuteAndSlowerCronsAreAccepted() {
-    Assertions.assertDoesNotThrow(() -> PolicyExpandClient.nextExecution("0 * * * * ?", "UTC"));
-    Assertions.assertDoesNotThrow(() -> PolicyExpandClient.nextExecution("0 */5 * * * ?", "UTC"));
-    Assertions.assertDoesNotThrow(() -> PolicyExpandClient.nextExecution("15 0 2 * * ?", "UTC"));
-    Assertions.assertDoesNotThrow(() -> PolicyExpandClient.nextExecution("0-0 * * * * ?", "UTC"));
+    Assertions.assertDoesNotThrow(
+        () -> PolicyExpandClient.checkCronTabOnWrite("0 * * * * ?", "UTC"));
+    Assertions.assertDoesNotThrow(
+        () -> PolicyExpandClient.checkCronTabOnWrite("0 */5 * * * ?", "UTC"));
+    Assertions.assertDoesNotThrow(
+        () -> PolicyExpandClient.checkCronTabOnWrite("15 0 2 * * ?", "UTC"));
+    Assertions.assertDoesNotThrow(
+        () -> PolicyExpandClient.checkCronTabOnWrite("0-0 * * * * ?", "UTC"));
     Instant next = PolicyExpandClient.nextExecution("0 0 2 * * ?", "UTC");
     Assertions.assertTrue(next.isAfter(Instant.now()));
+  }
+
+  @Test
+  void testNextExecutionDoesNotRejectAFastCron() {
+    Assertions.assertDoesNotThrow(() -> PolicyExpandClient.nextExecution("* * * * * ?", "UTC"));
   }
 
   @Test
@@ -124,7 +138,8 @@ class TestPolicyExpandClient extends TestJDBCBackend {
   private static void assertRejected(String cron) {
     IllegalArgumentException error =
         Assertions.assertThrows(
-            IllegalArgumentException.class, () -> PolicyExpandClient.nextExecution(cron, "UTC"));
+            IllegalArgumentException.class,
+            () -> PolicyExpandClient.checkCronTabOnWrite(cron, "UTC"));
     Assertions.assertTrue(
         error.getMessage().contains("once a minute"),
         () -> "unexpected message for " + cron + ": " + error.getMessage());

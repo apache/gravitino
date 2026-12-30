@@ -313,6 +313,8 @@ components:
         When true, PolicyExpand schedules cron maintenance for matching tables using
         `cronTab` in `timeZone`. Mutually exclusive with `commitTrigger=true`; set at
         most one trigger mode. `cronTab` and `timeZone` are required when this is true.
+        A stored string `timeTrigger` is not migrated automatically; rewrite those
+        policies to `timeTrigger=true` with `cronTab` and `timeZone` before upgrade.
     cronTab:
       type: string
       nullable: true
