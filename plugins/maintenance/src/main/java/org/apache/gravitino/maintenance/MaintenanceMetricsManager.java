@@ -33,11 +33,10 @@ import org.slf4j.LoggerFactory;
 /**
  * Persists before/after snapshot metrics and closes soft slots for in-flight maintenance actions.
  *
- * <p>Continue / stop is exposed as {@link #shouldContinue}. Soft-slot release happens via the
- * {@code finish} query parameter on metrics reports, or via {@link #finishAction} when no metrics
- * are needed. Metrics, finish, and continue are refused once the bound job is {@code CANCELLING},
- * {@code CANCELLED}, or {@code FAILED}. {@code SUCCEEDED} still accepts writes during the occupancy
- * grace period.
+ * <p>Soft-slot release happens via the {@code finish} query parameter on metrics reports, or via
+ * {@link #finishAction} when no metrics are needed. Metrics and finish are refused once the bound
+ * job is {@code CANCELLING}, {@code CANCELLED}, or {@code FAILED}. {@code SUCCEEDED} still accepts
+ * writes during the occupancy grace period.
  *
  * <p>Callbacks are keyed by {@code action_id} injected at submit time. Metrics writes require the
  * row to be bound ({@code job_id IS NOT NULL}).
@@ -71,23 +70,6 @@ public class MaintenanceMetricsManager {
   }
 
   private MaintenanceMetricsManager() {}
-
-  /**
-   * Returns whether the Spark job may keep running this action.
-   *
-   * @param metalake metalake name from the request path
-   * @param actionId maintenance action id
-   * @param tableId table entity id that must match the action row
-   * @param policyId policy entity id that must match the action row
-   * @return {@code true} when the bound job still accepts maintenance callbacks
-   */
-  public boolean shouldContinue(String metalake, long actionId, long tableId, long policyId) {
-    TableMaintenanceActionPO action = loadAction(metalake, actionId, tableId, policyId);
-    TableMaintenanceActionPO writable = ACTION_SERVICE.getWritableBoundAction(action.actionId());
-    return writable != null
-        && Objects.equals(writable.tableId(), tableId)
-        && Objects.equals(writable.policyId(), policyId);
-  }
 
   /**
    * S0 report: stores metrics, records {@code before_metrics_id}, optionally closes the soft slot

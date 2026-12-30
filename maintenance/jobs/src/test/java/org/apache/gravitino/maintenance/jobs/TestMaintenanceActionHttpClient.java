@@ -52,7 +52,7 @@ public class TestMaintenanceActionHttpClient {
           auth.set(exchange.getRequestHeaders().getFirst("Authorization"));
           path.set(exchange.getRequestURI().getPath());
           body.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-          byte[] payload = "{\"code\":0,\"shouldContinue\":true}".getBytes(StandardCharsets.UTF_8);
+          byte[] payload = "{\"code\":0}".getBytes(StandardCharsets.UTF_8);
           int status = 200;
           if (exchange.getRequestURI().getPath().endsWith("/token")) {
             payload =
@@ -62,6 +62,10 @@ public class TestMaintenanceActionHttpClient {
           if (exchange.getRequestURI().getPath().contains("/fail")) {
             status = 500;
             payload = "{\"code\":-1}".getBytes(StandardCharsets.UTF_8);
+          }
+          if (exchange.getRequestURI().getPath().contains("/refuse")) {
+            status = 404;
+            payload = "{\"code\":1003}".getBytes(StandardCharsets.UTF_8);
           }
           exchange.sendResponseHeaders(status, payload.length);
           exchange.getResponseBody().write(payload);
@@ -95,19 +99,6 @@ public class TestMaintenanceActionHttpClient {
   }
 
   @Test
-  public void testShouldContinueReadsFlag() {
-    Map<String, String> options = baseOptions();
-    options.put("auth_type", "simple");
-    options.put("username", "alice");
-    try (MaintenanceActionHttpClient client =
-        MaintenanceActionHttpClient.fromUpdaterOptions(options)) {
-      assertTrue(client.shouldContinue(7L, 1L, 20L));
-      assertEquals("/api/metalakes/demo/maintenance/actions/7", path.get());
-    }
-    assertEquals(basic("alice", "dummy"), auth.get());
-  }
-
-  @Test
   public void testOauthFetchesBearerToken() {
     Map<String, String> options = baseOptions();
     options.put("auth_type", "oauth");
@@ -133,6 +124,20 @@ public class TestMaintenanceActionHttpClient {
         () ->
             client.reportBeforeMetrics(1L, new MaintenanceActionMetricsRequest(1L, 20L, 2L, "{}")));
     client.close();
+  }
+
+  @Test
+  public void testHttpNotFoundIsRefusedWrite() {
+    Map<String, String> options = baseOptions();
+    options.put("gravitino_uri", gravitinoUri() + "/refuse");
+    try (MaintenanceActionHttpClient client =
+        MaintenanceActionHttpClient.fromUpdaterOptions(options)) {
+      assertThrows(
+          MaintenanceActionWritesRefusedException.class,
+          () ->
+              client.reportBeforeMetrics(
+                  1L, new MaintenanceActionMetricsRequest(1L, 20L, 2L, "{}")));
+    }
   }
 
   private Map<String, String> baseOptions() {

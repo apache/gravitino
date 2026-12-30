@@ -40,6 +40,7 @@ import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionFinishRequ
 import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionMetricsRequest;
 import org.apache.gravitino.maintenance.jobs.BuiltInJob;
 import org.apache.gravitino.maintenance.jobs.MaintenanceActionHttpClient;
+import org.apache.gravitino.maintenance.jobs.MaintenanceActionWritesRefusedException;
 import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfigUtils;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.Policy;
@@ -197,6 +198,14 @@ public class IcebergMaintenanceJob implements BuiltInJob {
                   client.finish(
                       task.actionId,
                       new MaintenanceActionFinishRequest(task.tableId, task.policyId));
+                } catch (MaintenanceActionWritesRefusedException e) {
+                  control.refused = true;
+                  jobStopped = true;
+                  LOG.info(
+                      "TMS finish refused for action_id {} table {} policy {}: job no longer accepts writes",
+                      task.actionId,
+                      task.tableId,
+                      task.policyId);
                 } catch (Exception e) {
                   LOG.warn(
                       "Best-effort TMS finish failed for action_id {} table {} policy {}",
@@ -241,9 +250,8 @@ public class IcebergMaintenanceJob implements BuiltInJob {
    * still {@code finish} the soft-slot in the caller {@code finally} so the action does not stay
    * in-flight; after-metrics are only reported when the procedure actually runs. Types with
    * before-metrics skip when HEAD is empty before the procedure. After the procedure, a missing
-   * snapshot fails snapshot-dependent types. When TMS reports that the bound job no longer accepts
-   * writes, this method returns without finishing so occupancy can follow the job system's terminal
-   * result.
+   * snapshot fails snapshot-dependent types. When a metrics callback is refused with 404, this
+   * method returns without finishing so occupancy can follow the job system's terminal result.
    */
   private static void runMaintenanceForTask(
       SparkSession spark,
@@ -255,9 +263,6 @@ public class IcebergMaintenanceJob implements BuiltInJob {
     // does not inherit that resolution.
     String priorSpecId = task.procedureArgs.get("spec-id");
     try {
-      if (!continueIfWritable(client, task, control)) {
-        return;
-      }
       IcebergMaintenanceAction action;
       switch (task.policyType) {
         case ICEBERG_COMPACTION:
@@ -313,6 +318,15 @@ public class IcebergMaintenanceJob implements BuiltInJob {
                   task.policyId,
                   beforeMetrics.snapshotId(),
                   beforeMetrics.metricsJson()));
+        } catch (MaintenanceActionWritesRefusedException e) {
+          control.refused = true;
+          LOG.info(
+              "TMS type {} stopped for action_id {} table {} policy {}: job no longer accepts writes",
+              task.policyType.policyType(),
+              task.actionId,
+              task.tableId,
+              task.policyId);
+          return;
         } catch (Exception e) {
           LOG.warn(
               "TMS before metrics failed for action_id {} table {} policy {} snapshot {}: {}",
@@ -362,9 +376,6 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         return;
       }
 
-      if (!continueIfWritable(client, task, control)) {
-        return;
-      }
       TableSnapshotMetrics afterMetrics =
           action.executeAndCollectAfter(
               spark, task.catalogName, task.tableIdentifier, task.procedureArgs, beforeMetrics);
@@ -394,9 +405,6 @@ public class IcebergMaintenanceJob implements BuiltInJob {
                 + "."
                 + task.tableIdentifier);
       }
-      if (!continueIfWritable(client, task, control)) {
-        return;
-      }
       try {
         client.reportAfterMetrics(
             task.actionId,
@@ -405,6 +413,15 @@ public class IcebergMaintenanceJob implements BuiltInJob {
                 task.policyId,
                 afterMetrics.snapshotId(),
                 afterMetrics.metricsJson()));
+      } catch (MaintenanceActionWritesRefusedException e) {
+        control.refused = true;
+        LOG.info(
+            "TMS type {} stopped for action_id {} table {} policy {}: job no longer accepts writes",
+            task.policyType.policyType(),
+            task.actionId,
+            task.tableId,
+            task.policyId);
+        return;
       } catch (Exception e) {
         LOG.warn(
             "TMS after metrics failed for action_id {} table {} policy {} snapshot {}: {}",
@@ -421,21 +438,6 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         task.procedureArgs.put("spec-id", priorSpecId);
       }
     }
-  }
-
-  private static boolean continueIfWritable(
-      MaintenanceActionHttpClient client, MaintenanceTask task, JobControl control) {
-    if (client.shouldContinue(task.actionId, task.tableId, task.policyId)) {
-      return true;
-    }
-    control.refused = true;
-    LOG.info(
-        "TMS type {} stopped for action_id {} table {} policy {}: job no longer accepts writes",
-        task.policyType.policyType(),
-        task.actionId,
-        task.tableId,
-        task.policyId);
-    return false;
   }
 
   private static boolean missingCurrentSnapshot(@Nullable Long snapshotId, MaintenanceTask task) {

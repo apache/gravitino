@@ -19,44 +19,6 @@
 
 paths:
 
-  /metalakes/{metalake}/maintenance/actions/{actionId}:
-    parameters:
-      - $ref: "../openapi.yaml#/components/parameters/metalake"
-      - $ref: "#/components/parameters/actionId"
-      - $ref: "#/components/parameters/tableId"
-      - $ref: "#/components/parameters/policyId"
-    get:
-      tags:
-        - maintenance
-      summary: Check whether a TMS maintenance action may continue
-      operationId: getMaintenanceActionContinue
-      description: |
-        Spark callback that tells the maintenance job whether this bound action can still run and
-        write metrics or finish. `shouldContinue` is false when the bound job is `CANCELLING`,
-        `CANCELLED`, or `FAILED`, or when the action is no longer in-flight. `SUCCEEDED` still
-        returns true during the occupancy grace period. `tableId` and `policyId` must match the
-        soft-slot row.
-      responses:
-        "200":
-          description: Continue flag for the Spark job
-          content:
-            application/vnd.gravitino.v1+json:
-              schema:
-                $ref: "#/components/schemas/MaintenanceActionContinueResponse"
-              examples:
-                MaintenanceActionContinueResponse:
-                  $ref: "#/components/examples/MaintenanceActionContinueResponse"
-        "400":
-          $ref: "../openapi.yaml#/components/responses/BadRequestErrorResponse"
-        "404":
-          description: Not Found - The specified metalake or maintenance action does not exist
-          content:
-            application/vnd.gravitino.v1+json:
-              schema:
-                $ref: "../openapi.yaml#/components/schemas/ErrorModel"
-        "5xx":
-          $ref: "../openapi.yaml#/components/responses/ServerErrorResponse"
-
   /metalakes/{metalake}/maintenance/actions/{actionId}/metrics/before:
     parameters:
       - $ref: "../openapi.yaml#/components/parameters/metalake"
@@ -189,22 +151,6 @@ components:
       schema:
         type: integer
         format: int64
-    tableId:
-      name: tableId
-      in: query
-      description: Table entity id that must match the soft-slot row for actionId
-      required: true
-      schema:
-        type: integer
-        format: int64
-    policyId:
-      name: policyId
-      in: query
-      description: Policy entity id that must match the soft-slot row for actionId
-      required: true
-      schema:
-        type: integer
-        format: int64
     finish:
       name: finish
       in: query
@@ -243,20 +189,6 @@ components:
             Serialized metrics JSON for table_snapshot_metrics.metrics_value. Contains only
             metric fields (for example custom-* keys); policy type and snapshot id are not
             embedded here. Key sets differ by maintenance policy type.
-    MaintenanceActionContinueResponse:
-      type: object
-      required:
-        - code
-        - shouldContinue
-      properties:
-        code:
-          type: integer
-          description: Response code. 0 means success.
-        shouldContinue:
-          type: boolean
-          description: >
-            True when the Spark job may keep running this action. False when the bound job is
-            CANCELLING, CANCELLED, or FAILED, or when the action is no longer in-flight.
     MaintenanceActionFinishRequest:
       type: object
       required:
@@ -286,11 +218,6 @@ components:
         "policyId": 20,
         "snapshotId": 9002,
         "metricsJson": "{\"custom-data-file-mse\":0.2,\"custom-delete-file-number\":0,\"custom-avg-file-size\":134217728,\"custom-total-file-size\":134217728,\"custom-file-number\":1,\"custom-small-file-number\":0,\"custom-data-mse-ratio\":0.49}"
-      }
-    MaintenanceActionContinueResponse:
-      value: {
-        "code": 0,
-        "shouldContinue": true
       }
     MaintenanceActionFinishRequest:
       value: {

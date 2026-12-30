@@ -208,7 +208,7 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
   }
 
   @Test
-  void testCancellingJobRefusesMetricsFinishAndContinue() throws Exception {
+  void testCancellingJobRefusesMetricsAndFinish() throws Exception {
     assumeTrue(
         ITUtils.EMBEDDED_TEST_MODE.equals(testMode),
         "Happy-path seeds table_maintenance_action via MetaService in the server JVM");
@@ -230,17 +230,7 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
     actions.bindJobId(claim, jobId);
     long actionId = claim.actionId();
 
-    HttpResponse<String> continueWhileStarted =
-        getJson(actionContinuePath(actionId, tableId, policyId));
-    assertEquals(200, continueWhileStarted.statusCode(), continueWhileStarted.body());
-    assertTrue(continueWhileStarted.body().contains("\"shouldContinue\":true"));
-
     TableMaintenanceActionTestUtils.setJobRunStatus(jobId, "CANCELLING");
-
-    HttpResponse<String> continueWhileCancelling =
-        getJson(actionContinuePath(actionId, tableId, policyId));
-    assertEquals(200, continueWhileCancelling.statusCode(), continueWhileCancelling.body());
-    assertTrue(continueWhileCancelling.body().contains("\"shouldContinue\":false"));
 
     String beforeBody =
         "{\"tableId\":"
@@ -258,18 +248,6 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
     assertEquals(0L, actions.getById(actionId).finishedAt());
   }
 
-  private static String actionContinuePath(long actionId, long tableId, long policyId) {
-    return apiBase
-        + "/metalakes/"
-        + metalake
-        + "/maintenance/actions/"
-        + actionId
-        + "?tableId="
-        + tableId
-        + "&policyId="
-        + policyId;
-  }
-
   private static String actionPath(long actionId, String suffix) {
     return apiBase + "/metalakes/" + metalake + "/maintenance/actions/" + actionId + "/" + suffix;
   }
@@ -282,12 +260,6 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
             .build();
-    return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
-  }
-
-  private static HttpResponse<String> getJson(String url) throws Exception {
-    HttpRequest request =
-        HttpRequest.newBuilder().uri(URI.create(url)).header("Accept", ACCEPT).GET().build();
     return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
   }
 

@@ -42,15 +42,14 @@ import org.apache.gravitino.dto.responses.OAuth2TokenResponse;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionFinishRequest;
 import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionMetricsRequest;
-import org.apache.gravitino.maintenance.dto.responses.MaintenanceActionContinueResponse;
 import org.apache.gravitino.maintenance.optimizer.common.conf.OptimizerConfig;
 import org.apache.gravitino.maintenance.optimizer.common.util.GravitinoAuthSettings;
 import org.apache.gravitino.rest.RESTRequest;
 import org.apache.gravitino.rest.RESTUtils;
 
 /**
- * HTTP client for TMS Spark callbacks ({@code GET} continue, {@code metrics/before}, {@code
- * metrics/after}, {@code finish}).
+ * HTTP client for TMS Spark callbacks ({@code metrics/before}, {@code metrics/after}, {@code
+ * finish}).
  *
  * <p>Uses {@link HttpURLConnection} only (Java 8, no {@code client-java}). Authentication follows
  * the same {@code --updater-options} keys as {@code builtin-iceberg-update-stats} ({@link
@@ -119,36 +118,6 @@ public final class MaintenanceActionHttpClient implements AutoCloseable {
   }
 
   /**
-   * Returns whether TMS still accepts work for this action.
-   *
-   * @param actionId maintenance action id
-   * @param tableId table entity id bound to the action
-   * @param policyId policy entity id bound to the action
-   * @return {@code true} when the Spark job may keep running this action
-   */
-  public boolean shouldContinue(long actionId, long tableId, long policyId) {
-    String path =
-        String.format(
-            "/api/metalakes/%s/maintenance/actions/%d?tableId=%d&policyId=%d",
-            RESTUtils.encodeString(metalakeName), actionId, tableId, policyId);
-    try {
-      HttpResult result = get(baseUri + path, authorizationHeader());
-      if (!isSuccess(result.status)) {
-        throw new IllegalStateException(
-            String.format(
-                "TMS continue check failed: HTTP %d body=%s",
-                result.status, truncate(result.body)));
-      }
-      MaintenanceActionContinueResponse parsed =
-          mapper.readValue(result.body, MaintenanceActionContinueResponse.class);
-      parsed.validate();
-      return parsed.shouldContinue();
-    } catch (IOException e) {
-      throw new IllegalStateException("Failed to check TMS continue: " + e.getMessage(), e);
-    }
-  }
-
-  /**
    * Reports S0 (before-maintenance) snapshot metrics.
    *
    * @param actionId maintenance action id
@@ -194,6 +163,11 @@ public final class MaintenanceActionHttpClient implements AutoCloseable {
     try {
       HttpResult result =
           post(baseUri + path, JSON, mapper.writeValueAsString(request), authorizationHeader());
+      if (result.status == HttpURLConnection.HTTP_NOT_FOUND) {
+        throw new MaintenanceActionWritesRefusedException(
+            String.format(
+                "TMS %s refused: HTTP %d body=%s", action, result.status, truncate(result.body)));
+      }
       if (!isSuccess(result.status)) {
         throw new IllegalStateException(
             String.format(
@@ -285,25 +259,6 @@ public final class MaintenanceActionHttpClient implements AutoCloseable {
     form.append("&client_secret=").append(urlEncode(clientSecret));
     form.append("&scope=").append(urlEncode(authSettings.oauthScope().trim()));
     return form.toString();
-  }
-
-  private static HttpResult get(String url, @Nullable String authorization) throws IOException {
-    HttpURLConnection connection = (HttpURLConnection) URI.create(url).toURL().openConnection();
-    connection.setRequestMethod("GET");
-    connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-    connection.setReadTimeout(READ_TIMEOUT_MS);
-    connection.setRequestProperty("Accept", ACCEPT);
-    if (authorization != null) {
-      connection.setRequestProperty(AuthConstants.HTTP_HEADER_AUTHORIZATION, authorization);
-    }
-    try {
-      int status = connection.getResponseCode();
-      InputStream stream =
-          isSuccess(status) ? connection.getInputStream() : connection.getErrorStream();
-      return new HttpResult(status, readUtf8(stream));
-    } finally {
-      connection.disconnect();
-    }
   }
 
   private static HttpResult post(

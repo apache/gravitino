@@ -53,24 +53,29 @@ public class TestIcebergMaintenanceJobWithSpark {
 
   private HttpServer server;
   private final AtomicInteger finishCount = new AtomicInteger();
-  private final AtomicBoolean shouldContinue = new AtomicBoolean(true);
+  private final AtomicBoolean refuseWrites = new AtomicBoolean(false);
   private String warehousePath;
 
   @BeforeEach
   public void setUp() throws Exception {
     warehousePath = tempDir.resolve("warehouse").toAbsolutePath().toString();
     finishCount.set(0);
-    shouldContinue.set(true);
+    refuseWrites.set(false);
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext(
         "/",
         exchange -> {
+          if (refuseWrites.get()) {
+            byte[] refused = "{\"code\":1003}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(404, refused.length);
+            exchange.getResponseBody().write(refused);
+            exchange.close();
+            return;
+          }
           if (exchange.getRequestURI().getPath().endsWith("/finish")) {
             finishCount.incrementAndGet();
           }
-          byte[] payload =
-              ("{\"code\":0,\"shouldContinue\":" + shouldContinue.get() + "}")
-                  .getBytes(StandardCharsets.UTF_8);
+          byte[] payload = "{\"code\":0}".getBytes(StandardCharsets.UTF_8);
           exchange.sendResponseHeaders(200, payload.length);
           exchange.getResponseBody().write(payload);
           exchange.close();
@@ -183,13 +188,11 @@ public class TestIcebergMaintenanceJobWithSpark {
     assertEquals(1, finishCount.get());
   }
 
-  /**
-   * A refused continue check stops the job and skips finish so occupancy follows the job system.
-   */
+  /** A 404 from metrics or finish stops the job so occupancy follows the job system. */
   @Test
-  public void testRefusedContinueStopsWithoutFinish() {
+  public void testRefusedWriteStopsWithoutFinish() {
     createTables(false);
-    shouldContinue.set(false);
+    refuseWrites.set(true);
     assertEquals(0, runMaintenance("system_iceberg_orphan_file_removal", EMPTY_TABLE, 400L));
     assertEquals(0, finishCount.get());
   }
