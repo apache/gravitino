@@ -19,13 +19,28 @@
 
 package org.apache.gravitino.flink.connector.jdbc;
 
+import java.math.BigDecimal;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import org.apache.flink.connector.jdbc.core.database.dialect.JdbcDialectConverter;
+import org.apache.flink.connector.jdbc.postgres.database.dialect.PostgresDialect;
+import org.apache.flink.table.api.DataTypes;
+import org.apache.flink.table.data.RowData;
 import org.apache.flink.table.factories.CatalogFactory;
+import org.apache.flink.table.types.DataType;
+import org.apache.flink.table.types.logical.LogicalType;
+import org.apache.flink.table.types.logical.RowType;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.flink.connector.PartitionConverter;
 import org.apache.gravitino.flink.connector.SchemaAndTablePropertiesConverter;
 import org.apache.gravitino.flink.connector.utils.CatalogCompat;
 import org.apache.gravitino.flink.connector.utils.CatalogCompatFlink120;
+import org.apache.gravitino.flink.connector.utils.TypeUtils;
+import org.apache.gravitino.rel.types.Types;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 public class TestGravitinoJdbcCatalogFlink120 extends TestGravitinoJdbcCatalog {
 
@@ -47,5 +62,27 @@ public class TestGravitinoJdbcCatalogFlink120 extends TestGravitinoJdbcCatalog {
         throw new NoSuchCatalogException("Catalog %s does not exist", context.getName());
       }
     };
+  }
+
+  @Test
+  void testPostgresUnconstrainedNumericReadsAsString() throws SQLException {
+    DataType flinkType = TypeUtils.toFlinkType(Types.ExternalType.of("numeric"));
+    Assertions.assertEquals(DataTypes.STRING(), flinkType);
+
+    RowType rowType =
+        RowType.of(new LogicalType[] {flinkType.getLogicalType()}, new String[] {"free_num"});
+    JdbcDialectConverter converter = new PostgresDialect().getRowConverter(rowType);
+
+    String expectedNumeric = "123456789012345678901234567890123456789.1234567890123456789";
+    ResultSet nonNullResultSet = Mockito.mock(ResultSet.class);
+    Mockito.when(nonNullResultSet.getObject(1)).thenReturn(new BigDecimal(expectedNumeric));
+    RowData nonNullRow = converter.toInternal(nonNullResultSet);
+    Assertions.assertFalse(nonNullRow.isNullAt(0));
+    Assertions.assertEquals(expectedNumeric, nonNullRow.getString(0).toString());
+
+    ResultSet nullResultSet = Mockito.mock(ResultSet.class);
+    Mockito.when(nullResultSet.getObject(1)).thenReturn(null);
+    RowData nullRow = converter.toInternal(nullResultSet);
+    Assertions.assertTrue(nullRow.isNullAt(0));
   }
 }

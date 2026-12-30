@@ -132,7 +132,7 @@ This image ships only the connector runtime. JDBC catalogs also need, on the
 same classpath:
 
 - the Flink JDBC connector for that Flink minor, for example
-  `flink-connector-jdbc-3.3.0-1.20.jar` for Flink 1.20
+  `flink-connector-jdbc-3.4.0-1.20.jar` for Flink 1.20
 - the database JDBC driver
 
 For PostgreSQL catalogs, set `jdbc-database` and
