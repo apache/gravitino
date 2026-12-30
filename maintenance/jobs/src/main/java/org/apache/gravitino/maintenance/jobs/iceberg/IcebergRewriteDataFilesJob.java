@@ -429,7 +429,39 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
         buildProcedureCall(
             catalogName, tableIdentifier, strategy, sortOrder, whereClause, optionsJson);
     LOG.info("Executing Iceberg rewrite_data_files: {}", sql);
-    return spark.sql(sql).collectAsList();
+    List<Row> results = spark.sql(sql).collectAsList();
+    requireRewriteProgress(results);
+    return results;
+  }
+
+  /**
+   * Fails the job when {@code rewrite_data_files} committed nothing because rewrite commits failed.
+   *
+   * <p>With {@code partial-progress.enabled=true}, Iceberg can return from the procedure without
+   * throwing after failed commits. A result with rewritten files and failed files both present is
+   * treated as partial progress and is allowed. A result with no rewritten files and no failed
+   * files is a no-op and is allowed.
+   *
+   * @param results procedure result rows
+   * @throws IllegalStateException if the rewrite committed nothing and reported failed data files
+   */
+  @VisibleForTesting
+  static void requireRewriteProgress(List<Row> results) {
+    if (results == null || results.isEmpty()) {
+      return;
+    }
+    Row result = results.get(0);
+    if (result.size() < 4) {
+      return;
+    }
+    int rewrittenDataFiles = result.getInt(0);
+    int failedDataFiles = result.getInt(3);
+    if (failedDataFiles > 0 && rewrittenDataFiles == 0) {
+      throw new IllegalStateException(
+          "rewrite_data_files committed nothing; "
+              + failedDataFiles
+              + " data files failed to rewrite");
+    }
   }
 
   @Override
