@@ -110,6 +110,14 @@ class GravitinoClient(
         return self.get_metalake().article_operations()
 
     def list_catalogs(self) -> List[str]:
+        """List catalog names in the current metalake.
+
+        Returns:
+            A list of names. Use list_catalogs_info for catalog metadata.
+
+        Raises:
+            NoSuchMetalakeException: The current metalake does not exist.
+        """
         return self.get_metalake().list_catalogs()
 
     def list_catalogs_info(self, include_properties: bool = True) -> List[Catalog]:
@@ -130,18 +138,49 @@ class GravitinoClient(
         return self.get_metalake().list_catalogs_info(include_properties)
 
     def load_catalog(self, name: str) -> Catalog:
+        """Load a catalog by name, including its resolved properties.
+
+        Args:
+            name: Catalog name in the current metalake.
+
+        Returns:
+            The requested catalog.
+
+        Raises:
+            NoSuchCatalogException: The named catalog does not exist.
+        """
         return self.get_metalake().load_catalog(name)
 
     def create_catalog(
         self,
         name: str,
         catalog_type: Catalog.Type,
-        provider: str,
+        provider: Optional[str],
         comment: str,
         properties: Dict[str, str],
         secret_bindings: Mapping[str, SecretBinding] = _EMPTY_SECRET_BINDINGS,
         secret_references: Mapping[str, SecretReference] = _EMPTY_SECRET_REFERENCES,
     ) -> Catalog:
+        """Create a catalog in the current metalake.
+
+        Args:
+            name: Name of the new catalog.
+            catalog_type: Type of catalog to create.
+            provider: Provider name. Pass None for a managed FILESET or MODEL catalog.
+            comment: Description of the catalog.
+            properties: Catalog configuration keyed by property name.
+            secret_bindings: Property names mapped to secrets to store on creation.
+            secret_references: Property names mapped to existing external secrets.
+
+        Returns:
+            The newly created catalog.
+
+        Raises:
+            ValueError: The name or type is missing, or the type requires a provider
+                and no provider name was supplied.
+            NoSuchMetalakeException: The current metalake does not exist.
+            CatalogAlreadyExistsException: The catalog name is already in use.
+        """
         return self.get_metalake().create_catalog(
             name,
             catalog_type,
@@ -152,7 +191,19 @@ class GravitinoClient(
             secret_references,
         )
 
-    def alter_catalog(self, name: str, *changes: CatalogChange):
+    def alter_catalog(self, name: str, *changes: CatalogChange) -> Catalog:
+        """Apply changes to a catalog in the current metalake.
+
+        Args:
+            name: Current catalog name.
+            *changes: Catalog changes to apply in the order supplied.
+
+        Returns:
+            The updated catalog, including its new name after a rename.
+
+        Raises:
+            NoSuchCatalogException: The named catalog does not exist.
+        """
         return self.get_metalake().alter_catalog(name, *changes)
 
     def drop_catalog(self, name: str, force: bool = False) -> bool:
