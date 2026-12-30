@@ -172,6 +172,45 @@ class TestOssieOntologyDocuments {
   }
 
   @Test
+  void testRejectsYamlAliasesInOntologyAnnotations() {
+    String yaml =
+        """
+        version: dev
+        name: Sales
+        annotations: {columns: [&amount net_price, *amount]}
+        ontology: [{concept: Party, type: EntityType}]
+        """;
+    for (String document : List.of(yaml, yaml.replace("net_price", "{name: net_price}"))) {
+      IllegalOntologyException error =
+          Assertions.assertThrows(
+              IllegalOntologyException.class,
+              () -> OssieOntologyDocuments.importOntology(OssieDocument.yaml(document)));
+      Assertions.assertTrue(error.getMessage().contains("YAML aliases are not supported"));
+    }
+  }
+
+  @Test
+  void testRejectsYamlAliasesInMappingExpressions() {
+    String yaml =
+        """
+        version: dev
+        name: sales_mapping
+        ontology_ref: {name: Sales}
+        semantic_model_ref: {name: shop}
+        concept_mappings:
+          - concept: Code
+            object_mappings:
+              - expression: &amount net_price
+              - expression: *amount
+        """;
+    IllegalOntologyMappingException error =
+        Assertions.assertThrows(
+            IllegalOntologyMappingException.class,
+            () -> OssieOntologyDocuments.importMapping(OssieDocument.yaml(yaml), "shop"));
+    Assertions.assertTrue(error.getMessage().contains("YAML aliases are not supported"));
+  }
+
+  @Test
   void testDefinitionCopiesCallerData() {
     List<Map<String, String>> concepts = new ArrayList<>();
     concepts.add(Map.of("concept", "Party", "type", "EntityType"));
@@ -278,8 +317,6 @@ class TestOssieOntologyDocuments {
   }
 
   @Test
-<<<<<<< HEAD
-=======
   void testLinkRolesAndTuplePrefixes() {
     String text =
         """
@@ -381,7 +418,6 @@ class TestOssieOntologyDocuments {
   }
 
   @Test
->>>>>>> 6c74704fd ([MINOR] test(common): Cover unnamed links between named relationships (#16181))
   void testIdentifyByUsesTheDeclaredRelationshipName() {
     String ontology =
         """
@@ -689,6 +725,34 @@ class TestOssieOntologyDocuments {
     Assertions.assertThrows(
         IllegalOntologyMappingException.class,
         () -> simpleOrder.validateMapping(mappingFor("Invoice", orderNumber)));
+  }
+
+  private static OntologyMappingDefinition linkDefinition(
+      String root, String relationship, String role, String child) {
+    String mapping =
+        """
+        version: dev
+        name: orders
+        ontology_ref: {name: Sales}
+        semantic_model_ref: {name: shop}
+        concept_mappings:
+          - concept: WebOrder
+            link_mappings:
+              - object_mapping: {concept: %s, expression: orders.id}
+                children:
+                  - relationship: %s
+                    object_mapping: {concept: %s, expression: orders.code}
+                    %s
+        """;
+    String children =
+        child.isEmpty()
+            ? ""
+            : "children: [{relationship: "
+                + child
+                + ", object_mapping: {expression: orders.price}}]";
+    return OssieOntologyDocuments.importMapping(
+            OssieDocument.yaml(mapping.formatted(root, relationship, role, children)), "shop")
+        .definition();
   }
 
   private static OntologyMappingDefinition mappingFor(

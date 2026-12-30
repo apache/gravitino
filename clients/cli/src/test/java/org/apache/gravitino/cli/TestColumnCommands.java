@@ -199,6 +199,31 @@ class TestColumnCommands {
   }
 
   @Test
+  void testAddColumnWithInvalidDatatype() {
+    Main.useExit = false;
+    CommandContext mockContext = mock(CommandContext.class);
+    when(mockContext.url()).thenReturn(GravitinoCommandLine.DEFAULT_URL);
+    AddColumn addColumn =
+        new AddColumn(
+            mockContext,
+            "metalake_demo",
+            "catalog",
+            "schema",
+            "users",
+            "name",
+            "lnog",
+            null,
+            null,
+            true,
+            false,
+            null);
+
+    assertThrows(RuntimeException.class, addColumn::handle);
+    String output = new String(errContent.toByteArray(), StandardCharsets.UTF_8).trim();
+    assertEquals("Unknown or unsupported type: lnog", output);
+  }
+
+  @Test
   void testDeleteColumn() {
     DeleteColumn mockDelete = mock(DeleteColumn.class);
     when(mockCommandLine.hasOption(GravitinoOptions.METALAKE)).thenReturn(true);
@@ -319,6 +344,20 @@ class TestColumnCommands {
     doReturn(mockUpdateDatatype).when(mockUpdateDatatype).validate();
     commandLine.handleCommandLine();
     verify(mockUpdateDatatype).handle();
+  }
+
+  @Test
+  void testUpdateColumnDatatypeWithInvalidDatatype() {
+    Main.useExit = false;
+    CommandContext mockContext = mock(CommandContext.class);
+    when(mockContext.url()).thenReturn(GravitinoCommandLine.DEFAULT_URL);
+    UpdateColumnDatatype updateDatatype =
+        new UpdateColumnDatatype(
+            mockContext, "metalake_demo", "catalog", "schema", "users", "name", "lnog");
+
+    assertThrows(RuntimeException.class, updateDatatype::handle);
+    String output = new String(errContent.toByteArray(), StandardCharsets.UTF_8).trim();
+    assertEquals("Unknown or unsupported type: lnog", output);
   }
 
   @Test
