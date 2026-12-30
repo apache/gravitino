@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.client.GravitinoClient;
@@ -49,6 +50,7 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
   private static final String DEFAULT_UPDATE_MODE = "all";
   private static final String OPTION_UPDATER_OPTIONS = "updater-options";
   private static final String OPTION_SPARK_CONF = "spark-conf";
+  private static final String OPTION_OPTIONS = "options";
   private static final String SPARK_SQL_CATALOG_PREFIX = "spark.sql.catalog.";
   private static final String ICEBERG_SPARK_CATALOG_IMPL = "org.apache.iceberg.spark.SparkCatalog";
   private static final String REDACTED = "******";
@@ -67,6 +69,12 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
         resolveJsonOption(context.updaterOptions(), submitterConfigs.get("updater_options"));
     String sparkConfJson =
         resolveJsonOption(context.sparkConf(), submitterConfigs.get("spark_conf"));
+    String explicitOptionsJson =
+        resolveJsonOption(context.options(), submitterConfigs.get(OPTION_OPTIONS));
+    Map<String, String> explicitOptions =
+        explicitOptionsJson == null
+            ? null
+            : IcebergSparkConfigUtils.parseFlatJsonMap(explicitOptionsJson, OPTION_OPTIONS);
 
     Map<String, String> updaterOptions =
         IcebergSparkConfigUtils.parseFlatJsonMap(updaterOptionsJson, OPTION_UPDATER_OPTIONS);
@@ -99,25 +107,17 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
               OptimizerConfig.JOB_SUBMITTER_CONFIG_PREFIX);
     }
 
-    if (context.dryRun()) {
-      for (TableTarget tableTarget : tableTargets) {
-        Map<String, String> jobConfig =
-            buildJobConfig(
-                tableTarget,
-                updateMode,
-                updaterOptions,
-                sparkConfigs,
-                submitterConfigs,
-                schemaSeparator);
-        context
-            .output()
-            .printf(
-                "DRY-RUN: identifier=%s jobTemplate=%s jobConfig=%s%n",
-                tableTarget.fullIdentifier, JOB_TEMPLATE_NAME, redactJobConfigForLog(jobConfig));
-      }
-      context
-          .output()
-          .printf("SUMMARY: submit-update-stats-job total=%d dryRun=true%n", tableTargets.size());
+    boolean dryRun = context.dryRun();
+    if (dryRun) {
+      printDryRunJobs(
+          context,
+          tableTargets,
+          updateMode,
+          updaterOptions,
+          sparkConfigs,
+          submitterConfigs,
+          schemaSeparator,
+          explicitOptions);
       return;
     }
 
@@ -132,7 +132,8 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
                 updaterOptions,
                 sparkConfigs,
                 submitterConfigs,
-                schemaSeparator);
+                schemaSeparator,
+                explicitOptions);
         JobHandle jobHandle = client.runJob(JOB_TEMPLATE_NAME, jobConfig);
         submitted++;
         context
@@ -152,13 +153,45 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
     }
   }
 
+  private static void printDryRunJobs(
+      OptimizerCommandContext context,
+      List<TableTarget> tableTargets,
+      String updateMode,
+      Map<String, String> updaterOptions,
+      Map<String, String> sparkConfigs,
+      Map<String, String> submitterConfigs,
+      String schemaSeparator,
+      @Nullable Map<String, String> options) {
+    for (TableTarget tableTarget : tableTargets) {
+      Map<String, String> jobConfig =
+          buildJobConfig(
+              tableTarget,
+              updateMode,
+              updaterOptions,
+              sparkConfigs,
+              submitterConfigs,
+              schemaSeparator,
+              options);
+      context
+          .output()
+          .printf(
+              "DRY-RUN: identifier=%s jobTemplate=%s jobConfig=%s%n",
+              tableTarget.fullIdentifier, JOB_TEMPLATE_NAME, redactJobConfigForLog(jobConfig));
+    }
+    context
+        .output()
+        .printf("SUMMARY: submit-update-stats-job total=%d dryRun=true%n", tableTargets.size());
+  }
+
   private static Map<String, String> buildJobConfig(
       TableTarget tableTarget,
       String updateMode,
       Map<String, String> updaterOptions,
       Map<String, String> sparkConfigs,
       Map<String, String> submitterConfigs,
-      String schemaSeparator) {
+      String schemaSeparator,
+      @Nullable Map<String, String> options) {
+    // Omitted --options leaves jobConf.options unset so the Spark job uses code defaults.
     Map<String, String> jobConfig = new LinkedHashMap<>();
     jobConfig.put("catalog_name", tableTarget.catalogName);
     jobConfig.putAll(
@@ -173,6 +206,9 @@ public class SubmitUpdateStatsJobCommand implements OptimizerCommandExecutor {
     jobConfig.put("update_mode", updateMode);
     jobConfig.put("updater_options", toCanonicalJson(updaterOptions));
     jobConfig.put("spark_conf", toCanonicalJson(sparkConfigs));
+    if (options != null && !options.isEmpty()) {
+      jobConfig.put(OPTION_OPTIONS, toCanonicalJson(options));
+    }
     return jobConfig;
   }
 

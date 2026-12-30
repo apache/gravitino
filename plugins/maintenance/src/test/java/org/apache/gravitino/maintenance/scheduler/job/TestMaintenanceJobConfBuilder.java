@@ -60,7 +60,8 @@ class TestMaintenanceJobConfBuilder {
             .withEnabled(true)
             .withContent(
                 PolicyContents.icebergDataCompaction(
-                    IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                    IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                    IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                     IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                     IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                     IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -97,6 +98,14 @@ class TestMaintenanceJobConfBuilder {
                     + IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
                     + "\":\""
                     + IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD
+                    + "\""));
+    Assertions.assertTrue(
+        conf.get("options")
+            .contains(
+                "\""
+                    + IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION
+                    + "\":\""
+                    + IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES
                     + "\""));
     Assertions.assertNull(conf.get("where_clause"));
     Assertions.assertFalse(conf.containsKey("catalog_type"));
@@ -138,7 +147,8 @@ class TestMaintenanceJobConfBuilder {
             .withEnabled(true)
             .withContent(
                 PolicyContents.icebergDataCompaction(
-                    IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                    IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                    IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                     IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                     IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                     IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -182,6 +192,14 @@ class TestMaintenanceJobConfBuilder {
                     + IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
                     + "\":\""
                     + IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD
+                    + "\""));
+    Assertions.assertTrue(
+        conf.get("options")
+            .contains(
+                "\""
+                    + IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION
+                    + "\":\""
+                    + IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES
                     + "\""));
   }
 
@@ -292,7 +310,8 @@ class TestMaintenanceJobConfBuilder {
             .withEnabled(true)
             .withContent(
                 PolicyContents.icebergDataCompaction(
-                    IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                    IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                    IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                     IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                     IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                     IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -335,7 +354,8 @@ class TestMaintenanceJobConfBuilder {
             .withEnabled(true)
             .withContent(
                 PolicyContents.icebergDataCompaction(
-                    IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                    IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                    IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                     IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                     IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                     IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -405,7 +425,8 @@ class TestMaintenanceJobConfBuilder {
             .withEnabled(true)
             .withContent(
                 PolicyContents.icebergDataCompaction(
-                    IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                    IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                    IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                     IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                     IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                     IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,

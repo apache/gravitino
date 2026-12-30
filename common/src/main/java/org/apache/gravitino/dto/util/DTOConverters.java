@@ -747,7 +747,8 @@ public class DTOConverters {
       IcebergDataCompactionContent icebergCompactionContent =
           (IcebergDataCompactionContent) policyContent;
       return PolicyContentDTO.IcebergCompactionContentDTO.builder()
-          .withMinDataFileMse(icebergCompactionContent.minDataFileMse())
+          .withTargetFileSizeBytes(icebergCompactionContent.targetFileSizeBytes())
+          .withTolerance(icebergCompactionContent.tolerance())
           .withMinDeleteFileNumber(icebergCompactionContent.minDeleteFileNumber())
           .withDataFileMseWeight(icebergCompactionContent.dataFileMseWeight())
           .withDeleteFileNumberWeight(icebergCompactionContent.deleteFileNumberWeight())

@@ -89,7 +89,8 @@ public class TestExecutablePolicyContentSerde {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent)
             PolicyContents.icebergDataCompaction(
-                1000L,
+                536870912L,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                 1L,
                 1L,
                 100L,
@@ -111,6 +112,9 @@ public class TestExecutablePolicyContentSerde {
     expectedRewriteOptions.put(
         IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION,
         IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD);
+    expectedRewriteOptions.put(
+        IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION,
+        IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES);
 
     Assertions.assertEquals(content, deserialized);
     Assertions.assertEquals(expectedRewriteOptions, deserialized.rewriteOptions());
@@ -118,12 +122,44 @@ public class TestExecutablePolicyContentSerde {
         ImmutableList.of(
             "target-file-size-bytes",
             "min-input-files",
-            IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION),
+            IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION,
+            IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION),
         ImmutableList.copyOf(deserialized.rewriteOptions().keySet()));
     Assertions.assertEquals(
         ImmutableMap.of("spark.executor.memory", "4g"), deserialized.executionSpec().jobOptions());
     Assertions.assertEquals(
         ImmutableMap.of("gravitino.uri", "http://localhost:8090"),
         deserialized.executionSpec().updaterOptions());
+    Assertions.assertTrue(json.contains("\"targetFileSizeBytes\":536870912"));
+    Assertions.assertFalse(json.contains("\"minDataFileMse\""));
+  }
+
+  @Test
+  public void testCompactionContentPersistsTargetAndTolerance() throws Exception {
+    IcebergDataCompactionContent content =
+        (IcebergDataCompactionContent) PolicyContents.icebergDataCompaction();
+
+    String json = MAPPER.writeValueAsString(content);
+    Assertions.assertTrue(json.contains("\"targetFileSizeBytes\":134217728"));
+    Assertions.assertTrue(json.contains("\"tolerance\":0.15"));
+    Assertions.assertFalse(json.contains("\"minDataFileMse\""));
+
+    IcebergDataCompactionContent deserialized =
+        MAPPER.readValue(json, IcebergDataCompactionContent.class);
+    Assertions.assertEquals(content, deserialized);
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE, deserialized.minDataFileMse());
+  }
+
+  @Test
+  public void testCompactionContentIgnoresStoredMinDataFileMse() throws Exception {
+    IcebergDataCompactionContent deserialized =
+        MAPPER.readValue("{\"minDataFileMse\":1000}", IcebergDataCompactionContent.class);
+
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+        deserialized.targetFileSizeBytes());
+    Assertions.assertEquals(
+        IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE, deserialized.minDataFileMse());
   }
 }

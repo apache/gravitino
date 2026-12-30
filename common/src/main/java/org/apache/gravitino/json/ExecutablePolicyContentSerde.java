@@ -164,7 +164,8 @@ public final class ExecutablePolicyContentSerde {
         IcebergDataCompactionContent value, JsonGenerator gen, SerializerProvider serializers)
         throws IOException {
       gen.writeStartObject();
-      gen.writeNumberField("minDataFileMse", value.minDataFileMse());
+      gen.writeNumberField("targetFileSizeBytes", value.targetFileSizeBytes());
+      gen.writeNumberField("tolerance", value.tolerance());
       gen.writeNumberField("minDeleteFileNumber", value.minDeleteFileNumber());
       gen.writeNumberField("dataFileMseWeight", value.dataFileMseWeight());
       gen.writeNumberField("deleteFileNumberWeight", value.deleteFileNumberWeight());
@@ -192,7 +193,8 @@ public final class ExecutablePolicyContentSerde {
           node);
       return (IcebergDataCompactionContent)
           PolicyContents.icebergDataCompaction(
-              longOrNull(node, "minDataFileMse"),
+              longOrNull(node, "targetFileSizeBytes"),
+              doubleOrNull(node, "tolerance"),
               longOrNull(node, "minDeleteFileNumber"),
               longOrNull(node, "dataFileMseWeight"),
               longOrNull(node, "deleteFileNumberWeight"),
@@ -358,6 +360,14 @@ public final class ExecutablePolicyContentSerde {
       return null;
     }
     return node.get(property).asBoolean();
+  }
+
+  @Nullable
+  private static Double doubleOrNull(JsonNode node, String property) {
+    if (!node.has(property) || node.get(property).isNull()) {
+      return null;
+    }
+    return node.get(property).asDouble();
   }
 
   @Nullable

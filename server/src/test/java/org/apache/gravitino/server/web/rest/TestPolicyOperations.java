@@ -67,6 +67,7 @@ import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.policy.AllValuesSelector;
+import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyChange;
 import org.apache.gravitino.policy.PolicyContent;
@@ -455,9 +456,10 @@ public class TestPolicyOperations extends BaseOperationsTest {
   public void testCreatePolicyWithIcebergCompactionType() {
     PolicyContent content =
         PolicyContents.icebergDataCompaction(
-            1000L,
+            1048576L,
+            IcebergDataCompactionContent.DEFAULT_TOLERANCE,
             1L,
-            ImmutableMap.of("target-file-size-bytes", "1048576", "min-input-files", "1"));
+            ImmutableMap.of("target-file-size-bytes", "1048576", "min-input-files", "2"));
     PolicyEntity policy1 =
         PolicyEntity.builder()
             .withId(1L)
