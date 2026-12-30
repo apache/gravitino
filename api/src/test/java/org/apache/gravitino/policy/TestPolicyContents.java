@@ -331,6 +331,7 @@ public class TestPolicyContents {
                     null,
                     null,
                     null,
+                    null,
                     -1L,
                     null,
                     null));
@@ -380,6 +381,7 @@ public class TestPolicyContents {
             IcebergOrphanFileRemovalContent.DEFAULT_OLDER_THAN_DAYS,
             null,
             IcebergOrphanFileRemovalContent.DEFAULT_DRY_RUN,
+            null,
             null,
             true,
             null,
@@ -561,12 +563,14 @@ public class TestPolicyContents {
             "s3://wh",
             "spark.sql.catalog.iceberg.type",
             "rest");
-    PolicyContents.icebergSnapshotExpiration(7L, 3L, false, null, null, null, jobOptions, Map.of())
+    PolicyContents.icebergSnapshotExpiration(
+            7L, 3L, false, null, null, null, null, jobOptions, Map.of())
         .validate();
     PolicyContents.icebergSnapshotExpiration(
             7L,
             3L,
             false,
+            null,
             null,
             null,
             null,
@@ -588,6 +592,7 @@ public class TestPolicyContents {
                         null,
                         null,
                         null,
+                        null,
                         ImmutableMap.of("older_than", "1"),
                         Map.of())
                     .validate());
@@ -605,6 +610,7 @@ public class TestPolicyContents {
                         IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM,
                         IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
                         IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
+                        null,
                         null,
                         null,
                         null,
@@ -630,6 +636,7 @@ public class TestPolicyContents {
                         null,
                         null,
                         null,
+                        null,
                         ImmutableMap.of("action_ids", "1"),
                         Map.of())
                     .validate());
@@ -651,6 +658,7 @@ public class TestPolicyContents {
                         null,
                         null,
                         null,
+                        null,
                         ImmutableMap.of("where_clause", "id > 1"),
                         Map.of())
                     .validate());
@@ -664,6 +672,7 @@ public class TestPolicyContents {
                         7L,
                         3L,
                         false,
+                        null,
                         null,
                         null,
                         null,

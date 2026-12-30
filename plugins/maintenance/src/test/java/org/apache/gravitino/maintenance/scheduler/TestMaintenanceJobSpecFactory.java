@@ -444,6 +444,7 @@ class TestMaintenanceJobSpecFactory {
                 "",
                 Map.of(),
                 null,
+                null,
                 true,
                 null,
                 jobOptions,
@@ -462,7 +463,7 @@ class TestMaintenanceJobSpecFactory {
         .withEnabled(true)
         .withContent(
             PolicyContents.icebergSnapshotExpiration(
-                7L, 10L, true, null, true, null, jobOptions, Map.of()))
+                7L, 10L, true, null, null, true, null, jobOptions, Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
         .build();

@@ -438,6 +438,7 @@ class TestCronJobClient extends TestJDBCBackend {
                 "",
                 Map.of(),
                 null,
+                null,
                 true,
                 null,
                 Map.of(
@@ -464,6 +465,7 @@ class TestCronJobClient extends TestJDBCBackend {
         .withEnabled(true)
         .withContent(
             PolicyContents.icebergSnapshotExpiration(
+                null,
                 null,
                 null,
                 null,
@@ -497,7 +499,7 @@ class TestCronJobClient extends TestJDBCBackend {
         .withEnabled(true)
         .withContent(
             PolicyContents.icebergSnapshotExpiration(
-                null, null, null, null, null, null, jobOptions, Map.of()))
+                null, null, null, null, null, null, null, jobOptions, Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
         .build();
@@ -512,6 +514,7 @@ class TestCronJobClient extends TestJDBCBackend {
         .withEnabled(true)
         .withContent(
             PolicyContents.icebergSnapshotExpiration(
+                null,
                 null,
                 null,
                 null,

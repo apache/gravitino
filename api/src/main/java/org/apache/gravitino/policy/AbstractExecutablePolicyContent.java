@@ -136,6 +136,9 @@ public abstract class AbstractExecutablePolicyContent implements ExecutablePolic
     sb.append("timeTrigger='")
         .append(spec.timeTrigger())
         .append('\'')
+        .append(", timeZone='")
+        .append(spec.timeZone())
+        .append('\'')
         .append(", commitTrigger=")
         .append(spec.commitTrigger())
         .append(", minIntervalMs=")
@@ -173,6 +176,7 @@ public abstract class AbstractExecutablePolicyContent implements ExecutablePolic
     return ImmutableSet.<String>builder()
         .add(
             PolicyExecutionSpec.TIME_TRIGGER_KEY,
+            PolicyExecutionSpec.TIME_ZONE_KEY,
             PolicyExecutionSpec.COMMIT_TRIGGER_KEY,
             PolicyExecutionSpec.MIN_INTERVAL_MS_KEY,
             PolicyExecutionSpec.JOB_OPTIONS_KEY,

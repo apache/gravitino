@@ -20,6 +20,9 @@ package org.apache.gravitino.policy;
 
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
+import java.time.DateTimeException;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.Objects;
 import javax.annotation.Nullable;
@@ -31,30 +34,35 @@ import org.apache.gravitino.annotation.Evolving;
  * bags.
  *
  * <p>This type is Jackson-independent in-memory composition for {@link ExecutablePolicyContent}.
- * Wire and persistence JSON keep the flat peer keys ({@code timeTrigger}, {@code commitTrigger},
- * {@code minIntervalMs}, {@code jobOptions}, {@code updaterOptions}); {@code common} maps those
- * keys to and from this value object via custom Jackson serdes (same idea as {@code
- * DistributionSerializer}).
+ * Wire and persistence JSON keep the flat peer keys ({@code timeTrigger}, {@code timeZone}, {@code
+ * commitTrigger}, {@code minIntervalMs}, {@code jobOptions}, {@code updaterOptions}); {@code
+ * common} maps those keys to and from this value object via custom Jackson serdes (same idea as
+ * {@code DistributionSerializer}).
  *
  * <p>Shared peer constraints are checked in {@link #of}: {@code timeTrigger} and {@code
- * commitTrigger=true} are mutually exclusive, and {@code minIntervalMs} is allowed only with {@code
- * commitTrigger=true}. Type-specific rules (for example rejecting {@code commitTrigger} for orphan
- * cleanup) belong on the concrete content or the server create/alter path.
+ * commitTrigger=true} are mutually exclusive, {@code timeZone} is required with a non-blank {@code
+ * timeTrigger}, and {@code minIntervalMs} is allowed only with {@code commitTrigger=true}.
+ * Type-specific rules (for example rejecting {@code commitTrigger} for orphan cleanup) belong on
+ * the concrete content or the server create/alter path.
  *
  * <p>{@code timeTrigger} cron syntax is <strong>not</strong> validated here. The scheduler
  * registration path (db-scheduler / runtime cron parser) is the source of truth; validating with a
  * regex or a second library in {@code api} would drift from that runtime and pull scheduler
- * dependencies into the public API module.
+ * dependencies into the public API module. {@code timeZone} must be an IANA zone id from {@link
+ * ZoneId#getAvailableZoneIds()}, excluding {@code SystemV/*} and offset ids such as {@code +08:00}.
  */
 @Evolving
 public final class PolicyExecutionSpec {
 
   /** Spec with every peer unset. */
   public static final PolicyExecutionSpec EMPTY =
-      new PolicyExecutionSpec(null, null, null, ImmutableMap.of(), ImmutableMap.of());
+      new PolicyExecutionSpec(null, null, null, null, ImmutableMap.of(), ImmutableMap.of());
 
   /** JSON / persistence key for the cron trigger peer. */
   public static final String TIME_TRIGGER_KEY = "timeTrigger";
+
+  /** JSON / persistence key for the IANA time zone peer. */
+  public static final String TIME_ZONE_KEY = "timeZone";
 
   /** JSON / persistence key for the commit trigger peer. */
   public static final String COMMIT_TRIGGER_KEY = "commitTrigger";
@@ -69,6 +77,7 @@ public final class PolicyExecutionSpec {
   public static final String UPDATER_OPTIONS_KEY = "updaterOptions";
 
   @Nullable private final String timeTrigger;
+  @Nullable private final String timeZone;
   @Nullable private final Boolean commitTrigger;
   @Nullable private final Long minIntervalMs;
   private final Map<String, String> jobOptions;
@@ -76,11 +85,13 @@ public final class PolicyExecutionSpec {
 
   private PolicyExecutionSpec(
       @Nullable String timeTrigger,
+      @Nullable String timeZone,
       @Nullable Boolean commitTrigger,
       @Nullable Long minIntervalMs,
       Map<String, String> jobOptions,
       Map<String, String> updaterOptions) {
     this.timeTrigger = timeTrigger;
+    this.timeZone = timeZone;
     this.commitTrigger = commitTrigger;
     this.minIntervalMs = minIntervalMs;
     this.jobOptions = jobOptions;
@@ -91,6 +102,7 @@ public final class PolicyExecutionSpec {
    * Creates an immutable execution spec.
    *
    * @param timeTrigger optional cron expression
+   * @param timeZone optional IANA time zone; required when {@code timeTrigger} is set
    * @param commitTrigger optional commit-trigger flag; any non-null value (including {@code false})
    *     is retained
    * @param minIntervalMs optional cooldown ms; only valid with {@code commitTrigger=true}
@@ -98,17 +110,20 @@ public final class PolicyExecutionSpec {
    * @param updaterOptions optional updater options
    * @return immutable spec, or {@link #EMPTY} when every peer is unset
    * @throws IllegalArgumentException if both a non-blank {@code timeTrigger} and {@code
-   *     commitTrigger=true} are set, if {@code minIntervalMs} is set without {@code
-   *     commitTrigger=true}, if {@code minIntervalMs} is negative, or if an option map has a blank
-   *     or {@code null} key or value
+   *     commitTrigger=true} are set, if {@code timeTrigger} omits {@code timeZone}, if {@code
+   *     timeZone} is set without {@code timeTrigger}, if {@code timeZone} is not an IANA zone id,
+   *     if {@code minIntervalMs} is set without {@code commitTrigger=true}, if {@code
+   *     minIntervalMs} is negative, or if an option map has a blank or {@code null} key or value
    */
   public static PolicyExecutionSpec of(
       @Nullable String timeTrigger,
+      @Nullable String timeZone,
       @Nullable Boolean commitTrigger,
       @Nullable Long minIntervalMs,
       @Nullable Map<String, String> jobOptions,
       @Nullable Map<String, String> updaterOptions) {
     String normalizedTimeTrigger = StringUtils.isBlank(timeTrigger) ? null : timeTrigger;
+    String normalizedTimeZone = StringUtils.isBlank(timeZone) ? null : timeZone;
     // Validate before ImmutableMap.copyOf: a null entry would otherwise throw NullPointerException.
     validateOptionMap(jobOptions, "jobOptions");
     validateOptionMap(updaterOptions, "updaterOptions");
@@ -118,6 +133,23 @@ public final class PolicyExecutionSpec {
     Preconditions.checkArgument(
         normalizedTimeTrigger == null || !commitTriggered,
         "timeTrigger and commitTrigger=true are mutually exclusive; set exactly one trigger mode");
+    if (normalizedTimeTrigger != null) {
+      Preconditions.checkArgument(
+          normalizedTimeZone != null, "timeZone is required when timeTrigger is set");
+      ZoneId zone;
+      try {
+        zone = ZoneId.of(normalizedTimeZone);
+      } catch (DateTimeException e) {
+        throw new IllegalArgumentException("timeZone is invalid: " + normalizedTimeZone, e);
+      }
+      Preconditions.checkArgument(
+          isSupportedTimeZone(normalizedTimeZone, zone),
+          "timeZone is invalid: %s",
+          normalizedTimeZone);
+    } else {
+      Preconditions.checkArgument(
+          normalizedTimeZone == null, "timeZone is only allowed when timeTrigger is set");
+    }
     if (minIntervalMs != null) {
       Preconditions.checkArgument(minIntervalMs >= 0, "minIntervalMs must be >= 0");
       Preconditions.checkArgument(
@@ -125,6 +157,7 @@ public final class PolicyExecutionSpec {
     }
     if (!hasAny(
         normalizedTimeTrigger,
+        normalizedTimeZone,
         commitTrigger,
         minIntervalMs,
         normalizedJobOptions,
@@ -133,6 +166,7 @@ public final class PolicyExecutionSpec {
     }
     return new PolicyExecutionSpec(
         normalizedTimeTrigger,
+        normalizedTimeZone,
         commitTrigger,
         minIntervalMs,
         normalizedJobOptions,
@@ -152,6 +186,14 @@ public final class PolicyExecutionSpec {
   @Nullable
   public String timeTrigger() {
     return timeTrigger;
+  }
+
+  /**
+   * @return IANA time zone, or {@code null} when unset
+   */
+  @Nullable
+  public String timeZone() {
+    return timeZone;
   }
 
   /**
@@ -189,7 +231,7 @@ public final class PolicyExecutionSpec {
    * @return {@code true} when any peer is set
    */
   public boolean hasAny() {
-    return hasAny(timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
+    return hasAny(timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
   }
 
   @Override
@@ -202,6 +244,7 @@ public final class PolicyExecutionSpec {
     }
     PolicyExecutionSpec that = (PolicyExecutionSpec) other;
     return Objects.equals(timeTrigger, that.timeTrigger)
+        && Objects.equals(timeZone, that.timeZone)
         && Objects.equals(commitTrigger, that.commitTrigger)
         && Objects.equals(minIntervalMs, that.minIntervalMs)
         && Objects.equals(jobOptions, that.jobOptions)
@@ -210,7 +253,8 @@ public final class PolicyExecutionSpec {
 
   @Override
   public int hashCode() {
-    return Objects.hash(timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
+    return Objects.hash(
+        timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
   }
 
   @Override
@@ -219,6 +263,9 @@ public final class PolicyExecutionSpec {
     return "PolicyExecutionSpec{"
         + "timeTrigger='"
         + timeTrigger
+        + '\''
+        + ", timeZone='"
+        + timeZone
         + '\''
         + ", commitTrigger="
         + commitTrigger
@@ -239,15 +286,28 @@ public final class PolicyExecutionSpec {
    */
   private static boolean hasAny(
       @Nullable String timeTrigger,
+      @Nullable String timeZone,
       @Nullable Boolean commitTrigger,
       @Nullable Long minIntervalMs,
       Map<String, String> jobOptions,
       Map<String, String> updaterOptions) {
     return StringUtils.isNotBlank(timeTrigger)
+        || StringUtils.isNotBlank(timeZone)
         || commitTrigger != null
         || minIntervalMs != null
         || !jobOptions.isEmpty()
         || !updaterOptions.isEmpty();
+  }
+
+  /**
+   * Whether {@code timeZone} is a loadable IANA region id rather than an offset or {@code
+   * SystemV/*}.
+   */
+  private static boolean isSupportedTimeZone(String timeZone, ZoneId zone) {
+    return !(zone instanceof ZoneOffset)
+        && timeZone.equals(zone.getId())
+        && ZoneId.getAvailableZoneIds().contains(timeZone)
+        && !timeZone.startsWith("SystemV/");
   }
 
   private static Map<String, String> copyOptions(@Nullable Map<String, String> options) {

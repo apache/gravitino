@@ -75,7 +75,7 @@ class TestIcebergRewriteManifestsContent {
             IllegalArgumentException.class,
             () ->
                 PolicyContents.icebergRewriteManifests(
-                        100L, 0, false, null, null, null, Map.of("spec_id", "1"), Map.of())
+                        100L, 0, false, null, null, null, null, Map.of("spec_id", "1"), Map.of())
                     .validate());
     Assertions.assertTrue(ex.getMessage().contains("spec_id"));
   }

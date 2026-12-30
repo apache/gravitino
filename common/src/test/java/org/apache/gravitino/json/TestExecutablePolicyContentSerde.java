@@ -110,6 +110,7 @@ public class TestExecutablePolicyContentSerde {
                 IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
                 rewriteOptions,
                 "0 0 * * *",
+                "UTC",
                 false,
                 null,
                 ImmutableMap.of("spark.executor.memory", "4g"),
