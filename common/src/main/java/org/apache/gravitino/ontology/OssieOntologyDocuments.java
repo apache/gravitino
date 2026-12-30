@@ -49,6 +49,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.exceptions.IllegalOntologyException;
 import org.apache.gravitino.exceptions.IllegalOntologyMappingException;
 import org.apache.gravitino.semantic.OssieDocument;
+import org.apache.gravitino.semantic.OssieDocumentReader;
 import org.apache.gravitino.semantic.OssieFormat;
 
 /**
@@ -327,9 +328,14 @@ public final class OssieOntologyDocuments {
   private static ObjectNode read(OssieDocument document, Kind kind) {
     JsonNode input;
     try {
-      input = (document.format() == OssieFormat.JSON ? JSON : YAML).readTree(document.content());
-    } catch (JsonProcessingException e) {
-      throw invalid(kind, "$: " + e.getOriginalMessage());
+      ObjectMapper mapper = document.format() == OssieFormat.JSON ? JSON : YAML;
+      input = OssieDocumentReader.readTree(mapper, document.content());
+    } catch (IOException e) {
+      String message =
+          e instanceof JsonProcessingException
+              ? ((JsonProcessingException) e).getOriginalMessage()
+              : e.getMessage();
+      throw invalid(kind, "$: " + message);
     }
     if (input == null || !input.isObject()) {
       throw invalid(kind, "$ must be an object");

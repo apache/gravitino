@@ -116,10 +116,10 @@ public class TestOAuth2TokenProvider {
     mockResponse = mockResponse.withBody(respJson);
     mockServer.when(HttpRequest.request(), Times.exactly(1)).respond(mockResponse);
     Assertions.assertThrows(IllegalArgumentException.class, builder::build);
-    response = new OAuth2TokenResponse("1", "2", "bearer", 1, "test", null);
+    response = new OAuth2TokenResponse("1", "2", "bearer", 3600, "test", null);
     respJson = objectMapper.writeValueAsString(response);
     mockResponse = mockResponse.withBody(respJson);
-    mockServer.when(HttpRequest.request(), Times.exactly(2)).respond(mockResponse);
+    mockServer.when(HttpRequest.request(), Times.exactly(1)).respond(mockResponse);
     OAuth2TokenProvider provider = builder.build();
     Assertions.assertTrue(provider.hasTokenData());
     Assertions.assertNotNull(provider.getTokenData());
@@ -218,7 +218,7 @@ public class TestOAuth2TokenProvider {
                 .withMethod("POST")
                 .withPath("/oauth/token")
                 .withHeader("Authorization", basicAuth),
-            Times.exactly(2))
+            Times.exactly(1))
         .respond(mockResponse);
 
     OAuth2TokenProvider provider = builder.build();
@@ -229,7 +229,7 @@ public class TestOAuth2TokenProvider {
         new String(provider.getTokenData(), StandardCharsets.UTF_8));
 
     HttpRequest[] recordedRequests = mockServer.retrieveRecordedRequests(tokenRequest);
-    Assertions.assertEquals(2, recordedRequests.length);
+    Assertions.assertEquals(1, recordedRequests.length);
 
     for (HttpRequest recordedRequest : recordedRequests) {
       Assertions.assertEquals(basicAuth, recordedRequest.getFirstHeader("Authorization"));
@@ -311,7 +311,7 @@ public class TestOAuth2TokenProvider {
                 .withMethod("POST")
                 .withPath("/oauth/token")
                 .withHeader("Authorization", basicAuth),
-            Times.exactly(2))
+            Times.exactly(1))
         .respond(mockResponse);
 
     OAuth2TokenProvider provider = builder.build();
@@ -321,7 +321,7 @@ public class TestOAuth2TokenProvider {
         AuthConstants.AUTHORIZATION_BEARER_HEADER + "access-token",
         new String(provider.getTokenData(), StandardCharsets.UTF_8));
     HttpRequest[] recordedRequests = mockServer.retrieveRecordedRequests(tokenRequest);
-    Assertions.assertEquals(2, recordedRequests.length);
+    Assertions.assertEquals(1, recordedRequests.length);
 
     for (HttpRequest recordedRequest : recordedRequests) {
       Assertions.assertEquals(basicAuth, recordedRequest.getFirstHeader("Authorization"));

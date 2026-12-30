@@ -185,10 +185,14 @@ public class MetadataObjects {
     Preconditions.checkArgument(
         StringUtils.isNotBlank(fullName), "Metadata object full name cannot be blank");
 
-    List<String> parts = DOT_SPLITTER.splitToList(fullName);
     if (VALID_SINGLE_LEVEL_NAME_TYPES.contains(type)) {
       return of(Collections.singletonList(fullName), type);
     }
+
+    List<String> parts =
+        type == MetadataObject.Type.COLUMN
+            ? DOT_SPLITTER.limit(4).splitToList(fullName)
+            : DOT_SPLITTER.splitToList(fullName);
 
     return MetadataObjects.of(parts, type);
   }

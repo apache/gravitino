@@ -99,7 +99,7 @@ final class SqlRestrictionPredicates {
     }
     if (expression instanceof Like) {
       Like like = (Like) expression;
-      return like(like.operand(), like.pattern().value());
+      return like(like.operand(), like.prefix());
     }
     if (expression instanceof FunctionCall
         && ((FunctionCall) expression).function() == SqlFunction.IS_NAN) {
@@ -300,11 +300,10 @@ final class SqlRestrictionPredicates {
     return new SqlPredicateResult(trueExpression, falseExpression);
   }
 
-  private SqlPredicateResult like(SqlExpression operand, String pattern) {
+  private SqlPredicateResult like(SqlExpression operand, String prefix) {
     if (operand instanceof CaseExpression) {
-      return resolveCase((CaseExpression) operand, value -> like(value, pattern));
+      return resolveCase((CaseExpression) operand, value -> like(value, prefix));
     }
-    String prefix = pattern.substring(0, pattern.length() - 1);
     if (!rowDependent(operand)) {
       Object value = SqlRestrictionLiterals.value(constantScalar(operand), Types.StringType.get());
       return value == null

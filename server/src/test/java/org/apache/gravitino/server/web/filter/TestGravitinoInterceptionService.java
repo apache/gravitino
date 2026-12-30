@@ -969,6 +969,26 @@ public class TestGravitinoInterceptionService {
     verify(invocation, never()).proceed();
   }
 
+  @Test
+  void testDottedColumnNamePreservedForAuthorization() throws NoSuchMethodException {
+    Method method =
+        MetadataObjectTagOperations.class.getMethod(
+            "associateTagValuesForObject",
+            String.class,
+            String.class,
+            String.class,
+            TagValuesAssociateRequest.class);
+    Map<Entity.EntityType, NameIdentifier> identifiers =
+        ParameterUtil.extractNameIdentifierFromParameters(
+            method.getParameters(), new Object[] {"testMetalake", "column", "a.b.c.d.e", null});
+
+    assertEquals(
+        NameIdentifier.of("testMetalake", "a", "b", "c", "d.e"),
+        identifiers.get(Entity.EntityType.COLUMN));
+    assertEquals(
+        NameIdentifier.of("testMetalake", "a", "b", "c"), identifiers.get(Entity.EntityType.TABLE));
+  }
+
   @ParameterizedTest
   @CsvSource({
     "table,a.b",
@@ -976,7 +996,7 @@ public class TestGravitinoInterceptionService {
     "schema,a",
     "schema,a.b.c",
     "column,a.b.c",
-    "column,a.b.c.d.e",
+    "column,a.b.c.*",
     "catalog,a.b"
   })
   void testMalformedMetadataObjectNameReturnsBadRequest(String type, String fullName)

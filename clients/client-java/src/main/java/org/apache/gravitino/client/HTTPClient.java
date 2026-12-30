@@ -42,6 +42,7 @@ import org.apache.gravitino.Version;
 import org.apache.gravitino.auth.AuthConstants;
 import org.apache.gravitino.dto.responses.ErrorResponse;
 import org.apache.gravitino.exceptions.RESTException;
+import org.apache.gravitino.exceptions.TokenExpiredException;
 import org.apache.gravitino.rest.RESTRequest;
 import org.apache.gravitino.rest.RESTResponse;
 import org.apache.gravitino.rest.RESTUtils;
@@ -233,6 +234,7 @@ public class HTTPClient implements RESTClient {
    * <p>This method takes a response representing a failed response from an HTTP request. It tries
    * to parse the response body using the provided parseResponse method.
    *
+   * @param request The original request.
    * @param response The failed response from the HTTP request.
    * @param responseBody The response body as a string (can be null).
    * @param errorHandler The error handler (as a Consumer) used to handle the error response.
@@ -240,7 +242,10 @@ public class HTTPClient implements RESTClient {
    *     during parsing.
    */
   private void throwFailure(
-      CloseableHttpResponse response, String responseBody, Consumer<ErrorResponse> errorHandler) {
+      HttpUriRequest request,
+      CloseableHttpResponse response,
+      String responseBody,
+      Consumer<ErrorResponse> errorHandler) {
     ErrorResponse errorResponse = null;
     if (responseBody != null) {
       try {
@@ -269,6 +274,13 @@ public class HTTPClient implements RESTClient {
       errorResponse = buildRestErrorResponse(response);
     }
 
+    if (response.getCode() == HttpStatus.SC_UNAUTHORIZED
+        && TokenExpiredException.class.getSimpleName().equals(errorResponse.getType())
+        && authDataProvider instanceof DefaultOAuth2TokenProvider) {
+      ((DefaultOAuth2TokenProvider) authDataProvider)
+          .invalidateToken(
+              request.getFirstHeader(AuthConstants.HTTP_HEADER_AUTHORIZATION).getValue());
+    }
     errorHandler.accept(errorResponse);
     // Throw an exception in case the provided error handler does not throw.
     throw new RESTException("Unhandled error: %s", errorResponse);
@@ -439,7 +451,7 @@ public class HTTPClient implements RESTClient {
       if (!isSuccessful(response)) {
         // The provided error handler is expected to throw, but a RESTException.java is thrown if
         // not.
-        throwFailure(response, responseBody, errorHandler);
+        throwFailure(request, response, responseBody, errorHandler);
       }
 
       if (responseBody == null) {
