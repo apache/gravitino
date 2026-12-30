@@ -57,7 +57,7 @@ class CatalogCreateRequest(RESTRequest):
         self,
         name: str = None,
         catalog_type: Catalog.Type = Catalog.Type.UNSUPPORTED,
-        provider: str = None,
+        provider: Optional[str] = None,
         comment: str = None,
         properties: Dict[str, str] = None,
         secret_bindings: Mapping[str, SecretBinding] = _EMPTY_SECRET_BINDINGS,
