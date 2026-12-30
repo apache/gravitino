@@ -172,6 +172,45 @@ class TestOssieOntologyDocuments {
   }
 
   @Test
+  void testRejectsYamlAliasesInOntologyAnnotations() {
+    String yaml =
+        """
+        version: dev
+        name: Sales
+        annotations: {columns: [&amount net_price, *amount]}
+        ontology: [{concept: Party, type: EntityType}]
+        """;
+    for (String document : List.of(yaml, yaml.replace("net_price", "{name: net_price}"))) {
+      IllegalOntologyException error =
+          Assertions.assertThrows(
+              IllegalOntologyException.class,
+              () -> OssieOntologyDocuments.importOntology(OssieDocument.yaml(document)));
+      Assertions.assertTrue(error.getMessage().contains("YAML aliases are not supported"));
+    }
+  }
+
+  @Test
+  void testRejectsYamlAliasesInMappingExpressions() {
+    String yaml =
+        """
+        version: dev
+        name: sales_mapping
+        ontology_ref: {name: Sales}
+        semantic_model_ref: {name: shop}
+        concept_mappings:
+          - concept: Code
+            object_mappings:
+              - expression: &amount net_price
+              - expression: *amount
+        """;
+    IllegalOntologyMappingException error =
+        Assertions.assertThrows(
+            IllegalOntologyMappingException.class,
+            () -> OssieOntologyDocuments.importMapping(OssieDocument.yaml(yaml), "shop"));
+    Assertions.assertTrue(error.getMessage().contains("YAML aliases are not supported"));
+  }
+
+  @Test
   void testDefinitionCopiesCallerData() {
     List<Map<String, String>> concepts = new ArrayList<>();
     concepts.add(Map.of("concept", "Party", "type", "EntityType"));
