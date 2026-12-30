@@ -373,7 +373,8 @@ The three subsections below describe each task kind.
 
 Each policy has one long-lived expand row (`policy:{policy_id}`). Expand does not run Spark. When
 its crontab is due, it turns the policy into many short **cron-job** rows (one candidate table at a
-time). The expand row itself stays; only its next due time moves.
+time). After that pick, the expand row moves to the next crontab, or is deleted when the cron has
+no later fire. The policy itself stays.
 
 - **Create / enable:** insert the expand row, due at the next crontab.
 - **Alter schedule:** update the due time.
@@ -384,7 +385,9 @@ When expand is due (expand pool):
 ```mermaid
 flowchart TD
   A[List attached tables in batches] --> B["Schedule up to expand.scheduleBatchSize cron-jobs (default 100)"]
-  B --> C[Keep expand row; set next crontab]
+  B --> C{Has next crontab?}
+  C -->|yes| D[Keep expand row; set next crontab]
+  C -->|no| E[Delete expand row]
 ```
 
 Example with `timeTrigger=true` and `cronTab` `0 0 2 * * ?`: create inserts expand due next 02:00 in `timeZone`; at 02:00 expand inserts

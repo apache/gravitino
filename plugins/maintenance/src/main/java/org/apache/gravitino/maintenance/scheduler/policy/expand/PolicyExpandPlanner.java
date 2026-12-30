@@ -72,6 +72,9 @@ public final class PolicyExpandPlanner {
   /**
    * Plans one expand pick for {@code policyId}.
    *
+   * <p>This due pick still writes {@code cron-job} rows. If the cron has no later fire, the expand
+   * row is deleted afterwards. The policy itself is left unchanged.
+   *
    * @param policyId expand task instance id
    * @return next due time when the expand row should stay, or empty to delete the row
    */
@@ -94,16 +97,29 @@ public final class PolicyExpandPlanner {
       return Optional.empty();
     }
 
-    // Expand picks only compute the next due. Cron checks belong to policy create and alter.
-    final Instant nextDue =
-        PolicyExpandClient.nextExecution(
-            MaintenancePolicyDefinitions.cronTab(policy.content()),
-            MaintenancePolicyDefinitions.timeZone(policy.content()));
-
     // Expand / cron has no minIntervalMs; overlap is blocked by in-flight / already-queued only.
+    // Schedule this due pick before computing the next fire, so a finite cron still expands its
+    // last occurrence.
     List<TableCandidate> toSchedule =
         tableEnumerator.listTableIds(policy, scheduleBatchSize, actionManager, cronJobClient);
     int scheduled = cronJobClient.scheduleNow(policy, toSchedule, scheduleBatchSize);
+
+    // Expand picks only compute the next due. Cron checks belong to policy create and alter.
+    // No later fire, or a cron/time zone that cannot be scheduled, deletes only the expand row.
+    final Instant nextDue;
+    try {
+      nextDue =
+          PolicyExpandClient.nextExecution(
+              MaintenancePolicyDefinitions.cronTab(policy.content()),
+              MaintenancePolicyDefinitions.timeZone(policy.content()));
+    } catch (RuntimeException e) {
+      LOG.warn(
+          "Removing expand row for policy {} after this pick; cronTab has no next execution: {}",
+          policyId,
+          e.toString());
+      return Optional.empty();
+    }
+
     LOG.info(
         "Expanded policy {}: scheduled {} cron-job rows for {} tables (type={}); next expand due {}",
         policyId,
