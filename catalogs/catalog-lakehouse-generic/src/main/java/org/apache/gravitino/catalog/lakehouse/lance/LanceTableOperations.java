@@ -138,11 +138,9 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
    *       the register-table path before schema was captured).
    * </ul>
    *
-   * <p><b>Zero-column Lance dataset:</b> when the dataset has no columns, Gravitino records the
-   * checked dataset version ({@code lance.version}) without modifying stored columns. Subsequent
-   * {@code loadTable} calls still inspect the dataset while stored columns remain empty so tables
-   * whose dataset later gains columns (or whose stored columns were lost) can recover, while
-   * skipping redundant metadata writes when the dataset is still empty at the same version.
+   * <p>In {@link #DECLARED_AND_EMPTY} mode, each load reads the dataset schema while stored columns
+   * are empty. For a non-declared table whose dataset still has no columns, the load skips the
+   * metadata update if the recorded {@code lance.version} matches.
    */
   public enum SchemaRefreshMode {
     /**
@@ -152,10 +150,9 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
      */
     DECLARED_AND_EMPTY,
     /**
-     * Opens the Lance dataset on every {@code loadTable}, compares the dataset version with the
-     * stored {@code lance.version}, and refreshes columns when the version has changed. The version
-     * is the sole gating factor: if the version is unchanged the schema read is skipped even when
-     * stored columns are empty.
+     * Opens the Lance dataset on every {@code loadTable}. For non-declared tables, a matching
+     * {@code lance.version} skips the schema read even when stored columns are empty. Declared
+     * tables always check for a materialized schema.
      */
     VERSION_CHECK
   }
@@ -634,10 +631,9 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
     }
 
     if (columns.length == 0) {
-      // Dataset is genuinely empty: record the checked version only when it changed to avoid
-      // redundant metadata writes. Declared tables are excluded because their lance.declared flag
-      // is the authoritative "not yet written" signal.
-      if (!declaredOnly && isDatasetVersionChanged(table, datasetVersion)) {
+      // An overwrite can replace the location while we inspect the dataset. Even at the same
+      // version, alter needs the store's current table before choosing which dataset to modify.
+      if (!declaredOnly && (forAlter || isDatasetVersionChanged(table, datasetVersion))) {
         return recordCheckedEmptyVersion(observed, storageOptions, datasetVersion);
       }
       return table;

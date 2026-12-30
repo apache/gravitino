@@ -1630,6 +1630,60 @@ public class TestLanceTableOperations {
     Assertions.assertEquals("9", storedTable.get().properties().get(LANCE_TABLE_VERSION));
   }
 
+  @ParameterizedTest(name = "versionCheck={0}")
+  @ValueSource(booleans = {false, true})
+  void testAlterRechecksEmptyTableAfterOverwrite(boolean versionCheck) throws Exception {
+    if (versionCheck) {
+      lanceTableOps.setCatalogProperties(Map.of(LANCE_SCHEMA_REFRESH_MODE, "version-check"));
+    }
+    NameIdentifier ident = NameIdentifier.of("schema", "table");
+    String original = tempDir.resolve("original").toString();
+    String replacement = tempDir.resolve("replacement").toString();
+    var stored = stubEmptyDataset(ident, original);
+
+    // A peer overwrites the table after alter reads its location but before it checks the schema.
+    Mockito.doAnswer(
+            invocation -> {
+              lanceTableOps.createTable(
+                  ident,
+                  new Column[0],
+                  null,
+                  Map.of(
+                      Table.PROPERTY_TABLE_FORMAT,
+                      "lance",
+                      Table.PROPERTY_LOCATION,
+                      replacement,
+                      LANCE_CREATION_MODE,
+                      "OVERWRITE"),
+                  new Transform[0],
+                  null,
+                  new SortOrder[0],
+                  new Index[0]);
+              return invocation.callRealMethod();
+            })
+        .doCallRealMethod()
+        .when(lanceTableOps)
+        .openDataset(original, Map.of());
+
+    Table altered =
+        PrincipalUtils.doAs(
+            new UserPrincipal("tester"),
+            () ->
+                lanceTableOps.alterTable(
+                    ident, TableChange.addColumn(new String[] {"extra"}, Types.StringType.get())));
+
+    Assertions.assertEquals(replacement, altered.properties().get(Table.PROPERTY_LOCATION));
+    Assertions.assertEquals("extra", stored.get().columns().get(0).name());
+    try (Dataset old = Dataset.open().uri(original).build();
+        Dataset current = Dataset.open().uri(replacement).build()) {
+      Assertions.assertTrue(
+          old.getSchema().getFields().isEmpty(), "Alter modified the original dataset");
+      Assertions.assertEquals("extra", current.getSchema().getFields().get(0).getName());
+      Assertions.assertEquals(
+          String.valueOf(current.version()), stored.get().properties().get(LANCE_TABLE_VERSION));
+    }
+  }
+
   @ParameterizedTest(name = "recordedVersion={0}")
   @ValueSource(booleans = {false, true})
   public void testAlterTableHydratesRegisteredSchemaBeforeRecordingVersion(boolean recordedVersion)
@@ -2295,8 +2349,36 @@ public class TestLanceTableOperations {
     Assertions.assertEquals(0, loaded.columns().length);
     Assertions.assertEquals("3", loaded.properties().get(LANCE_TABLE_VERSION));
     verify(lanceTableOps).openDataset(location, Map.of());
+    verify(dataset).getSchema();
+    verify(dataset).close();
     verify(store, never())
         .update(eq(ident), eq(TableEntity.class), eq(Entity.EntityType.TABLE), any());
+  }
+
+  @Test
+  void testEmptyDatasetGainsColumnsExternally() throws Exception {
+    NameIdentifier ident = NameIdentifier.of("schema", "table");
+    String location = tempDir.resolve("external-add").toString();
+    var stored = stubEmptyDataset(ident, location);
+    Assertions.assertEquals(0, lanceTableOps.loadTable(ident).columns().length);
+
+    String version;
+    try (Dataset writer = Dataset.open().uri(location).build()) {
+      writer.addColumns(List.of(Field.nullable("added", new ArrowType.Utf8())));
+      version = String.valueOf(writer.version());
+    }
+
+    Table repaired =
+        PrincipalUtils.doAs(new UserPrincipal("tester"), () -> lanceTableOps.loadTable(ident));
+    Assertions.assertEquals("added", repaired.columns()[0].name());
+    Assertions.assertEquals(version, repaired.properties().get(LANCE_TABLE_VERSION));
+    Assertions.assertEquals("added", stored.get().columns().get(0).name());
+    Assertions.assertEquals(version, stored.get().properties().get(LANCE_TABLE_VERSION));
+
+    // Once columns are stored, an ordinary load no longer opens the dataset.
+    Assertions.assertEquals("added", lanceTableOps.loadTable(ident).columns()[0].name());
+    verify(lanceTableOps, Mockito.times(2)).openDataset(location, Map.of());
+    verify(store).update(eq(ident), eq(TableEntity.class), eq(Entity.EntityType.TABLE), any());
   }
 
   @Test
@@ -3160,6 +3242,27 @@ public class TestLanceTableOperations {
             "delta",
             Table.PROPERTY_EXTERNAL,
             "true"));
+  }
+
+  private AtomicReference<TableEntity> stubEmptyDataset(NameIdentifier ident, String location)
+      throws IOException {
+    try (Dataset dataset = lanceTableOps.createDataset(location, new Column[0], Map.of())) {
+      var stored =
+          new AtomicReference<>(
+              tableEntity(
+                  ident,
+                  List.of(),
+                  Map.of(
+                      Table.PROPERTY_LOCATION,
+                      location,
+                      LANCE_TABLE_VERSION,
+                      String.valueOf(dataset.version()),
+                      Table.PROPERTY_TABLE_FORMAT,
+                      "lance")));
+      stubMutableTable(ident, stored);
+      when(idGenerator.nextId()).thenReturn(11L);
+      return stored;
+    }
   }
 
   private void stubMutableTable(NameIdentifier ident, AtomicReference<TableEntity> storedTable)
