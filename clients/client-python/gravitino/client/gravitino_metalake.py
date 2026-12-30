@@ -356,7 +356,7 @@ class GravitinoMetalake(
         self,
         name: str,
         catalog_type: Catalog.Type,
-        provider: str,
+        provider: Optional[str],
         comment: str,
         properties: Dict[str, str],
         secret_bindings: Mapping[str, SecretBinding] = _EMPTY_SECRET_BINDINGS,

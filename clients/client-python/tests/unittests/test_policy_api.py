@@ -162,6 +162,24 @@ class TestAccessControlContent(unittest.TestCase):
         self.assertEqual([], content.privileges())
         self.assertEqual([], content.applicable_roles())
 
+    def test_single_string_rejected(self) -> None:
+        for roles in ("analyst", "", b"analyst", bytearray(b"analyst")):
+            with self.assertRaisesRegex(
+                IllegalArgumentException, "applicableRoles must be a list"
+            ):
+                AccessControlContent([Privilege.Name.SELECT_TABLE], roles)
+        for privileges in ("SELECT_TABLE", b"SELECT_TABLE"):
+            with self.assertRaisesRegex(
+                IllegalArgumentException, "privileges must be a list"
+            ):
+                AccessControlContent(privileges, ["analyst"])
+
+    def test_tuple_inputs_accepted(self) -> None:
+        content = AccessControlContent((Privilege.Name.SELECT_TABLE,), ("analyst",))
+        self.assertEqual([Privilege.Name.SELECT_TABLE], content.privileges())
+        self.assertEqual(["analyst"], content.applicable_roles())
+        content.validate()
+
 
 class TestIcebergDataCompactionContent(unittest.TestCase):
     def test_defaults(self) -> None:
