@@ -39,6 +39,44 @@ from gravitino.exceptions.handlers.rest_error_handler import REST_ERROR_HANDLER
 from gravitino.utils.http_client import HTTPClient
 
 
+class _RedirectHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):  # pylint: disable=redefined-builtin
+        pass
+
+    def _handle(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", self.server.redirect_to)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/redirect-file":
+            self.send_response(302)
+            self.send_header("Location", "file:///private-location")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/not-modified":
+            self.send_response(304)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/landing":
+            self.server.target_requests.append(
+                (self.command, self.headers.get("Authorization"), body)
+            )
+        payload = b'{"ok":true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    do_GET = _handle
+    do_POST = _handle
+
+
 class TestHTTPClientErrors(unittest.TestCase):
     @staticmethod
     def _error(body):
@@ -274,48 +312,11 @@ class TestHTTPClientErrors(unittest.TestCase):
 
     def test_redirect_is_not_followed(self):
         target_requests = []
-        redirect_to = []
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, format, *args):  # pylint: disable=redefined-builtin
-                pass
-
-            def _handle(self):
-                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-                if self.path == "/redirect":
-                    self.send_response(302)
-                    self.send_header("Location", redirect_to[0])
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                if self.path == "/redirect-file":
-                    self.send_response(302)
-                    self.send_header("Location", "file:///private-location")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                if self.path == "/not-modified":
-                    self.send_response(304)
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                if self.path == "/landing":
-                    target_requests.append(
-                        (self.command, self.headers.get("Authorization"), body)
-                    )
-                payload = b'{"ok":true}'
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-
-            do_GET = _handle
-            do_POST = _handle
-
-        target = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        source = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        redirect_to.append(f"http://127.0.0.1:{target.server_port}/landing")
+        target = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        source = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        for server in (target, source):
+            server.target_requests = target_requests
+            server.redirect_to = f"http://127.0.0.1:{target.server_port}/landing"
         threads = [
             threading.Thread(target=server.serve_forever, daemon=True)
             for server in (target, source)
