@@ -20,6 +20,7 @@
 package org.apache.gravitino.iceberg.service.dispatcher;
 
 import java.util.Optional;
+import javax.annotation.Nullable;
 import org.apache.gravitino.listener.api.event.IcebergRequestContext;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
@@ -44,6 +45,18 @@ import org.apache.iceberg.rest.responses.PlanTableScanResponse;
  * tables.
  */
 public interface IcebergTableOperationDispatcher {
+
+  /**
+   * Reads the current table UUID for registration cleanup.
+   *
+   * @param context the request context
+   * @param table the Iceberg identifier
+   * @return the table UUID, or null for legacy metadata without a UUID
+   */
+  @Nullable
+  default String tableUuid(IcebergRequestContext context, TableIdentifier table) {
+    return loadTable(context, table).tableMetadata().uuid();
+  }
 
   /**
    * Creates a new Iceberg table.

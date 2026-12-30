@@ -115,7 +115,6 @@ class PolicyContents:
 
     @staticmethod
     def iceberg_data_compaction(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-        min_data_file_mse: int | None = None,
         min_delete_file_number: int | None = None,
         data_file_mse_weight: int | None = None,
         delete_file_number_weight: int | None = None,
@@ -124,15 +123,17 @@ class PolicyContents:
         sort_order: str | None = None,
         rewrite_options: dict[str, str] | None = None,
         time_trigger: str | None = None,
+        time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
         job_options: dict[str, str] | None = None,
         updater_options: dict[str, str] | None = None,
+        target_file_size_bytes: int | None = None,
+        tolerance: float | None = None,
     ) -> IcebergDataCompactionContent:
         """Creates the content of an Iceberg data-compaction policy; unset
         arguments take the content class's documented defaults."""
         return IcebergDataCompactionContent(
-            min_data_file_mse,
             min_delete_file_number,
             data_file_mse_weight,
             delete_file_number_weight,
@@ -142,11 +143,14 @@ class PolicyContents:
             rewrite_options,
             PolicyExecutionSpec.of(
                 time_trigger,
+                time_zone,
                 commit_trigger,
                 min_interval_ms,
                 job_options,
                 updater_options,
             ),
+            target_file_size_bytes,
+            tolerance,
         )
 
     @staticmethod
@@ -156,6 +160,7 @@ class PolicyContents:
         dry_run: bool | None = None,
         prefix_listing: bool | None = None,
         time_trigger: str | None = None,
+        time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
         job_options: dict[str, str] | None = None,
@@ -170,6 +175,7 @@ class PolicyContents:
             prefix_listing,
             PolicyExecutionSpec.of(
                 time_trigger,
+                time_zone,
                 commit_trigger,
                 min_interval_ms,
                 job_options,
@@ -183,6 +189,7 @@ class PolicyContents:
         spec_id: int | None = None,
         use_caching: bool | None = None,
         time_trigger: str | None = None,
+        time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
         job_options: dict[str, str] | None = None,
@@ -196,6 +203,7 @@ class PolicyContents:
             use_caching,
             PolicyExecutionSpec.of(
                 time_trigger,
+                time_zone,
                 commit_trigger,
                 min_interval_ms,
                 job_options,
@@ -209,6 +217,7 @@ class PolicyContents:
         retain_last: int | None = None,
         stream_results: bool | None = None,
         time_trigger: str | None = None,
+        time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
         job_options: dict[str, str] | None = None,
@@ -222,6 +231,7 @@ class PolicyContents:
             stream_results,
             PolicyExecutionSpec.of(
                 time_trigger,
+                time_zone,
                 commit_trigger,
                 min_interval_ms,
                 job_options,

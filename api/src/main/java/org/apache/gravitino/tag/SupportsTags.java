@@ -81,9 +81,10 @@ public interface SupportsTags {
 
   /**
    * Associate tags with no value to the specific object. The tagsToAdd will be added to the object,
-   * and the tagsToRemove will be removed from the object. Missing tags are ignored, including tags
-   * dropped or renamed while the call runs. If the same tag is in both tagsToAdd and tagsToRemove,
-   * it will be ignored.
+   * and the tagsToRemove will be removed from the object. If any tag in tagsToAdd does not exist,
+   * including a tag dropped or renamed while the call runs, the call fails and nothing is changed.
+   * Missing tags in tagsToRemove are ignored. If the same tag is in both tagsToAdd and
+   * tagsToRemove, it will be ignored.
    *
    * <p>Adding a tag without a value when the object already has valued assignments for that tag is
    * a successful no-op: existing values are preserved, including for tags that require values. This
@@ -92,10 +93,11 @@ public interface SupportsTags {
    * @param tagsToAdd The array of tag names to be added to the object.
    * @param tagsToRemove The array of tag names to be removed from the object.
    * @return The array of tag names that are associated with the object.
+   * @throws NoSuchTagException If any tag in tagsToAdd does not exist.
    * @throws TagAlreadyAssociatedException If the association cannot be applied.
    */
   String[] associateTags(String[] tagsToAdd, String[] tagsToRemove)
-      throws TagAlreadyAssociatedException;
+      throws NoSuchTagException, TagAlreadyAssociatedException;
 
   /**
    * Associate tag values to the specific object.
@@ -111,13 +113,18 @@ public interface SupportsTags {
    * Adding a tag without a value to an existing valued assignment succeeds without changing its
    * values, including for tags that require values.
    *
+   * <p>If any tag in {@code tagsToAdd} does not exist, including a tag dropped or renamed while the
+   * call runs, the call fails and nothing is changed. Missing tags in {@code tagsToRemove} are
+   * ignored.
+   *
    * @param tagsToAdd The tag values to be added to the object.
    * @param tagsToRemove The tag values to be removed from the object.
    * @return The array of tag names that are associated with the object.
+   * @throws NoSuchTagException If any tag in tagsToAdd does not exist.
    * @throws TagAlreadyAssociatedException If the association cannot be applied.
    */
   default String[] associateTags(TagValue[] tagsToAdd, TagValue[] tagsToRemove)
-      throws TagAlreadyAssociatedException {
+      throws NoSuchTagException, TagAlreadyAssociatedException {
     throw new UnsupportedOperationException(
         "The associateTags(TagValue[], TagValue[]) method is not supported.");
   }

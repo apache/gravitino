@@ -127,7 +127,7 @@ class TestPolicyExpandReconciler extends TestJDBCBackend {
     PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
     PolicyExpandClient reader = PolicyExpandClient.forReads(entityStoreDataSource());
     SessionUtils.doMultipleWithCommit(
-        () -> writer.scheduleAt(policy.id(), PolicyExpandClient.nextExecution(LATER_CRON)));
+        () -> writer.scheduleAt(policy.id(), PolicyExpandClient.nextExecution(LATER_CRON, "UTC")));
     Instant staleDue = reader.scheduledExecutionTime(policy.id()).orElseThrow();
 
     new PolicyExpandReconciler(
@@ -161,7 +161,7 @@ class TestPolicyExpandReconciler extends TestJDBCBackend {
 
     PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
     SessionUtils.doMultipleWithCommit(
-        () -> writer.scheduleAt(7L, PolicyExpandClient.nextExecution(CRON)));
+        () -> writer.scheduleAt(7L, PolicyExpandClient.nextExecution(CRON, "UTC")));
     PolicyExpandClient reader = PolicyExpandClient.forReads(entityStoreDataSource());
     Assertions.assertTrue(reader.scheduledExecutionTime(7L).isPresent());
 
@@ -171,10 +171,42 @@ class TestPolicyExpandReconciler extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testReconcileRemovesExpandRowForEverySecondCron() {
+    PolicyEntity tooFrequent =
+        PolicyEntity.builder()
+            .withId(8L)
+            .withName("every-second")
+            .withNamespace(NamespaceUtil.ofPolicy("ml"))
+            .withPolicyType(Policy.BuiltInType.ICEBERG_COMPACTION)
+            .withContent(compaction("* * * * * ?"))
+            .withEnabled(true)
+            .withAuditInfo(AuditInfo.EMPTY)
+            .build();
+    BaseMetalake metalake = Mockito.mock(BaseMetalake.class);
+    Mockito.when(metalake.name()).thenReturn("ml");
+
+    MetalakeMetaService metalakes = Mockito.mock(MetalakeMetaService.class);
+    PolicyMetaService policies = Mockito.mock(PolicyMetaService.class);
+    Mockito.when(metalakes.listMetalakes()).thenReturn(List.of(metalake));
+    Mockito.when(policies.listPoliciesByNamespace(NamespaceUtil.ofPolicy("ml")))
+        .thenReturn(List.of(tooFrequent));
+
+    PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
+    SessionUtils.doMultipleWithCommit(
+        () -> writer.scheduleAt(8L, PolicyExpandClient.nextExecution(CRON, "UTC")));
+    PolicyExpandClient reader = PolicyExpandClient.forReads(entityStoreDataSource());
+    Assertions.assertTrue(reader.scheduledExecutionTime(8L).isPresent());
+
+    Assertions.assertDoesNotThrow(
+        () -> new PolicyExpandReconciler(writer, metalakes, policies).reconcileAll());
+    Assertions.assertTrue(reader.scheduledExecutionTime(8L).isEmpty());
+  }
+
+  @TestTemplate
   void testReconcileRemovesOrphanExpandRow() {
     PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
     SessionUtils.doMultipleWithCommit(
-        () -> writer.scheduleAt(99L, PolicyExpandClient.nextExecution(CRON)));
+        () -> writer.scheduleAt(99L, PolicyExpandClient.nextExecution(CRON, "UTC")));
     PolicyExpandClient reader = PolicyExpandClient.forReads(entityStoreDataSource());
     Assertions.assertTrue(reader.scheduledExecutionTime(99L).isPresent());
 
@@ -196,7 +228,8 @@ class TestPolicyExpandReconciler extends TestJDBCBackend {
 
   private static PolicyContent compaction(String timeTrigger) {
     return PolicyContents.icebergDataCompaction(
-        IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+        IcebergDataCompactionContent.DEFAULT_TOLERANCE,
         IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
         IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
         IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -205,6 +238,7 @@ class TestPolicyExpandReconciler extends TestJDBCBackend {
         IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
         IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS,
         timeTrigger,
+        timeTrigger == null ? null : "UTC",
         null,
         null,
         null,

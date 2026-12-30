@@ -50,7 +50,9 @@ public class ConfigServlet extends HttpServlet {
           OAuthConfig.PROVIDER,
           OAuthConfig.CLIENT_ID,
           OAuthConfig.AUTHORITY,
-          OAuthConfig.SCOPE);
+          OAuthConfig.SCOPE,
+          Configs.OAUTH_USER_ATTRIBUTES,
+          Configs.OAUTH_REQUEST_ATTRIBUTES);
 
   private static final ImmutableSet<ConfigEntry<?>> basicConfigEntries =
       ImmutableSet.of(

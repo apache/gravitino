@@ -767,12 +767,18 @@ public class DomainIT extends BaseIT {
     assertThrows(
         NoSuchTagException.class,
         () -> metalake.createDomain("missing-binding", null, null, "absent-tag", false));
+    BackingTagAlreadyBoundException bound =
+        assertThrows(
+            BackingTagAlreadyBoundException.class,
+            () ->
+                metalake.createDomain(
+                    "existing-binding", null, null, domain.backingTag().orElseThrow(), true));
+    assertTrue(bound.getMessage().contains("already backs domain " + domain.name()));
+    metalake.createTag("unbound-tag", null, Collections.emptyMap());
     assertThrows(
         TagAlreadyExistsException.class,
-        () ->
-            metalake.createDomain(
-                "existing-binding", null, null, domain.backingTag().orElseThrow(), true));
-    for (String name : List.of("missing-binding", "existing-binding", "orphan")) {
+        () -> metalake.createDomain("existing-tag", null, null, "unbound-tag", true));
+    for (String name : List.of("missing-binding", "existing-binding", "existing-tag", "orphan")) {
       assertThrows(NoSuchDomainException.class, () -> metalake.getDomain(name));
     }
     assertNotNull(metalake.getTag(domain.backingTag().orElseThrow()));

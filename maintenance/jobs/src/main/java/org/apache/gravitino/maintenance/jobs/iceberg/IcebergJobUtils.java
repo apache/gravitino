@@ -28,6 +28,7 @@ import java.time.DateTimeException;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,6 +40,7 @@ import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfigUtils;
 import org.apache.gravitino.maintenance.optimizer.common.util.IdentifierUtils;
+import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.IcebergSnapshotExpirationContent;
 import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
@@ -133,7 +135,7 @@ public final class IcebergJobUtils {
       List<String> requiredLines,
       List<String> optionalLines,
       List<String> exampleLines) {
-    Preconditions.checkArgument(jobSimpleName != null && !jobSimpleName.isEmpty(), "jobSimpleName");
+    Preconditions.checkArgument(StringUtils.isNotEmpty(jobSimpleName), "jobSimpleName");
     Preconditions.checkNotNull(requiredLines, "requiredLines");
     Preconditions.checkNotNull(optionalLines, "optionalLines");
     Preconditions.checkNotNull(exampleLines, "exampleLines");
@@ -354,7 +356,7 @@ public final class IcebergJobUtils {
         if (i + 1 < args.length && !args[i + 1].startsWith("--")) {
           String value = args[i + 1];
           // Only add non-empty values
-          if (value != null && !value.trim().isEmpty()) {
+          if (StringUtils.isNotBlank(value)) {
             argMap.put(key, value);
           }
           i++; // Skip the value in next iteration
@@ -397,7 +399,7 @@ public final class IcebergJobUtils {
         throw new IllegalArgumentException("Duplicate argument: " + flag);
       }
       String value = nullIfUnresolvedPlaceholder(args[i + 1].trim());
-      parsed.put(key, value == null || value.isEmpty() ? null : value);
+      parsed.put(key, StringUtils.isBlank(value) ? null : value);
     }
     for (String required : requiredArguments) {
       if (parsed.get(required) == null) {
@@ -417,6 +419,116 @@ public final class IcebergJobUtils {
   public static Map<String, String> parseCustomSparkConfigs(String sparkConfJson) {
     return filterCustomSparkConfigs(
         IcebergSparkConfigUtils.parseFlatJsonMap(sparkConfJson, "spark-conf"));
+  }
+
+  /**
+   * Parses the shared Iceberg rewrite/update-stats {@code --options} JSON map.
+   *
+   * <p>Both {@code builtin-iceberg-rewrite-data-files} and {@code builtin-iceberg-update-stats}
+   * receive the same compaction {@code rewriteOptions} bag through this argument. Parse errors name
+   * {@code --options}. Nested objects and arrays are rejected.
+   *
+   * @param optionsJson JSON string; {@code null} or empty yields an empty map
+   * @return option keys to values
+   */
+  public static Map<String, String> parseOptionsJson(@Nullable String optionsJson) {
+    return IcebergSparkConfigUtils.parseFlatJsonMap(optionsJson, "options");
+  }
+
+  /**
+   * Resolves the MSE target from shared {@code options}, falling back to the policy default.
+   *
+   * @param optionsJson rewrite/update-stats {@code options} JSON, or {@code null} when unset
+   * @return target file size in bytes
+   */
+  public static long resolveTargetFileSizeBytes(@Nullable String optionsJson) {
+    String resolved = nullIfUnresolvedPlaceholder(optionsJson);
+    if (StringUtils.isBlank(resolved)) {
+      return IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES;
+    }
+    return parseTargetFileSizeBytes(
+        parseOptionsJson(resolved).get(IcebergDataCompactionContent.TARGET_FILE_SIZE_OPTION));
+  }
+
+  /**
+   * Parses {@code target-file-size-bytes}. Blank values use the policy default.
+   *
+   * @param value option value, or {@code null} when unset
+   * @return target file size in bytes
+   */
+  public static long parseTargetFileSizeBytes(@Nullable String value) {
+    if (StringUtils.isBlank(value)) {
+      return IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES;
+    }
+    try {
+      long parsed = Long.parseLong(value.trim());
+      if (parsed <= 0) {
+        throw new IllegalArgumentException("target-file-size-bytes must be a positive long");
+      }
+      return parsed;
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException("target-file-size-bytes must be a positive long", e);
+    }
+  }
+
+  /**
+   * Resolves Iceberg {@code min-file-size-bytes} from shared {@code options}.
+   *
+   * <p>When the option is absent, uses Iceberg's default {@code 0.75 * target-file-size-bytes}.
+   *
+   * @param optionsJson rewrite/update-stats {@code options} JSON, or {@code null} when unset
+   * @return minimum file size selected for rewrite
+   */
+  public static long resolveMinFileSizeBytes(@Nullable String optionsJson) {
+    Map<String, String> options = parseResolvedOptions(optionsJson);
+    long targetFileSizeBytes =
+        parseTargetFileSizeBytes(options.get(IcebergDataCompactionContent.TARGET_FILE_SIZE_OPTION));
+    return parsePositiveLongOption(
+        options.get(IcebergDataCompactionContent.MIN_FILE_SIZE_BYTES_OPTION),
+        IcebergDataCompactionContent.defaultMinFileSizeBytes(targetFileSizeBytes),
+        IcebergDataCompactionContent.MIN_FILE_SIZE_BYTES_OPTION);
+  }
+
+  /**
+   * Resolves Iceberg {@code max-file-size-bytes} from shared {@code options}.
+   *
+   * <p>When the option is absent, uses Iceberg's default {@code 1.8 * target-file-size-bytes}.
+   *
+   * @param optionsJson rewrite/update-stats {@code options} JSON, or {@code null} when unset
+   * @return maximum file size selected for rewrite when exceeded
+   */
+  public static long resolveMaxFileSizeBytes(@Nullable String optionsJson) {
+    Map<String, String> options = parseResolvedOptions(optionsJson);
+    long targetFileSizeBytes =
+        parseTargetFileSizeBytes(options.get(IcebergDataCompactionContent.TARGET_FILE_SIZE_OPTION));
+    return parsePositiveLongOption(
+        options.get(IcebergDataCompactionContent.MAX_FILE_SIZE_BYTES_OPTION),
+        IcebergDataCompactionContent.defaultMaxFileSizeBytes(targetFileSizeBytes),
+        IcebergDataCompactionContent.MAX_FILE_SIZE_BYTES_OPTION);
+  }
+
+  private static Map<String, String> parseResolvedOptions(@Nullable String optionsJson) {
+    String resolved = nullIfUnresolvedPlaceholder(optionsJson);
+    if (StringUtils.isBlank(resolved)) {
+      return Collections.emptyMap();
+    }
+    return parseOptionsJson(resolved);
+  }
+
+  private static long parsePositiveLongOption(
+      @Nullable String value, long defaultValue, String optionName) {
+    if (StringUtils.isBlank(value)) {
+      return defaultValue;
+    }
+    try {
+      long parsed = Long.parseLong(value.trim());
+      if (parsed <= 0) {
+        throw new IllegalArgumentException(optionName + " must be a positive long");
+      }
+      return parsed;
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException(optionName + " must be a positive long", e);
+    }
   }
 
   /**
@@ -587,7 +699,7 @@ public final class IcebergJobUtils {
    * Clock#systemUTC()} in production.
    */
   public static String normalizeOlderThan(@Nullable String olderThan, Clock clock) {
-    if (olderThan == null || olderThan.trim().isEmpty()) {
+    if (StringUtils.isBlank(olderThan)) {
       return olderThan;
     }
     Preconditions.checkNotNull(clock, "clock");

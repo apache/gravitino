@@ -122,7 +122,8 @@ public interface DomainDispatcher {
    * @throws NoSuchMetalakeException If the metalake does not exist.
    * @throws DomainAlreadyExistsException If a domain with the same name exists.
    * @throws NoSuchTagException If the existing backing tag to bind does not exist.
-   * @throws TagAlreadyExistsException If the backing tag to create already exists.
+   * @throws TagAlreadyExistsException If the backing tag to create already exists and backs no
+   *     domain.
    * @throws BackingTagAlreadyBoundException If the binding conflicts with the backing tag of
    *     another domain.
    * @throws IllegalArgumentException If the backing tag is null, a value is given for a tag to
@@ -161,7 +162,8 @@ public interface DomainDispatcher {
    * @throws NoSuchDomainException If the parent does not exist.
    * @throws DomainAlreadyExistsException If a domain with the same name exists.
    * @throws NoSuchTagException If the existing backing tag to bind does not exist.
-   * @throws TagAlreadyExistsException If the backing tag to create already exists.
+   * @throws TagAlreadyExistsException If the backing tag to create already exists and backs no
+   *     domain.
    * @throws BackingTagAlreadyBoundException If the binding conflicts with the backing tag of
    *     another domain.
    * @throws IllegalArgumentException If the parent is the sub-domain itself or a sub-domain, the

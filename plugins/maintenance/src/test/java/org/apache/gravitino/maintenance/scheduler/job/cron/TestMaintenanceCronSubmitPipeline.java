@@ -56,6 +56,11 @@ class TestMaintenanceCronSubmitPipeline {
   private static final long CLAIM_TIMEOUT_MS = 60_000L;
   private static final String UPDATER =
       "{\"gravitino_uri\":\"http://localhost:8090\",\"metalake\":\"metalake\"}";
+  private static final String SPARK_CONF =
+      "{\"spark.sql.catalog.iceberg\":\"org.apache.iceberg.spark.SparkCatalog\","
+          + "\"spark.sql.catalog.iceberg.type\":\"rest\","
+          + "\"spark.sql.catalog.iceberg.uri\":\"http://localhost:9001/iceberg\","
+          + "\"spark.sql.catalog.iceberg.warehouse\":\"iceberg\"}";
 
   @Test
   void testEarlyExitsSkipClaimAndSubmit() {
@@ -72,7 +77,7 @@ class TestMaintenanceCronSubmitPipeline {
     pipeline((t, p) -> t == 11L, actions, mgr)
         .submit(MaintenanceTaskIds.forCronBatch(0L, POLICY_ID), batchSpec(10L, 11L));
 
-    verify(actions, never()).tryAcquireInFlight(anyLong(), anyLong(), anyLong());
+    verify(actions, never()).tryAcquireInFlight(anyLong(), anyLong(), anyString(), anyLong());
     verify(mgr, never()).submitAndBind(anyString(), anyMap(), anyList());
   }
 
@@ -80,7 +85,8 @@ class TestMaintenanceCronSubmitPipeline {
   void testLostClaimRaceSkipsSubmit() {
     MaintenanceJobManager mgr = mock(MaintenanceJobManager.class);
     TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
-    when(actions.tryAcquireInFlight(TABLE_ID, POLICY_ID, CLAIM_TIMEOUT_MS))
+    when(actions.tryAcquireInFlight(
+            TABLE_ID, POLICY_ID, "system_iceberg_compaction", CLAIM_TIMEOUT_MS))
         .thenReturn(Optional.empty());
     pipeline(false, actions, mgr).submit(INSTANCE, spec());
     verify(actions, never()).deleteClaims(anyList());
@@ -92,7 +98,8 @@ class TestMaintenanceCronSubmitPipeline {
     MaintenanceJobManager mgr = mock(MaintenanceJobManager.class);
     TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
     OccupancyClaim claim = new OccupancyClaim(8L, 2_000L);
-    when(actions.tryAcquireInFlight(TABLE_ID, POLICY_ID, CLAIM_TIMEOUT_MS))
+    when(actions.tryAcquireInFlight(
+            TABLE_ID, POLICY_ID, "system_iceberg_compaction", CLAIM_TIMEOUT_MS))
         .thenReturn(Optional.of(claim));
 
     Assertions.assertDoesNotThrow(
@@ -108,9 +115,11 @@ class TestMaintenanceCronSubmitPipeline {
     TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
     OccupancyClaim claimA = new OccupancyClaim(1L, 10L);
     OccupancyClaim claimB = new OccupancyClaim(2L, 20L);
-    when(actions.tryAcquireInFlight(10L, POLICY_ID, CLAIM_TIMEOUT_MS))
+    when(actions.tryAcquireInFlight(
+            10L, POLICY_ID, "system_iceberg_snapshot_expiration", CLAIM_TIMEOUT_MS))
         .thenReturn(Optional.of(claimA));
-    when(actions.tryAcquireInFlight(11L, POLICY_ID, CLAIM_TIMEOUT_MS))
+    when(actions.tryAcquireInFlight(
+            11L, POLICY_ID, "system_iceberg_snapshot_expiration", CLAIM_TIMEOUT_MS))
         .thenReturn(Optional.of(claimB));
 
     pipeline(false, actions, mgr)
@@ -137,9 +146,11 @@ class TestMaintenanceCronSubmitPipeline {
     MaintenanceJobManager mgr = mock(MaintenanceJobManager.class);
     when(mgr.submitAndBind(anyString(), anyMap(), anyList())).thenReturn(Optional.of(1L));
     TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
-    when(actions.tryAcquireInFlight(TABLE_ID, POLICY_ID, CLAIM_TIMEOUT_MS))
+    when(actions.tryAcquireInFlight(
+            TABLE_ID, POLICY_ID, "system_iceberg_snapshot_expiration", CLAIM_TIMEOUT_MS))
         .thenReturn(Optional.of(new OccupancyClaim(1L, 10L)));
-    when(actions.tryAcquireInFlight(peerTable, policyB, CLAIM_TIMEOUT_MS))
+    when(actions.tryAcquireInFlight(
+            peerTable, policyB, "system_iceberg_snapshot_expiration", CLAIM_TIMEOUT_MS))
         .thenReturn(Optional.of(new OccupancyClaim(2L, 20L)));
     MaintenanceJobSpec mixed = expireSpec(TABLE_ID, POLICY_ID, peerTable, policyB);
 
@@ -147,8 +158,12 @@ class TestMaintenanceCronSubmitPipeline {
     submit.submit(MaintenanceTaskIds.forCronBatch(0L, POLICY_ID), mixed);
     submit.submit(INSTANCE, mixed);
 
-    verify(actions, times(2)).tryAcquireInFlight(TABLE_ID, POLICY_ID, CLAIM_TIMEOUT_MS);
-    verify(actions, times(2)).tryAcquireInFlight(peerTable, policyB, CLAIM_TIMEOUT_MS);
+    verify(actions, times(2))
+        .tryAcquireInFlight(
+            TABLE_ID, POLICY_ID, "system_iceberg_snapshot_expiration", CLAIM_TIMEOUT_MS);
+    verify(actions, times(2))
+        .tryAcquireInFlight(
+            peerTable, policyB, "system_iceberg_snapshot_expiration", CLAIM_TIMEOUT_MS);
     verify(mgr, times(2)).submitAndBind(eq("metalake"), anyMap(), anyList());
   }
 
@@ -158,9 +173,11 @@ class TestMaintenanceCronSubmitPipeline {
     MaintenanceJobManager mgr = mock(MaintenanceJobManager.class);
     when(mgr.submitAndBind(anyString(), anyMap(), anyList())).thenReturn(Optional.of(1L));
     TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
-    when(actions.tryAcquireInFlight(TABLE_ID, POLICY_ID, CLAIM_TIMEOUT_MS))
+    when(actions.tryAcquireInFlight(
+            TABLE_ID, POLICY_ID, "system_iceberg_compaction", CLAIM_TIMEOUT_MS))
         .thenReturn(Optional.of(new OccupancyClaim(1L, 10L)));
-    when(actions.tryAcquireInFlight(TABLE_ID, policyB, CLAIM_TIMEOUT_MS))
+    when(actions.tryAcquireInFlight(
+            TABLE_ID, policyB, "system_iceberg_snapshot_expiration", CLAIM_TIMEOUT_MS))
         .thenReturn(Optional.of(new OccupancyClaim(2L, 20L)));
 
     Map<String, String> params =
@@ -176,14 +193,17 @@ class TestMaintenanceCronSubmitPipeline {
                     null,
                     new LinkedHashMap<>(params))),
             UPDATER,
-            null);
+            SPARK_CONF);
 
     // Instance targets the second policy; matching only tableId would wrongly see POLICY_ID first.
     pipeline(false, actions, mgr)
         .submit(MaintenanceTaskIds.forCronTable(TABLE_ID, policyB), sameTable);
 
-    verify(actions).tryAcquireInFlight(TABLE_ID, POLICY_ID, CLAIM_TIMEOUT_MS);
-    verify(actions).tryAcquireInFlight(TABLE_ID, policyB, CLAIM_TIMEOUT_MS);
+    verify(actions)
+        .tryAcquireInFlight(TABLE_ID, POLICY_ID, "system_iceberg_compaction", CLAIM_TIMEOUT_MS);
+    verify(actions)
+        .tryAcquireInFlight(
+            TABLE_ID, policyB, "system_iceberg_snapshot_expiration", CLAIM_TIMEOUT_MS);
     verify(mgr).submitAndBind(eq("metalake"), anyMap(), anyList());
   }
 
@@ -200,7 +220,7 @@ class TestMaintenanceCronSubmitPipeline {
             MaintenanceTaskIds.forCronBatch(0L, POLICY_ID),
             expireSpec(TABLE_ID, POLICY_ID, peerTable, policyB));
 
-    verify(actions, never()).tryAcquireInFlight(anyLong(), anyLong(), anyLong());
+    verify(actions, never()).tryAcquireInFlight(anyLong(), anyLong(), anyString(), anyLong());
     verify(mgr, never()).submitAndBind(anyString(), anyMap(), anyList());
   }
 
@@ -209,13 +229,19 @@ class TestMaintenanceCronSubmitPipeline {
     MaintenanceJobManager mgr = mock(MaintenanceJobManager.class);
     when(mgr.submitAndBind(anyString(), anyMap(), anyList())).thenReturn(Optional.of(1L));
     TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
-    when(actions.tryAcquireInFlight(TABLE_ID, POLICY_ID, CLAIM_TIMEOUT_MS))
+    when(actions.tryAcquireInFlight(
+            TABLE_ID, POLICY_ID, "system_iceberg_compaction", CLAIM_TIMEOUT_MS))
         .thenReturn(Optional.of(new OccupancyClaim(1L, 1L)));
 
     Map<String, String> params = new LinkedHashMap<>();
     params.put("strategy", "binpack");
     pipeline(false, actions, mgr)
-        .submit(INSTANCE, spec(params, "{\"spark.sql.catalog.iceberg.rest.auth.type\":\"basic\"}"));
+        .submit(
+            INSTANCE,
+            spec(
+                params,
+                SPARK_CONF.substring(0, SPARK_CONF.length() - 1)
+                    + ",\"spark.sql.catalog.iceberg.rest.auth.type\":\"basic\"}"));
 
     @SuppressWarnings("unchecked")
     ArgumentCaptor<Map<String, String>> confCaptor = ArgumentCaptor.forClass(Map.class);
@@ -261,7 +287,7 @@ class TestMaintenanceCronSubmitPipeline {
   }
 
   private static MaintenanceJobSpec spec() {
-    return spec(Map.of(), null);
+    return spec(Map.of(), SPARK_CONF);
   }
 
   private static MaintenanceJobSpec spec(Map<String, String> parameters, String sparkConf) {
@@ -283,7 +309,7 @@ class TestMaintenanceCronSubmitPipeline {
     return new MaintenanceJobSpec(
         List.of(expireTask(table1, policy1, "db.t1"), expireTask(table2, policy2, "db.t2")),
         UPDATER,
-        null);
+        SPARK_CONF);
   }
 
   private static Task expireTask(long tableId, long policyId, String identifier) {

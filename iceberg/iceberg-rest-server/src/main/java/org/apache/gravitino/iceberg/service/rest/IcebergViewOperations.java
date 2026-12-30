@@ -292,12 +292,18 @@ public class IcebergViewOperations {
   @ResponseMetered(name = "drop-view", absolute = true)
   @AuthorizationExpression(
       expression = AuthorizationExpressionConstants.ICEBERG_VIEW_OWNER_AUTHORIZATION_EXPRESSION,
+      allowCheckExistence =
+          AuthorizationExpressionConstants.ICEBERG_CREATE_VIEW_AUTHORIZATION_EXPRESSION,
       accessMetadataType = MetadataObject.Type.VIEW)
   public Response dropView(
       @AuthorizationMetadata(type = Entity.EntityType.CATALOG) @PathParam("prefix") String prefix,
       @AuthorizationMetadata(type = EntityType.SCHEMA) @Encoded() @PathParam("namespace")
           String namespace,
-      @AuthorizationMetadata(type = EntityType.VIEW) @Encoded() @PathParam("view") String view,
+      @IcebergAuthorizationMetadata(type = RequestType.DROP_VIEW)
+          @AuthorizationMetadata(type = EntityType.VIEW)
+          @Encoded()
+          @PathParam("view")
+          String view,
       @HeaderParam(IcebergIdempotencyManager.IDEMPOTENCY_KEY) String idempotencyKey,
       @Context UriInfo uriInfo) {
     return idempotencyManager.replayOrExecute(

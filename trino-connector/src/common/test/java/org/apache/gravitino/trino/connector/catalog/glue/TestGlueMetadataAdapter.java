@@ -34,6 +34,7 @@ import io.trino.spi.connector.SchemaTableName;
 import io.trino.spi.session.PropertyMetadata;
 import io.trino.spi.type.BigintType;
 import io.trino.spi.type.TimestampType;
+import io.trino.spi.type.TinyintType;
 import io.trino.spi.type.VarcharType;
 import java.time.Instant;
 import java.util.HashMap;
@@ -346,6 +347,24 @@ class TestGlueMetadataAdapter {
   }
 
   @Test
+  void testCreateAvroTableTinyintFollowsTableFormat() {
+    TrinoException e =
+        assertThrows(
+            TrinoException.class,
+            () -> adapter.createTable(tinyintTable(Map.of("format", "AVRO"))));
+    assertEquals(
+        "Column 'a' is tinyint, which is not supported by Avro. Use integer instead.",
+        e.getMessage());
+
+    // The Hive check does not apply to Iceberg tables, set by the statement or by the catalog.
+    ConnectorTableMetadata iceberg = tinyintTable(Map.of("type", "ICEBERG", "format", "AVRO"));
+    assertEquals(1, adapter.createTable(iceberg).getColumns().size());
+    GlueMetadataAdapter icebergDefault = new GlueMetadataAdapter(ImmutableList.of(), "iceberg");
+    ConnectorTableMetadata defaultType = tinyintTable(Map.of("format", "AVRO"));
+    assertEquals(1, icebergDefault.createTable(defaultType).getColumns().size());
+  }
+
+  @Test
   void testCheckColumnTypeFollowsTableFormat() {
     GravitinoTable hiveTable = existingTable(Map.of("table_type", "EXTERNAL_TABLE"));
     GravitinoTable icebergTable = existingTable(Map.of("table_type", "ICEBERG"));
@@ -525,6 +544,14 @@ class TestGlueMetadataAdapter {
         new SchemaTableName("db", "tbl"),
         ImmutableList.of(
             ColumnMetadata.builder().setName("ts").setType(TimestampType.TIMESTAMP_MICROS).build()),
+        new HashMap<>(properties));
+  }
+
+  private static ConnectorTableMetadata tinyintTable(Map<String, Object> properties) {
+    return new ConnectorTableMetadata(
+        new SchemaTableName("db", "tbl"),
+        ImmutableList.of(
+            ColumnMetadata.builder().setName("a").setType(TinyintType.TINYINT).build()),
         new HashMap<>(properties));
   }
 

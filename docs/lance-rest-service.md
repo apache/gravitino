@@ -15,7 +15,7 @@ import TabItem from '@theme/TabItem';
 
 The Lance REST service provides a RESTful interface for managing Lance datasets through HTTP endpoints. It enables seamless interaction with Lance datasets for data operations and metadata management.
 
-The service implements the [Lance REST API specification](https://docs.lancedb.com/api-reference/introduction). For detailed specification documentation, see the [official Lance REST documentation](https://lance.org/format/namespace/rest/catalog-spec/).
+The service implements the [Lance REST API specification](https://lance.org/format/catalog/rest/). For detailed specification documentation, see the [official Lance REST documentation](https://lance.org/format/catalog/rest/).
 
 ### About Lance
 
@@ -80,9 +80,9 @@ The Lance REST service provides comprehensive support for namespace management a
 | TableExists       | Check whether a table exists                                              | POST        | `/lance/v1/table/{id}/exists`         |
 | RegisterTable     | Register an existing Lance table to a namespace                           | POST        | `/lance/v1/table/{id}/register`       |
 | DeregisterTable   | Unregister a table from a namespace (metadata only, data remains)         | POST        | `/lance/v1/table/{id}/deregister`     |
-| DeclareTable      | Declare a table and store the metadata without touching lance table data. | POST        | `/lance/v1/table/{id}/declare`        |
+| DeclareTable      | Check the location and declare a table without writing a Lance dataset    | POST        | `/lance/v1/table/{id}/declare`        |
 
-More details, refer to the [Lance REST API specification](https://lance.org/format/namespace/rest/catalog-spec/)
+More details, refer to the [Lance REST API specification](https://lance.org/format/catalog/rest/)
 
 ### Operation Details
 
@@ -106,6 +106,15 @@ canonical form.
 - Use `DropTable` explicitly to delete a table's data; namespace deletion is not a storage purge
 
 #### Table Operations
+
+Before `DeclareTable` stores catalog metadata, the server's Lance session performs a read-only
+check for a dataset at the target location. The server needs read access through the configured
+storage options even if the client can access the location with its own credentials. If the
+server cannot verify that the dataset is absent, the declaration fails.
+
+If a Lance dataset already exists, `DeclareTable` returns HTTP 409 (Conflict). Use `RegisterTable`
+to register that dataset, or choose a new location. A successful declaration creates only
+catalog metadata. It does not create the directory or write a dataset.
 
 **RegisterTable vs CreateTable**:
 - **RegisterTable**: Links existing Lance datasets into Gravitino catalog without data movement
@@ -136,10 +145,14 @@ created, declared or registered through Lance REST are external, so this default
 Use `DeregisterTable` to remove their metadata while retaining their data.
 
 A catalog administrator can set `lance.allow-external-table-purge=true` on the `lakehouse-generic`
-catalog to permit physical deletion. This catalog-only setting also applies to create `OVERWRITE`
-when it replaces an existing external table. A table property or request header cannot enable it.
-Existing catalogs must explicitly opt in to retain their previous destructive drop/overwrite behavior.
-Enabling it permits deletion at caller-supplied locations; it does not verify storage ownership or
+catalog to permit physical deletion via `DropTable` / `purgeTable`. A table property or request
+header cannot enable it. Create `OVERWRITE` does not delete the original dataset and does not
+require this setting: supply a fresh location, and Gravitino writes the replacement there and
+switches the table metadata only if the original table is unchanged. The original dataset remains
+available for recovery. See [Lance overwrite and recovery](./lakehouse-generic-lance-table.md) for
+retry and cleanup guidance.
+
+Enabling external purge permits deletion at caller-supplied locations. It does not verify storage ownership or
 provide isolation between tables. Enable it only when table owners are trusted to delete data at
 locations they can register. Underlying storage permissions still apply.
 

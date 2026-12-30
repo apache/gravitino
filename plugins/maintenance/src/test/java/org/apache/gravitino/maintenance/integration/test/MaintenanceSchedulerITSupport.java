@@ -89,7 +89,8 @@ final class MaintenanceSchedulerITSupport {
         "maintenance scheduler IT policy",
         true,
         PolicyContents.icebergDataCompaction(
-            IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+            IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+            IcebergDataCompactionContent.DEFAULT_TOLERANCE,
             IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
             IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
             IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -98,9 +99,18 @@ final class MaintenanceSchedulerITSupport {
             IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
             Map.of(),
             timeTrigger,
+            timeTrigger == null ? null : "UTC",
             commitTrigger,
             /* minIntervalMs= */ null,
-            Map.of("spark_executor_memory", "2g"),
+            Map.of(
+                "spark_executor_memory",
+                "2g",
+                "catalog_type",
+                "rest",
+                "catalog_uri",
+                "http://127.0.0.1:9001/iceberg",
+                "warehouse_location",
+                catalogName),
             Map.of()));
     metalake.addPolicyForTag(tagName, policyName, AllValuesSelector.get());
 

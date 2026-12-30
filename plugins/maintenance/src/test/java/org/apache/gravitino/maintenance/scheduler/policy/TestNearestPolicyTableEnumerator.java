@@ -383,7 +383,8 @@ class TestNearestPolicyTableEnumerator {
         .withEnabled(true)
         .withContent(
             PolicyContents.icebergDataCompaction(
-                IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                 IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                 IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                 IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -392,6 +393,7 @@ class TestNearestPolicyTableEnumerator {
                 IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
                 null,
                 "0 0 2 * * ?",
+                "UTC",
                 null,
                 null,
                 null,

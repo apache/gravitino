@@ -187,7 +187,7 @@ public class CatalogConnectorMetadataAdapter {
    * @param gravitinoTable the Gravitino table
    * @return the Trino columns of the table
    */
-  protected List<ColumnMetadata> getColumnMetadataList(GravitinoTable gravitinoTable) {
+  public List<ColumnMetadata> getColumnMetadataList(GravitinoTable gravitinoTable) {
     List<ColumnMetadata> columns = new ArrayList<>();
     for (GravitinoColumn column : gravitinoTable.getColumns()) {
       try {
@@ -458,6 +458,20 @@ public class CatalogConnectorMetadataAdapter {
    */
   public Map<String, String> toGravitinoTableProperties(Map<String, Object> properties) {
     return removeUnsetProperties(properties);
+  }
+
+  /**
+   * Converts the properties supplied by ALTER TABLE SET PROPERTIES.
+   *
+   * @param properties the requested updates, with an empty value for a reset
+   * @return the property updates to apply to the Gravitino table
+   */
+  public Map<String, String> toGravitinoTablePropertyUpdates(
+      Map<String, Optional<Object>> properties) {
+    return toGravitinoTableProperties(
+        properties.entrySet().stream()
+            .filter(e -> e.getValue().isPresent())
+            .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().get())));
   }
 
   /**

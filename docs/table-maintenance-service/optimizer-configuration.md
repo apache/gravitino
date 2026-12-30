@@ -135,7 +135,10 @@ gravitino.maintenance.gravitinoAuth.oauthScope = openid profile email
 
 Open prefix for Spark jobs that talk to Iceberg REST: any non-empty suffix under the prefix is
 stripped and overlaid onto `jobOptions`. Prefer Iceberg catalog properties (`rest.auth.*`, and
-related OAuth keys such as `credential` / `oauth2-server-uri` / `scope`).
+related OAuth keys such as `credential` / `oauth2-server-uri` / `scope`). Catalog connection
+settings (`type`, `uri`, `warehouse`) also belong here or in policy `jobOptions`. TMS does not
+infer them from the Gravitino catalog, and submit fails closed when any of the three is missing.
+For Gravitino IRC, set `warehouse` to the catalog name.
 
 Gravitino Iceberg REST (IRC) shares `gravitino.authenticators` with the Gravitino server
 (`simple`, `basic`, `oauth`, `kerberos`), but **IRC does not support Kerberos** (see
@@ -285,6 +288,7 @@ A direct job submission carries its own `jobConf`. This is `builtin-iceberg-upda
   "table_identifier": "db.t1",
   "update_mode": "all",
   "updater_options": "{\"gravitino_uri\":\"http://localhost:8090\",\"metalake\":\"test\",\"statistics_updater\":\"gravitino-statistics-updater\",\"metrics_updater\":\"gravitino-metrics-updater\",\"gravitino.optimizer.jdbcMetrics.jdbcUrl\":\"jdbc:postgresql://localhost:5432/optimizer\",\"gravitino.optimizer.jdbcMetrics.jdbcUser\":\"postgres\",\"gravitino.optimizer.jdbcMetrics.jdbcPassword\":\"postgres\",\"gravitino.optimizer.jdbcMetrics.jdbcDriver\":\"org.postgresql.Driver\",\"auth_type\":\"basic\",\"username\":\"admin\",\"password\":\"YourSecureGravitinoPassword\"}",
+  "options": "{\"target-file-size-bytes\":\"134217728\"}",
   "spark_conf": "{\"spark.hadoop.fs.defaultFS\":\"file:///\"}",
   "spark_master": "local[2]",
   "spark_executor_instances": "1",
@@ -357,7 +361,7 @@ Create a policy through `POST /api/metalakes/{metalake}/policies`:
 ```
 
 Associate the policy with a tag and attach that tag to the target table, schema, or catalog.
-Threshold fields (`minDataFileMse`, `minDeleteFileNumber`, `rewriteStrategy`, and related options)
+Threshold fields (`targetFileSizeBytes`, `tolerance`, `minDeleteFileNumber`, `rewriteStrategy`, and related options)
 are documented in [Iceberg Compaction Policy](../iceberg-compaction-policy.md). Use
 `submit-strategy-jobs --strategy-name iceberg_compaction_default`. Submission and verification
 examples are under [Rewrite Data Files](./optimizer-cli-reference.md#rewrite-data-files).
@@ -483,14 +487,17 @@ The adapter supplies `table_identifier`, `older_than`, `location`, and `dry_run`
   "content": {
     "olderThanDays": 3,
     "dryRun": true,
-    "timeTrigger": "0 0 3 * * ?"
+    "timeTrigger": "0 0 3 * * ?",
+    "timeZone": "UTC"
   }
 }
 ```
 
-Optional TMS peer fields on content (`timeTrigger`, `commitTrigger`, `minIntervalMs`, `jobOptions`,
-`updaterOptions`) are shared with other maintenance policy types. A policy may set at most one of
-`timeTrigger` or `commitTrigger=true`. `minIntervalMs` is allowed only with `commitTrigger=true`.
+Optional TMS peer fields on content (`timeTrigger`, `timeZone`, `commitTrigger`,
+`minIntervalMs`, `jobOptions`, `updaterOptions`) are shared with other maintenance policy types. A
+policy may set at most one of a non-blank `timeTrigger` or `commitTrigger=true`. `timeZone`
+is required with a non-blank `timeTrigger`. `minIntervalMs` is allowed only with `commitTrigger=true`.
+See [Time Trigger](./service.md#time-trigger).
 Orphan cleanup is timeTrigger-only (`commitTrigger=true` and therefore `minIntervalMs` are
 rejected). See [Iceberg compaction policy](../iceberg-compaction-policy.md),
 [Iceberg snapshot expiration policy](../iceberg-snapshot-expiration-policy.md), and

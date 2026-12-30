@@ -75,6 +75,12 @@ public interface PolicyContentDTO extends PolicyContent {
     String timeTrigger();
 
     /**
+     * @return optional IANA time zone, or {@code null} when unset
+     */
+    @Nullable
+    String timeZone();
+
+    /**
      * @return {@code true}/{@code false} when explicitly set, or {@code null} when unset
      */
     @Nullable
@@ -102,7 +108,12 @@ public interface PolicyContentDTO extends PolicyContent {
     @JsonIgnore
     default PolicyExecutionSpec executionSpec() {
       return PolicyExecutionSpec.of(
-          timeTrigger(), commitTrigger(), minIntervalMs(), jobOptions(), updaterOptions());
+          timeTrigger(),
+          timeZone(),
+          commitTrigger(),
+          minIntervalMs(),
+          jobOptions(),
+          updaterOptions());
     }
 
     /**
@@ -133,6 +144,24 @@ public interface PolicyContentDTO extends PolicyContent {
         return context.reportInputMismatch(Long.class, "Value must be a 64-bit integer");
       }
       return parser.getLongValue();
+    }
+  }
+
+  /**
+   * Reads a floating-point number without silently coercing strings or booleans.
+   *
+   * <p>Used by Iceberg compaction {@code tolerance}, which accepts both integer and fractional JSON
+   * numbers.
+   */
+  class StrictDoubleDeserializer extends JsonDeserializer<Double> {
+    @Override
+    public Double deserialize(JsonParser parser, DeserializationContext context)
+        throws IOException {
+      if (parser.hasToken(JsonToken.VALUE_NUMBER_INT)
+          || parser.hasToken(JsonToken.VALUE_NUMBER_FLOAT)) {
+        return parser.getDoubleValue();
+      }
+      return context.reportInputMismatch(Double.class, "Value must be a number");
     }
   }
 
@@ -258,9 +287,15 @@ public interface PolicyContentDTO extends PolicyContent {
   @AllArgsConstructor(access = lombok.AccessLevel.PRIVATE)
   class IcebergCompactionContentDTO implements PolicyContentDTO, ExecutionPeersDTO {
 
-    @JsonProperty("minDataFileMse")
+    @JsonProperty("targetFileSizeBytes")
     @JsonDeserialize(using = StrictLongDeserializer.class)
-    private Long minDataFileMse;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Long targetFileSizeBytes;
+
+    @JsonProperty("tolerance")
+    @JsonDeserialize(using = StrictDoubleDeserializer.class)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Double tolerance;
 
     @JsonProperty("minDeleteFileNumber")
     @JsonDeserialize(using = StrictLongDeserializer.class)
@@ -299,6 +334,13 @@ public interface PolicyContentDTO extends PolicyContent {
 
     @EqualsAndHashCode.Exclude
     @Nullable
+    @JsonProperty("timeZone")
+    @JsonDeserialize(using = StrictStringDeserializer.class)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String timeZone;
+
+    @EqualsAndHashCode.Exclude
+    @Nullable
     @JsonProperty("commitTrigger")
     @JsonDeserialize(using = StrictBooleanDeserializer.class)
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -327,14 +369,23 @@ public interface PolicyContentDTO extends PolicyContent {
     private IcebergCompactionContentDTO() {}
 
     /**
-     * Returns the minimum threshold for custom-data-file-mse metric.
+     * Returns the compaction target file size in bytes.
      *
-     * @return minimum data file MSE threshold
+     * @return target file size in bytes
      */
-    public Long minDataFileMse() {
-      return minDataFileMse == null
-          ? IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE
-          : minDataFileMse;
+    public Long targetFileSizeBytes() {
+      return targetFileSizeBytes == null
+          ? IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES
+          : targetFileSizeBytes;
+    }
+
+    /**
+     * Returns the MSE tolerance as a fraction of {@link #targetFileSizeBytes()}.
+     *
+     * @return tolerance ratio
+     */
+    public Double tolerance() {
+      return tolerance == null ? IcebergDataCompactionContent.DEFAULT_TOLERANCE : tolerance;
     }
 
     /**
@@ -407,13 +458,19 @@ public interface PolicyContentDTO extends PolicyContent {
      * @return rewrite options map
      */
     public Map<String, String> rewriteOptions() {
-      return IcebergDataCompactionContent.normalizeRewriteOptions(rewriteOptions);
+      return ((IcebergDataCompactionContent) toDomainContent()).rewriteOptions();
     }
 
     @Override
     @Nullable
     public String timeTrigger() {
       return timeTrigger;
+    }
+
+    @Override
+    @Nullable
+    public String timeZone() {
+      return timeZone;
     }
 
     @Override
@@ -441,7 +498,7 @@ public interface PolicyContentDTO extends PolicyContent {
     @EqualsAndHashCode.Include
     private PolicyExecutionSpec executionSpecForEquals() {
       return PolicyExecutionSpec.of(
-          timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
+          timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
     }
 
     @Override
@@ -471,15 +528,17 @@ public interface PolicyContentDTO extends PolicyContent {
     public PolicyContent toDomainContent() {
       PolicyExecutionSpec spec = executionSpec();
       return PolicyContents.icebergDataCompaction(
-          minDataFileMse(),
+          targetFileSizeBytes,
+          tolerance,
           minDeleteFileNumber(),
           dataFileMseWeight(),
           deleteFileNumberWeight(),
           maxPartitionNum(),
           rewriteStrategy(),
           sortOrder(),
-          rewriteOptions(),
+          rewriteOptions,
           spec.timeTrigger(),
+          spec.timeZone(),
           spec.commitTrigger(),
           spec.minIntervalMs(),
           spec.jobOptions(),
@@ -498,6 +557,7 @@ public interface PolicyContentDTO extends PolicyContent {
           return this;
         }
         this.timeTrigger = executionSpec.timeTrigger();
+        this.timeZone = executionSpec.timeZone();
         this.commitTrigger = executionSpec.commitTrigger();
         this.minIntervalMs = executionSpec.minIntervalMs();
         this.jobOptions =
@@ -543,6 +603,13 @@ public interface PolicyContentDTO extends PolicyContent {
     @JsonDeserialize(using = StrictStringDeserializer.class)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String timeTrigger;
+
+    @EqualsAndHashCode.Exclude
+    @Nullable
+    @JsonProperty("timeZone")
+    @JsonDeserialize(using = StrictStringDeserializer.class)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String timeZone;
 
     @EqualsAndHashCode.Exclude
     @Nullable
@@ -612,6 +679,12 @@ public interface PolicyContentDTO extends PolicyContent {
 
     @Override
     @Nullable
+    public String timeZone() {
+      return timeZone;
+    }
+
+    @Override
+    @Nullable
     public Boolean commitTrigger() {
       return commitTrigger;
     }
@@ -635,7 +708,7 @@ public interface PolicyContentDTO extends PolicyContent {
     @EqualsAndHashCode.Include
     private PolicyExecutionSpec executionSpecForEquals() {
       return PolicyExecutionSpec.of(
-          timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
+          timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
     }
 
     @Override
@@ -673,6 +746,7 @@ public interface PolicyContentDTO extends PolicyContent {
           dryRun(),
           prefixListing(),
           spec.timeTrigger(),
+          spec.timeZone(),
           spec.commitTrigger(),
           spec.minIntervalMs(),
           spec.jobOptions(),
@@ -691,6 +765,7 @@ public interface PolicyContentDTO extends PolicyContent {
           return this;
         }
         this.timeTrigger = executionSpec.timeTrigger();
+        this.timeZone = executionSpec.timeZone();
         this.commitTrigger = executionSpec.commitTrigger();
         this.minIntervalMs = executionSpec.minIntervalMs();
         this.jobOptions =
@@ -730,6 +805,13 @@ public interface PolicyContentDTO extends PolicyContent {
     @JsonDeserialize(using = StrictStringDeserializer.class)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String timeTrigger;
+
+    @EqualsAndHashCode.Exclude
+    @Nullable
+    @JsonProperty("timeZone")
+    @JsonDeserialize(using = StrictStringDeserializer.class)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String timeZone;
 
     @EqualsAndHashCode.Exclude
     @Nullable
@@ -807,6 +889,12 @@ public interface PolicyContentDTO extends PolicyContent {
 
     @Override
     @Nullable
+    public String timeZone() {
+      return timeZone;
+    }
+
+    @Override
+    @Nullable
     public Boolean commitTrigger() {
       return commitTrigger;
     }
@@ -830,7 +918,7 @@ public interface PolicyContentDTO extends PolicyContent {
     @EqualsAndHashCode.Include
     private PolicyExecutionSpec executionSpecForEquals() {
       return PolicyExecutionSpec.of(
-          timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
+          timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
     }
 
     @Override
@@ -864,6 +952,7 @@ public interface PolicyContentDTO extends PolicyContent {
           specId(),
           useCaching(),
           spec.timeTrigger(),
+          spec.timeZone(),
           spec.commitTrigger(),
           spec.minIntervalMs(),
           spec.jobOptions(),
@@ -882,6 +971,7 @@ public interface PolicyContentDTO extends PolicyContent {
           return this;
         }
         this.timeTrigger = executionSpec.timeTrigger();
+        this.timeZone = executionSpec.timeZone();
         this.commitTrigger = executionSpec.commitTrigger();
         this.minIntervalMs = executionSpec.minIntervalMs();
         this.jobOptions =
@@ -926,6 +1016,13 @@ public interface PolicyContentDTO extends PolicyContent {
     @JsonDeserialize(using = StrictStringDeserializer.class)
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String timeTrigger;
+
+    @EqualsAndHashCode.Exclude
+    @Nullable
+    @JsonProperty("timeZone")
+    @JsonDeserialize(using = StrictStringDeserializer.class)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String timeZone;
 
     @EqualsAndHashCode.Exclude
     @Nullable
@@ -988,6 +1085,12 @@ public interface PolicyContentDTO extends PolicyContent {
 
     @Override
     @Nullable
+    public String timeZone() {
+      return timeZone;
+    }
+
+    @Override
+    @Nullable
     public Boolean commitTrigger() {
       return commitTrigger;
     }
@@ -1011,7 +1114,7 @@ public interface PolicyContentDTO extends PolicyContent {
     @EqualsAndHashCode.Include
     private PolicyExecutionSpec executionSpecForEquals() {
       return PolicyExecutionSpec.of(
-          timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
+          timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
     }
 
     @Override
@@ -1045,6 +1148,7 @@ public interface PolicyContentDTO extends PolicyContent {
           retainLast(),
           streamResults(),
           spec.timeTrigger(),
+          spec.timeZone(),
           spec.commitTrigger(),
           spec.minIntervalMs(),
           spec.jobOptions(),
@@ -1063,6 +1167,7 @@ public interface PolicyContentDTO extends PolicyContent {
           return this;
         }
         this.timeTrigger = executionSpec.timeTrigger();
+        this.timeZone = executionSpec.timeZone();
         this.commitTrigger = executionSpec.commitTrigger();
         this.minIntervalMs = executionSpec.minIntervalMs();
         this.jobOptions =

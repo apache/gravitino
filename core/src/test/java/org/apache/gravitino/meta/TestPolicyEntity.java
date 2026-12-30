@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.util.Map;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyContent;
 import org.apache.gravitino.policy.PolicyContents;
@@ -126,7 +127,10 @@ public class TestPolicyEntity {
 
     PolicyContent icebergCompactionContent =
         PolicyContents.icebergDataCompaction(
-            1000L, 1L, Map.of("target-file-size-bytes", "1048576"));
+            1048576L,
+            IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+            1L,
+            Map.of("target-file-size-bytes", "1048576"));
     Assertions.assertDoesNotThrow(
         () ->
             PolicyEntity.builder()

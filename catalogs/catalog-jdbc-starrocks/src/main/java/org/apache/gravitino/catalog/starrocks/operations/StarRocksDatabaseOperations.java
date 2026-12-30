@@ -98,6 +98,13 @@ public class StarRocksDatabaseOperations extends JdbcDatabaseOperations {
   }
 
   @Override
+  protected IllegalArgumentException unsupportedSchemaComment(String databaseName) {
+    return new IllegalArgumentException(
+        "StarRocks does not support schema comments. Omit the comment or use an empty string for schema "
+            + databaseName);
+  }
+
+  @Override
   protected boolean supportSchemaComment() {
     return false;
   }

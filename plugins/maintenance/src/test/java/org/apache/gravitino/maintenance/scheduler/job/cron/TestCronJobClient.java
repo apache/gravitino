@@ -390,7 +390,8 @@ class TestCronJobClient extends TestJDBCBackend {
         .withEnabled(true)
         .withContent(
             PolicyContents.icebergDataCompaction(
-                IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                 IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                 IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                 IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -399,9 +400,18 @@ class TestCronJobClient extends TestJDBCBackend {
                 "",
                 Map.of(),
                 null,
+                null,
                 true,
                 null,
-                Map.of("spark_executor_memory", "4g"),
+                Map.of(
+                    "spark_executor_memory",
+                    "4g",
+                    "catalog_type",
+                    "rest",
+                    "catalog_uri",
+                    "http://localhost:9001/iceberg",
+                    "warehouse_location",
+                    "iceberg"),
                 Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
@@ -415,7 +425,23 @@ class TestCronJobClient extends TestJDBCBackend {
         .withNamespace(NamespaceUtil.ofPolicy("ml"))
         .withPolicyType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
         .withEnabled(true)
-        .withContent(PolicyContents.icebergSnapshotExpiration())
+        .withContent(
+            PolicyContents.icebergSnapshotExpiration(
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                Map.of(
+                    "catalog_type",
+                    "rest",
+                    "catalog_uri",
+                    "http://localhost:9001/iceberg",
+                    "warehouse_location",
+                    "iceberg"),
+                Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
         .build();
@@ -429,7 +455,22 @@ class TestCronJobClient extends TestJDBCBackend {
         .withPolicyType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
         .withEnabled(true)
         .withContent(
-            PolicyContents.icebergSnapshotExpiration(null, null, null, null, updaterOptions))
+            PolicyContents.icebergSnapshotExpiration(
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                Map.of(
+                    "catalog_type",
+                    "rest",
+                    "catalog_uri",
+                    "http://localhost:9001/iceberg",
+                    "warehouse_location",
+                    "iceberg"),
+                updaterOptions))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
         .build();

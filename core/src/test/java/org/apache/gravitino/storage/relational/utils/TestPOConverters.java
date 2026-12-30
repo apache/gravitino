@@ -69,6 +69,7 @@ import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.meta.TopicEntity;
 import org.apache.gravitino.meta.UserEntity;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
+import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyContent;
 import org.apache.gravitino.policy.PolicyContents;
@@ -1101,7 +1102,8 @@ public class TestPOConverters {
   public void testFromPolicyPOIcebergCompactionWithExecutionPeers() throws JsonProcessingException {
     PolicyContent content =
         PolicyContents.icebergDataCompaction(
-            IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+            IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+            IcebergDataCompactionContent.DEFAULT_TOLERANCE,
             IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
             IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
             IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -1109,6 +1111,7 @@ public class TestPOConverters {
             IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
             IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
             ImmutableMap.of("target-file-size-bytes", "134217728"),
+            null,
             null,
             true,
             3_600_000L,
@@ -1154,11 +1157,15 @@ public class TestPOConverters {
             "s3://bucket/table/data",
             true,
             "0 0 3 * * ?",
+            "UTC",
             null,
             null,
             ImmutableMap.of("spark.executor.cores", "2"),
             ImmutableMap.of("metalake", "ml"));
     assertFlatExecutionPeersPersisted(content, /* expectMinInterval= */ false);
+    String storedJson = JsonUtils.anyFieldMapper().writeValueAsString(content);
+    assertTrue(storedJson.contains("\"timeTrigger\""));
+    assertTrue(storedJson.contains("\"timeZone\""));
 
     PolicyEntity converted =
         POConverters.fromPolicyPO(
@@ -1171,6 +1178,9 @@ public class TestPOConverters {
             NamespaceUtil.ofPolicy("test_metalake"));
     assertEquals(Policy.BuiltInType.ICEBERG_ORPHAN_FILE_REMOVAL, converted.policyType());
     assertEquals(content, converted.content());
+    IcebergOrphanFileRemovalContent loaded = (IcebergOrphanFileRemovalContent) converted.content();
+    assertEquals("0 0 3 * * ?", loaded.executionSpec().timeTrigger());
+    assertEquals("UTC", loaded.executionSpec().timeZone());
   }
 
   @Test
@@ -1178,6 +1188,7 @@ public class TestPOConverters {
       throws JsonProcessingException {
     PolicyContent content =
         PolicyContents.icebergRewriteManifests(
+            null,
             null,
             null,
             null,
@@ -1231,6 +1242,7 @@ public class TestPOConverters {
             5L,
             true,
             "0 0 4 * * ?",
+            "UTC",
             null,
             null,
             ImmutableMap.of("spark.driver.memory", "1g"),

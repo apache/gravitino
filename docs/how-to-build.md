@@ -12,15 +12,16 @@ Gravitino builds from source on Linux and macOS natively, and on Windows through
 
 + Linux or macOS operating system
 + Git
-+ A Java Development Kit, version 17, installed in your environment to launch Gradle
++ A Java Development Kit, version 17 or 21, installed in your environment to launch Gradle
 + Python 3.10, 3.11, or 3.12 to build the Gravitino Python client. 
 + Optionally, Docker to run integration tests
 
 :::info Please read the following notes before trying to build Gravitino.
 
-+ Gravitino requires a minimum of JDK17 to run Gradle, so you need to install a JDK17 to launch the build environment.
-+ Gravitino itself supports using JDK 17 to build. The Gravitino Trino connector uses JDK17 to build (to avoid vendor-related issues on some platforms, It's recommended to use Amazon Corretto OpenJDK 17 to build Gravitino on macOS).
++ Gravitino requires JDK 17 or JDK 21 to run Gradle, so you need to install one of them to launch the build environment.
++ Gravitino itself is compiled with JDK 17, even when Gradle runs on JDK 21. The Gravitino Trino connector modules are compiled with JDK 24 or 25, depending on the Trino version (to avoid vendor-related issues on some platforms, it's recommended to use Amazon Corretto OpenJDK 17 to build Gravitino on macOS).
  You don't have to preinstall the specified JDK environment, as Gradle detects the JDK version needed and downloads it automatically.
+ If Gradle cannot download JDKs (offline, behind a proxy, or with automatic download turned off), install the JDKs the build needs yourself: JDK 17, plus JDK 24 and JDK 25 for the Trino connector.
 + Gravitino uses the Gradle Java Toolchain to detect and manage JDK versions, and it checks the installed JDK by running the `./gradlew javaToolchains` command. See [Gradle Java Toolchain](https://docs.gradle.org/current/userguide/toolchains.html#sec:java_toolchain).
 + Gravitino excludes all Docker-related tests by default. To run Docker-related tests, make sure you have installed Docker in your environment and either (1) set `skipDockerTests=false` in the `gradle.properties` file (or use `-PskipDockerTests=false` in the command) or (2) `export SKIP_DOCKER_TESTS=false` in the shell. Otherwise, all tests requiring Docker will be skipped.
 + macOS uses `docker-connector` to make the Gravitino Trino connector work with Docker for macOS. See [docker-connector](https://github.com/wenjunxiao/mac-docker-connector), `$GRAVITINO_HOME/dev/docker/tools/mac-docker-connector.sh`, and `$GRAVITINO_HOME/dev/docker/tools/README.md` for more details.

@@ -55,6 +55,7 @@ import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.View;
 import org.apache.gravitino.rel.types.Types;
+import org.apache.gravitino.tag.SupportsTags;
 import org.apache.gravitino.tag.Tag;
 import org.apache.gravitino.tag.TagChange;
 import org.apache.gravitino.tag.TagValue;
@@ -396,6 +397,11 @@ public class TagIT extends BaseIT {
     Assertions.assertEquals(0, table.supportsTags().associateTags(null, values).length);
   }
 
+  private static String createTagForMissingTagTest(String prefix) {
+    String name = GravitinoITUtils.genRandomName("tag_it_missing_" + prefix);
+    return metalake.createTag(name, "comment", Collections.emptyMap()).name();
+  }
+
   private static String[] valuesToStrings(TagValue[] values) {
     return Arrays.stream(values).map(value -> value.value().get()).toArray(String[]::new);
   }
@@ -485,6 +491,61 @@ public class TagIT extends BaseIT {
   }
 
   @Test
+  public void testAssociateMissingTagsWithNames() {
+    String current = createTagForMissingTagTest("current");
+    String other = createTagForMissingTagTest("other");
+    SupportsTags tags = table.supportsTags();
+    tags.associateTags(new String[] {current}, null);
+
+    // A missing tag to add fails the request, and neither the valid add nor the remove is applied.
+    NoSuchTagException exception =
+        Assertions.assertThrows(
+            NoSuchTagException.class,
+            () ->
+                tags.associateTags(
+                    new String[] {"missing-tag1", other, "missing-tag2"}, new String[] {current}));
+    Assertions.assertTrue(exception.getMessage().contains("[missing-tag1, missing-tag2]"));
+    Assertions.assertArrayEquals(new String[] {current}, tags.listTags());
+
+    // A missing tag to remove is ignored, and the rest of the request is applied.
+    Assertions.assertArrayEquals(
+        new String[] {other},
+        tags.associateTags(new String[] {other}, new String[] {current, "missing-tag1"}));
+    Assertions.assertArrayEquals(new String[] {other}, tags.listTags());
+  }
+
+  @Test
+  public void testAssociateMissingTagsWithValues() {
+    String current = createTagForMissingTagTest("current");
+    String other = createTagForMissingTagTest("other");
+    SupportsTags tags = table.supportsTags();
+    TagValue currentValue = TagValue.of(current, "v1");
+    TagValue otherValue = TagValue.of(other, "v2");
+    tags.associateTags(new TagValue[] {currentValue}, null);
+
+    // A missing tag to add fails the request, and neither the valid add nor the remove is applied.
+    NoSuchTagException exception =
+        Assertions.assertThrows(
+            NoSuchTagException.class,
+            () ->
+                tags.associateTags(
+                    new TagValue[] {
+                      TagValue.of("missing-tag1", "v"), otherValue, TagValue.noValue("missing-tag2")
+                    },
+                    new TagValue[] {currentValue}));
+    Assertions.assertTrue(exception.getMessage().contains("[missing-tag1, missing-tag2]"));
+    Assertions.assertArrayEquals(new String[] {current}, tags.listTags());
+
+    // A missing tag to remove is ignored, and the rest of the request is applied.
+    Assertions.assertArrayEquals(
+        new String[] {other},
+        tags.associateTags(
+            new TagValue[] {otherValue},
+            new TagValue[] {currentValue, TagValue.noValue("missing-tag1")}));
+    Assertions.assertArrayEquals(new String[] {other}, tags.listTags());
+  }
+
+  @Test
   public void testAssociateTagsToCatalog() {
     Tag tag1 =
         metalake.createTag(
@@ -514,11 +575,6 @@ public class TagIT extends BaseIT {
             .supportsTags()
             .associateTags(null, new String[] {tag1.name(), tag2.name()});
     Assertions.assertEquals(0, tags1.length);
-
-    // Test associate non-existed tags to catalog
-    String[] tags2 =
-        relationalCatalog.supportsTags().associateTags(new String[] {"non-existed-tag"}, null);
-    Assertions.assertEquals(0, tags2.length);
 
     // Test disassociate non-existed tags from catalog
     String[] tags3 =

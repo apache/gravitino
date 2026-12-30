@@ -49,7 +49,6 @@ import org.apache.gravitino.dto.responses.NameListResponse;
 import org.apache.gravitino.dto.responses.TagListResponse;
 import org.apache.gravitino.dto.responses.TagNameListResponse;
 import org.apache.gravitino.dto.responses.TagResponse;
-import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.TagAlreadyAssociatedException;
 import org.apache.gravitino.meta.AuditInfo;
@@ -143,37 +142,29 @@ public class TestMetadataObjectTagOperations extends BaseOperationsTest {
   }
 
   /**
-   * Hidden tag path objects return the same error as missing tags in both response formats.
+   * Rejects unsupported lookup targets before checking tag visibility in either response format.
    *
    * @param verbose Whether to request detailed tag metadata.
    */
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  public void testTagPathObjectVisibility(boolean verbose) {
-    MetadataObject hidden = MetadataObjects.parse("gravitino_hidden_123", MetadataObject.Type.TAG);
-    MetadataObject missing = MetadataObjects.parse("missing_tag", MetadataObject.Type.TAG);
-    when(tagManager.listTagsInfoForMetadataObject(metalake, hidden)).thenReturn(new Tag[0]);
-    when(tagManager.listTagsInfoForMetadataObject(metalake, missing))
-        .thenThrow(new NoSuchMetadataObjectException("Tag does not exist"));
-
-    for (MetadataObject object : new MetadataObject[] {hidden, missing}) {
+  public void testUnsupportedLookupTargets(boolean verbose) {
+    for (String path : new String[] {"tag/GRAVITINO_HIDDEN_123", "tag/missing_tag", "policy/foo"}) {
       try (Response response =
           target(basePath(metalake))
-              .path("tag")
-              .path(object.fullName())
+              .path(path)
               .path("tags")
               .queryParam("details", verbose)
               .request(MediaType.APPLICATION_JSON_TYPE)
               .accept("application/vnd.gravitino.v1+json")
               .get()) {
-        Assertions.assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
+        Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
         ErrorResponse error = response.readEntity(ErrorResponse.class);
-        Assertions.assertEquals(ErrorConstants.NOT_FOUND_CODE, error.getCode());
-        Assertions.assertEquals(
-            NoSuchMetadataObjectException.class.getSimpleName(), error.getType());
+        Assertions.assertEquals(ErrorConstants.ILLEGAL_ARGUMENTS_CODE, error.getCode());
+        Assertions.assertEquals(IllegalArgumentException.class.getSimpleName(), error.getType());
       }
     }
-    Mockito.verify(tagManager, Mockito.never()).listTagsInfoForMetadataObject(metalake, hidden);
+    Mockito.verifyNoInteractions(tagManager);
   }
 
   @Test
@@ -1199,6 +1190,58 @@ public class TestMetadataObjectTagOperations extends BaseOperationsTest {
     Assertions.assertArrayEquals(
         new String[] {"pii", "data_domain"},
         response.readEntity(NameListResponse.class).getNames());
+  }
+
+  /** Verifies both request formats report missing tags to add as not found. */
+  @Test
+  public void testAssociateMissingTagsForObject() {
+    MetadataObject catalog = MetadataObjects.parse("object1", MetadataObject.Type.CATALOG);
+    String[] tagsToAdd = {"missing1", "missing2"};
+    TagValue[] tagValuesToAdd = {TagValue.noValue("missing1"), TagValue.of("missing2", "v")};
+    NoSuchTagException missing =
+        new NoSuchTagException("Tags [missing1, missing2] under metalake test do not exist");
+    doThrow(missing)
+        .when(tagManager)
+        .associateTagsForMetadataObject(metalake, catalog, tagsToAdd, new String[0]);
+    doThrow(missing)
+        .when(tagManager)
+        .associateTagValuesForMetadataObject(metalake, catalog, tagValuesToAdd, new TagValue[0]);
+
+    assertMissingTags(
+        catalog,
+        new TagsAssociateRequest(tagsToAdd, new String[0]),
+        MediaType.APPLICATION_JSON,
+        "application/vnd.gravitino.v1+json",
+        MediaType.APPLICATION_JSON);
+    assertMissingTags(
+        catalog,
+        new TagValuesAssociateRequest(tagValuesToAdd, new TagValue[0]),
+        "application/vnd.gravitino.v2+json",
+        "application/vnd.gravitino.v2+json",
+        "application/vnd.gravitino.v2+json");
+  }
+
+  private void assertMissingTags(
+      MetadataObject object,
+      Object request,
+      String contentType,
+      String accept,
+      String responseType) {
+    try (Response response =
+        target(basePath(metalake))
+            .path(object.type().toString())
+            .path(object.fullName())
+            .path("tags")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept(accept)
+            .post(Entity.entity(request, contentType))) {
+      Assertions.assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
+      Assertions.assertEquals(MediaType.valueOf(responseType), response.getMediaType());
+      ErrorResponse error = response.readEntity(ErrorResponse.class);
+      Assertions.assertEquals(ErrorConstants.NOT_FOUND_CODE, error.getCode());
+      Assertions.assertEquals(NoSuchTagException.class.getSimpleName(), error.getType());
+      Assertions.assertTrue(error.getMessage().contains("[missing1, missing2]"));
+    }
   }
 
   /** Allows exact removal of a stored legacy value and rejects re-adding it over REST. */

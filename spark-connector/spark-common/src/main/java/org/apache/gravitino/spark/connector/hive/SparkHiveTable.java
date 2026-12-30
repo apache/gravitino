@@ -52,7 +52,11 @@ public class SparkHiveTable extends HiveTable implements SupportsPartitionManage
       PropertiesConverter propertiesConverter,
       SparkTransformConverter sparkTransformConverter,
       SparkTypeConverter sparkTypeConverter) {
-    super(SparkSession.active(), hiveTable.catalogTable(), hiveTableCatalog);
+    super(
+        SparkSession.active(),
+        hiveTable.catalogTable(),
+        hiveTableCatalog,
+        hiveTable.requestedSchema());
     this.gravitinoTableInfoHelper =
         new GravitinoTableInfoHelper(
             false,

@@ -208,3 +208,9 @@ tolerations: []
 affinity: {}
 
 topologySpreadConstraints: []
+
+## PriorityClass name for the Lance REST server pods.
+## Unset by default, so the pods get the cluster's default priority.
+## ref: https://kubernetes.io/docs/concepts/scheduling-eviction/pod-priority-preemption/
+##
+priorityClassName: ""

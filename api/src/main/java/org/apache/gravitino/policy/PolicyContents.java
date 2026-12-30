@@ -52,7 +52,8 @@ public class PolicyContents {
    */
   public static PolicyContent icebergDataCompaction() {
     return icebergDataCompaction(
-        IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+        IcebergDataCompactionContent.DEFAULT_TOLERANCE,
         IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
         IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
         IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -63,17 +64,76 @@ public class PolicyContents {
   }
 
   /**
+   * Creates iceberg compaction content with rewrite strategy, sort order, and execution peers. Null
+   * arguments use built-in defaults.
+   *
+   * <p>{@code minDataFileMse} is derived from {@code targetFileSizeBytes} and {@code tolerance}.
+   * {@code min-input-files} stays in {@code rewriteOptions}.
+   *
+   * @param targetFileSizeBytes compaction target file size, or {@code null} for the default
+   * @param tolerance MSE tolerance ratio, or {@code null} for the default
+   * @param minDeleteFileNumber minimum delete file count, or {@code null} for the default
+   * @param dataFileMseWeight MSE score weight, or {@code null} for the default
+   * @param deleteFileNumberWeight delete-file score weight, or {@code null} for the default
+   * @param maxPartitionNum maximum partitions selected, or {@code null} for the default
+   * @param rewriteStrategy Iceberg rewrite strategy, or {@code null} for the default
+   * @param sortOrder Iceberg sort order, or {@code null} for the default
+   * @param rewriteOptions rewrite options, or {@code null} for defaults
+   * @param timeTrigger optional cron expression
+   * @param timeZone optional IANA time zone; required when {@code timeTrigger} is set
+   * @param commitTrigger optional commit-trigger flag
+   * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
+   * @param jobOptions optional job options
+   * @param updaterOptions optional updater options
+   * @return iceberg compaction policy content
+   */
+  public static PolicyContent icebergDataCompaction(
+      @Nullable Long targetFileSizeBytes,
+      @Nullable Double tolerance,
+      @Nullable Long minDeleteFileNumber,
+      @Nullable Long dataFileMseWeight,
+      @Nullable Long deleteFileNumberWeight,
+      @Nullable Long maxPartitionNum,
+      @Nullable String rewriteStrategy,
+      @Nullable String sortOrder,
+      @Nullable Map<String, String> rewriteOptions,
+      @Nullable String timeTrigger,
+      @Nullable String timeZone,
+      @Nullable Boolean commitTrigger,
+      @Nullable Long minIntervalMs,
+      @Nullable Map<String, String> jobOptions,
+      @Nullable Map<String, String> updaterOptions) {
+    return new IcebergDataCompactionContent(
+        targetFileSizeBytes,
+        tolerance,
+        minDeleteFileNumber,
+        dataFileMseWeight,
+        deleteFileNumberWeight,
+        maxPartitionNum,
+        rewriteStrategy,
+        sortOrder,
+        rewriteOptions,
+        PolicyExecutionSpec.of(
+            timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
+  }
+
+  /**
    * Creates an iceberg compaction policy content.
    *
-   * @param minDataFileMse minimum threshold for custom-data-file-mse
+   * @param targetFileSizeBytes compaction target file size in bytes
+   * @param tolerance allowed size deviation as a fraction of {@code targetFileSizeBytes}
    * @param minDeleteFileNumber minimum threshold for custom-delete-file-number
    * @param rewriteOptions rewrite options forwarded as job.options.*
    * @return iceberg compaction policy content
    */
   public static PolicyContent icebergDataCompaction(
-      long minDataFileMse, long minDeleteFileNumber, Map<String, String> rewriteOptions) {
+      long targetFileSizeBytes,
+      double tolerance,
+      long minDeleteFileNumber,
+      Map<String, String> rewriteOptions) {
     return icebergDataCompaction(
-        minDataFileMse,
+        targetFileSizeBytes,
+        tolerance,
         minDeleteFileNumber,
         IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
         IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -86,7 +146,8 @@ public class PolicyContents {
   /**
    * Creates an iceberg compaction policy content with configurable score weights.
    *
-   * @param minDataFileMse minimum threshold for custom-data-file-mse
+   * @param targetFileSizeBytes compaction target file size in bytes
+   * @param tolerance allowed size deviation as a fraction of {@code targetFileSizeBytes}
    * @param minDeleteFileNumber minimum threshold for custom-delete-file-number
    * @param dataFileMseWeight weight used for custom-data-file-mse score contribution
    * @param deleteFileNumberWeight weight used for custom-delete-file-number score contribution
@@ -95,14 +156,16 @@ public class PolicyContents {
    * @return iceberg compaction policy content
    */
   public static PolicyContent icebergDataCompaction(
-      long minDataFileMse,
+      long targetFileSizeBytes,
+      double tolerance,
       long minDeleteFileNumber,
       long dataFileMseWeight,
       long deleteFileNumberWeight,
       long maxPartitionNum,
       Map<String, String> rewriteOptions) {
     return icebergDataCompaction(
-        minDataFileMse,
+        targetFileSizeBytes,
+        tolerance,
         minDeleteFileNumber,
         dataFileMseWeight,
         deleteFileNumberWeight,
@@ -115,7 +178,8 @@ public class PolicyContents {
   /**
    * Creates an iceberg compaction policy content with rewrite strategy and sort order.
    *
-   * @param minDataFileMse minimum threshold for custom-data-file-mse
+   * @param targetFileSizeBytes compaction target file size in bytes
+   * @param tolerance allowed size deviation as a fraction of {@code targetFileSizeBytes}
    * @param minDeleteFileNumber minimum threshold for custom-delete-file-number
    * @param dataFileMseWeight weight used for custom-data-file-mse score contribution
    * @param deleteFileNumberWeight weight used for custom-delete-file-number score contribution
@@ -128,7 +192,8 @@ public class PolicyContents {
    * @return iceberg compaction policy content
    */
   public static PolicyContent icebergDataCompaction(
-      long minDataFileMse,
+      long targetFileSizeBytes,
+      double tolerance,
       long minDeleteFileNumber,
       long dataFileMseWeight,
       long deleteFileNumberWeight,
@@ -137,65 +202,21 @@ public class PolicyContents {
       String sortOrder,
       Map<String, String> rewriteOptions) {
     return icebergDataCompaction(
-        minDataFileMse,
-        minDeleteFileNumber,
-        dataFileMseWeight,
-        deleteFileNumberWeight,
-        maxPartitionNum,
+        Long.valueOf(targetFileSizeBytes),
+        Double.valueOf(tolerance),
+        Long.valueOf(minDeleteFileNumber),
+        Long.valueOf(dataFileMseWeight),
+        Long.valueOf(deleteFileNumberWeight),
+        Long.valueOf(maxPartitionNum),
         rewriteStrategy,
         sortOrder,
         rewriteOptions,
+        null,
         null,
         null,
         null,
         null,
         null);
-  }
-
-  /**
-   * Creates an iceberg compaction policy content with rewrite strategy, sort order, and execution
-   * peers.
-   *
-   * @param minDataFileMse minimum threshold for custom-data-file-mse
-   * @param minDeleteFileNumber minimum threshold for custom-delete-file-number
-   * @param dataFileMseWeight weight used for custom-data-file-mse score contribution
-   * @param deleteFileNumberWeight weight used for custom-delete-file-number score contribution
-   * @param maxPartitionNum maximum partition number selected for compaction
-   * @param rewriteStrategy Iceberg rewrite_data_files top-level strategy
-   * @param sortOrder Iceberg rewrite_data_files top-level sort_order
-   * @param rewriteOptions rewrite options forwarded as job.options.*
-   * @param timeTrigger optional cron expression
-   * @param commitTrigger optional commit-trigger flag
-   * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
-   * @param jobOptions optional job options
-   * @param updaterOptions optional updater options
-   * @return iceberg compaction policy content
-   */
-  public static PolicyContent icebergDataCompaction(
-      long minDataFileMse,
-      long minDeleteFileNumber,
-      long dataFileMseWeight,
-      long deleteFileNumberWeight,
-      long maxPartitionNum,
-      String rewriteStrategy,
-      String sortOrder,
-      Map<String, String> rewriteOptions,
-      @Nullable String timeTrigger,
-      @Nullable Boolean commitTrigger,
-      @Nullable Long minIntervalMs,
-      @Nullable Map<String, String> jobOptions,
-      @Nullable Map<String, String> updaterOptions) {
-    return new IcebergDataCompactionContent(
-        minDataFileMse,
-        minDeleteFileNumber,
-        dataFileMseWeight,
-        deleteFileNumberWeight,
-        maxPartitionNum,
-        rewriteStrategy,
-        sortOrder,
-        rewriteOptions,
-        PolicyExecutionSpec.of(
-            timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
   }
 
   /**
@@ -219,7 +240,7 @@ public class PolicyContents {
   public static PolicyContent icebergOrphanFileRemoval(
       long olderThanDays, @Nullable String location, boolean dryRun) {
     return icebergOrphanFileRemoval(
-        olderThanDays, location, dryRun, null, null, null, null, null, null);
+        olderThanDays, location, dryRun, null, null, null, null, null, null, null);
   }
 
   /**
@@ -229,6 +250,7 @@ public class PolicyContents {
    * @param location optional scan location within the table
    * @param dryRun whether to list candidates without deleting them
    * @param timeTrigger optional cron expression
+   * @param timeZone optional IANA time zone; required when {@code timeTrigger} is set
    * @param commitTrigger optional commit-trigger flag (must not be {@code true})
    * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
    * @param jobOptions optional job options
@@ -240,6 +262,7 @@ public class PolicyContents {
       @Nullable String location,
       boolean dryRun,
       @Nullable String timeTrigger,
+      @Nullable String timeZone,
       @Nullable Boolean commitTrigger,
       @Nullable Long minIntervalMs,
       @Nullable Map<String, String> jobOptions,
@@ -250,6 +273,7 @@ public class PolicyContents {
         dryRun,
         null,
         timeTrigger,
+        timeZone,
         commitTrigger,
         minIntervalMs,
         jobOptions,
@@ -264,6 +288,7 @@ public class PolicyContents {
    * @param dryRun whether to list candidates without deleting them
    * @param prefixListing optional Iceberg {@code prefix_listing}; {@code null} leaves auto
    * @param timeTrigger optional cron expression
+   * @param timeZone optional IANA time zone; required when {@code timeTrigger} is set
    * @param commitTrigger optional commit-trigger flag (must not be {@code true})
    * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
    * @param jobOptions optional job options
@@ -276,6 +301,7 @@ public class PolicyContents {
       boolean dryRun,
       @Nullable Boolean prefixListing,
       @Nullable String timeTrigger,
+      @Nullable String timeZone,
       @Nullable Boolean commitTrigger,
       @Nullable Long minIntervalMs,
       @Nullable Map<String, String> jobOptions,
@@ -286,7 +312,7 @@ public class PolicyContents {
         dryRun,
         prefixListing,
         PolicyExecutionSpec.of(
-            timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
+            timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
   }
 
   /**
@@ -313,7 +339,7 @@ public class PolicyContents {
       @Nullable Integer specId,
       @Nullable Boolean useCaching) {
     return icebergRewriteManifests(
-        manifestCountThreshold, specId, useCaching, null, null, null, null, null);
+        manifestCountThreshold, specId, useCaching, null, null, null, null, null, null);
   }
 
   /**
@@ -341,6 +367,7 @@ public class PolicyContents {
    *     evaluation
    * @param useCaching caching option, or null for the Iceberg default
    * @param timeTrigger optional cron expression
+   * @param timeZone optional IANA time zone; required when {@code timeTrigger} is set
    * @param commitTrigger optional commit-trigger flag
    * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
    * @param jobOptions optional job options
@@ -352,6 +379,7 @@ public class PolicyContents {
       @Nullable Integer specId,
       @Nullable Boolean useCaching,
       @Nullable String timeTrigger,
+      @Nullable String timeZone,
       @Nullable Boolean commitTrigger,
       @Nullable Long minIntervalMs,
       @Nullable Map<String, String> jobOptions,
@@ -361,7 +389,7 @@ public class PolicyContents {
         specId,
         useCaching,
         PolicyExecutionSpec.of(
-            timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
+            timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
   }
 
   /**
@@ -384,7 +412,7 @@ public class PolicyContents {
   public static IcebergSnapshotExpirationContent icebergSnapshotExpiration(
       @Nullable Long olderThanDays, @Nullable Long retainLast, @Nullable Boolean streamResults) {
     return icebergSnapshotExpiration(
-        olderThanDays, retainLast, streamResults, null, null, null, null, null);
+        olderThanDays, retainLast, streamResults, null, null, null, null, null, null);
   }
 
   /**
@@ -394,6 +422,7 @@ public class PolicyContents {
    * stays unambiguous.
    *
    * @param timeTrigger optional cron expression
+   * @param timeZone optional IANA time zone; required when {@code timeTrigger} is set
    * @param commitTrigger optional commit-trigger flag
    * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
    * @param jobOptions optional job options
@@ -402,12 +431,21 @@ public class PolicyContents {
    */
   public static PolicyContent icebergSnapshotExpiration(
       @Nullable String timeTrigger,
+      @Nullable String timeZone,
       @Nullable Boolean commitTrigger,
       @Nullable Long minIntervalMs,
       @Nullable Map<String, String> jobOptions,
       @Nullable Map<String, String> updaterOptions) {
     return icebergSnapshotExpiration(
-        null, null, null, timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions);
+        null,
+        null,
+        null,
+        timeTrigger,
+        timeZone,
+        commitTrigger,
+        minIntervalMs,
+        jobOptions,
+        updaterOptions);
   }
 
   /**
@@ -418,6 +456,7 @@ public class PolicyContents {
    * @param retainLast minimum recent snapshots to keep, or null for the default
    * @param streamResults whether to stream intermediate delete results, or null for the default
    * @param timeTrigger optional cron expression
+   * @param timeZone optional IANA time zone; required when {@code timeTrigger} is set
    * @param commitTrigger optional commit-trigger flag
    * @param minIntervalMs optional cooldown ms (only with {@code commitTrigger=true})
    * @param jobOptions optional job options
@@ -429,6 +468,7 @@ public class PolicyContents {
       @Nullable Long retainLast,
       @Nullable Boolean streamResults,
       @Nullable String timeTrigger,
+      @Nullable String timeZone,
       @Nullable Boolean commitTrigger,
       @Nullable Long minIntervalMs,
       @Nullable Map<String, String> jobOptions,
@@ -438,7 +478,7 @@ public class PolicyContents {
         retainLast,
         streamResults,
         PolicyExecutionSpec.of(
-            timeTrigger, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
+            timeTrigger, timeZone, commitTrigger, minIntervalMs, jobOptions, updaterOptions));
   }
 
   /**

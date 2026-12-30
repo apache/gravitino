@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.util.Map;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergColumn;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergTable;
+import org.apache.gravitino.connector.SupportsExternalId;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.expressions.transforms.Transforms;
@@ -37,6 +38,27 @@ import org.junit.jupiter.api.io.TempDir;
 
 class TestIcebergTablePropertiesUtil {
   @TempDir Path temporaryDirectory;
+
+  @Test
+  void testColumnIdsBelongToTheLoadedSchema() {
+    Schema initial = new Schema(Types.NestedField.required(1, "a", Types.LongType.get()));
+    TableMetadata metadata =
+        TableMetadata.newTableMetadata(
+            initial,
+            PartitionSpec.unpartitioned(),
+            temporaryDirectory.toUri().toString(),
+            Map.of());
+    Schema renamed = new Schema(Types.NestedField.required(1, "b", Types.LongType.get()));
+    TableMetadata first = TableMetadata.buildFrom(metadata).setCurrentSchema(renamed, 1).build();
+    IcebergTable original = IcebergTable.fromIcebergTable(first, "events");
+    Schema replacement = new Schema(Types.NestedField.required(2, "b", Types.LongType.get()));
+    TableMetadata second = TableMetadata.buildFrom(first).setCurrentSchema(replacement, 2).build();
+    IcebergTable latest = IcebergTable.fromIcebergTable(second, "events");
+    Assertions.assertEquals(metadata.uuid(), original.externalId());
+    Assertions.assertEquals(original.externalId(), latest.externalId());
+    Assertions.assertEquals("1", ((SupportsExternalId) original.columns()[0]).externalId());
+    Assertions.assertEquals("2", ((SupportsExternalId) latest.columns()[0]).externalId());
+  }
 
   @Test
   void testDefaultSpecComesFromMetadataAndTracksEvolution() {

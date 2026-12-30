@@ -140,7 +140,10 @@ The result is like:
 | `REGISTERED`  | The catalog is registered in Trino and appears in `SHOW CATALOGS`.                              |
 | `FAILED`      | The last registration attempt failed, `last_error` carries the reason. Retried every refresh.   |
 | `UNSUPPORTED` | The catalog is not relational, or its provider is not supported by the connector.               |
-| `SKIPPED`     | The catalog matches `gravitino.trino.skip-catalog-patterns` and is deliberately not registered. |
+| `SKIPPED`     | The catalog is disabled in Gravitino or matches `gravitino.trino.skip-catalog-patterns`.        |
+
+Disabling a catalog in Gravitino removes it from Trino on the next catalog refresh.
+Re-enabling it makes it available again after a refresh.
 
 A failure that stops the connector before it can list catalogs at all, such as an unreachable
 Gravitino server, leaves no row to attach itself to. `gravitino.system.load_status` reports the
@@ -277,7 +280,7 @@ Registration happens in the background, so a catalog that fails to register simp
 | `status = FAILED`, `last_error` mentions a configuration property    | A `trino.bypass.` property is not accepted by the underlying Trino connector                                        |
 | `status = FAILED`, `last_error` mentions `already registered by metalake` | Another metalake owns the same Trino catalog name. Rename the catalog or set `gravitino.catalog-name-with-metalake=true` |
 | `status = UNSUPPORTED`                                               | The catalog is not relational, or its provider is outside the supported list. `last_error` names the supported providers |
-| `status = SKIPPED`                                                   | The catalog matches `gravitino.trino.skip-catalog-patterns`                                                         |
+| `status = SKIPPED`                                                   | The catalog is disabled in Gravitino or matches `gravitino.trino.skip-catalog-patterns`.                            |
 | The catalog has no row in `catalog_status` at all                    | The load loop never reached it. Check `gravitino.system.load_status`                                                |
 | `load_status.trino_reachable = false`                                  | The connector cannot reach Trino over JDBC. `last_error` carries the connection error. Check `discovery.uri`, `trino.jdbc.user` and `trino.jdbc.password` |
 | `load_status.last_error` mentions connection refused                 | The Gravitino server is unreachable. Check `gravitino.uri`                                                          |

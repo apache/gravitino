@@ -90,7 +90,11 @@ public class SparkHiveView extends HiveTable {
       HiveTable hiveTable,
       HiveTableCatalog hiveTableCatalog,
       SparkTypeConverter sparkTypeConverter) {
-    super(SparkSession.active(), hiveTable.catalogTable(), hiveTableCatalog);
+    super(
+        SparkSession.active(),
+        hiveTable.catalogTable(),
+        hiveTableCatalog,
+        hiveTable.requestedSchema());
     this.gravitinoView = gravitinoView;
     this.catalogName = catalogName;
     this.schemaName = schemaName;

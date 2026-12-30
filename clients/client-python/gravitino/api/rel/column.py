@@ -99,6 +99,10 @@ class Column(ABC):
         """
         return False
 
+    def generated(self) -> bool:
+        """Return whether the source computes this column. This metadata is read-only."""
+        return False
+
     @abstractmethod
     def default_value(self) -> Expression:
         """Get the write-time default value of this column.
@@ -143,6 +147,7 @@ class Column(ABC):
         auto_increment: bool = False,
         default_value: Optional[Expression] = None,
         initial_default_value: Optional[Expression] = None,
+        generated: bool = False,
     ) -> ColumnImpl:
         """Create a `Column` instance.
 
@@ -162,6 +167,8 @@ class Column(ABC):
             initial_default_value (Optional[Expression], optional):
                 The initial default value of this column, `Column.INITIAL_DEFAULT_VALUE_NOT_SET`
                 if `None`. Defaults to `None`.
+            generated (bool, optional):
+                Read-only source metadata. Generated columns cannot be used to create a table.
 
         Returns:
             ColumnImpl: A `Column` instance.
@@ -172,6 +179,7 @@ class Column(ABC):
             comment=comment,
             nullable=nullable,
             auto_increment=auto_increment,
+            generated=generated,
             default_value=(
                 Column.DEFAULT_VALUE_NOT_SET if default_value is None else default_value
             ),
@@ -183,7 +191,7 @@ class Column(ABC):
         )
 
 
-class ColumnImpl(Column):
+class ColumnImpl(Column):  # pylint: disable=too-many-instance-attributes
     """The implementation of `Column` for users to use API."""
 
     def __init__(
@@ -195,6 +203,7 @@ class ColumnImpl(Column):
         auto_increment: bool,
         default_value: Optional[Expression],
         initial_default_value: Optional[Expression] = None,
+        generated: bool = False,
     ):
         Precondition.check_string_not_empty(name, "Column name cannot be null")
         Precondition.check_argument(
@@ -205,6 +214,7 @@ class ColumnImpl(Column):
         self._comment = comment
         self._nullable = nullable
         self._auto_increment = auto_increment
+        self._generated = generated
         self._default_value = default_value
         self._initial_default_value = (
             Column.INITIAL_DEFAULT_VALUE_NOT_SET
@@ -227,6 +237,9 @@ class ColumnImpl(Column):
     def auto_increment(self) -> bool:
         return self._auto_increment
 
+    def generated(self) -> bool:
+        return self._generated
+
     def default_value(self) -> Expression:
         return self._default_value
 
@@ -243,6 +256,7 @@ class ColumnImpl(Column):
                 self._comment == other.comment(),
                 self._nullable == other.nullable(),
                 self._auto_increment == other.auto_increment(),
+                self._generated == other.generated(),
                 self._default_value == other.default_value(),
                 self._initial_default_value == other.initial_default_value(),
             ]
@@ -256,6 +270,7 @@ class ColumnImpl(Column):
                 self._comment,
                 self._nullable,
                 self._auto_increment,
+                self._generated,
                 (
                     None
                     if self._default_value is Column.DEFAULT_VALUE_NOT_SET

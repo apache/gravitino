@@ -17,9 +17,11 @@
 
 from fastmcp import Context, FastMCP
 
+from mcp_server.tools.annotations import READ_ONLY
+
 
 def load_metadata_tool(mcp: FastMCP):
-    @mcp.tool(tags={"tag", "policy"})
+    @mcp.tool(tags={"tag", "policy"}, annotations=READ_ONLY)
     async def metadata_type_to_fullname_formats(ctx: Context) -> dict:
         """
         Get metadata type to full name formats.

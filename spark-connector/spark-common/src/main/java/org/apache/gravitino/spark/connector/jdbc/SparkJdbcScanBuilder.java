@@ -28,7 +28,12 @@ import org.apache.spark.sql.connector.expressions.Expression;
 import org.apache.spark.sql.connector.expressions.SortOrder;
 import org.apache.spark.sql.connector.expressions.aggregate.Aggregation;
 import org.apache.spark.sql.connector.expressions.filter.Predicate;
+import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCScan;
 import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCScanBuilder;
+import org.apache.spark.sql.jdbc.JdbcDialect;
+import org.apache.spark.sql.jdbc.JdbcDialects;
+import scala.Function2;
+import scala.Option;
 
 /**
  * A JDBC scan builder that keeps expressions in Spark when the source could evaluate them with
@@ -42,6 +47,43 @@ public class SparkJdbcScanBuilder extends SparkJdbcScanBuilderBase {
   SparkJdbcScanBuilder(JDBCScanBuilder delegate, SparkJdbcPushDownPolicy policy) {
     super(delegate);
     this.policy = policy;
+  }
+
+  /** Preserves logical column names while supplying escaped SQL to Spark's JDBC reader. */
+  @Override
+  public JDBCScan build() {
+    JDBCScan scan = super.build();
+    // Spark builds partition predicates independently of the projection, even if the partition
+    // column was pruned. Single-partition scans have no range predicates.
+    if (scan.relation().parts().length > 1 && jdbcOptions().partitionColumn().isDefined()) {
+      validatePartitionColumn(jdbcOptions().partitionColumn().get());
+    }
+    String[] names = scan.readSchema().fieldNames();
+    if (scan.groupByColumns().isDefined()
+        || Arrays.stream(names).noneMatch(name -> name.contains("\""))) {
+      return scan;
+    }
+    JdbcDialect dialect = JdbcDialects.get(jdbcOptions().url());
+    if (!GravitinoJdbcCatalog.needsQuoteEscaping(dialect)) {
+      return scan;
+    }
+    // With an explicit empty grouping list JDBCScan takes pre-quoted expressions verbatim.
+    // No GROUP BY clause is generated and the pruned schema keeps the original field names.
+    String[] projection =
+        Arrays.stream(names)
+            .map(GravitinoJdbcCatalog::escapeQuotes)
+            .map(dialect::quoteIdentifier)
+            .toArray(String[]::new);
+    return scan.copy(
+        scan.relation(),
+        scan.prunedSchema(),
+        scan.pushedPredicates(),
+        projection,
+        Option.apply(new String[0]),
+        scan.tableSample(),
+        scan.pushedLimit(),
+        scan.sortOrders(),
+        scan.pushedOffset());
   }
 
   /**
@@ -105,6 +147,28 @@ public class SparkJdbcScanBuilder extends SparkJdbcScanBuilderBase {
       }
     }
     return super.pushTopN(orders, limit);
+  }
+
+  private void validatePartitionColumn(String partitionColumn) {
+    JdbcDialect dialect = JdbcDialects.get(jdbcOptions().url());
+    if (!GravitinoJdbcCatalog.needsQuoteEscaping(dialect)) {
+      return;
+    }
+    // Match JDBCRelation's first raw or dialect-quoted name with the session's case rules.
+    Function2<String, String, Object> resolver = session().sessionState().conf().resolver();
+    for (String name : schema().fieldNames()) {
+      if (!(boolean) resolver.apply(name, partitionColumn)
+          && !(boolean) resolver.apply(dialect.quoteIdentifier(name), partitionColumn)) {
+        continue;
+      }
+      if (name.contains("\"")) {
+        throw new UnsupportedOperationException(
+            "Spark JDBC cannot escape the double quote in partitionColumn '"
+                + name
+                + "'. Choose another column or set numPartitions to 1.");
+      }
+      return;
+    }
   }
 
   private boolean canPush(Aggregation aggregation) {

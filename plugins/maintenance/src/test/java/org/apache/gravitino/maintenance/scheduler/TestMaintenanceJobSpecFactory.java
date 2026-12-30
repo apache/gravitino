@@ -89,6 +89,11 @@ class TestMaintenanceJobSpecFactory {
     Assertions.assertTrue(tasksJson.contains("\"policy_id\":202"));
     Assertions.assertFalse(tasksJson.contains("\"action_id\""));
     Assertions.assertTrue(tasksJson.contains("system_iceberg_compaction"));
+    Assertions.assertTrue(tasksJson.contains("\"options\""));
+    Assertions.assertTrue(
+        tasksJson.contains(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION));
+    Assertions.assertTrue(
+        tasksJson.contains(IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION));
     Assertions.assertTrue(perTable.containsKey("updater_options"));
     Assertions.assertFalse(perTable.containsKey("catalog_name"));
     Assertions.assertFalse(perTable.containsKey("spark_executor_memory"));
@@ -161,6 +166,15 @@ class TestMaintenanceJobSpecFactory {
     Assertions.assertFalse(json.contains("\"version\""));
     Assertions.assertTrue(json.contains("\"tasks\""));
     Assertions.assertTrue(json.contains("\"parameters\""));
+    Assertions.assertFalse(json.contains("\"rewriteOptions\""));
+    Assertions.assertTrue(json.contains("\"options\""));
+    String restoredOptions = restored.getTasks().get(0).getParameters().get("options");
+    Assertions.assertNotNull(restoredOptions);
+    Assertions.assertFalse(restoredOptions.isBlank());
+    Assertions.assertTrue(
+        restoredOptions.contains(IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION));
+    Assertions.assertTrue(
+        restoredOptions.contains(IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION));
     Assertions.assertTrue(json.contains("updater_options"));
     Assertions.assertTrue(json.contains("spark_conf"));
   }
@@ -231,7 +245,8 @@ class TestMaintenanceJobSpecFactory {
         .withEnabled(true)
         .withContent(
             PolicyContents.icebergDataCompaction(
-                IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                 IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                 IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                 IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -240,9 +255,18 @@ class TestMaintenanceJobSpecFactory {
                 "",
                 Map.of(),
                 null,
+                null,
                 true,
                 null,
-                Map.of("spark_executor_memory", "4g"),
+                Map.of(
+                    "spark_executor_memory",
+                    "4g",
+                    "catalog_type",
+                    "rest",
+                    "catalog_uri",
+                    "http://localhost:9001/iceberg",
+                    "warehouse_location",
+                    "iceberg"),
                 Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())

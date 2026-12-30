@@ -1083,18 +1083,44 @@ public class TestTagManager {
     Assertions.assertEquals("Metalake non_existent_metalake does not exist", e.getMessage());
   }
 
-  /** Tag/policy objects cannot reach metadata tag-association writes through the manager. */
+  @Test
+  void testNullTagLookupTarget() {
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> tagManager.listTagsInfoForMetadataObject(METALAKE, null));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> tagManager.getTagForMetadataObject(METALAKE, null, "tag"));
+  }
+
+  /**
+   * Tag/policy objects cannot reach metadata tag-association reads or writes through the manager.
+   */
   @Test
   public void testTagAndPolicyAssociationTargetsAreRejected() {
+    Tag existingTag = tagManager.createTag(METALAKE, "existing_tag_target", null, null);
     for (MetadataObject.Type type :
         new MetadataObject.Type[] {MetadataObject.Type.TAG, MetadataObject.Type.POLICY}) {
-      MetadataObject object = MetadataObjects.of(null, "legacy.with.dot", type);
+      MetadataObject object =
+          type == MetadataObject.Type.TAG
+              ? MetadataObjects.of(null, existingTag.name(), type)
+              : MetadataObjects.of(null, "legacy.with.dot", type);
       Assertions.assertThrows(
           IllegalArgumentException.class,
           () ->
               tagManager.associateTagsForMetadataObject(
                   METALAKE, object, new String[] {"tag"}, new String[0]));
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> tagManager.listTagsInfoForMetadataObject(METALAKE, object));
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> tagManager.listTagsForMetadataObject(METALAKE, object));
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> tagManager.getTagForMetadataObject(METALAKE, object, existingTag.name()));
     }
+    tagManager.deleteTag(METALAKE, existingTag.name());
   }
 
   @Test
@@ -1140,10 +1166,25 @@ public class TestTagManager {
                     METALAKE, catalogObject, tagsToAdd, null));
     Assertions.assertTrue(e.getMessage().contains("Failed to associate tags for metadata object"));
 
-    // Test associate and disassociate non-existent tags for catalog
+    // Test associate non-existent tags for catalog: nothing in the request is applied
+    NoSuchTagException missingTags =
+        Assertions.assertThrows(
+            NoSuchTagException.class,
+            () ->
+                tagManager.associateTagsForMetadataObject(
+                    METALAKE,
+                    catalogObject,
+                    new String[] {"tag4", "tag1", "tag5"},
+                    new String[] {"tag2"}));
+    Assertions.assertTrue(missingTags.getMessage().contains("[tag4, tag5]"));
+    Assertions.assertEquals(
+        ImmutableSet.of("tag2", "tag3"),
+        ImmutableSet.copyOf(tagManager.listTagsForMetadataObject(METALAKE, catalogObject)));
+
+    // Test disassociate non-existent tags for catalog
     String[] tagsAfterMissingUpdate =
         tagManager.associateTagsForMetadataObject(
-            METALAKE, catalogObject, new String[] {"tag4", "tag5"}, new String[] {"tag6"});
+            METALAKE, catalogObject, null, new String[] {"tag6"});
 
     Assertions.assertEquals(2, tagsAfterMissingUpdate.length);
     Assertions.assertEquals(
@@ -2467,9 +2508,10 @@ public class TestTagManager {
 
       Assertions.assertEquals(Boolean.TRUE, outcomes.get(0));
       Object associate = outcomes.get(1);
-      // A tag dropped while the association runs is ignored like a tag that never existed, so the
-      // association always succeeds, whichever change commits first.
-      Assertions.assertInstanceOf(String[].class, associate);
+      // The association either commits before the drop, or reports the dropped tag as missing.
+      if (!(associate instanceof String[])) {
+        Assertions.assertInstanceOf(NoSuchTagException.class, associate);
+      }
       Assertions.assertThrows(NoSuchTagException.class, () -> tagManager.getTag(METALAKE, tagName));
       Assertions.assertFalse(
           Arrays.asList(tagManager.listTagsForMetadataObject(METALAKE, tableObject))

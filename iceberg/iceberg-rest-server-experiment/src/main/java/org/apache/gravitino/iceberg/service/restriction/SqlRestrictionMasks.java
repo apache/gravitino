@@ -181,6 +181,8 @@ final class SqlRestrictionMasks {
     if (expression instanceof FunctionCall) {
       FunctionCall call = (FunctionCall) expression;
       switch (call.function()) {
+        case USER_ATTRIBUTE:
+        case REQUEST_ATTRIBUTE:
         case CURRENT_USER:
         case IS_GROUP_MEMBER:
         case MASK_TO_FIXED_VALUE:

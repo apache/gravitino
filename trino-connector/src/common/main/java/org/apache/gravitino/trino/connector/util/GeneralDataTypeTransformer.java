@@ -219,6 +219,19 @@ public class GeneralDataTypeTransformer {
   }
 
   /**
+   * Maps a Trino source column type to a writable destination Trino type for CREATE TABLE AS SELECT
+   * when the catalog rejects the source type in explicit DDL (for example, MySQL SET columns
+   * exposed as {@code char(n)} with {@code n > 255}). Unlike {@link #getSupportedType(Type)}, this
+   * does not alter explicit {@code CREATE TABLE} or {@code ADD COLUMN} DDL validation.
+   *
+   * @param type the source column type from the CTAS query.
+   * @return the destination Trino type to use when creating the CTAS target table.
+   */
+  public Type getCtasType(Type type) {
+    return type;
+  }
+
+  /**
    * Transforms a Trino datatype to a Gravitino datatype.
    *
    * @param type the Trino datatype

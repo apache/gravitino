@@ -141,6 +141,13 @@ public final class OptimizerCommandContext {
     return updateStatsJobOptions.sparkConf();
   }
 
+  /**
+   * @return optional shared rewrite/update-stats {@code options} JSON, or {@code null} when unset
+   */
+  public String options() {
+    return updateStatsJobOptions.options();
+  }
+
   public Optional<StatisticsInputContent> statisticsInputContent() {
     return statisticsInputContent;
   }
@@ -154,11 +161,33 @@ public final class OptimizerCommandContext {
     private final String updateMode;
     private final String updaterOptions;
     private final String sparkConf;
+    private final String options;
 
+    /**
+     * Creates update-stats options without an explicit rewrite options map.
+     *
+     * @param updateMode update mode, or {@code null} when unset
+     * @param updaterOptions updater options JSON, or {@code null} when unset
+     * @param sparkConf Spark config JSON, or {@code null} when unset
+     */
     public UpdateStatsJobOptions(String updateMode, String updaterOptions, String sparkConf) {
+      this(updateMode, updaterOptions, sparkConf, null);
+    }
+
+    /**
+     * Creates update-stats options.
+     *
+     * @param updateMode update mode, or {@code null} when unset
+     * @param updaterOptions updater options JSON, or {@code null} when unset
+     * @param sparkConf Spark config JSON, or {@code null} when unset
+     * @param options shared rewrite/update-stats options JSON, or {@code null} when unset
+     */
+    public UpdateStatsJobOptions(
+        String updateMode, String updaterOptions, String sparkConf, String options) {
       this.updateMode = updateMode;
       this.updaterOptions = updaterOptions;
       this.sparkConf = sparkConf;
+      this.options = options;
     }
 
     public String updateMode() {
@@ -171,6 +200,13 @@ public final class OptimizerCommandContext {
 
     public String sparkConf() {
       return sparkConf;
+    }
+
+    /**
+     * @return optional shared rewrite/update-stats {@code options} JSON, or {@code null} when unset
+     */
+    public String options() {
+      return options;
     }
   }
 }
