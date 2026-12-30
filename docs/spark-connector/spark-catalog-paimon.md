@@ -55,7 +55,7 @@ Only supports Paimon FilesystemCatalog on HDFS now.
 - Metadata tables, such as `{paimon_catalog}.{paimon_database}.{paimon_table}$snapshots`
 - Other Paimon extension SQLs, such as `Tag`
 - Call Statements
-- View
+- View DDL
 - Time Travel
 - Hive and Jdbc backend, and Object Storage for FilesystemCatalog
 
@@ -89,6 +89,18 @@ SELECT * FROM employee WHERE name = 'Alice';
 SHOW PARTITIONS employee;
 ALTER TABLE employee DROP PARTITION (`name`='Alice');
 ```
+
+## Querying existing views
+
+On Spark 3.5, query an existing Paimon view by its catalog, namespace, and view name.
+
+```sql
+SELECT * FROM paimon_catalog.mydatabase.employee_view;
+```
+
+The connector uses the Spark SQL representation when available, otherwise it uses the Paimon
+query if Spark can parse it. Unqualified table names resolve in the view's default catalog and
+schema, or in the catalog and schema containing the view when no defaults are recorded.
 
 ## Creating primary-key tables
 

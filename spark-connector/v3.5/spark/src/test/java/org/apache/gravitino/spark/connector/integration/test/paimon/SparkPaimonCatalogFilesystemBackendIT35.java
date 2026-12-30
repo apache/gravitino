@@ -18,6 +18,15 @@
  */
 package org.apache.gravitino.spark.connector.integration.test.paimon;
 
+import java.util.List;
+import java.util.Map;
+import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.catalog.lakehouse.paimon.PaimonConstants;
+import org.apache.gravitino.rel.Column;
+import org.apache.gravitino.rel.Representation;
+import org.apache.gravitino.rel.SQLRepresentation;
+import org.apache.gravitino.rel.ViewCatalog;
+import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.spark.connector.paimon.GravitinoPaimonCatalogSpark35;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -32,5 +41,42 @@ public class SparkPaimonCatalogFilesystemBackendIT35 extends SparkPaimonCatalogF
             .conf()
             .getConfString("spark.sql.catalog." + getCatalogName());
     Assertions.assertEquals(GravitinoPaimonCatalogSpark35.class.getName(), catalogClass);
+  }
+
+  @Test
+  void testReadPaimonViewOverPaimonTable() {
+    String table = "paimon_view_input";
+    NameIdentifier view = NameIdentifier.of(getDefaultDatabase(), "paimon_report");
+    String qualifiedTable = getCatalogName() + "." + getDefaultDatabase() + "." + table;
+    ViewCatalog views = getGravitinoCatalog().asViewCatalog();
+
+    sql("CREATE TABLE " + qualifiedTable + " (id BIGINT, label STRING)");
+    try {
+      sql("INSERT INTO " + qualifiedTable + " VALUES (1L, 'first'), (2L, 'second')");
+      views.createView(
+          view,
+          null,
+          new Column[] {
+            Column.of("id", Types.LongType.get()), Column.of("label", Types.StringType.get())
+          },
+          new Representation[] {
+            SQLRepresentation.builder()
+                .withDialect(PaimonConstants.VIEW_QUERY_DIALECT)
+                .withSql("SELECT id, label FROM " + table)
+                .build()
+          },
+          null,
+          null,
+          Map.of());
+      try {
+        Assertions.assertEquals(
+            List.of("second"),
+            getQueryData("SELECT label FROM " + getCatalogName() + "." + view + " WHERE id = 2"));
+      } finally {
+        views.dropView(view);
+      }
+    } finally {
+      sql("DROP TABLE " + qualifiedTable);
+    }
   }
 }

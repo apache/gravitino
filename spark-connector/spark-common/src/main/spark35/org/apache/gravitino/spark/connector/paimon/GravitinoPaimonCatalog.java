@@ -35,6 +35,7 @@ import org.apache.gravitino.credential.CredentialPropertyUtils;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.rel.Column;
+import org.apache.gravitino.rel.View;
 import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.NamedReference;
 import org.apache.gravitino.rel.expressions.distributions.Distribution;
@@ -197,6 +198,18 @@ public class GravitinoPaimonCatalog extends BaseCatalog
         CredentialPropertyUtils.getCredentials(gravitinoCatalog()), all);
     paimonCatalog.initialize(catalogBackendName, new CaseInsensitiveStringMap(all));
     return paimonCatalog;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  protected boolean supportsSparkViews() {
+    return true;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  protected Table createSparkView(Identifier ident, View view) {
+    return SparkPaimonView.asTable(view, name(), getDatabase(ident), getSparkTypeConverter());
   }
 
   @Override
