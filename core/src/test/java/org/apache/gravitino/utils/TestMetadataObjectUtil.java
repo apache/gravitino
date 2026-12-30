@@ -227,6 +227,13 @@ public class TestMetadataObjectUtil {
             MetadataObjects.of("catalog.schema.table", "column", MetadataObject.Type.COLUMN)));
 
     Assertions.assertEquals(
+        NameIdentifier.of("metalake", "catalog", "schema", "table", "contact.email"),
+        MetadataObjectUtil.toEntityIdent(
+            "metalake",
+            MetadataObjects.parse(
+                "catalog.schema.table.contact.email", MetadataObject.Type.COLUMN)));
+
+    Assertions.assertEquals(
         NameIdentifier.of("metalake", "catalog", "schema", "view"),
         MetadataObjectUtil.toEntityIdent(
             "metalake", MetadataObjects.of("catalog.schema", "view", MetadataObject.Type.VIEW)));
