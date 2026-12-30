@@ -93,7 +93,7 @@ class TestPackageMetadata(unittest.TestCase):
         }
         self.assertIn("dataclasses-json", base_names)
         self.assertIn("simplejson", base_names)
-        self.assertEqual(base_names, {"dataclasses-json", "simplejson"})
+        self.assertEqual(base_names, {"dataclasses-json", "simplejson", "tzdata"})
         simplejson_requirement = next(
             requirement
             for requirement in base_requirements
@@ -108,6 +108,12 @@ class TestPackageMetadata(unittest.TestCase):
         )
         self.assertIn(">=0.6.7", dataclasses_requirement)
         self.assertIn("<0.7", dataclasses_requirement)
+        tzdata_requirement = next(
+            requirement
+            for requirement in base_requirements
+            if requirement.startswith("tzdata")
+        )
+        self.assertIn(">=2024.1", tzdata_requirement)
         for optional_name in (
             "black",
             "cachetools",
@@ -192,6 +198,7 @@ class TestPackageMetadata(unittest.TestCase):
         version_points = {
             "dataclasses-json": (("0.6.7",), ("0.6.6", "0.7.0")),
             "simplejson": (("3.20.1", "4.2.0", "4.3.0"), ("3.20.0", "5.0.0")),
+            "tzdata": (("2024.1", "2026.6"), ("2024.0",)),
             "urllib3": (("2.8.1",), ("2.8.0", "3.0.0")),
             "cachetools": (("7.1.4", "7.2.7"), ("7.1.3", "8.0.0")),
             "fsspec": (("2023.12.1", "2026.9.0"), ("2023.12.0",)),

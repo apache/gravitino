@@ -24,6 +24,7 @@ import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestTemplate;
 
 class TestPolicyExpandClient extends TestJDBCBackend {
@@ -86,6 +87,67 @@ class TestPolicyExpandClient extends TestJDBCBackend {
     Assertions.assertTrue(reader.scheduledExecutionTime(100L).isEmpty());
   }
 
+  @TestTemplate
+  void testEverySecondCronIsRejected() {
+    DataSource dataSource = entityStoreDataSource();
+    PolicyExpandClient writer = PolicyExpandClient.joiningCurrentTransaction();
+    PolicyExpandClient reader = PolicyExpandClient.forReads(dataSource);
+
+    IllegalArgumentException error =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                SessionUtils.doMultipleWithCommit(
+                    () -> {
+                      PolicyExpandClient.checkTimeTriggerOnWrite("* * * * * ?", "UTC");
+                      schedule(writer, 101L, "* * * * * ?");
+                    }));
+    Assertions.assertTrue(error.getMessage().contains("once a minute"));
+    Assertions.assertTrue(reader.scheduledExecutionTime(101L).isEmpty());
+  }
+
+  @Test
+  void testOnceAMinuteAndSlowerCronsAreAccepted() {
+    Assertions.assertDoesNotThrow(
+        () -> PolicyExpandClient.checkTimeTriggerOnWrite("0 * * * * ?", "UTC"));
+    Assertions.assertDoesNotThrow(
+        () -> PolicyExpandClient.checkTimeTriggerOnWrite("0 */5 * * * ?", "UTC"));
+    Assertions.assertDoesNotThrow(
+        () -> PolicyExpandClient.checkTimeTriggerOnWrite("15 0 2 * * ?", "UTC"));
+    Assertions.assertDoesNotThrow(
+        () -> PolicyExpandClient.checkTimeTriggerOnWrite("0-0 * * * * ?", "UTC"));
+    Assertions.assertDoesNotThrow(
+        () -> PolicyExpandClient.checkTimeTriggerOnWrite("0 0,30 * * * ?", "UTC"));
+    Instant next = PolicyExpandClient.nextExecution("0 0 2 * * ?", "UTC");
+    Assertions.assertTrue(next.isAfter(Instant.now()));
+  }
+
+  @Test
+  void testNextExecutionDoesNotRejectAFastCron() {
+    Assertions.assertDoesNotThrow(() -> PolicyExpandClient.nextExecution("* * * * * ?", "UTC"));
+  }
+
+  @Test
+  void testCronsFasterThanOnceAMinuteAreRejected() {
+    assertRejected("* * * * * ?");
+    assertRejected("0/10 * * * * ?");
+    assertRejected("*/15 * * * * ?");
+    assertRejected("0,30 * * * * ?");
+    assertRejected("0,30 0 * * * ?");
+    assertRejected("0-1 0 0 1 1 ?");
+    assertRejected("5/15 * * * * ?");
+  }
+
+  private static void assertRejected(String cron) {
+    IllegalArgumentException error =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> PolicyExpandClient.checkTimeTriggerOnWrite(cron, "UTC"));
+    Assertions.assertTrue(
+        error.getMessage().contains("once a minute"),
+        () -> "unexpected message for " + cron + ": " + error.getMessage());
+  }
+
   private static DataSource entityStoreDataSource() {
     return SqlSessionFactoryHelper.getInstance()
         .getSqlSessionFactory()
@@ -95,7 +157,7 @@ class TestPolicyExpandClient extends TestJDBCBackend {
   }
 
   private static void schedule(PolicyExpandClient writer, long policyId, String cron) {
-    writer.scheduleAt(policyId, PolicyExpandClient.nextExecution(cron));
+    writer.scheduleAt(policyId, PolicyExpandClient.nextExecution(cron, "UTC"));
   }
 
   private static Instant executionTime(PolicyExpandClient expandClient, long policyId) {
