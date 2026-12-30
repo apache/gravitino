@@ -69,7 +69,22 @@ def _encode_privilege_names(names: list) -> list:
 
 
 def _decode_privilege_names(values: list) -> list:
+    Precondition.check_argument(
+        isinstance(values, list),
+        "privileges must be a JSON array of strings",
+    )
     return [Privilege.Name[str(value).upper()] for value in values]
+
+
+def _decode_applicable_roles(values):
+    if values is None:
+        return None
+    Precondition.check_argument(
+        isinstance(values, list)
+        and all(value is None or isinstance(value, str) for value in values),
+        "applicableRoles must be a JSON array of strings",
+    )
+    return values
 
 
 _POLICY_CONTENT_DTO_TYPES: dict = {}
@@ -679,7 +694,8 @@ class AccessControlContentDTO(PolicyContentDTO):
         ),
     )
     _applicable_roles: list | None = field(
-        default=None, metadata=config(field_name="applicableRoles")
+        default=None,
+        metadata=config(field_name="applicableRoles", decoder=_decode_applicable_roles),
     )
 
     def privileges(self) -> list:

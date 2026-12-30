@@ -393,8 +393,18 @@ class AccessControlContent(PolicyContent):
         privileges: list[Privilege.Name] | None,
         applicable_roles: list[str] | None,
     ):
-        # Copied without rejecting nulls so that validate() is the single
-        # place that reports a bad entry, with the offending value named.
+        # A single string would split into one-character entries, so reject
+        # that shape eagerly. Entries are otherwise copied without rejecting
+        # nulls so that validate() is the single place that reports a bad
+        # entry, with the offending value named.
+        if isinstance(privileges, (str, bytes, bytearray)):
+            raise IllegalArgumentException(
+                "privileges must be a list of Privilege.Name"
+            )
+        if isinstance(applicable_roles, (str, bytes, bytearray)):
+            raise IllegalArgumentException(
+                "applicableRoles must be a list of role names"
+            )
         self._privileges = list(privileges) if privileges is not None else []
         self._applicable_roles = (
             list(applicable_roles) if applicable_roles is not None else []

@@ -126,6 +126,22 @@ class TestPolicyDTO(unittest.TestCase):
         with self.assertRaises(IllegalArgumentException):
             AccessControlContentDTO.from_dict({}, infer_missing=True).validate()
 
+    def test_access_control_string_roles_rejected(self) -> None:
+        with self.assertRaisesRegex(
+            IllegalArgumentException, "applicableRoles must be a JSON array"
+        ):
+            AccessControlContentDTO.from_dict(
+                {"privileges": ["select_table"], "applicableRoles": "analyst"},
+                infer_missing=True,
+            )
+        with self.assertRaisesRegex(
+            IllegalArgumentException, "privileges must be a JSON array"
+        ):
+            AccessControlContentDTO.from_dict(
+                {"privileges": "select_table", "applicableRoles": ["analyst"]},
+                infer_missing=True,
+            )
+
     def test_compaction_round_trip_and_defaults(self) -> None:
         policy = PolicyDTO.from_json(
             _policy_json("system_iceberg_compaction", {"minDataFileMse": 7})
