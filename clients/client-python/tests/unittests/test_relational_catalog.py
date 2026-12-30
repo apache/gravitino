@@ -213,15 +213,15 @@ class TestRelationalCatalog(unittest.TestCase):
             )
         self.assertEqual(table.name(), self.table_dto.name())
         send.assert_called_once()
-        request = send.call_args.args[0]
-        self.assertEqual(request.get_method(), "POST")
+        method, url, data, headers = send.call_args.args[:4]
+        self.assertEqual(method, "POST")
         self.assertEqual(
-            urlsplit(request.full_url).path,
+            urlsplit(url).path,
             "/api/metalakes/test_metalake/catalogs/test_catalog/schemas/test_schema/tables",
         )
-        media_type = request.get_header("Content-type").split(";", 1)[0]
+        media_type = headers["Content-Type"].split(";", 1)[0]
         self.assertEqual(media_type, "application/json")
-        body = json.loads(request.data)
+        body = json.loads(data)
         self.assertEqual(body["name"], self.table_name)
         column = body["columns"][0]
         self.assertEqual(column["name"], "id")
@@ -312,9 +312,9 @@ class TestRelationalCatalog(unittest.TestCase):
         self.assertEqual(table.name(), name)
         self.assertEqual(table.properties()["format"], "ORC")
         send.assert_called_once()
-        request = send.call_args.args[0]
-        self.assertEqual(request.get_method(), "GET")
-        url = urlsplit(request.full_url)
+        method, url = send.call_args.args[:2]
+        self.assertEqual(method, "GET")
+        url = urlsplit(url)
         self.assertEqual(
             url.path,
             "/api/metalakes/test_metalake/catalogs/test_catalog/schemas/test_schema"
