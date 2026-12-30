@@ -33,7 +33,9 @@ class TestCompactionPolicyStrictTypes {
     "maxPartitionNum,7.9",
     "maxPartitionNum,\"50\"",
     "maxPartitionNum,true",
-    "minDataFileMse,1.5",
+    "targetFileSizeBytes,1.5",
+    "targetFileSizeBytes,\"134217728\"",
+    "tolerance,\"0.15\"",
     "minDeleteFileNumber,\"2\"",
     "dataFileMseWeight,0.5",
     "deleteFileNumberWeight,3.0",
@@ -95,6 +97,12 @@ class TestCompactionPolicyStrictTypes {
         Assertions.assertThrows(IllegalArgumentException.class, updateRequest::validate);
     Assertions.assertTrue(createError.getMessage().contains("must have non-empty value"));
     Assertions.assertTrue(updateError.getMessage().contains("must have non-empty value"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"{\"minDataFileMse\":7}"})
+  void rejectRemovedMinDataFileMse(String content) {
+    assertRejected(content);
   }
 
   private static void assertRejected(String content) {

@@ -204,6 +204,9 @@ def load_tag_tool(mcp: FastMCP):
         """
         Associate tags with metadata.
 
+        Every tag must already exist in the metalake. If any tag does not exist, the call fails
+        with an error naming the missing tags, and no tag is associated.
+
         Args:
             ctx (Context): The request context object containing lifespan context
                            and connector information.
@@ -249,6 +252,8 @@ def load_tag_tool(mcp: FastMCP):
     ) -> str:
         """
         Disassociate tags from metadata.
+
+        Tags that do not exist in the metalake are ignored.
 
         Args:
             ctx (Context): The request context object containing lifespan context

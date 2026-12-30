@@ -860,7 +860,11 @@ public class TestPolicyManager {
     String policyName = "legacy_compaction_" + UUID.randomUUID().toString().replace("-", "");
     // Constructed without content validate(); would fail rewriteOptions allowlist on create.
     PolicyContent legacyContent =
-        PolicyContents.icebergDataCompaction(1000L, 1L, ImmutableMap.of("no-such-option", "x"));
+        PolicyContents.icebergDataCompaction(
+            IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+            IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+            1L,
+            ImmutableMap.of("no-such-option", "x"));
     PolicyEntity legacyPolicy =
         PolicyEntity.builder()
             .withId(new RandomIdGenerator().nextId())
@@ -890,7 +894,10 @@ public class TestPolicyManager {
                 PolicyChange.updateContent(
                     "system_iceberg_compaction",
                     PolicyContents.icebergDataCompaction(
-                        1000L, 1L, ImmutableMap.of("no-such-option", "y")))));
+                        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                        IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                        1L,
+                        ImmutableMap.of("no-such-option", "y")))));
   }
 
   @Test
@@ -1468,7 +1475,8 @@ public class TestPolicyManager {
     IcebergDataCompactionContent defaults =
         (IcebergDataCompactionContent) PolicyContents.icebergDataCompaction();
     return PolicyContents.icebergDataCompaction(
-        defaults.minDataFileMse(),
+        defaults.targetFileSizeBytes(),
+        defaults.tolerance(),
         defaults.minDeleteFileNumber(),
         defaults.dataFileMseWeight(),
         defaults.deleteFileNumberWeight(),

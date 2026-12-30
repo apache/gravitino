@@ -748,6 +748,22 @@ public class TestSupportTags extends TestBase {
             .withBody(MAPPER.writeValueAsString(valueRequest)),
         VerificationTimes.once());
 
+    // Test throw NoSuchTagException with both request formats
+    ErrorResponse missingTagsResp =
+        ErrorResponse.notFound(NoSuchTagException.class.getSimpleName(), "Tags [tag1] missing");
+    buildMockResource(Method.POST, path, request, missingTagsResp, SC_NOT_FOUND);
+    NoSuchTagException missingNames =
+        Assertions.assertThrows(
+            NoSuchTagException.class, () -> supportsTags.associateTags(tagsToAdd, tagsToRemove));
+    Assertions.assertTrue(missingNames.getMessage().contains("[tag1]"));
+
+    buildMockResource(Method.POST, path, valueRequest, missingTagsResp, SC_NOT_FOUND);
+    NoSuchTagException missingValues =
+        Assertions.assertThrows(
+            NoSuchTagException.class,
+            () -> supportsTags.associateTags(tagValuesToAdd, tagValuesToRemove));
+    Assertions.assertTrue(missingValues.getMessage().contains("[tag1]"));
+
     // Test throw internal error
     ErrorResponse errorResp1 = ErrorResponse.internalError("mock error");
     buildMockResource(Method.POST, path, request, errorResp1, SC_INTERNAL_SERVER_ERROR);

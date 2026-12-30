@@ -28,6 +28,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
@@ -63,9 +64,11 @@ import org.apache.gravitino.dto.responses.NameListResponse;
 import org.apache.gravitino.dto.responses.PolicyListResponse;
 import org.apache.gravitino.dto.responses.PolicyResponse;
 import org.apache.gravitino.dto.responses.TagForPolicyAssociationListResponse;
+import org.apache.gravitino.dto.util.DTOConverters;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.exceptions.PolicyAlreadyExistsException;
+import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
@@ -78,6 +81,7 @@ import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.policy.PolicyDispatcher;
 import org.apache.gravitino.policy.PolicyManager;
 import org.apache.gravitino.rest.RESTUtils;
+import org.apache.gravitino.utils.NamespaceUtil;
 import org.glassfish.jersey.client.HttpUrlConnectorProvider;
 import org.glassfish.jersey.internal.inject.AbstractBinder;
 import org.glassfish.jersey.server.ResourceConfig;
@@ -459,9 +463,10 @@ public class TestPolicyOperations extends BaseOperationsTest {
   public void testCreatePolicyWithIcebergCompactionType() {
     PolicyContent content =
         PolicyContents.icebergDataCompaction(
-            1000L,
+            1048576L,
+            IcebergDataCompactionContent.DEFAULT_TOLERANCE,
             1L,
-            ImmutableMap.of("target-file-size-bytes", "1048576", "min-input-files", "1"));
+            ImmutableMap.of("target-file-size-bytes", "1048576", "min-input-files", "2"));
     PolicyEntity policy1 =
         PolicyEntity.builder()
             .withId(1L)
@@ -1173,7 +1178,8 @@ public class TestPolicyOperations extends BaseOperationsTest {
     IcebergDataCompactionContent defaults =
         (IcebergDataCompactionContent) PolicyContents.icebergDataCompaction();
     return PolicyContents.icebergDataCompaction(
-        defaults.minDataFileMse(),
+        defaults.targetFileSizeBytes(),
+        defaults.tolerance(),
         defaults.minDeleteFileNumber(),
         defaults.dataFileMseWeight(),
         defaults.deleteFileNumberWeight(),
@@ -1196,6 +1202,63 @@ public class TestPolicyOperations extends BaseOperationsTest {
         HiddenPropertyMaskUtils.MASKED_VALUE, content.jobOptions().get("s3.secret-access-key"));
     Assertions.assertEquals("1g", content.jobOptions().get("spark.executor.memory"));
     Assertions.assertFalse(content.jobOptions().containsValue("super-secret"));
+  }
+
+  @Test
+  public void testMaskedPolicyContentKeepsAllOtherFields() {
+    Map<String, String> secret = ImmutableMap.of("s3.secret-access-key", "super-secret");
+    String cron = "0 0 2 * * ?";
+    String zone = "Asia/Shanghai";
+    Map<Policy.BuiltInType, PolicyContent> contents =
+        ImmutableMap.of(
+            Policy.BuiltInType.ICEBERG_COMPACTION,
+            PolicyContents.icebergDataCompaction(
+                268435456L,
+                0.2D,
+                2L,
+                3L,
+                4L,
+                5L,
+                "sort",
+                "id",
+                null,
+                cron,
+                zone,
+                false,
+                null,
+                secret,
+                null),
+            Policy.BuiltInType.ICEBERG_ORPHAN_FILE_REMOVAL,
+            PolicyContents.icebergOrphanFileRemoval(
+                4L, "s3://bucket/t", true, true, cron, zone, false, null, secret, null),
+            Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION,
+            PolicyContents.icebergSnapshotExpiration(
+                7L, 3L, true, cron, zone, false, null, secret, null),
+            Policy.BuiltInType.ICEBERG_REWRITE_MANIFESTS,
+            PolicyContents.icebergRewriteManifests(
+                20L, 1, true, cron, zone, false, null, secret, null));
+
+    contents.forEach(
+        (type, content) -> {
+          PolicyEntity policy =
+              PolicyEntity.builder()
+                  .withId(1L)
+                  .withName("masked")
+                  .withNamespace(NamespaceUtil.ofPolicy("metalake1"))
+                  .withPolicyType(type)
+                  .withEnabled(true)
+                  .withContent(content)
+                  .withAuditInfo(
+                      AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+                  .build();
+          ObjectNode expected = JsonUtils.objectMapper().valueToTree(DTOConverters.toDTO(content));
+          ((ObjectNode) expected.get("jobOptions"))
+              .put("s3.secret-access-key", HiddenPropertyMaskUtils.MASKED_VALUE);
+          Assertions.assertEquals(
+              expected,
+              JsonUtils.objectMapper()
+                  .valueToTree(PolicyOperations.toDTO(policy, Optional.empty()).content()));
+        });
   }
 
   @Test

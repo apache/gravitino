@@ -15,8 +15,11 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import json
 import unittest
+from io import BytesIO
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from gravitino.api.metadata_objects import MetadataObject, MetadataObjects
 from gravitino.api.tag import Tag
@@ -31,6 +34,8 @@ from gravitino.dto.responses.tag_response import (
     TagNamesListResponse,
     TagResponse,
 )
+from gravitino.constants.error import ErrorConstants
+from gravitino.exceptions.base import NoSuchTagException
 from gravitino.exceptions.handlers.tag_error_handler import (
     TAG_ERROR_HANDLER,
 )
@@ -184,6 +189,36 @@ class TestMetadataObjectTagOperations(unittest.TestCase):
                 json=param,
                 error_handler=TAG_ERROR_HANDLER,
             )
+
+    def test_associate_missing_tags(self) -> None:
+        tag_operations = MetadataObjectTagOperations(
+            TestMetadataObjectTagOperations.METALAKE_NAME,
+            MetadataObjects.of(
+                ["catalog", "schema", "table"],
+                MetadataObject.Type.TABLE,
+            ),
+            TestMetadataObjectTagOperations.REST_CLIENT,
+        )
+        body = json.dumps(
+            {
+                "code": ErrorConstants.NOT_FOUND_CODE,
+                "type": "NoSuchTagException",
+                "message": "Tags [missing1, missing2] do not exist",
+            }
+        ).encode("utf-8")
+
+        # associate_tags sends the v1 request format and assign_tags sends the v2 one.
+        for associate in (tag_operations.associate_tags, tag_operations.assign_tags):
+            with (
+                self.subTest(method=associate.__name__),
+                patch("gravitino.utils.http_client.build_opener") as mock_opener,
+            ):
+                mock_opener.return_value.open.side_effect = HTTPError(
+                    "http://localhost:8090", 404, "Not Found", {}, BytesIO(body)
+                )
+                with self.assertRaises(NoSuchTagException) as context:
+                    associate(["missing1", "missing2"], [])
+                self.assertIn("[missing1, missing2]", str(context.exception))
 
     def test_associate_tags_allows_empty_lists(self) -> None:
         tag_operations = MetadataObjectTagOperations(

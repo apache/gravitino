@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.maintenance.optimizer.api.common.PartitionPath;
 import org.apache.gravitino.maintenance.optimizer.api.common.Strategy;
@@ -53,6 +54,16 @@ public class CompactionStrategyHandler extends BaseExpressionStrategyHandler {
   }
 
   @Override
+  protected boolean ignoreScoreForExecution() {
+    return rewriteAllEnabled();
+  }
+
+  @Override
+  protected boolean forceWholeTableRewrite() {
+    return rewriteAllEnabled();
+  }
+
+  @Override
   protected JobExecutionContext buildJobExecutionContext(
       NameIdentifier nameIdentifier,
       Strategy strategy,
@@ -69,6 +80,11 @@ public class CompactionStrategyHandler extends BaseExpressionStrategyHandler {
         tableMetadata.columns(),
         tableMetadata.partitioning(),
         resolvedPartitions);
+  }
+
+  private boolean rewriteAllEnabled() {
+    String value = strategy().jobOptions().get(IcebergDataCompactionContent.REWRITE_ALL_OPTION);
+    return StringUtils.isNotBlank(value) && "true".equalsIgnoreCase(value.trim());
   }
 
   private static String readRewriteStrategy(Strategy strategy) {
