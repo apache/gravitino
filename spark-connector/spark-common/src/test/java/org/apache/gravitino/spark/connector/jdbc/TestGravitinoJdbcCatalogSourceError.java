@@ -19,6 +19,7 @@
 
 package org.apache.gravitino.spark.connector.jdbc;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
@@ -38,6 +39,8 @@ import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.spark.connector.catalog.GravitinoCatalogManager;
 import org.apache.spark.sql.connector.catalog.Identifier;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
+import org.apache.spark.sql.execution.datasources.jdbc.JDBCOptions;
+import org.apache.spark.sql.execution.datasources.jdbc.JDBCRDD;
 import org.apache.spark.sql.util.CaseInsensitiveStringMap;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
@@ -61,6 +64,8 @@ public class TestGravitinoJdbcCatalogSourceError {
     keepAlive = DriverManager.getConnection(URL, ADMIN, "");
     try (Statement statement = keepAlive.createStatement()) {
       statement.execute("CREATE SCHEMA S");
+      statement.execute("CREATE SCHEMA \"s\"\"1\"");
+      statement.execute("CREATE TABLE \"s\"\"1\".\"t\"\"1\" (ID INT)");
       statement.execute("CREATE TABLE S.T (ID INT)");
       statement.execute("CREATE USER " + NO_RIGHTS + " PASSWORD '" + PASSWORD + "'");
     }
@@ -75,7 +80,7 @@ public class TestGravitinoJdbcCatalogSourceError {
 
   @Test
   void testSourceErrorNamesTheMissingPrivilege() {
-    SQLException error = GravitinoJdbcCatalog.sourceError(options(NO_RIGHTS, PASSWORD), TABLE);
+    Exception error = GravitinoJdbcCatalog.sourceError(options(NO_RIGHTS, PASSWORD), TABLE);
     Assertions.assertNotNull(error);
     Assertions.assertTrue(error.getMessage().contains("rights"), error.getMessage());
   }
@@ -83,6 +88,22 @@ public class TestGravitinoJdbcCatalogSourceError {
   @Test
   void testNoSourceErrorWhenTheSchemaCanBeRead() {
     Assertions.assertNull(GravitinoJdbcCatalog.sourceError(options(ADMIN, ""), TABLE));
+  }
+
+  @Test
+  void testQuotedSchemaAndTable() {
+    Identifier quoted = Identifier.of(new String[] {"s\"1"}, "t\"1");
+    Assertions.assertNull(GravitinoJdbcCatalog.sourceError(options(ADMIN, ""), quoted));
+  }
+
+  @Test
+  void testSchemaConversionFailureIsPreserved() {
+    IllegalArgumentException mapping =
+        new IllegalArgumentException("Unsupported JDBC type INTERVAL");
+    try (MockedStatic<JDBCRDD> reader = mockStatic(JDBCRDD.class)) {
+      reader.when(() -> JDBCRDD.resolveTable(any(JDBCOptions.class))).thenThrow(mapping);
+      Assertions.assertSame(mapping, GravitinoJdbcCatalog.sourceError(options(ADMIN, ""), TABLE));
+    }
   }
 
   @Test

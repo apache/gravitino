@@ -590,6 +590,15 @@ public class DomainManager implements DomainDispatcher {
     } catch (EntityAlreadyExistsException e) {
       throw new DomainAlreadyExistsException(
           e, "Domain %s under metalake %s already exists", name, metalake);
+    } catch (TagAlreadyExistsException e) {
+      // The tag may already back another domain, for example one created at the same time with the
+      // same new tag. Name that domain, as binding an existing tag does.
+      checkBindingConflict(
+          domain,
+          backingTag.name(),
+          Optional.empty(),
+          listDomainsBackedBy(metalake, backingTag.name()));
+      throw e;
     } catch (NoSuchEntityException e) {
       if (parent == null) {
         throw new NoSuchMetalakeException(e, "Metalake %s does not exist", metalake);
@@ -605,6 +614,22 @@ public class DomainManager implements DomainDispatcher {
     } catch (IOException ioe) {
       LOG.error("Failed to create domain {} under metalake {}", name, metalake, ioe);
       throw new RuntimeException(ioe);
+    }
+  }
+
+  // Lists the domains backed by a tag, to explain a failure. Returns no domains if they cannot be
+  // read, so that the caller reports the original failure.
+  private List<DomainEntity> listDomainsBackedBy(String metalake, String tagName) {
+    try {
+      TagEntity tag =
+          entityStore.get(
+              NameIdentifierUtil.ofTag(metalake, tagName), Entity.EntityType.TAG, TagEntity.class);
+      return domainOperations()
+          .listDomainsByBackingTagIds(metalake, Collections.singletonList(tag.id()));
+    } catch (IOException | RuntimeException e) {
+      LOG.warn(
+          "Failed to list the domains backed by tag {} under metalake {}", tagName, metalake, e);
+      return Collections.emptyList();
     }
   }
 
@@ -714,9 +739,8 @@ public class DomainManager implements DomainDispatcher {
   }
 
   // Checks that the locked backing tag allows the value, and that no other domain has a binding of
-  // the tag that conflicts with it: a tag has either one binding without a value, or bindings with
-  // values where each value backs at most one domain. A binding without a value matches only
-  // assignments without a value, so the tag must accept an assignment without a value.
+  // the tag that conflicts with it. A binding without a value matches only assignments without a
+  // value, so the tag must accept an assignment without a value.
   private static void checkBinding(
       DomainEntity domain, Optional<String> value, LockedDomainState state) {
     TagEntity tag = lockedBackingTag(state);
@@ -731,25 +755,33 @@ public class DomainManager implements DomainDispatcher {
           String.format("%s, so it cannot back domain %s", e.getMessage(), domain.name()), e);
     }
 
-    for (DomainEntity bound : state.backingTagBindings()) {
+    checkBindingConflict(domain, tag.name(), value, state.backingTagBindings());
+  }
+
+  // Checks that no other domain has a binding of the tag that conflicts with the new one: a tag has
+  // either one binding without a value, or bindings with values where each value backs at most one
+  // domain.
+  private static void checkBindingConflict(
+      DomainEntity domain, String tagName, Optional<String> value, List<DomainEntity> bindings) {
+    for (DomainEntity bound : bindings) {
       if (Objects.equals(bound.id(), domain.id())) {
         continue;
       }
       if (bound.backingTagValue() == null) {
         throw new BackingTagAlreadyBoundException(
             "Tag %s already backs domain %s without a value, so it cannot back domain %s",
-            tag.name(), bound.name(), domain.name());
+            tagName, bound.name(), domain.name());
       }
       if (!value.isPresent()) {
         throw new BackingTagAlreadyBoundException(
             "Tag %s already backs domain %s with value %s, so it cannot back domain %s without a"
                 + " value",
-            tag.name(), bound.name(), bound.backingTagValue(), domain.name());
+            tagName, bound.name(), bound.backingTagValue(), domain.name());
       }
       if (value.get().equals(bound.backingTagValue())) {
         throw new BackingTagAlreadyBoundException(
             "Tag %s with value %s already backs domain %s, so it cannot back domain %s",
-            tag.name(), value.get(), bound.name(), domain.name());
+            tagName, value.get(), bound.name(), domain.name());
       }
     }
   }

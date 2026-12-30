@@ -189,6 +189,10 @@ catalog.as_schemas().create_schema(name="s3_schema",
 
 ### Step 3: Create the fileset
 
+For the schema in step 2, use a child prefix such as `s3a://bucket/root/schema/example_fileset`.
+Gravitino rejects `s3a://bucket/root/schema` itself and parent prefixes such as
+`s3a://bucket/root` and the bucket root, even for an `EXTERNAL` fileset.
+
 <Tabs groupId="language" queryString>
 <TabItem value="shell" label="Shell">
 
@@ -254,7 +258,7 @@ environment:
 | Environment            | Jar providing the Amazon S3 filesystem                                                                                                                                             |
 |------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | No Hadoop installed    | [`gravitino-aws-bundle`](https://mvnrepository.com/artifact/org.apache.gravitino/gravitino-aws-bundle), a fat jar bundling the Amazon S3 filesystem implementation and the AWS SDK |
-| Hadoop already present | `hadoop-aws-${hadoop-version}.jar` and the AWS SDK jar that matches the Hadoop version (see below), taken from your Hadoop installation or Maven Central                         |
+| Hadoop already present | `hadoop-aws-${hadoop-version}.jar` and the AWS SDK jar that matches the Hadoop version (see below), taken from your Hadoop installation or Maven Central                           |
 
 The artifacts in full:
 

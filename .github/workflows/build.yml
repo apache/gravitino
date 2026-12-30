@@ -329,6 +329,69 @@ jobs:
             catalogs/**/*.log
             catalogs/**/*.tar
 
+  # Runs Gradle itself on each additional JDK that build.gradle.kts accepts. Compilation and tests still
+  # use the Java toolchains, so this does not repeat the full test suite of the build job.
+  build-jvm:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        java-version: [ 21 ]
+    timeout-minutes: 90
+    needs: changes
+    if: needs.changes.outputs.source_changes == 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/checkout-and-sync
+        with:
+          base-ref: ${{ inputs.base-ref }}
+          base-sha: ${{ inputs.base-sha }}
+          head-repository: ${{ inputs.head-repository }}
+          head-sha: ${{ inputs.head-sha }}
+          sync: ${{ inputs.sync }}
+
+      - uses: ./.github/actions/setup-java-toolchains
+        with:
+          java-version: ${{ matrix.java-version }}
+
+      - name: Free up disk space
+        run: |
+          dev/ci/util_free_space.sh
+
+      - name: Verify the Gradle JVM
+        run: |
+          ./gradlew --version | tee /dev/stderr | grep -E '^Launcher JVM: +${{ matrix.java-version }}\.'
+          ./gradlew :common:printJvm :core:printJvm -PskipWeb=true
+
+      # The task inputs do not depend on the JDK that runs Gradle, so without --no-build-cache these tasks
+      # could be satisfied by outputs built under another JDK.
+      - name: Build with Gradle
+        run: |
+          ./gradlew spotlessCheck rat assemble testClasses javadoc \
+            --no-build-cache \
+            --max-workers=2 \
+            -PskipWeb=true \
+            -x :mcp-server:formatCheckPython
+
+      # A separate Gradle invocation, as in the publish-check job: several tasks copy jars into build/libs,
+      # next to the jars publishing reads, without declaring dependencies on each other.
+      - name: Test publish to local
+        run: ./gradlew publishToMavenLocal -x test --no-build-cache --max-workers=2 -PskipWeb=true
+
+      # Separate from publishing: the distribution tasks read build/libs without declaring the sources and
+      # Javadoc jars that publishing adds there. Tests are skipped here as in the other distribution jobs.
+      - name: Package the distribution
+        run: ./gradlew compileDistribution -x test --no-build-cache --max-workers=2 -PskipWeb=true
+
+      - name: Smoke test
+        run: |
+          ./gradlew :api:test :common:test :core:coreUnitTest \
+            --no-build-cache \
+            -PskipWeb=true \
+            -PskipITs
+
   core-test:
     runs-on: ubuntu-latest
     strategy:

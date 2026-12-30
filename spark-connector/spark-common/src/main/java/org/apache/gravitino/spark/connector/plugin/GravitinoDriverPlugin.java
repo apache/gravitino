@@ -111,6 +111,8 @@ public class GravitinoDriverPlugin implements DriverPlugin {
     this.bindings = bindings;
     this.gravitinoDriverExtensions =
         new ArrayList<>(Collections.singletonList(bindings.authorizationExtension()));
+    this.gravitinoDriverExtensions.add(
+        "org.apache.gravitino.spark.connector.catalog.GravitinoCatalogVisibilitySparkSessionExtensions");
   }
 
   @Override
@@ -403,6 +405,8 @@ public class GravitinoDriverPlugin implements DriverPlugin {
         !sparkConf.contains(sparkCatalogConfigName),
         catalogName + " is already registered to SparkCatalogManager");
     sparkConf.set(sparkCatalogConfigName, catalogClassName);
+    sparkConf.set(
+        GravitinoSparkConfig.GRAVITINO_REGISTERED_CATALOG_PREFIX + catalogName, catalogClassName);
     LOG.info("Register {} catalog to Spark catalog manager.", catalogName);
   }
 

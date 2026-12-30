@@ -36,7 +36,6 @@ import org.apache.paimon.types.DataType;
 import org.apache.paimon.types.DataTypes;
 import org.apache.paimon.types.DecimalType;
 import org.apache.paimon.types.MapType;
-import org.apache.paimon.types.MultisetType;
 import org.apache.paimon.types.RowType;
 import org.apache.paimon.types.VarBinaryType;
 import org.apache.paimon.types.VarCharType;
@@ -81,6 +80,8 @@ public class TestTypeUtils {
                 DataTypes.BINARY(BinaryType.MAX_LENGTH),
                 DataTypes.VARBINARY(VarBinaryType.MAX_LENGTH),
                 DataTypes.ARRAY(DataTypes.INT()),
+                DataTypes.MULTISET(DataTypes.INT().notNull()),
+                DataTypes.MULTISET(DataTypes.INT()).notNull(),
                 DataTypes.MAP(DataTypes.INT(), DataTypes.STRING()))
             .build();
 
@@ -191,14 +192,7 @@ public class TestTypeUtils {
             type -> assertTrue(((Types.ListType) type).elementType() instanceof Types.IntegerType));
       case MULTISET:
         return checkDataType(
-            dataType,
-            Name.MAP,
-            type -> {
-              assertEquals(
-                  fromPaimonType(((MultisetType) dataType).getElementType()),
-                  ((Types.MapType) type).keyType());
-              assertTrue(((Types.MapType) type).valueType() instanceof Types.IntegerType);
-            });
+            dataType, Name.EXTERNAL, type -> assertEquals(dataType, toPaimonType(type)));
       case MAP:
         return checkDataType(
             dataType,

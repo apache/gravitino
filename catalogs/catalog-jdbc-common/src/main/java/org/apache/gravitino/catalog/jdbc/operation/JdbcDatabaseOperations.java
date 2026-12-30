@@ -66,8 +66,7 @@ public abstract class JdbcDatabaseOperations implements DatabaseOperation {
     LOG.info("Beginning to create database {}", databaseName);
     String originComment = StringIdentifier.removeIdFromComment(comment);
     if (!supportSchemaComment() && StringUtils.isNotEmpty(originComment)) {
-      throw new UnsupportedOperationException(
-          "Schema " + databaseName + ": catalog does not support schema comments");
+      throw unsupportedSchemaComment(databaseName);
     }
 
     try (final Connection connection = getConnection()) {
@@ -232,6 +231,18 @@ public abstract class JdbcDatabaseOperations implements DatabaseOperation {
    */
   protected boolean isSystemDatabase(String dbName) {
     return createSysDatabaseNameSet().contains(dbName.toLowerCase(Locale.ROOT));
+  }
+
+  /**
+   * Returns the provider-specific error for a non-empty comment on a schema without comment
+   * support.
+   *
+   * @param databaseName the schema being created
+   * @return the exception to report before connecting to the database
+   */
+  protected RuntimeException unsupportedSchemaComment(String databaseName) {
+    return new UnsupportedOperationException(
+        "Schema " + databaseName + ": catalog does not support schema comments");
   }
 
   /**

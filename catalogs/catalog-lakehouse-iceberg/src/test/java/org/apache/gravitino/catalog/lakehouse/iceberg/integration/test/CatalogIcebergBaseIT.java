@@ -103,6 +103,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public abstract class CatalogIcebergBaseIT extends BaseIT {
 
@@ -1027,39 +1029,34 @@ public abstract class CatalogIcebergBaseIT extends BaseIT {
   @Test
   void testCreateTableDefaultsToFormatVersion2() {
     // Unset format-version: Gravitino stamps its default (version 2).
-    assertLoadedFormatVersion("t_fmt_default", Maps.newHashMap(), "2");
+    assertFormatVersion("t_fmt_default", Maps.newHashMap(), "2");
   }
 
-  @Test
-  void testCreateTableWithExplicitFormatVersion2() {
+  @ParameterizedTest
+  @ValueSource(strings = {"2", "3"})
+  void testCreateTableWithExplicitFormatVersion(String version) {
     Map<String, String> properties = Maps.newHashMap();
-    properties.put(IcebergTablePropertiesMetadata.FORMAT_VERSION, "2");
-    assertLoadedFormatVersion("t_fmt_v2", properties, "2");
+    properties.put(IcebergTablePropertiesMetadata.FORMAT_VERSION, version);
+    assertFormatVersion("t_fmt_v" + version, properties, version);
   }
 
   @Test
   void testCreateTableWithEmptyFormatVersionDefaultsToV2() {
-    // An explicit empty format-version is treated as unset and defers to the backend default.
+    // An empty format-version uses the same default as an unset version.
     Map<String, String> properties = Maps.newHashMap();
     properties.put(IcebergTablePropertiesMetadata.FORMAT_VERSION, "");
-    assertLoadedFormatVersion("t_fmt_empty", properties, "2");
+    assertFormatVersion("t_fmt_empty", properties, "2");
   }
 
-  private void assertLoadedFormatVersion(
+  private void assertFormatVersion(
       String tableName, Map<String, String> createProperties, String expectedVersion) {
     NameIdentifier ident = NameIdentifier.of(schemaName, tableName);
     Column[] columns = new Column[] {Column.of("id", Types.IntegerType.get(), "id")};
     TableCatalog tableCatalog = catalog.asTableCatalog();
-    tableCatalog.createTable(
-        ident,
-        columns,
-        "format-version round-trip",
-        createProperties,
-        Transforms.EMPTY_TRANSFORM,
-        Distributions.NONE,
-        new SortOrder[0]);
-    // Read the version back from the backend; loadTable reflects the actually-stored format
-    // version.
+    Table created =
+        tableCatalog.createTable(ident, columns, "format-version round-trip", createProperties);
+    Assertions.assertEquals(
+        expectedVersion, created.properties().get(IcebergTablePropertiesMetadata.FORMAT_VERSION));
     Table loaded = tableCatalog.loadTable(ident);
     Assertions.assertEquals(
         expectedVersion, loaded.properties().get(IcebergTablePropertiesMetadata.FORMAT_VERSION));

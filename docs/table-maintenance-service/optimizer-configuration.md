@@ -135,7 +135,10 @@ gravitino.maintenance.gravitinoAuth.oauthScope = openid profile email
 
 Open prefix for Spark jobs that talk to Iceberg REST: any non-empty suffix under the prefix is
 stripped and overlaid onto `jobOptions`. Prefer Iceberg catalog properties (`rest.auth.*`, and
-related OAuth keys such as `credential` / `oauth2-server-uri` / `scope`).
+related OAuth keys such as `credential` / `oauth2-server-uri` / `scope`). Catalog connection
+settings (`type`, `uri`, `warehouse`) also belong here or in policy `jobOptions`. TMS does not
+infer them from the Gravitino catalog, and submit fails closed when any of the three is missing.
+For Gravitino IRC, set `warehouse` to the catalog name.
 
 Gravitino Iceberg REST (IRC) shares `gravitino.authenticators` with the Gravitino server
 (`simple`, `basic`, `oauth`, `kerberos`), but **IRC does not support Kerberos** (see

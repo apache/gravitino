@@ -299,6 +299,7 @@
    ASM
    OGNL (shaded in MyBatis 3.5.6)
    bigint
+   Google auth CAB token generator, see licenses/google-auth.txt
    Google auth Credentials, see licenses/google-auth.txt
    Google auth HTTP, see licenses/google-auth.txt
    Javolution

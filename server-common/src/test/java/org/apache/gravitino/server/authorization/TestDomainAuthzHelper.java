@@ -79,6 +79,7 @@ import org.apache.gravitino.utils.RequestContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
@@ -167,8 +168,17 @@ class TestDomainAuthzHelper {
     assertFalse(DomainAuthzHelper.visible("lake", draft));
     assertThrows(
         NoSuchDomainException.class, () -> DomainAuthzHelper.requireVisible("lake", draft));
-    assertThrows(NoSuchDomainException.class, () -> DomainAuthzHelper.requireManage("lake", draft));
-    assertThrows(ForbiddenException.class, () -> DomainAuthzHelper.requireManage("lake", child));
+    assertEquals(
+        "Domain Trading under metalake lake does not exist",
+        assertThrows(
+                NoSuchDomainException.class, () -> DomainAuthzHelper.requireManage("lake", draft))
+            .getMessage());
+    assertForbidden(
+        "Managing domain Trading requires MANAGE_DOMAIN or ownership",
+        () -> DomainAuthzHelper.requireManage("lake", child));
+    assertForbidden(
+        "Creating a domain requires MANAGE_DOMAIN on metalake lake",
+        () -> DomainAuthzHelper.requireManage("lake", null));
     allows.add("Finance:MANAGE_DOMAIN");
     assertTrue(DomainAuthzHelper.visible("lake", draft));
     assertDoesNotThrow(() -> DomainAuthzHelper.requireVisible("lake", draft));
@@ -198,14 +208,17 @@ class TestDomainAuthzHelper {
   @Test
   void backingTagNeedsOwnershipOrCreateTagPrivilege() {
     allows.add("lake:MANAGE_DOMAIN");
-    assertThrows(
-        ForbiddenException.class, () -> DomainAuthzHelper.requireBackingTag("lake", "tag", false));
-    assertThrows(
-        ForbiddenException.class, () -> DomainAuthzHelper.requireBackingTag("lake", "tag", true));
+    assertForbidden(
+        "Using tag tag as a backing tag requires ownership of the tag or metalake lake",
+        () -> DomainAuthzHelper.requireBackingTag("lake", "tag", false));
+    assertForbidden(
+        "Creating backing tag tag requires CREATE_TAG on metalake lake",
+        () -> DomainAuthzHelper.requireBackingTag("lake", "tag", true));
     allows.add("lake:CREATE_TAG");
     assertDoesNotThrow(() -> DomainAuthzHelper.requireBackingTag("lake", "tag", true));
-    assertThrows(
-        ForbiddenException.class, () -> DomainAuthzHelper.requireBackingTag("lake", "tag", false));
+    assertForbidden(
+        "Using tag tag as a backing tag requires ownership of the tag or metalake lake",
+        () -> DomainAuthzHelper.requireBackingTag("lake", "tag", false));
     owners.add("tag");
     assertDoesNotThrow(() -> DomainAuthzHelper.requireBackingTag("lake", "tag", false));
     owners.clear();
@@ -231,8 +244,9 @@ class TestDomainAuthzHelper {
   void missingAuthorizerFailsClosedWhenEnabled() {
     when(env.gravitinoAuthorizer()).thenReturn(null);
     assertFalse(DomainAuthzHelper.visible("lake", child));
-    assertThrows(
-        ForbiddenException.class, () -> DomainAuthzHelper.requireBackingTag("lake", "tag", true));
+    assertForbidden(
+        "Creating backing tag tag requires CREATE_TAG on metalake lake",
+        () -> DomainAuthzHelper.requireBackingTag("lake", "tag", true));
   }
 
   @Test
@@ -409,6 +423,10 @@ class TestDomainAuthzHelper {
         .when(listener)
         .onPostEvent(any());
     return listener;
+  }
+
+  private static void assertForbidden(String message, Executable check) {
+    assertEquals(message, assertThrows(ForbiddenException.class, check).getMessage());
   }
 
   private boolean permitted(Privilege.Name privilege) {

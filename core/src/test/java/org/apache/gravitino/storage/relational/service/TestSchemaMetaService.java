@@ -504,6 +504,30 @@ public class TestSchemaMetaService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testDuplicateSchemaImportPreservesOuterTransaction() throws IOException {
+    createAndInsertMakeLake(metalakeName);
+    createAndInsertCatalog(metalakeName, catalogName);
+    SchemaEntity winner = createAndInsertSchema(metalakeName, catalogName, "winner");
+    SchemaEntity other =
+        createSchemaEntity(
+            RandomIdGenerator.INSTANCE.nextId(), winner.namespace(), "other", AUDIT_INFO);
+
+    SessionUtils.beginTransaction();
+    try {
+      backend.insert(other, false);
+      assertThrows(EntityAlreadyExistsException.class, () -> backend.insert(winner, false));
+      SchemaEntity reloaded = backend.get(winner.nameIdentifier(), Entity.EntityType.SCHEMA);
+      Assertions.assertEquals(winner.id(), reloaded.id());
+      SessionUtils.commitTransaction();
+    } finally {
+      if (SessionUtils.isInTransaction()) {
+        SessionUtils.rollbackTransaction();
+      }
+    }
+    assertTrue(backend.exists(other.nameIdentifier(), Entity.EntityType.SCHEMA));
+  }
+
+  @TestTemplate
   void testIdentifierCollisionCannotOverwriteExistingSchema() throws IOException {
     createAndInsertMakeLake(metalakeName);
     createAndInsertCatalog(metalakeName, catalogName);

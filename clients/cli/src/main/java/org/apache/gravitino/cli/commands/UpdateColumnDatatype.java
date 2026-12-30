@@ -85,9 +85,9 @@ public class UpdateColumnDatatype extends Command {
   @Override
   public void handle() {
     String[] columns = {column};
-    Type convertedDatatype = ParseType.toType(datatype);
 
     try {
+      Type convertedDatatype = ParseType.toType(datatype);
       NameIdentifier columnName = NameIdentifier.of(schema, table);
       GravitinoClient client = buildClient(metalake);
       TableChange change = TableChange.updateColumnType(columns, convertedDatatype);

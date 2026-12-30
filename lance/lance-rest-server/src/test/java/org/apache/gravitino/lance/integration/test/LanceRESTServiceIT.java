@@ -47,7 +47,6 @@ import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.commons.io.FileUtils;
 import org.apache.gravitino.Catalog;
-import org.apache.gravitino.CatalogChange;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.client.GravitinoMetalake;
@@ -567,33 +566,13 @@ public class LanceRESTServiceIT extends BaseIT {
     Assertions.assertEquals("value_a", loadTable.getStorageOptions().get("a"));
     Assertions.assertEquals("value_b", loadTable.getStorageOptions().get("b"));
 
-    // Check overwrite mode
+    // Check overwrite mode (non-destructive; does not require lance.allow-external-table-purge)
     String newLocation = tempDir + "/" + "table_new/";
     Map<String, String> overwriteTableProperties =
         ImmutableMap.of(
             "key1", "v2",
             "lance.storage.a", "value_va",
             "lance.storage.b", "value_vb");
-
-    LanceNamespaceException denied =
-        Assertions.assertThrows(
-            LanceNamespaceException.class,
-            () -> createTable(ids, newLocation, overwriteTableProperties, body, "overwrite"));
-    Assertions.assertTrue(
-        denied.getMessage().contains(LanceConstants.LANCE_ALLOW_EXTERNAL_TABLE_PURGE));
-    Assertions.assertEquals(
-        location,
-        catalog
-            .asTableCatalog()
-            .loadTable(NameIdentifier.of(SCHEMA_NAME, ids.get(2)))
-            .properties()
-            .get(Table.PROPERTY_LOCATION));
-    Assertions.assertTrue(new File(location).exists());
-    Assertions.assertFalse(new File(newLocation).exists());
-    catalog =
-        metalake.alterCatalog(
-            CATALOG_NAME,
-            CatalogChange.setProperty(LanceConstants.LANCE_ALLOW_EXTERNAL_TABLE_PURGE, "true"));
 
     response =
         Assertions.assertDoesNotThrow(
@@ -604,7 +583,7 @@ public class LanceRESTServiceIT extends BaseIT {
     Assertions.assertEquals("value_va", response.getStorageOptions().get("a"));
     Assertions.assertEquals("value_vb", response.getStorageOptions().get("b"));
     Assertions.assertTrue(new File(newLocation).exists());
-    Assertions.assertFalse(new File(location).exists());
+    Assertions.assertTrue(new File(location).exists());
 
     // Check exist_ok mode
     response =
@@ -1002,6 +981,36 @@ public class LanceRESTServiceIT extends BaseIT {
   }
 
   @Test
+  void testDeclareAfterDeregistration() throws Exception {
+    catalog =
+        metalake.createCatalog(
+            CATALOG_NAME,
+            Catalog.Type.RELATIONAL,
+            "lakehouse-generic",
+            "catalog for lance rest service tests",
+            Map.of("location", tempDir.toUri().toString()));
+    createSchema();
+    List<String> ids = List.of(CATALOG_NAME, SCHEMA_NAME, "orders");
+    DeclareTableRequest declare = new DeclareTableRequest();
+    declare.setId(ids);
+    String location = ns.declareTable(declare).getLocation();
+    LanceDatasetTestUtils.createDataset(location);
+
+    DeregisterTableRequest deregister = new DeregisterTableRequest();
+    deregister.setId(ids);
+    ns.deregisterTable(deregister);
+
+    RuntimeException conflict =
+        Assertions.assertThrows(RuntimeException.class, () -> ns.declareTable(declare));
+    assertLanceErrorCode(conflict, ErrorCode.TABLE_ALREADY_EXISTS);
+    DescribeTableRequest describe = new DescribeTableRequest();
+    describe.setId(ids);
+    RuntimeException missing =
+        Assertions.assertThrows(RuntimeException.class, () -> ns.describeTable(describe));
+    assertLanceErrorCode(missing, ErrorCode.TABLE_NOT_FOUND);
+  }
+
+  @Test
   void testDeregisterNonExistingTable() {
     catalog = createCatalog(CATALOG_NAME);
     createSchema();
@@ -1142,8 +1151,7 @@ public class LanceRESTServiceIT extends BaseIT {
             });
     assertLanceErrorCode(declareException, ErrorCode.TABLE_ALREADY_EXISTS);
 
-    // Declare a table with non-existent location should succeed
-    // since storage is not touched
+    // The read-only existence check accepts a location with no Lance dataset.
     DeclareTableRequest anotherRequest = new DeclareTableRequest();
     anotherRequest.setId(List.of(CATALOG_NAME, SCHEMA_NAME, "another_declared_table"));
     String anotherLocation = tempDir + "/" + "another_declared_location/";
@@ -1152,7 +1160,7 @@ public class LanceRESTServiceIT extends BaseIT {
     DeclareTableResponse anotherResponse = ns.declareTable(anotherRequest);
     Assertions.assertNotNull(anotherResponse);
     Assertions.assertEquals(anotherLocation, anotherResponse.getLocation());
-    // Will not touch storage, so the path should not be created.
+    // Declaring the table must leave the directory absent.
     Assertions.assertFalse(new File(anotherLocation).exists());
   }
 

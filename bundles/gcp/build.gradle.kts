@@ -41,9 +41,9 @@ dependencies {
 
   compileOnly(libs.hadoop3.client.api)
   compileOnly(libs.hadoop3.gcs)
-  compileOnly(libs.google.auth.http)
+  compileOnly(libs.google.auth.cab)
 
-  testImplementation(libs.google.auth.http)
+  testImplementation(libs.google.auth.cab)
   testImplementation(libs.hadoop3.client.api)
   testImplementation(libs.hadoop3.client.runtime)
   testImplementation(libs.hadoop3.gcs)

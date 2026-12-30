@@ -80,6 +80,7 @@ import org.apache.iceberg.io.ResolvingFileIO;
 import org.apache.iceberg.rest.Endpoint;
 import org.apache.iceberg.rest.PlanStatus;
 import org.apache.iceberg.rest.RESTCatalog;
+import org.apache.iceberg.rest.RESTCatalogProperties;
 import org.apache.iceberg.rest.auth.AuthProperties;
 import org.apache.iceberg.rest.credentials.Credential;
 import org.apache.iceberg.rest.requests.CreateTableRequest;
@@ -2051,6 +2052,34 @@ public class TestCatalogWrapperForREST {
   }
 
   @Test
+  void testExplicitRemoteEndpointsOverrideLegacyViewSupport() throws Exception {
+    withRemoteConfigServer(
+        ConfigResponse.builder().withEndpoints(List.of(Endpoint.V1_SUBMIT_TABLE_SCAN_PLAN)).build(),
+        Map.of(RESTCatalogProperties.VIEW_ENDPOINTS_SUPPORTED, "true"),
+        (wrapper, requests) -> {
+          Assertions.assertTrue(wrapper.supportsScanPlanOperations());
+          Assertions.assertFalse(wrapper.supportsViewExistenceCheck());
+          Assertions.assertEquals(1, requests.size());
+        });
+  }
+
+  @Test
+  void testRemoteViewCheckWithoutAdvertisedEndpoints() throws Exception {
+    ConfigResponse remoteConfig = ConfigResponse.builder().build();
+    withRemoteConfigServer(
+        remoteConfig,
+        (wrapper, requests) -> {
+          Assertions.assertTrue(wrapper.supportsTableLoad());
+          Assertions.assertTrue(wrapper.supportsTableExistenceCheck());
+          Assertions.assertFalse(wrapper.supportsViewExistenceCheck());
+        });
+    withRemoteConfigServer(
+        remoteConfig,
+        Map.of(RESTCatalogProperties.VIEW_ENDPOINTS_SUPPORTED, "true"),
+        (wrapper, requests) -> Assertions.assertTrue(wrapper.supportsViewExistenceCheck()));
+  }
+
+  @Test
   void testScanPlanSupportedForNonRESTBackend() {
     IcebergConfig config =
         new IcebergConfig(
@@ -2137,7 +2166,7 @@ public class TestCatalogWrapperForREST {
   }
 
   @Test
-  void testScanPlanSupportLookupFailureIsNotCached() throws Exception {
+  void testRemoteEndpointLookupFailureIsNotCached() throws Exception {
     List<RecordedRequest> requests = Collections.synchronizedList(new ArrayList<>());
     HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
     server.createContext(
@@ -2157,8 +2186,9 @@ public class TestCatalogWrapperForREST {
 
       // A failed lookup must not be cached, so a later call can resolve it once the remote is back.
       Assertions.assertFalse(wrapper.supportsScanPlanOperations());
+      Assertions.assertThrows(BadRequestException.class, wrapper::supportsViewExistenceCheck);
       Assertions.assertFalse(wrapper.supportsScanPlanOperations());
-      Assertions.assertEquals(2, requests.size());
+      Assertions.assertEquals(3, requests.size());
     } finally {
       server.stop(0);
     }

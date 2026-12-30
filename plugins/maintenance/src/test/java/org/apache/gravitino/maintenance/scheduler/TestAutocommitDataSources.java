@@ -150,7 +150,22 @@ class TestAutocommitDataSources extends TestJDBCBackend {
         .withNamespace(NamespaceUtil.ofPolicy("ml"))
         .withPolicyType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
         .withEnabled(true)
-        .withContent(PolicyContents.icebergSnapshotExpiration())
+        .withContent(
+            PolicyContents.icebergSnapshotExpiration(
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                Map.of(
+                    "catalog_type",
+                    "rest",
+                    "catalog_uri",
+                    "http://localhost:9001/iceberg",
+                    "warehouse_location",
+                    "iceberg"),
+                Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
         .build();

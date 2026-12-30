@@ -100,6 +100,14 @@ public class AuthorizationRequestContext {
   /** Per-request metadataId→owner cache. Deduplicates isOwner within a single request. */
   private final Map<Long, Optional<OwnerInfo>> ownerCache = new ConcurrentHashMap<>();
 
+  /**
+   * Per-request Semantic Model publication state cache. {@code Optional.of(true)} means published
+   * ({@code active_version > 0}), {@code Optional.of(false)} means unpublished draft or failed
+   * lookup, and {@code Optional.empty()} means the model does not exist.
+   */
+  private final Map<NameIdentifier, Optional<Boolean>> semanticModelPublishedStates =
+      new ConcurrentHashMap<>();
+
   /** Matched policies and read failures are retained only for the exact target in this request. */
   private final Map<TagPolicyKey, CachedTagData<PolicyEntity>> tagPolicyCache =
       new ConcurrentHashMap<>();
@@ -391,6 +399,33 @@ public class AuthorizationRequestContext {
     return ownerCache.computeIfAbsent(
         metadataId,
         id -> Objects.requireNonNull(loader.apply(id), "Owner loader must not return null"));
+  }
+
+  /**
+   * Stores batch-loaded Semantic Model publication states for this request.
+   *
+   * @param states map from normalized Semantic Model identifier to {@code Optional.of(true)} for
+   *     published, {@code Optional.of(false)} for draft or lookup failure, or {@code
+   *     Optional.empty()} for missing models
+   */
+  public void putSemanticModelPublishedStates(Map<NameIdentifier, Optional<Boolean>> states) {
+    semanticModelPublishedStates.putAll(states);
+  }
+
+  /**
+   * Returns the cached Semantic Model publication state, computing and caching it once per request
+   * when not already preloaded.
+   *
+   * @param identifier the normalized Semantic Model identifier
+   * @param loader the publication-state lookup
+   * @return {@code Optional.of(true)} for published, {@code Optional.of(false)} for draft or lookup
+   *     failure, or {@code Optional.empty()} when the model does not exist
+   */
+  public Optional<Boolean> computeSemanticModelPublishedIfAbsent(
+      NameIdentifier identifier, Function<NameIdentifier, Optional<Boolean>> loader) {
+    return semanticModelPublishedStates.computeIfAbsent(
+        identifier,
+        id -> Objects.requireNonNull(loader.apply(id), "Publication loader must not return null"));
   }
 
   /**

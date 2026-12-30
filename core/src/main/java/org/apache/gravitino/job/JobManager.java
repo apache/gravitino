@@ -602,9 +602,11 @@ public class JobManager implements JobOperationDispatcher {
     // Serialize the resolved (placeholder-replaced) job template so callers can later see exactly
     // what was submitted for execution, not just the original template. This is done before
     // submission so that a serialization failure never leaves a job running on the executor
-    // without a corresponding JobEntity.
+    // without a corresponding JobEntity. Credentials are masked before the template is stored;
+    // the executor receives the unmasked jobTemplate in memory.
     JobTemplateDTO runtimeJobTemplateDTO =
-        DTOConverters.toDTO(jobTemplate, DTOConverters.toDTO(jobTemplateEntity.auditInfo()));
+        JobRuntimeTemplateMaskUtils.maskSensitiveFields(
+            DTOConverters.toDTO(jobTemplate, DTOConverters.toDTO(jobTemplateEntity.auditInfo())));
     String runtimeJobTemplateJson;
     try {
       runtimeJobTemplateJson = JsonUtils.anyFieldMapper().writeValueAsString(runtimeJobTemplateDTO);

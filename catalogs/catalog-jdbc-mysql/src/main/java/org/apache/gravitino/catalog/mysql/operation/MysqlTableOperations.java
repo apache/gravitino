@@ -47,7 +47,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
-import org.apache.gravitino.catalog.jdbc.operation.JdbcTableOperations;
+import org.apache.gravitino.catalog.jdbc.operation.MysqlCompatibleTableOperations;
 import org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils;
 import org.apache.gravitino.catalog.mysql.MysqlTablePropertiesMetadata;
 import org.apache.gravitino.exceptions.NoSuchColumnException;
@@ -64,7 +64,7 @@ import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 
 /** Table operations for MySQL. */
-public class MysqlTableOperations extends JdbcTableOperations {
+public class MysqlTableOperations extends MysqlCompatibleTableOperations {
 
   private static final MysqlTablePropertiesMetadata TABLE_PROPERTIES_METADATA =
       new MysqlTablePropertiesMetadata();
@@ -293,6 +293,7 @@ public class MysqlTableOperations extends JdbcTableOperations {
         .withType(type)
         .withComment(column.comment())
         .withNullable(column.nullable())
+        .withGenerated(column.generated())
         .withAutoIncrement(column.autoIncrement())
         .withDefaultValue(column.defaultValue())
         .build();
@@ -363,7 +364,7 @@ public class MysqlTableOperations extends JdbcTableOperations {
         setProperties.add(((TableChange.SetProperty) change));
       } else if (change instanceof TableChange.RemoveProperty) {
         // mysql does not support deleting table attributes, it can be replaced by Set Property
-        throw new IllegalArgumentException("Remove property is not supported yet");
+        throw new UnsupportedOperationException("Remove property is not supported yet");
       } else if (change instanceof TableChange.AddColumn) {
         TableChange.AddColumn addColumn = (TableChange.AddColumn) change;
         lazyLoadTable = getOrCreateTable(databaseName, tableName, lazyLoadTable);

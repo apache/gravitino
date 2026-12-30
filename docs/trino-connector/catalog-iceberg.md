@@ -193,7 +193,12 @@ Support for the following alter table operations:
 - Drop a column
 - Rename a column
 - Change a column type
-- Set a table property
+- Change the default file format for new writes with `ALTER TABLE ... SET PROPERTIES format = 'ORC'`.
+
+Only `format` can be changed with `SET PROPERTIES`. Combining it with another property, such as
+`location`, rejects the entire update, including when resetting that property to `DEFAULT`.
+The connector accepts `partitioning` and `sorted_by` when creating a table. Changing either
+property on an existing table requires an engine that supports Iceberg partition or sort evolution.
 
 ### Select
 

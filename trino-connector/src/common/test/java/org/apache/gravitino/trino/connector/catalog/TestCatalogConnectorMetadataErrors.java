@@ -56,6 +56,20 @@ public class TestCatalogConnectorMetadataErrors {
   private static final String DENIED_MESSAGE =
       "User joel is not authorized to perform operation loadTable on metadata m.c.s.t";
 
+  @Test
+  void testJdbcProviderDetection() {
+    GravitinoMetalake metalake = mock(GravitinoMetalake.class);
+    Catalog catalog = mock(Catalog.class);
+    when(metalake.loadCatalog(anyString())).thenReturn(catalog);
+    for (String provider : new String[] {"jdbc-postgresql", "jdbc-mysql", "hive"}) {
+      when(catalog.provider()).thenReturn(provider);
+      CatalogConnectorMetadata metadata =
+          new CatalogConnectorMetadata(
+              metalake, NameIdentifier.of("m", "c"), mock(GravitinoConfig.class));
+      assertEquals(!provider.equals("hive"), metadata.isJdbcCatalog());
+    }
+  }
+
   /** Checks schema rename reports an unsupported operation without source mutation. */
   @Test
   public void testSchemaRenameIsExplicitlyUnsupported() {

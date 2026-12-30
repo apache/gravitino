@@ -69,6 +69,15 @@ public class TestOceanBaseTableOperationsSqlGeneration {
   }
 
   @Test
+  void testUnsupportedPropertyChanges() {
+    TestableOceanBaseTableOperations ops = operationsWithTable();
+    Assertions.assertThrows(
+        UnsupportedOperationException.class,
+        () ->
+            ops.generateAlterTableSql("database", "test_table", TableChange.removeProperty("key")));
+  }
+
+  @Test
   void testInvalidTypeInLaterChangeDoesNotExecuteEarlierStatements() {
     for (TableChange invalid :
         List.of(

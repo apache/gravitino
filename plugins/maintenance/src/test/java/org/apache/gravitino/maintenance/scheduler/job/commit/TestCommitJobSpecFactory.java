@@ -80,6 +80,11 @@ class TestCommitJobSpecFactory {
     Assertions.assertNotNull(tasksJson);
     Assertions.assertTrue(tasksJson.contains("system_iceberg_compaction"));
     Assertions.assertTrue(tasksJson.contains("system_iceberg_snapshot_expiration"));
+    Assertions.assertTrue(tasksJson.contains("\"options\""));
+    String compactionOptions = spec.getTasks().get(0).getParameters().get("options");
+    Assertions.assertNotNull(compactionOptions);
+    Assertions.assertFalse(compactionOptions.isBlank());
+    Assertions.assertFalse(spec.getTasks().get(1).getParameters().containsKey("options"));
     Assertions.assertTrue(tasksJson.contains("\"policy_id\":202"));
     Assertions.assertTrue(tasksJson.contains("\"policy_id\":303"));
     Assertions.assertTrue(tasksJson.contains("\"older_than\":\"" + olderThan + "\""));
@@ -140,7 +145,15 @@ class TestCommitJobSpecFactory {
                 null,
                 true,
                 null,
-                Map.of("spark_executor_memory", "4g"),
+                Map.of(
+                    "spark_executor_memory",
+                    "4g",
+                    "catalog_type",
+                    "rest",
+                    "catalog_uri",
+                    "http://localhost:9001/iceberg",
+                    "warehouse_location",
+                    "iceberg"),
                 Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
@@ -156,7 +169,22 @@ class TestCommitJobSpecFactory {
         .withEnabled(true)
         .withContent(
             PolicyContents.icebergSnapshotExpiration(
-                7L, 10L, true, null, true, null, Map.of("spark_executor_memory", "2g"), Map.of()))
+                7L,
+                10L,
+                true,
+                null,
+                true,
+                null,
+                Map.of(
+                    "spark_executor_memory",
+                    "2g",
+                    "catalog_type",
+                    "rest",
+                    "catalog_uri",
+                    "http://localhost:9001/iceberg",
+                    "warehouse_location",
+                    "iceberg"),
+                Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
         .build();
