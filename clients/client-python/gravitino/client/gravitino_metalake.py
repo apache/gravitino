@@ -289,7 +289,9 @@ class GravitinoMetalake(
             A list of the catalog names under this metalake.
         """
         url = f"api/metalakes/{encode_string(self.name())}/catalogs"
-        response = self.rest_client.get(url, error_handler=CATALOG_ERROR_HANDLER)
+        response = self.rest_client.get(
+            url, error_handler=CATALOG_ERROR_HANDLER, retry_safe=True
+        )
         entity_list = EntityListResponse.from_json(response.body, infer_missing=True)
         entity_list.validate()
         return [identifier.name() for identifier in entity_list.identifiers()]
@@ -341,7 +343,9 @@ class GravitinoMetalake(
         url = self.API_METALAKES_CATALOGS_PATH.format(
             encode_string(self.name()), encode_string(name)
         )
-        response = self.rest_client.get(url, error_handler=CATALOG_ERROR_HANDLER)
+        response = self.rest_client.get(
+            url, error_handler=CATALOG_ERROR_HANDLER, retry_safe=True
+        )
         catalog_resp = CatalogResponse.from_json(response.body, infer_missing=True)
 
         return DTOConverters.to_catalog(
