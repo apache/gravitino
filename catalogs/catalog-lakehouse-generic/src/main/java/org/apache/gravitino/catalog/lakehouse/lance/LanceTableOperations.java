@@ -474,6 +474,9 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
           location);
     }
     if (register || isDeclaredOnly(properties)) {
+      if (!register) {
+        validateDeclarationLocation(location, properties);
+      }
       return super.createTable(
           ident, columns, comment, properties, partitions, distribution, sortOrders, indexes);
     }
@@ -1283,7 +1286,9 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
           "A declaration cannot convert external Lance table %s to a managed table",
           ident);
     }
-    if (!register && !isDeclaredOnly(properties)) {
+    if (!register && isDeclaredOnly(properties)) {
+      validateDeclarationLocation(location, properties);
+    } else if (!register) {
       if (columns != null) {
         for (Column column : columns) {
           ColumnEntity.validateCommentForWrite(column.name(), column.comment());
@@ -1331,6 +1336,26 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
       throw ExceptionMessages.wrap(
           "Failed to replace Lance table " + ident + ". Check the current location before retrying",
           e);
+    }
+  }
+
+  private void validateDeclarationLocation(String location, Map<String, String> properties) {
+    Map<String, String> storageOptions =
+        LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, properties);
+    // A declaration publishes metadata before the client writes. A later load would otherwise
+    // hydrate the new table from a dataset left behind by deregistration.
+    try (Dataset ignored = openDataset(location, storageOptions)) {
+      throw new TableAlreadyExistsException(
+          "Lance dataset already exists at location %s", location);
+    } catch (IllegalArgumentException e) {
+      // Lance JNI also uses IllegalArgumentException for invalid input. Only DatasetNotFound
+      // establishes that the location is available.
+      String message = e.getMessage();
+      if (message == null
+          || !message.startsWith("Dataset at path ")
+          || !message.contains(" was not found:")) {
+        throw e;
+      }
     }
   }
 
