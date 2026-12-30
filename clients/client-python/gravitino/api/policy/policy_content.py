@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 from typing import ClassVar
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 from gravitino.api.authorization.privileges import Privilege
 from gravitino.api.metadata_object import MetadataObject
@@ -70,6 +70,10 @@ class PolicyExecutionSpec:
             if normalized_time_zone is None:
                 raise IllegalArgumentException(
                     "timeZone is required when timeTrigger is true"
+                )
+            if normalized_time_zone not in available_timezones():
+                raise IllegalArgumentException(
+                    f"timeZone is invalid: {normalized_time_zone}"
                 )
             try:
                 ZoneInfo(normalized_time_zone)

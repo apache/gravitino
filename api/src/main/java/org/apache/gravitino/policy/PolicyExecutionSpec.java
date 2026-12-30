@@ -47,8 +47,8 @@ import org.apache.gravitino.annotation.Evolving;
  * <p>{@code cronTab} syntax is <strong>not</strong> validated here. The scheduler registration path
  * (db-scheduler / runtime cron parser) is the source of truth; validating with a regex or a second
  * library in {@code api} would drift from that runtime and pull scheduler dependencies into the
- * public API module. {@code timeZone} is checked as a {@link ZoneId} because that type is in the
- * JDK.
+ * public API module. {@code timeZone} must be an IANA zone id from {@link
+ * ZoneId#getAvailableZoneIds()}, so offset ids such as {@code +08:00} are rejected.
  */
 @Evolving
 public final class PolicyExecutionSpec {
@@ -98,7 +98,7 @@ public final class PolicyExecutionSpec {
    * @throws IllegalArgumentException if both {@code timeTrigger=true} and {@code
    *     commitTrigger=true} are set, if {@code timeTrigger=true} omits {@code cronTab} or {@code
    *     timeZone}, if {@code cronTab} or {@code timeZone} is set without {@code timeTrigger=true},
-   *     if {@code timeZone} is not a valid zone id, if {@code minIntervalMs} is set without {@code
+   *     if {@code timeZone} is not an IANA zone id, if {@code minIntervalMs} is set without {@code
    *     commitTrigger=true}, if {@code minIntervalMs} is negative, or if an option map has a blank
    *     key or value
    */
@@ -129,6 +129,10 @@ public final class PolicyExecutionSpec {
       } catch (DateTimeException e) {
         throw new IllegalArgumentException("timeZone is invalid: " + normalizedTimeZone, e);
       }
+      Preconditions.checkArgument(
+          ZoneId.getAvailableZoneIds().contains(normalizedTimeZone),
+          "timeZone is invalid: %s",
+          normalizedTimeZone);
     } else {
       Preconditions.checkArgument(
           normalizedCronTab == null, "cronTab is only allowed when timeTrigger is true");

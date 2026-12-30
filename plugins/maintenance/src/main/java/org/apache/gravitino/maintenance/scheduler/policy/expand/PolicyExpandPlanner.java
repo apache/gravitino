@@ -104,7 +104,7 @@ public final class PolicyExpandPlanner {
         tableEnumerator.listTableIds(policy, scheduleBatchSize, actionManager, cronJobClient);
     int scheduled = cronJobClient.scheduleNow(policy, toSchedule, scheduleBatchSize);
 
-    // Expand picks only compute the next due. Cron checks belong to policy create and alter.
+    // Expand picks only compute the next due. Cron checks belong to create, alter, and startup.
     // No later fire, or a cron/time zone that cannot be scheduled, deletes only the expand row.
     final Instant nextDue;
     try {

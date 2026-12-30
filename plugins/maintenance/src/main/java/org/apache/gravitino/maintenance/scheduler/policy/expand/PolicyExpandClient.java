@@ -51,8 +51,9 @@ import org.slf4j.LoggerFactory;
  * MaintenanceExpandSubmitPipeline}).
  *
  * <p>{@code timeTrigger=true} schedules from {@code cronTab} in {@code timeZone}. Create and alter
- * reject a {@code cronTab} that fires more often than once a minute. Expand picks only compute the
- * next fire time. Policy content does not parse cron itself.
+ * reject a {@code cronTab} that fires more often than once a minute, including disabled policies.
+ * Startup reconcile applies the same check. Expand picks only compute the next fire time. Policy
+ * content does not parse cron itself.
  *
  * <p>{@link #joiningCurrentTransaction()} writes through the open MyBatis session. The client must
  * not commit or close that connection, so the policy transaction and the expand row commit
@@ -112,9 +113,10 @@ public final class PolicyExpandClient {
   /**
    * Aligns the expand row with a policy write (create / alter).
    *
-   * <p>Enabled maintenance policies with {@code timeTrigger=true} are scheduled at the next fire.
-   * Disable, unset time trigger, and non-maintenance content remove the row. An invalid cron or
-   * time zone throws so the policy transaction rolls back.
+   * <p>A {@code timeTrigger=true} policy is checked even when disabled. Enabled maintenance
+   * policies with {@code timeTrigger=true} are scheduled at the next fire. Disable, unset time
+   * trigger, and non-maintenance content remove the row. An invalid cron or time zone throws so the
+   * policy transaction rolls back.
    *
    * @param policy persisted policy
    */
@@ -124,14 +126,19 @@ public final class PolicyExpandClient {
       remove(policy.id());
       return;
     }
-    if (!policy.enabled()
-        || !Boolean.TRUE.equals(MaintenancePolicyDefinitions.timeTrigger(policy.content()))) {
+    boolean timeTriggered =
+        Boolean.TRUE.equals(MaintenancePolicyDefinitions.timeTrigger(policy.content()));
+    if (timeTriggered) {
+      checkCronTabOnWrite(
+          MaintenancePolicyDefinitions.cronTab(policy.content()),
+          MaintenancePolicyDefinitions.timeZone(policy.content()));
+    }
+    if (!policy.enabled() || !timeTriggered) {
       remove(policy.id());
       return;
     }
     String cronTab = MaintenancePolicyDefinitions.cronTab(policy.content());
     String timeZone = MaintenancePolicyDefinitions.timeZone(policy.content());
-    checkCronTabOnWrite(cronTab, timeZone);
     scheduleAt(policy.id(), nextExecution(cronTab, timeZone));
   }
 
@@ -140,7 +147,7 @@ public final class PolicyExpandClient {
    *
    * <p>Same keep/remove rules as {@link #sync}, but preserves an overdue due so the expand pool can
    * catch up, skips when a future due already matches the cron, and removes the expand row (never
-   * the policy) when the cron is invalid.
+   * the policy) when the cron is invalid or fires more often than once a minute.
    *
    * @param policy persisted policy
    */
@@ -157,14 +164,14 @@ public final class PolicyExpandClient {
     }
     Instant expectedNext;
     try {
-      expectedNext =
-          nextExecution(
-              MaintenancePolicyDefinitions.cronTab(policy.content()),
-              MaintenancePolicyDefinitions.timeZone(policy.content()));
+      String cronTab = MaintenancePolicyDefinitions.cronTab(policy.content());
+      String timeZone = MaintenancePolicyDefinitions.timeZone(policy.content());
+      checkCronTabOnWrite(cronTab, timeZone);
+      expectedNext = nextExecution(cronTab, timeZone);
     } catch (IllegalArgumentException e) {
       remove(policy.id());
       LOG.error(
-          "Cleared policy-expand task for policy id {} name {} with invalid cronTab or timeZone; fix the policy content",
+          "Cleared policy-expand task for policy id {} name {} with invalid or too-frequent cronTab; fix the policy content",
           policy.id(),
           policy.name(),
           e);
@@ -268,7 +275,7 @@ public final class PolicyExpandClient {
   /**
    * Rejects a {@code cronTab} that fires more often than once a minute.
    *
-   * <p>Create and alter call this before writing the expand row. Expand picks do not.
+   * <p>Create, alter, and startup reconcile call this. Expand picks do not.
    *
    * @param cronTab six-field Quartz cron expression
    * @param timeZone IANA time zone used to interpret {@code cronTab}

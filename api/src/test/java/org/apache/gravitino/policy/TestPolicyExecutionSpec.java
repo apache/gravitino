@@ -163,6 +163,20 @@ public class TestPolicyExecutionSpec {
             IllegalArgumentException.class,
             () -> PolicyExecutionSpec.of(true, CRON, "Not/AZone", null, null, null, null));
     Assertions.assertTrue(ex.getMessage().contains("timeZone"));
+
+    IllegalArgumentException offset =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> PolicyExecutionSpec.of(true, CRON, "+08:00", null, null, null, null));
+    Assertions.assertTrue(offset.getMessage().contains("timeZone"));
+  }
+
+  @Test
+  void ofAcceptsIanaTimeZone() {
+    PolicyExecutionSpec spec =
+        Assertions.assertDoesNotThrow(
+            () -> PolicyExecutionSpec.of(true, CRON, "Asia/Shanghai", null, null, null, null));
+    Assertions.assertEquals("Asia/Shanghai", spec.timeZone());
   }
 
   @Test
