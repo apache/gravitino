@@ -400,7 +400,10 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
       String catalogName,
       String tableIdentifier,
       Map<String, String> argsByName) {
-    long snapshotId = IcebergJobUtils.requireCurrentSnapshotId(spark, catalogName, tableIdentifier);
+    Long snapshotId = IcebergJobUtils.currentSnapshotId(spark, catalogName, tableIdentifier);
+    if (snapshotId == null) {
+      return TableSnapshotMetrics.of(null, Collections.emptyMap());
+    }
     Map<String, Object> metrics = collectCompactionMetrics(spark, catalogName, tableIdentifier);
     return TableSnapshotMetrics.of(snapshotId, metrics);
   }

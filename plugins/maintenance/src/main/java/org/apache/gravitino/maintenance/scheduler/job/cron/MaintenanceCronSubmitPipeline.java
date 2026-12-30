@@ -149,11 +149,12 @@ public final class MaintenanceCronSubmitPipeline {
     // slots; any occupied member aborts the whole pick so a batch row is not partially submitted
     // then deleted.
     for (Task task : spec.getTasks()) {
-      if (actionManager.isOccupied(task.getTableId(), task.getPolicyId())) {
+      if (actionManager.isOccupied(task.getTableId(), task.getPolicyType())) {
         LOG.info(
-            "Skipping cron-job {} entirely (table {} occupied for policy {})",
+            "Skipping cron-job {} entirely (table {} occupied for type {} policy {})",
             instanceId,
             task.getTableId(),
+            task.getPolicyType(),
             task.getPolicyId());
         return;
       }

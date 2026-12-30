@@ -786,12 +786,13 @@ CREATE TABLE IF NOT EXISTS `table_maintenance_action` (
     `before_metrics_id` BIGINT COMMENT 'table_snapshot_metrics.metrics_id for S0 sample',
     `after_metrics_id` BIGINT COMMENT 'table_snapshot_metrics.metrics_id for S1 sample',
     `created_at` BIGINT NOT NULL COMMENT 'creation timestamp in milliseconds',
-    `finished_at` BIGINT NOT NULL DEFAULT 0 COMMENT 'finish millis, 0 = soft in-flight slot (one per table/policy)',
+    `finished_at` BIGINT NOT NULL DEFAULT 0 COMMENT 'finish millis, 0 = soft in-flight slot (one per table/policy type)',
     PRIMARY KEY (`action_id`)
 ) COMMENT='table maintenance action metadata';
 CREATE INDEX IF NOT EXISTS `idx_tma_job_id` ON `table_maintenance_action`(`job_id`);
--- Soft slot: finished_at=0 is exclusive per table/policy (one in-flight finish).
+-- Soft slot: finished_at=0 is exclusive per table/policy type (one in-flight finish).
 CREATE UNIQUE INDEX IF NOT EXISTS `uk_tma_table_policy_finished` ON `table_maintenance_action`(`table_id`, `policy_id`, `finished_at`);
+CREATE UNIQUE INDEX IF NOT EXISTS `uk_tma_table_type_finished` ON `table_maintenance_action`(`table_id`, `policy_type`, `finished_at`);
 CREATE INDEX IF NOT EXISTS `idx_tma_before_metrics` ON `table_maintenance_action`(`before_metrics_id`);
 CREATE INDEX IF NOT EXISTS `idx_tma_after_metrics` ON `table_maintenance_action`(`after_metrics_id`);
 CREATE INDEX IF NOT EXISTS `idx_tma_created_at` ON `table_maintenance_action`(`created_at`);

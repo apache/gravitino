@@ -97,19 +97,62 @@ public class TestIcebergMaintenanceJobWithSpark {
     assertNull(currentSnapshot(EMPTY_TABLE));
   }
 
-  /** Collecting before-metrics still requires a snapshot for CLI/action callers. */
+  /** Before-metrics on an empty HEAD return a null snapshot so the TMS job can skip. */
   @Test
-  public void testCollectBeforeMetricsStillRequiresSnapshot() {
+  public void testCollectBeforeMetricsReturnsNullSnapshotWhenHeadIsEmpty() {
     createTables(false);
     SparkSession spark = sparkForWarehouse();
     try {
-      IcebergRewriteDataFilesJob job = new IcebergRewriteDataFilesJob();
-      IllegalStateException thrown =
+      assertNull(
+          new IcebergRewriteDataFilesJob()
+              .collectBeforeMetrics(spark, CATALOG, EMPTY_TABLE, Collections.emptyMap())
+              .snapshotId());
+      assertNull(
+          new IcebergRewriteManifestsJob()
+              .collectBeforeMetrics(spark, CATALOG, EMPTY_TABLE, Collections.emptyMap())
+              .snapshotId());
+      assertNull(
+          new IcebergExpireSnapshotsJob()
+              .collectBeforeMetrics(spark, CATALOG, EMPTY_TABLE, Collections.emptyMap())
+              .snapshotId());
+      assertNull(IcebergJobUtils.currentSnapshotId(spark, CATALOG, EMPTY_TABLE));
+    } finally {
+      spark.stop();
+    }
+  }
+
+  /** After the procedure, snapshot-dependent types still require a current snapshot. */
+  @Test
+  public void testAfterMetricsRequireSnapshotAfterProcedure() {
+    createTables(false);
+    SparkSession spark = sparkForWarehouse();
+    try {
+      IcebergRewriteDataFilesJob compaction = new IcebergRewriteDataFilesJob();
+      IllegalStateException compactionThrown =
           assertThrows(
               IllegalStateException.class,
-              () -> job.collectBeforeMetrics(spark, CATALOG, EMPTY_TABLE, Collections.emptyMap()));
-      assertTrue(thrown.getMessage().contains("Iceberg table has no current snapshot"));
-      assertNull(IcebergJobUtils.currentSnapshotId(spark, CATALOG, EMPTY_TABLE));
+              () ->
+                  compaction.executeAndCollectAfter(
+                      spark, CATALOG, EMPTY_TABLE, Collections.emptyMap(), null));
+      assertTrue(compactionThrown.getMessage().contains("Iceberg table has no current snapshot"));
+
+      IcebergRewriteManifestsJob rewrite = new IcebergRewriteManifestsJob();
+      IllegalStateException rewriteThrown =
+          assertThrows(
+              IllegalStateException.class,
+              () ->
+                  rewrite.executeAndCollectAfter(
+                      spark, CATALOG, EMPTY_TABLE, Collections.emptyMap(), null));
+      assertTrue(rewriteThrown.getMessage().contains("Iceberg table has no current snapshot"));
+
+      IcebergExpireSnapshotsJob expire = new IcebergExpireSnapshotsJob();
+      IllegalStateException expireThrown =
+          assertThrows(
+              IllegalStateException.class,
+              () ->
+                  expire.executeAndCollectAfter(
+                      spark, CATALOG, EMPTY_TABLE, Collections.emptyMap(), null));
+      assertTrue(expireThrown.getMessage().contains("Iceberg table has no current snapshot"));
     } finally {
       spark.stop();
     }

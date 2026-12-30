@@ -69,41 +69,41 @@ public class TableMaintenanceActionSQLProviderFactory {
 
   /**
    * @param tableId table entity id
-   * @param policyId policy entity id
+   * @param policyType policy type that holds the soft slot
    * @param claimTimeoutMs unbound claim TTL in milliseconds
    * @return UPDATE statement
    */
   public static String reclaimExpiredUnbound(
       @Param("tableId") long tableId,
-      @Param("policyId") long policyId,
+      @Param("policyType") String policyType,
       @Param("claimTimeoutMs") long claimTimeoutMs) {
-    return getProvider().reclaimExpiredUnbound(tableId, policyId, claimTimeoutMs);
+    return getProvider().reclaimExpiredUnbound(tableId, policyType, claimTimeoutMs);
   }
 
   /**
    * @param tableId table entity id
-   * @param policyId policy entity id
+   * @param policyType policy type that holds the soft slot
    * @param claimTimeoutMs grace period after a {@code SUCCEEDED} job before its slot is released
    * @return UPDATE statement that closes an open row bound to a gone job
    */
   public static String reclaimTerminalJobAction(
       @Param("tableId") long tableId,
-      @Param("policyId") long policyId,
+      @Param("policyType") String policyType,
       @Param("claimTimeoutMs") long claimTimeoutMs) {
-    return getProvider().reclaimTerminalJobAction(tableId, policyId, claimTimeoutMs);
+    return getProvider().reclaimTerminalJobAction(tableId, policyType, claimTimeoutMs);
   }
 
   /**
    * @param tableId table entity id
-   * @param policyId policy entity id
+   * @param policyType policy type that holds the soft slot
    * @param claimTimeoutMs grace period after a {@code SUCCEEDED} job before its slot is released
    * @return SELECT statement for an open row bound to a job that still occupies the slot
    */
-  public static String selectActiveBoundByTableAndPolicy(
+  public static String selectActiveBoundByTableAndPolicyType(
       @Param("tableId") long tableId,
-      @Param("policyId") long policyId,
+      @Param("policyType") String policyType,
       @Param("claimTimeoutMs") long claimTimeoutMs) {
-    return getProvider().selectActiveBoundByTableAndPolicy(tableId, policyId, claimTimeoutMs);
+    return getProvider().selectActiveBoundByTableAndPolicyType(tableId, policyType, claimTimeoutMs);
   }
 
   /**
@@ -126,15 +126,15 @@ public class TableMaintenanceActionSQLProviderFactory {
 
   /**
    * @param tableId table entity id
-   * @param policyId policy entity id
+   * @param policyType policy type that holds the soft slot
    * @param claimTimeoutMs unbound claim TTL in milliseconds
    * @return SELECT statement
    */
-  public static String selectLiveUnboundByTableAndPolicy(
+  public static String selectLiveUnboundByTableAndPolicyType(
       @Param("tableId") long tableId,
-      @Param("policyId") long policyId,
+      @Param("policyType") String policyType,
       @Param("claimTimeoutMs") long claimTimeoutMs) {
-    return getProvider().selectLiveUnboundByTableAndPolicy(tableId, policyId, claimTimeoutMs);
+    return getProvider().selectLiveUnboundByTableAndPolicyType(tableId, policyType, claimTimeoutMs);
   }
 
   /**

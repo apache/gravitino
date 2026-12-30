@@ -19,6 +19,7 @@
 package org.apache.gravitino.maintenance;
 
 import com.google.common.base.Preconditions;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMetaService;
 
@@ -87,14 +88,16 @@ public final class MaintenanceActionManager {
 
   /**
    * @param tableId table entity id
-   * @param policyId policy entity id
-   * @return true when an open row is a live unbound claim, is bound to a job that is not {@code
-   *     CANCELLED} or {@code FAILED}, or is bound to a {@code SUCCEEDED} job that finished less
-   *     than {@code claimTimeoutMs} ago
+   * @param policyType policy type that holds the soft slot
+   * @return true when an open row of this table and type is a live unbound claim, is bound to a job
+   *     that is not {@code CANCELLED} or {@code FAILED}, or is bound to a {@code SUCCEEDED} job
+   *     that finished less than {@code claimTimeoutMs} ago. Occupancy follows the type so a policy
+   *     change cannot start a second job of the same type.
    */
-  public boolean isOccupied(long tableId, long policyId) {
-    return actionMetaService.hasLiveUnboundClaim(tableId, policyId, claimTimeoutMs)
-        || actionMetaService.hasActiveBoundAction(tableId, policyId, claimTimeoutMs);
+  public boolean isOccupied(long tableId, String policyType) {
+    Preconditions.checkArgument(StringUtils.isNotBlank(policyType), "policyType must not be blank");
+    return actionMetaService.hasLiveUnboundClaim(tableId, policyType, claimTimeoutMs)
+        || actionMetaService.hasActiveBoundAction(tableId, policyType, claimTimeoutMs);
   }
 
   /**
@@ -113,11 +116,13 @@ public final class MaintenanceActionManager {
 
   /**
    * @param tableId table entity id
-   * @param policyId policy entity id
+   * @param policyId policy entity id used for the cooldown lookup
+   * @param policyType policy type that holds the soft slot
    * @param minIntervalMs resolved minimum interval
-   * @return true when the soft slot is free and the cooldown has elapsed
+   * @return true when the soft slot for this table and type is free and the policy cooldown has
+   *     elapsed
    */
-  public boolean canStart(long tableId, long policyId, long minIntervalMs) {
-    return !isOccupied(tableId, policyId) && !isCoolingDown(tableId, policyId, minIntervalMs);
+  public boolean canStart(long tableId, long policyId, String policyType, long minIntervalMs) {
+    return !isOccupied(tableId, policyType) && !isCoolingDown(tableId, policyId, minIntervalMs);
   }
 }

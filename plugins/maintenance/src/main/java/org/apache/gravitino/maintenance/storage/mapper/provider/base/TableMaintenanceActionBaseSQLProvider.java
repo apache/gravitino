@@ -57,7 +57,8 @@ public class TableMaintenanceActionBaseSQLProvider {
 
   /**
    * Inserts unbound occupancy claims for a commit chain in one statement. Each {@code (table_id,
-   * policy_id, finished_at=0)} must be free or the unique index rejects the whole batch.
+   * policy_id, finished_at=0)} and {@code (table_id, policy_type, finished_at=0)} must be free or
+   * the unique index rejects the whole batch.
    *
    * @param tableId table entity id (shared by all chain members)
    * @param actions claim rows in chain order; each row carries {@code policyId} and {@code
@@ -85,20 +86,20 @@ public class TableMaintenanceActionBaseSQLProvider {
    * database clock so multi-node TTL does not depend on JVM skew.
    *
    * @param tableId table entity id
-   * @param policyId policy entity id
+   * @param policyType policy type that holds the soft slot
    * @param claimTimeoutMs unbound claim TTL in milliseconds
    * @return UPDATE statement
    */
   public String reclaimExpiredUnbound(
       @Param("tableId") long tableId,
-      @Param("policyId") long policyId,
+      @Param("policyType") String policyType,
       @Param("claimTimeoutMs") long claimTimeoutMs) {
     String now = currentTimeMillisExpr();
     return "UPDATE "
         + TABLE_NAME
         + " SET finished_at = "
         + now
-        + " WHERE table_id = #{tableId} AND policy_id = #{policyId}"
+        + " WHERE table_id = #{tableId} AND policy_type = #{policyType}"
         + " AND job_id IS NULL AND finished_at = 0"
         + " AND created_at <= ("
         + now
@@ -113,41 +114,41 @@ public class TableMaintenanceActionBaseSQLProvider {
    * retained, and callers then {@code INSERT} a new in-flight row.
    *
    * @param tableId table entity id
-   * @param policyId policy entity id
+   * @param policyType policy type that holds the soft slot
    * @param claimTimeoutMs grace period after a {@code SUCCEEDED} job, a soft-deleted job, or an
    *     unbound claim before its slot is released
    * @return UPDATE statement
    */
   public String reclaimTerminalJobAction(
       @Param("tableId") long tableId,
-      @Param("policyId") long policyId,
+      @Param("policyType") String policyType,
       @Param("claimTimeoutMs") long claimTimeoutMs) {
     return "UPDATE "
         + TABLE_NAME
         + " SET finished_at = "
         + currentTimeMillisExpr()
-        + " WHERE table_id = #{tableId} AND policy_id = #{policyId}"
+        + " WHERE table_id = #{tableId} AND policy_type = #{policyType}"
         + " AND finished_at = 0 AND "
         + boundToTerminalJob();
   }
 
   /**
-   * Returns the open row for {@code (table_id, policy_id)} only while its bound job can still call
-   * back: the job is not {@code CANCELLED} or {@code FAILED}, and a {@code SUCCEEDED} job finished
-   * less than {@code claimTimeoutMs} ago. This is the read-only counterpart of {@link
+   * Returns the open row for {@code (table_id, policy_type)} only while its bound job can still
+   * call back: the job is not {@code CANCELLED} or {@code FAILED}, and a {@code SUCCEEDED} job
+   * finished less than {@code claimTimeoutMs} ago. This is the read-only counterpart of {@link
    * #reclaimTerminalJobAction}.
    *
    * @param tableId table entity id
-   * @param policyId policy entity id
+   * @param policyType policy type that holds the soft slot
    * @param claimTimeoutMs grace period after a {@code SUCCEEDED} job before its slot is released
    * @return SELECT statement
    */
-  public String selectActiveBoundByTableAndPolicy(
+  public String selectActiveBoundByTableAndPolicyType(
       @Param("tableId") long tableId,
-      @Param("policyId") long policyId,
+      @Param("policyType") String policyType,
       @Param("claimTimeoutMs") long claimTimeoutMs) {
     return selectColumns()
-        + " WHERE table_id = #{tableId} AND policy_id = #{policyId}"
+        + " WHERE table_id = #{tableId} AND policy_type = #{policyType}"
         + " AND job_id IS NOT NULL AND finished_at = 0 AND NOT ("
         + boundToTerminalJob()
         + ")";
@@ -179,16 +180,16 @@ public class TableMaintenanceActionBaseSQLProvider {
    * Live unbound claim still within TTL on the database clock.
    *
    * @param tableId table entity id
-   * @param policyId policy entity id
+   * @param policyType policy type that holds the soft slot
    * @param claimTimeoutMs unbound claim TTL in milliseconds
    * @return SELECT statement
    */
-  public String selectLiveUnboundByTableAndPolicy(
+  public String selectLiveUnboundByTableAndPolicyType(
       @Param("tableId") long tableId,
-      @Param("policyId") long policyId,
+      @Param("policyType") String policyType,
       @Param("claimTimeoutMs") long claimTimeoutMs) {
     return selectColumns()
-        + " WHERE table_id = #{tableId} AND policy_id = #{policyId}"
+        + " WHERE table_id = #{tableId} AND policy_type = #{policyType}"
         + " AND job_id IS NULL AND finished_at = 0"
         + " AND created_at > ("
         + currentTimeMillisExpr()
@@ -298,8 +299,9 @@ public class TableMaintenanceActionBaseSQLProvider {
    * clock, but only while the bound job still accepts callback writes. Does not write metrics
    * pointers; S0/S1 use {@link #updateBeforeMetrics} / {@link #updateAfterMetrics}.
    *
-   * <p>Only one in-flight row exists per {@code (table_id, policy_id)} ({@code finished_at = 0}),
-   * so finish timestamps do not contend across concurrent submitters.
+   * <p>Only one in-flight row exists per {@code (table_id, policy_type)} ({@code finished_at = 0}),
+   * so a policy change cannot start a second job of the same type. Finish timestamps can still
+   * collide across two completed rows of that pair in the same millisecond.
    *
    * @param actionId action row id
    * @return UPDATE statement

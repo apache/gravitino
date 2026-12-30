@@ -266,7 +266,10 @@ public class IcebergRewriteManifestsJob implements BuiltInJob, IcebergMaintenanc
       String catalogName,
       String tableIdentifier,
       Map<String, String> argsByName) {
-    long snapshotId = IcebergJobUtils.requireCurrentSnapshotId(spark, catalogName, tableIdentifier);
+    Long snapshotId = IcebergJobUtils.currentSnapshotId(spark, catalogName, tableIdentifier);
+    if (snapshotId == null) {
+      return TableSnapshotMetrics.of(null, Collections.emptyMap());
+    }
     String requestedSpecId = IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("spec-id"));
     String specId = resolveSpecIdArg(spark, catalogName, tableIdentifier, requestedSpecId);
     // Write the resolved id back so executeAndCollectAfter reuses the same value.

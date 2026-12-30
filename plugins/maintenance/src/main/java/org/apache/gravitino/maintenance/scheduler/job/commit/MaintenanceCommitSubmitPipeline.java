@@ -136,7 +136,7 @@ public final class MaintenanceCommitSubmitPipeline {
     // Cooldown uses the schedule-time interval baked into the task, or the policy default when the
     // task has none, checked against a fresh read.
     for (Task task : spec.getTasks()) {
-      if (actionManager.isOccupied(tableId, task.getPolicyId())) {
+      if (actionManager.isOccupied(tableId, task.getPolicyType())) {
         LOG.info(
             "Skipping commit-job submit for table {} (type {} policy {} still occupied)",
             tableId,

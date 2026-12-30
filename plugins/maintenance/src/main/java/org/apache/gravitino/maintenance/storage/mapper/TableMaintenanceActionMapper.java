@@ -72,7 +72,7 @@ public interface TableMaintenanceActionMapper {
    * Closes an unbound claim older than the claim timeout.
    *
    * @param tableId table entity id
-   * @param policyId policy entity id
+   * @param policyType policy type that holds the soft slot
    * @param claimTimeoutMs unbound claim TTL in milliseconds
    * @return number of rows closed
    */
@@ -81,15 +81,15 @@ public interface TableMaintenanceActionMapper {
       method = "reclaimExpiredUnbound")
   int reclaimExpiredUnbound(
       @Param("tableId") long tableId,
-      @Param("policyId") long policyId,
+      @Param("policyType") String policyType,
       @Param("claimTimeoutMs") long claimTimeoutMs);
 
   /**
-   * Closes the open row for the table and policy when its bound job is {@code CANCELLED} or {@code
-   * FAILED}, or reached {@code SUCCEEDED} at least {@code claimTimeoutMs} ago.
+   * Closes the open row for the table and policy type when its bound job is {@code CANCELLED} or
+   * {@code FAILED}, or reached {@code SUCCEEDED} at least {@code claimTimeoutMs} ago.
    *
    * @param tableId table entity id
-   * @param policyId policy entity id
+   * @param policyType policy type that holds the soft slot
    * @param claimTimeoutMs grace period after a {@code SUCCEEDED} job before its slot is released
    * @return number of rows closed
    */
@@ -98,26 +98,26 @@ public interface TableMaintenanceActionMapper {
       method = "reclaimTerminalJobAction")
   int reclaimTerminalJobAction(
       @Param("tableId") long tableId,
-      @Param("policyId") long policyId,
+      @Param("policyType") String policyType,
       @Param("claimTimeoutMs") long claimTimeoutMs);
 
   /**
-   * Returns the open row for the table and policy while its bound job is still running, or reached
-   * {@code SUCCEEDED} less than {@code claimTimeoutMs} ago. A {@code CANCELLED} or {@code FAILED}
-   * job does not occupy.
+   * Returns the open row for the table and policy type while its bound job is still running, or
+   * reached {@code SUCCEEDED} less than {@code claimTimeoutMs} ago. A {@code CANCELLED} or {@code
+   * FAILED} job does not occupy.
    *
    * @param tableId table entity id
-   * @param policyId policy entity id
+   * @param policyType policy type that holds the soft slot
    * @param claimTimeoutMs grace period after a {@code SUCCEEDED} job before its slot is released
    * @return the open row bound to a live or recently succeeded job, or null
    */
   @Nullable
   @SelectProvider(
       type = TableMaintenanceActionSQLProviderFactory.class,
-      method = "selectActiveBoundByTableAndPolicy")
-  TableMaintenanceActionPO selectActiveBoundByTableAndPolicy(
+      method = "selectActiveBoundByTableAndPolicyType")
+  TableMaintenanceActionPO selectActiveBoundByTableAndPolicyType(
       @Param("tableId") long tableId,
-      @Param("policyId") long policyId,
+      @Param("policyType") String policyType,
       @Param("claimTimeoutMs") long claimTimeoutMs);
 
   /**
@@ -146,20 +146,20 @@ public interface TableMaintenanceActionMapper {
   List<TableMaintenanceActionPO> selectUnboundByTableId(@Param("tableId") long tableId);
 
   /**
-   * Returns the unbound claim for the table and policy while it is within its TTL.
+   * Returns the unbound claim for the table and policy type while it is within its TTL.
    *
    * @param tableId table entity id
-   * @param policyId policy entity id
+   * @param policyType policy type that holds the soft slot
    * @param claimTimeoutMs unbound claim TTL in milliseconds
    * @return the live unbound claim, or null
    */
   @Nullable
   @SelectProvider(
       type = TableMaintenanceActionSQLProviderFactory.class,
-      method = "selectLiveUnboundByTableAndPolicy")
-  TableMaintenanceActionPO selectLiveUnboundByTableAndPolicy(
+      method = "selectLiveUnboundByTableAndPolicyType")
+  TableMaintenanceActionPO selectLiveUnboundByTableAndPolicyType(
       @Param("tableId") long tableId,
-      @Param("policyId") long policyId,
+      @Param("policyType") String policyType,
       @Param("claimTimeoutMs") long claimTimeoutMs);
 
   /**

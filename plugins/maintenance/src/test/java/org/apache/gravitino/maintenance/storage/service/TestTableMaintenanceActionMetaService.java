@@ -170,7 +170,7 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     OccupancyClaim claimB =
         actions
             .tryAcquireInFlight(
-                tableId, policyB, "system_iceberg_compaction", config.claimTimeoutMs())
+                tableId, policyB, "system_iceberg_snapshot_expiration", config.claimTimeoutMs())
             .orElseThrow();
     actions.bindJobId(claimA, jobId);
     actions.bindJobId(claimB, jobId);
@@ -209,7 +209,7 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     OccupancyClaim claimB =
         actions
             .tryAcquireInFlight(
-                tableId, policyB, "system_iceberg_compaction", config.claimTimeoutMs())
+                tableId, policyB, "system_iceberg_snapshot_expiration", config.claimTimeoutMs())
             .orElseThrow();
     actions.bindJobId(claimA, jobId);
     actions.bindJobId(claimB, jobId);
@@ -369,6 +369,23 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     actions.markFinished(batch.get().get(1).actionId());
     Assertions.assertTrue(actions.getById(batch.get().get(0).actionId()).finishedAt() > 0);
     Assertions.assertTrue(actions.getById(batch.get().get(1).actionId()).finishedAt() > 0);
+  }
+
+  @TestTemplate
+  void testTryAcquireRejectsSecondPolicyOfSameType() {
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    long tableId = 39L;
+    long timeoutMs = 60_000L;
+    Assertions.assertTrue(
+        actions
+            .tryAcquireInFlight(tableId, 51L, "system_iceberg_compaction", timeoutMs)
+            .isPresent());
+    Assertions.assertTrue(
+        actions.tryAcquireInFlight(tableId, 52L, "system_iceberg_compaction", timeoutMs).isEmpty());
+    Assertions.assertTrue(
+        actions
+            .tryAcquireInFlight(tableId, 53L, "system_iceberg_snapshot_expiration", timeoutMs)
+            .isPresent());
   }
 
   @TestTemplate

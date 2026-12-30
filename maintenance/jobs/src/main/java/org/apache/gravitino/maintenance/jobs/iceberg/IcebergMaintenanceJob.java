@@ -240,9 +240,10 @@ public class IcebergMaintenanceJob implements BuiltInJob {
    * <p>Early returns (no current snapshot, before-metrics failure, snapshot drift, trigger skip)
    * still {@code finish} the soft-slot in the caller {@code finally} so the action does not stay
    * in-flight; after-metrics are only reported when the procedure actually runs. Types with
-   * before-metrics skip when the table has never been written and HEAD is empty. When TMS reports
-   * that the bound job no longer accepts writes, this method returns without finishing so occupancy
-   * can follow the job system's terminal result.
+   * before-metrics skip when HEAD is empty before the procedure. After the procedure, a missing
+   * snapshot fails snapshot-dependent types. When TMS reports that the bound job no longer accepts
+   * writes, this method returns without finishing so occupancy can follow the job system's terminal
+   * result.
    */
   private static void runMaintenanceForTask(
       SparkSession spark,
@@ -288,6 +289,11 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         beforeMetrics =
             action.collectBeforeMetrics(
                 spark, task.catalogName, task.tableIdentifier, task.procedureArgs);
+        // HEAD can disappear between the first check and S0, for example if snapshots were
+        // expired concurrently. Skip while the procedure has not started.
+        if (missingCurrentSnapshot(beforeMetrics.snapshotId(), task)) {
+          return;
+        }
         if (beforeMetrics.metricsJson() == null || beforeMetrics.metricsJson().trim().isEmpty()) {
           LOG.info(
               "TMS type {} stopped for action_id {} table {} policy {}: before-metrics failed"
@@ -372,12 +378,21 @@ public class IcebergMaintenanceJob implements BuiltInJob {
       }
       afterMetrics = withCompactionDataMseRatio(afterMetrics, task.policyType, task.rules);
       if (afterMetrics.snapshotId() == null) {
-        LOG.info(
-            "TMS after metrics skipped for action_id {} table {} policy {}: no current snapshot",
-            task.actionId,
-            task.tableId,
-            task.policyId);
-        return;
+        // Orphan cleanup can finish on a table that never had a snapshot. Snapshot-dependent
+        // types fail after the procedure when HEAD is empty.
+        if (task.policyType == Policy.BuiltInType.ICEBERG_ORPHAN_FILE_REMOVAL) {
+          LOG.info(
+              "TMS after metrics skipped for action_id {} table {} policy {}: no current snapshot",
+              task.actionId,
+              task.tableId,
+              task.policyId);
+          return;
+        }
+        throw new IllegalStateException(
+            "Iceberg table has no current snapshot after procedure: "
+                + task.catalogName
+                + "."
+                + task.tableIdentifier);
       }
       if (!continueIfWritable(client, task, control)) {
         return;

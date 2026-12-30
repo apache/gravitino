@@ -211,14 +211,17 @@ class TestMaintenanceCronSubmitPipeline {
   }
 
   @Test
-  void testBatchInFlightUsesPerTaskPolicyId() {
+  void testBatchInFlightUsesPerTaskPolicyType() {
     long peerTable = TABLE_ID + 1;
     long policyB = POLICY_ID + 1;
     MaintenanceJobManager mgr = mock(MaintenanceJobManager.class);
     TableMaintenanceActionMetaService actions = mock(TableMaintenanceActionMetaService.class);
 
-    // In-flight only for the peer policy. Abort the whole batch; wrong if gated on POLICY_ID alone.
-    pipeline((t, p) -> t == peerTable && p == policyB, actions, mgr)
+    // In-flight only for the peer table's snapshot-expiry type. Abort the whole batch.
+    pipeline(
+            (t, type) -> t == peerTable && "system_iceberg_snapshot_expiration".equals(type),
+            actions,
+            mgr)
         .submit(
             MaintenanceTaskIds.forCronBatch(0L, POLICY_ID),
             expireSpec(TABLE_ID, POLICY_ID, peerTable, policyB));
@@ -313,14 +316,14 @@ class TestMaintenanceCronSubmitPipeline {
   }
 
   private static MaintenanceCronSubmitPipeline pipeline(
-      BiPredicate<Long, Long> inFlight,
+      BiPredicate<Long, String> inFlight,
       TableMaintenanceActionMetaService actions,
       MaintenanceJobManager mgr) {
     return pipeline(inFlight, actions, mgr, tables("1"));
   }
 
   private static MaintenanceCronSubmitPipeline pipeline(
-      BiPredicate<Long, Long> inFlight,
+      BiPredicate<Long, String> inFlight,
       TableMaintenanceActionMetaService actions,
       MaintenanceJobManager mgr,
       TableDispatcher tables) {
@@ -350,9 +353,9 @@ class TestMaintenanceCronSubmitPipeline {
    * Real manager over a stub meta service — {@link MaintenanceActionManager} is final and not
    * mockable.
    */
-  private static MaintenanceActionManager occupancyGate(BiPredicate<Long, Long> inFlight) {
+  private static MaintenanceActionManager occupancyGate(BiPredicate<Long, String> inFlight) {
     TableMaintenanceActionMetaService meta = mock(TableMaintenanceActionMetaService.class);
-    when(meta.hasLiveUnboundClaim(anyLong(), anyLong(), anyLong()))
+    when(meta.hasLiveUnboundClaim(anyLong(), anyString(), anyLong()))
         .thenAnswer(inv -> inFlight.test(inv.getArgument(0), inv.getArgument(1)));
     when(meta.listInFlight(anyLong(), anyLong())).thenReturn(List.of());
     return new MaintenanceActionManager(meta, CLAIM_TIMEOUT_MS);
