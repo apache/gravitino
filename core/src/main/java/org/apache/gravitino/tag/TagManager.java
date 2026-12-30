@@ -342,6 +342,7 @@ public class TagManager implements TagDispatcher {
 
   public Tag[] listTagsInfoForMetadataObject(String metalake, MetadataObject metadataObject)
       throws NoSuchMetadataObjectException {
+    MetadataObjectUtil.checkTagLookupTarget(metadataObject);
     NameIdentifier entityIdent = checkAndNormalizeMetadataObject(metalake, metadataObject);
     Entity.EntityType entityType = MetadataObjectUtil.toEntityType(metadataObject);
 
@@ -364,6 +365,7 @@ public class TagManager implements TagDispatcher {
 
   public Tag getTagForMetadataObject(String metalake, MetadataObject metadataObject, String name)
       throws NoSuchMetadataObjectException {
+    MetadataObjectUtil.checkTagLookupTarget(metadataObject);
     NameIdentifier entityIdent = checkAndNormalizeMetadataObject(metalake, metadataObject);
     Entity.EntityType entityType = MetadataObjectUtil.toEntityType(metadataObject);
     NameIdentifier tagIdent = NameIdentifierUtil.ofTag(metalake, name);

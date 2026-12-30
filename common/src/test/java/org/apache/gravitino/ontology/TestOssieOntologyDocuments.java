@@ -172,6 +172,45 @@ class TestOssieOntologyDocuments {
   }
 
   @Test
+  void testRejectsYamlAliasesInOntologyAnnotations() {
+    String yaml =
+        """
+        version: dev
+        name: Sales
+        annotations: {columns: [&amount net_price, *amount]}
+        ontology: [{concept: Party, type: EntityType}]
+        """;
+    for (String document : List.of(yaml, yaml.replace("net_price", "{name: net_price}"))) {
+      IllegalOntologyException error =
+          Assertions.assertThrows(
+              IllegalOntologyException.class,
+              () -> OssieOntologyDocuments.importOntology(OssieDocument.yaml(document)));
+      Assertions.assertTrue(error.getMessage().contains("YAML aliases are not supported"));
+    }
+  }
+
+  @Test
+  void testRejectsYamlAliasesInMappingExpressions() {
+    String yaml =
+        """
+        version: dev
+        name: sales_mapping
+        ontology_ref: {name: Sales}
+        semantic_model_ref: {name: shop}
+        concept_mappings:
+          - concept: Code
+            object_mappings:
+              - expression: &amount net_price
+              - expression: *amount
+        """;
+    IllegalOntologyMappingException error =
+        Assertions.assertThrows(
+            IllegalOntologyMappingException.class,
+            () -> OssieOntologyDocuments.importMapping(OssieDocument.yaml(yaml), "shop"));
+    Assertions.assertTrue(error.getMessage().contains("YAML aliases are not supported"));
+  }
+
+  @Test
   void testDefinitionCopiesCallerData() {
     List<Map<String, String>> concepts = new ArrayList<>();
     concepts.add(Map.of("concept", "Party", "type", "EntityType"));
@@ -275,6 +314,107 @@ class TestOssieOntologyDocuments {
                                 "EntityType",
                                 "extends",
                                 List.of("Customer")))))));
+  }
+
+  @Test
+  void testLinkRolesAndTuplePrefixes() {
+    String text =
+        """
+        version: dev
+        name: Sales
+        ontology:
+          - {concept: Code, type: ValueType, extends: [String]}
+          - {concept: Zip, type: ValueType, extends: [Code]}
+          - {concept: WebOrder, type: EntityType, extends: [Order]}
+          - concept: Order
+            type: EntityType
+            identify_by: [id]
+            relationships:
+              - {name: id, roles: [{concept: Integer}], verbalizes: [id]}
+              - {name: code, roles: [{concept: Code}], verbalizes: [code]}
+              - {name: owner, roles: [{concept: Any}], verbalizes: [owner]}
+              - {name: price, roles: [{concept: String}, {concept: Decimal}], verbalizes: [price]}
+              - {name: tax, roles: [{concept: Zip}, {concept: Decimal}], verbalizes: [tax]}
+              - {name: cost, roles: [{concept: Integer}, {concept: Decimal}], verbalizes: [cost]}
+        """;
+    OntologyDefinition definition =
+        OssieOntologyDocuments.importOntology(OssieDocument.yaml(text)).definition();
+    OntologyReferences references = OntologyReferences.of(definition);
+    references.validateMapping(linkDefinition("Order", "Order.code", "Code", "price"));
+    references.validateMapping(linkDefinition("Order", "code", "Zip", "tax"));
+    references.validateMapping(linkDefinition("Order", "code", "String", "price"));
+    references.validateMapping(linkDefinition("Order", "owner", "Order", ""));
+    for (OntologyMappingDefinition invalid :
+        List.of(
+            linkDefinition("String", "code", "Code", ""),
+            linkDefinition("Order", "code", "Integer", ""),
+            linkDefinition("Order", "owner", "String", ""))) {
+      IllegalOntologyMappingException error =
+          Assertions.assertThrows(
+              IllegalOntologyMappingException.class, () -> references.validateMapping(invalid));
+      Assertions.assertTrue(error.getMessage().contains(".objectMapping.concept"));
+    }
+    OntologyMappingDefinition wrongPrefix = linkDefinition("Order", "code", "Code", "cost");
+    IllegalOntologyMappingException error =
+        Assertions.assertThrows(
+            IllegalOntologyMappingException.class, () -> references.validateMapping(wrongPrefix));
+    Assertions.assertTrue(error.getMessage().contains(".children[0].children[0].relationship"));
+    Assertions.assertThrows(
+        IllegalOntologyMappingException.class,
+        () -> OntologyReferences.validateMappingReplacement(definition, wrongPrefix));
+  }
+
+  @Test
+  void testUnnamedLinkRetainsTheParentTuple() {
+    String ontology =
+        """
+        version: dev
+        name: Sales
+        ontology:
+          - {concept: Code, type: ValueType, extends: [String]}
+          - concept: Order
+            type: EntityType
+            identify_by: [code]
+            relationships:
+              - {name: code, roles: [{concept: Code}], verbalizes: [code]}
+              - name: audit
+                roles: [{concept: %s}, {concept: Decimal}, {concept: String}]
+                verbalizes: [audit]
+        """;
+    String mapping =
+        """
+        version: dev
+        name: orders
+        ontology_ref: {name: Sales}
+        semantic_model_ref: {name: shop}
+        concept_mappings:
+          - concept: Order
+            link_mappings:
+              - object_mapping: {expression: orders.code}
+                children:
+                  - relationship: code
+                    object_mapping: {expression: orders.code}
+                    children:
+                      - object_mapping: {expression: orders.amount}
+                        children:
+                          - relationship: audit
+                            object_mapping: {expression: orders.note}
+        """;
+    OntologyMappingDefinition links =
+        OssieOntologyDocuments.importMapping(OssieDocument.yaml(mapping), "shop").definition();
+    OntologyDefinition compatible =
+        OssieOntologyDocuments.importOntology(OssieDocument.yaml(ontology.formatted("Code")))
+            .definition();
+    OntologyReferences.of(compatible).validateMapping(links);
+    OntologyDefinition incompatible =
+        OssieOntologyDocuments.importOntology(OssieDocument.yaml(ontology.formatted("Integer")))
+            .definition();
+    OntologyReferences references = OntologyReferences.of(incompatible);
+    IllegalOntologyMappingException error =
+        Assertions.assertThrows(
+            IllegalOntologyMappingException.class, () -> references.validateMapping(links));
+    Assertions.assertTrue(
+        error.getMessage().contains(".children[0].children[0].children[0].relationship"));
   }
 
   @Test
@@ -587,8 +727,6 @@ class TestOssieOntologyDocuments {
         () -> simpleOrder.validateMapping(mappingFor("Invoice", orderNumber)));
   }
 
-<<<<<<< HEAD
-=======
   @Test
   void testInheritedExpressionIdentifiers() {
     String ontology =
@@ -661,7 +799,6 @@ class TestOssieOntologyDocuments {
         .definition();
   }
 
->>>>>>> 9b5e2a9ce ([#16183] fix(common): Honor inherited identifiers in expression-only ontology mappings (#16188))
   private static OntologyMappingDefinition mappingFor(
       String concept, Map<String, ?> objectMapping) {
     return OntologyMappingDefinition.of(
