@@ -504,12 +504,15 @@ components:
             Rewrite options with nonempty values and keys matching [A-Za-z0-9._-]+, without the
             job.options. prefix. When delete-file-threshold is omitted, Gravitino defaults it to
             "1" so delete-based compaction triggers rewrite data files that have matching deletes.
-            `delete-ratio-threshold` must be in `(0, 1]`. File size options must satisfy strict
+            On save (create and updateContent), `delete-ratio-threshold` must be in `(0, 1]` and
+            file size options must satisfy strict
             `min-file-size-bytes < target-file-size-bytes < max-file-size-bytes`: when
             `target-file-size-bytes` is set, unset `min-file-size-bytes` and `max-file-size-bytes`
             default to `(long) (target * 0.75)` and `(long) (target * 1.80)`; when it is unset,
             `min-file-size-bytes` must be `< 9223372036854775806`, `max-file-size-bytes` must be
-            `> 1`, and if both are set they must satisfy `max - min > 1`.
+            `> 1`, and if both are set they must satisfy `max - min > 1`. Legacy stored policies
+            may contain values that predate these save-time checks and are still returned in
+            responses.
           additionalProperties:
             type: string
             minLength: 1
@@ -679,6 +682,39 @@ components:
           type: integer
           format: int64
           minimum: 1
+          default: 1
+          description: >
+            Minimum number of recent snapshots to keep regardless of age. Legacy stored policies
+            may exceed 2147483647 and are still returned in responses; create and updateContent
+            requests enforce maximum 2147483647.
+        streamResults:
+          type: boolean
+          default: false
+          description: Whether the expire job should stream intermediate delete results.
+
+    IcebergSnapshotExpirationRequestContent:
+      type: object
+      description: >
+        Snapshot expiration options for system_iceberg_snapshot_expiration create and
+        updateContent requests, including TMS execution peers such as `timeTrigger` and
+        `jobOptions`. On updateContent, newContent fully replaces the previous content; omitted
+        fields use these defaults rather than merging with stored values (omitting a peer clears
+        it). Integer fields must be JSON integers (not strings or floats); streamResults must be
+        a JSON boolean.
+      additionalProperties: false
+      properties:
+        <<: *policy-execution-peer-properties
+        olderThanDays:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 36500
+          default: 5
+          description: Minimum age of snapshots eligible for expiration, in days (Iceberg default).
+        retainLast:
+          type: integer
+          format: int64
+          minimum: 1
           maximum: 2147483647
           default: 1
           description: Minimum number of recent snapshots to keep regardless of age.
@@ -708,7 +744,7 @@ components:
             policyType:
               $ref: '#/components/schemas/IcebergSnapshotExpirationRequestPolicyType'
             content:
-              $ref: '#/components/schemas/IcebergSnapshotExpirationContent'
+              $ref: '#/components/schemas/IcebergSnapshotExpirationRequestContent'
 
     RowFilterContent:
       type: object
@@ -1252,7 +1288,7 @@ components:
             policyType:
               $ref: '#/components/schemas/IcebergSnapshotExpirationRequestPolicyType'
             newContent:
-              $ref: '#/components/schemas/IcebergSnapshotExpirationContent'
+              $ref: '#/components/schemas/IcebergSnapshotExpirationRequestContent'
 
     UpdateRowFilterPolicyContentRequest:
       allOf:

@@ -54,6 +54,21 @@ class TestPolicyResponse(unittest.TestCase):
             response.validate()
 
 
+_LEGACY_COMPACTION_POLICY = {
+    "name": "legacy_compaction",
+    "policyType": "system_iceberg_compaction",
+    "enabled": True,
+    "content": {"rewriteOptions": {"delete-ratio-threshold": "0"}},
+}
+
+_LEGACY_EXPIRATION_POLICY = {
+    "name": "legacy_expiration",
+    "policyType": "system_iceberg_snapshot_expiration",
+    "enabled": True,
+    "content": {"retainLast": 3000000000},
+}
+
+
 class TestPolicyListResponse(unittest.TestCase):
     def test_policy_list_response(self) -> None:
         response = PolicyListResponse.from_json(
@@ -70,6 +85,31 @@ class TestPolicyListResponse(unittest.TestCase):
         )
         with self.assertRaises(IllegalArgumentException):
             response.validate()
+
+    def test_policy_list_response_preserves_legacy_content(self) -> None:
+        response = PolicyListResponse.from_json(
+            json.dumps(
+                {
+                    "code": 0,
+                    "policies": [
+                        _LEGACY_COMPACTION_POLICY,
+                        _LEGACY_EXPIRATION_POLICY,
+                        _POLICY,
+                    ],
+                }
+            ),
+            infer_missing=True,
+        )
+        response.validate()
+        self.assertEqual(3, len(response.policies()))
+        self.assertEqual(
+            "0",
+            response.policies()[0]
+            .content()
+            .rewrite_options()["delete-ratio-threshold"],
+        )
+        self.assertEqual(3000000000, response.policies()[1].content().retain_last())
+        self.assertEqual("policy1", response.policies()[2].name())
 
     def test_policy_name_list_response(self) -> None:
         response = PolicyNameListResponse.from_json(
@@ -106,6 +146,34 @@ class TestPolicyListResponse(unittest.TestCase):
         response.validate()
         self.assertEqual(1, len(response.policies()))
         self.assertTrue(response.has_inaccessible_policies())
+
+    def test_metadata_object_policy_list_response_preserves_legacy_content(
+        self,
+    ) -> None:
+        response = MetadataObjectPolicyListResponse.from_json(
+            json.dumps(
+                {
+                    "code": 0,
+                    "policies": [
+                        _LEGACY_COMPACTION_POLICY,
+                        _LEGACY_EXPIRATION_POLICY,
+                        _POLICY,
+                    ],
+                    "hasInaccessiblePolicies": False,
+                }
+            ),
+            infer_missing=True,
+        )
+        response.validate()
+        self.assertEqual(3, len(response.policies()))
+        self.assertEqual(
+            "0",
+            response.policies()[0]
+            .content()
+            .rewrite_options()["delete-ratio-threshold"],
+        )
+        self.assertEqual(3000000000, response.policies()[1].content().retain_last())
+        self.assertEqual("policy1", response.policies()[2].name())
 
 
 class TestPolicyTagAssociationResponse(unittest.TestCase):
