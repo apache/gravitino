@@ -318,7 +318,8 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
       @Nullable Boolean prefixListing) {
     // Render string literals using Spark so quotes and backslashes round-trip correctly.
     StringBuilder sql = IcebergJobUtils.beginSystemProcedureCall(catalog, "remove_orphan_files");
-    sql.append("table => ").append(lit(table).expr().sql());
+    sql.append("table => ")
+        .append(lit(IcebergJobUtils.toProcedureTableIdentifier(table)).expr().sql());
     String resolvedOlderThan = IcebergJobUtils.normalizeOlderThan(olderThan, Clock.systemUTC());
     if (resolvedOlderThan != null && !resolvedOlderThan.isEmpty()) {
       sql.append(", older_than => TIMESTAMP ").append(lit(resolvedOlderThan).expr().sql());

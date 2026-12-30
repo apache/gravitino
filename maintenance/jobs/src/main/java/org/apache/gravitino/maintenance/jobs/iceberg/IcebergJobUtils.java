@@ -28,6 +28,7 @@ import java.time.DateTimeException;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -65,6 +66,16 @@ public final class IcebergJobUtils {
    * {{use_caching}}}.
    */
   private static final Pattern UNRESOLVED_PLACEHOLDER_PATTERN = Pattern.compile("^\\{\\{[^{}]*}}$");
+
+  /**
+   * Matches an identifier level that is already backtick-quoted, up to the next level separator. A
+   * backtick inside the quotes must be doubled, so a stray backtick in a raw name doesn't match.
+   */
+  private static final Pattern QUOTED_LEVEL_PATTERN =
+      Pattern.compile("\\s*`[^`]*+(?:``[^`]*+)*+`\\s*(?=[.:]|$)");
+
+  /** Matches an identifier level that Spark parses without backticks. */
+  private static final Pattern PLAIN_LEVEL_PATTERN = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
 
   /**
    * Matches relative day wire values: a bare integer ({@code 7}) or legacy {@code 7d}/{@code 7D}.
@@ -253,7 +264,8 @@ public final class IcebergJobUtils {
 
   /**
    * Builds a backtick-quoted {@code catalog.ns…table} SQL reference from a Spark table identifier
-   * that may include hierarchical Iceberg namespace levels (e.g. {@code a.b.c.events}).
+   * that may include hierarchical Iceberg namespace levels (e.g. {@code a.b.c.events}). Levels that
+   * are already backtick-quoted are not quoted again.
    *
    * @param catalogName Spark catalog name
    * @param sparkTableIdentifier dotted schema…table identifier
@@ -263,8 +275,7 @@ public final class IcebergJobUtils {
     Preconditions.checkArgument(
         StringUtils.isNotBlank(catalogName), "catalogName must not be blank");
     StringBuilder sql = new StringBuilder(escapeSqlIdentifier(catalogName.trim()));
-    for (String level :
-        IdentifierUtils.sparkTableIdentifierLevels(toSparkTableIdentifier(sparkTableIdentifier))) {
+    for (String level : requireSparkTableIdentifier(sparkTableIdentifier)) {
       sql.append('.').append(escapeSqlIdentifier(level));
     }
     return sql.toString();
@@ -273,30 +284,35 @@ public final class IcebergJobUtils {
   /**
    * Converts a Gravitino hierarchical schema in {@code schema.table} form into a Spark dotted
    * identifier. The schema may still use {@link IdentifierUtils#DEFAULT_SCHEMA_SEPARATOR} ({@code
-   * :}); Spark SQL cannot parse that separator.
+   * :}); Spark SQL cannot parse that separator. Backtick-quoted levels are kept as they are, and a
+   * separator inside the quotes doesn't split them.
    *
    * @param tableIdentifier schema.table or already-dotted Spark identifier
    * @return Spark identifier with nested namespace levels joined by {@code .}
    */
   public static String toSparkTableIdentifier(String tableIdentifier) {
-    IdentifierUtils.sparkTableIdentifierLevels(tableIdentifier);
-    int lastDot = tableIdentifier.lastIndexOf('.');
-    String schema = tableIdentifier.substring(0, lastDot).trim();
-    String table = tableIdentifier.substring(lastDot + 1).trim();
-    String[] segments = schema.split(Pattern.quote(IdentifierUtils.DEFAULT_SCHEMA_SEPARATOR), -1);
-    StringBuilder sparkId = new StringBuilder();
-    for (String segment : segments) {
-      Preconditions.checkArgument(
-          StringUtils.isNotBlank(segment),
-          "hierarchical schema '%s' contains an empty segment",
-          schema);
-      if (sparkId.length() > 0) {
-        sparkId.append('.');
-      }
-      sparkId.append(segment.trim());
+    return String.join(".", splitTableIdentifier(tableIdentifier));
+  }
+
+  /**
+   * Converts a table identifier into the text of an Iceberg procedure's {@code table} argument,
+   * which Spark parses again as a multipart identifier. Levels that Spark can't parse bare, such as
+   * {@code x-y}, are backtick-quoted. The result still has to be escaped as a string literal.
+   *
+   * @param tableIdentifier schema.table or already-dotted Spark identifier
+   * @return identifier text for the {@code table} argument
+   */
+  public static String toProcedureTableIdentifier(String tableIdentifier) {
+    List<String> levels = new ArrayList<>();
+    for (String level : splitTableIdentifier(tableIdentifier)) {
+      // A raw name with an apostrophe is passed through; callers quote such a name themselves.
+      boolean parsable =
+          isQuotedLevel(level)
+              || PLAIN_LEVEL_PATTERN.matcher(level).matches()
+              || level.indexOf('\'') >= 0;
+      levels.add(parsable ? level : escapeSqlIdentifier(level));
     }
-    sparkId.append('.').append(table);
-    return sparkId.toString();
+    return String.join(".", levels);
   }
 
   /**
@@ -320,10 +336,12 @@ public final class IcebergJobUtils {
    * Validates a Spark table identifier has at least {@code schema.table} levels.
    *
    * @param sparkTableIdentifier dotted schema…table identifier
-   * @return the split levels
+   * @return the split levels, without surrounding backticks
    */
   public static String[] requireSparkTableIdentifier(String sparkTableIdentifier) {
-    return IdentifierUtils.sparkTableIdentifierLevels(toSparkTableIdentifier(sparkTableIdentifier));
+    return splitTableIdentifier(sparkTableIdentifier).stream()
+        .map(IcebergJobUtils::unquoteLevel)
+        .toArray(String[]::new);
   }
 
   /**
@@ -352,7 +370,7 @@ public final class IcebergJobUtils {
    */
   public static void appendSqlStringTableArg(StringBuilder sql, String sparkTableIdentifier) {
     sql.append("table => '")
-        .append(escapeSqlString(toSparkTableIdentifier(sparkTableIdentifier)))
+        .append(escapeSqlString(toProcedureTableIdentifier(sparkTableIdentifier)))
         .append("'");
   }
 
@@ -365,7 +383,7 @@ public final class IcebergJobUtils {
    */
   public static void appendSparkCallStringTableArg(StringBuilder sql, String sparkTableIdentifier) {
     sql.append("table => '")
-        .append(escapeSparkCallStringArg(toSparkTableIdentifier(sparkTableIdentifier)))
+        .append(escapeSparkCallStringArg(toProcedureTableIdentifier(sparkTableIdentifier)))
         .append("'");
   }
 
@@ -643,6 +661,65 @@ public final class IcebergJobUtils {
   /** Visible for unit tests that assert the missing-class error message. */
   static void requireClassForTest(String className, String description) {
     requireClass(className, description);
+  }
+
+  /**
+   * Splits a table identifier into levels, expanding a hierarchical schema. The levels are trimmed
+   * and keep their backticks if they are quoted.
+   */
+  private static List<String> splitTableIdentifier(String tableIdentifier) {
+    Preconditions.checkArgument(
+        StringUtils.isNotBlank(tableIdentifier), "table identifier must not be blank");
+    List<String> dotted = splitOutsideQuotes(tableIdentifier, '.');
+    Preconditions.checkArgument(
+        dotted.size() >= 2,
+        "table identifier must have at least schema.table, but got: %s",
+        tableIdentifier);
+    List<String> levels = new ArrayList<>();
+    for (String schemaLevel : dotted.subList(0, dotted.size() - 1)) {
+      levels.addAll(
+          splitOutsideQuotes(schemaLevel, IdentifierUtils.DEFAULT_SCHEMA_SEPARATOR.charAt(0)));
+    }
+    levels.add(dotted.get(dotted.size() - 1));
+    for (String level : levels) {
+      Preconditions.checkArgument(
+          StringUtils.isNotBlank(unquoteLevel(level)),
+          "table identifier contains an empty level: %s",
+          tableIdentifier);
+    }
+    return levels;
+  }
+
+  private static List<String> splitOutsideQuotes(String text, char separator) {
+    List<String> parts = new ArrayList<>();
+    Matcher quoted = QUOTED_LEVEL_PATTERN.matcher(text);
+    int partStart = 0;
+    int pos = 0;
+    boolean atLevelStart = true;
+    while (pos < text.length()) {
+      if (atLevelStart && quoted.region(pos, text.length()).lookingAt()) {
+        pos = quoted.end();
+        atLevelStart = false;
+        continue;
+      }
+      char current = text.charAt(pos);
+      if (current == separator) {
+        parts.add(text.substring(partStart, pos).trim());
+        partStart = pos + 1;
+      }
+      atLevelStart = current == '.' || current == ':';
+      pos++;
+    }
+    parts.add(text.substring(partStart).trim());
+    return parts;
+  }
+
+  private static boolean isQuotedLevel(String level) {
+    return QUOTED_LEVEL_PATTERN.matcher(level).matches();
+  }
+
+  private static String unquoteLevel(String level) {
+    return isQuotedLevel(level) ? level.substring(1, level.length() - 1).replace("``", "`") : level;
   }
 
   private static void requireClass(String className, String description) {

@@ -88,6 +88,29 @@ public class TestIcebergJobUtilsWithSpark {
   }
 
   @Test
+  public void testProceduresAcceptHyphenatedTableName() {
+    spark.sql(
+        "CREATE TABLE IF NOT EXISTS `" + catalogName + "`.`tm10`.`x-y` (id INT) USING iceberg");
+    spark.sql("INSERT INTO `" + catalogName + "`.`tm10`.`x-y` VALUES (1)");
+
+    for (String table : new String[] {"tm10.x-y", "tm10.`x-y`"}) {
+      assertNotNull(IcebergJobUtils.loadIcebergTable(spark, catalogName, table));
+      assertDoesNotThrow(
+          () ->
+              IcebergRewriteDataFilesJob.execute(
+                  spark, catalogName, table, null, null, null, null));
+      assertDoesNotThrow(
+          () -> IcebergRewriteManifestsJob.execute(spark, catalogName, table, null, null));
+      assertDoesNotThrow(
+          () -> IcebergExpireSnapshotsJob.execute(spark, catalogName, table, null, null, false));
+      assertDoesNotThrow(
+          () ->
+              IcebergRemoveOrphanFilesJob.execute(
+                  spark, catalogName, table, null, null, true, null));
+    }
+  }
+
+  @Test
   public void testLoadIcebergTableAcceptsHierarchicalSchemaSeparator() {
     spark.sql(
         "CREATE TABLE IF NOT EXISTS "
