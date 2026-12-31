@@ -50,9 +50,7 @@ import java.util.Objects;
 import java.util.Set;
 import org.apache.gravitino.integration.test.container.DatabaseContainer.Durability;
 import org.apache.gravitino.integration.test.util.CloseableGroup;
-import org.apache.gravitino.integration.test.util.CommandExecutor;
 import org.apache.gravitino.integration.test.util.ITUtils;
-import org.apache.gravitino.integration.test.util.ProcessData;
 import org.apache.gravitino.integration.test.util.TestDatabaseName;
 import org.apache.gravitino.integration.test.util.TestFailureRecorder;
 import org.slf4j.Logger;
@@ -532,15 +530,10 @@ public class ContainerSuite implements Closeable {
 
   public void startOceanBaseContainer() {
     ITUtils.cleanDisk();
-    // create dir /tmp/obdata by CommandExecutor
-    Object o =
-        CommandExecutor.executeCommandLocalHost(
-            "mkdir -p /tmp/obdata", false, ProcessData.TypesOfData.STREAMS_MERGED);
-    LOG.info("Command mkdir -p /tmp/obdata output:\n{}", o);
-
     if (oceanBaseContainer == null) {
       synchronized (ContainerSuite.class) {
         if (oceanBaseContainer == null) {
+          initIfNecessary();
           // Start OceanBase container
           OceanBaseContainer.Builder oceanBaseBuilder =
               OceanBaseContainer.builder()
@@ -560,8 +553,6 @@ public class ContainerSuite implements Closeable {
                           "OB_MEMORY_LIMIT",
                           "6G"))
                   .withNetwork(network)
-                  .withFilesToMount(
-                      ImmutableMap.<String, String>builder().put("/tmp/obdata", "/root/ob").build())
                   .withExposePorts(ImmutableSet.of(OceanBaseContainer.OCEANBASE_PORT));
           OceanBaseContainer container = closer.register(oceanBaseBuilder.build());
           container.start();
