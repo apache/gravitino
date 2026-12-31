@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import json
 import unittest
 from http.client import HTTPResponse
 from unittest.mock import Mock, patch
@@ -35,7 +36,12 @@ from gravitino.dto.responses.model_version_list_response import (
     ModelVersionListResponse,
 )
 from gravitino.dto.responses.model_version_response import ModelVersionResponse
+from gravitino.dto.requests.model_version_link_request import ModelVersionLinkRequest
+from gravitino.dto.requests.model_version_update_request import (
+    ModelVersionUpdateRequest,
+)
 from gravitino.dto.responses.model_version_uri_response import ModelVersionUriResponse
+from gravitino.exceptions.base import IllegalArgumentException
 from gravitino.namespace import Namespace
 from gravitino.utils import Response
 from tests.unittests import mock_base
@@ -583,3 +589,35 @@ class TestModelCatalogApi(unittest.TestCase):
         self.assertEqual(left.aliases(), right.aliases())
         self.assertEqual(left.comment(), right.comment())
         self.assertEqual(left.properties(), right.properties())
+
+
+class TestModelVersionAliases(unittest.TestCase):
+    def test_update_aliases_rejects_plain_string(self):
+        with self.assertRaises(TypeError):
+            ModelVersionChange.update_aliases("prod", None)
+        with self.assertRaises(TypeError):
+            ModelVersionChange.update_aliases(None, "staging")
+
+    def test_update_aliases_list_and_hash(self):
+        change = ModelVersionChange.update_aliases(["prod"], ["staging"])
+        self.assertEqual(change.aliases_to_add(), {"prod"})
+        self.assertEqual(change.aliases_to_remove(), {"staging"})
+        self.assertEqual(
+            hash(change),
+            hash(ModelVersionChange.update_aliases(["prod"], ["staging"])),
+        )
+
+    def test_aliases_request_serializes_and_link_rejects_string(self):
+        change = ModelVersionChange.update_aliases(["prod"], ["staging"])
+        request = ModelVersionUpdateRequest.ModelVersionAliasesRequest(
+            change.aliases_to_add(), change.aliases_to_remove()
+        )
+        payload = json.loads(request.to_json())
+        self.assertEqual(payload["aliasesToAdd"], ["prod"])
+        self.assertEqual(payload["aliasesToRemove"], ["staging"])
+
+        link = ModelVersionLinkRequest(
+            uris={"default": "s3://bucket/model"}, aliases="prod"
+        )
+        with self.assertRaises(IllegalArgumentException):
+            link.validate()
