@@ -212,7 +212,6 @@ class MetadataObjects:
             "Metadata object full name cannot be blank",
         )
 
-        parts = full_name.split(MetadataObjects.DOT_SPLITTER)
         if type_ in {
             MetadataObject.Type.ROLE,
             MetadataObject.Type.DOMAIN,
@@ -221,6 +220,8 @@ class MetadataObjects:
         }:
             return MetadataObjects.of([full_name], type_)
 
+        maxsplit = 3 if type_ == MetadataObject.Type.COLUMN else -1
+        parts = full_name.split(MetadataObjects.DOT_SPLITTER, maxsplit)
         return MetadataObjects.of(parts, type_)
 
     class MetadataObjectImpl(MetadataObject):

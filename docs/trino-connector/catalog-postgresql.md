@@ -47,6 +47,11 @@ Gravitino Trino connector supports the following alter table operations:
 
 ## Select
 
+For columns reported as external by Gravitino, Trino uses the type supplied by the
+underlying PostgreSQL connector. Columns skipped by that connector are omitted from
+the query schema. The remaining columns can still be selected. A table with no
+readable columns cannot be queried.
+
 The Gravitino Trino connector supports most SELECT statements, allowing the execution of queries successfully.
 It doesn't support certain query optimizations, such as indexes and pushdowns.
 

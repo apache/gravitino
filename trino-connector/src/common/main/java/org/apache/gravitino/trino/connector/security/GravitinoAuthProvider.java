@@ -22,6 +22,7 @@ import com.google.common.base.Preconditions;
 import io.airlift.log.Logger;
 import io.trino.spi.TrinoException;
 import io.trino.spi.connector.ConnectorSession;
+import io.trino.spi.security.ConnectorIdentity;
 import java.io.File;
 import java.util.Locale;
 import java.util.Map;
@@ -191,6 +192,18 @@ public class GravitinoAuthProvider {
    */
   public static GravitinoAdminClient buildForSession(
       GravitinoConfig config, ConnectorSession session) {
+    return buildForIdentity(config, session.getIdentity());
+  }
+
+  /**
+   * Builds a client authenticated with the forwarded identity and its current credentials.
+   *
+   * @param config the connector configuration
+   * @param identity the caller's identity
+   * @return a client owned by the caller, which must be closed after use
+   */
+  public static GravitinoAdminClient buildForIdentity(
+      GravitinoConfig config, ConnectorIdentity identity) {
     Map<String, String> clientConfig = config.getClientConfig();
     String uri = config.getURI();
     String authTypeStr = clientConfig.get(AUTH_TYPE_KEY);
@@ -213,14 +226,14 @@ public class GravitinoAuthProvider {
 
     switch (authType) {
       case SIMPLE:
-        builder.withSimpleAuth(session.getUser());
+        builder.withSimpleAuth(identity.getUser());
         break;
       case OAUTH2:
         {
           String credentialKey =
               clientConfig.getOrDefault(
                   USER_TOKEN_CREDENTIAL_KEY, DEFAULT_USER_TOKEN_CREDENTIAL_KEY);
-          String userToken = session.getIdentity().getExtraCredentials().get(credentialKey);
+          String userToken = identity.getExtraCredentials().get(credentialKey);
           if (StringUtils.isBlank(userToken)) {
             throw new TrinoException(
                 GravitinoErrorCode.GRAVITINO_ILLEGAL_ARGUMENT,

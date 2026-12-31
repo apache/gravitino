@@ -118,7 +118,8 @@ public class IcebergConfigOperations {
           @DefaultValue("")
           @QueryParam("warehouse")
           String warehouse) {
-    String catalogName = getCatalogName(warehouse);
+    // The same catalog the request is authorized against.
+    String catalogName = IcebergRESTUtils.resolveCatalogName(warehouse);
     CatalogWrapperForREST catalogWrapper = getCatalogWrapper(catalogName);
     boolean supportsView = catalogWrapper.supportsViewOperations();
     boolean supportsScanPlan = catalogWrapper.supportsScanPlanOperations();
@@ -152,16 +153,6 @@ public class IcebergConfigOperations {
     CatalogWrapperForREST catalogWrapper = getCatalogWrapper(catalogName);
     configs.putAll(catalogWrapper.getCatalogConfigToClient());
     return configs;
-  }
-
-  private String getCatalogName(String warehouse) {
-    if (StringUtils.isBlank(warehouse)) {
-      // The same default catalog an empty prefix resolves to, and that the request is authorized
-      // against.
-      return IcebergRESTUtils.getCatalogName(warehouse);
-    } else {
-      return warehouse;
-    }
   }
 
   private CatalogWrapperForREST getCatalogWrapper(String catalogName) {

@@ -1,0 +1,18 @@
+CREATE SCHEMA
+
+CREATE TABLE
+
+CREATE TABLE
+
+"items","sku"
+"orders","id"
+"orders","amount"
+
+"id"
+"amount"
+
+DROP TABLE
+
+DROP TABLE
+
+DROP SCHEMA

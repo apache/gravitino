@@ -97,7 +97,7 @@ public class TestBuiltInJobTemplateProvider {
                 .filter(t -> t.name().equals("builtin-iceberg-maintenance-task"))
                 .findFirst()
                 .orElseThrow();
-    assertEquals("v1", template.customFields().get(JobTemplateProvider.PROPERTY_VERSION_KEY));
+    assertEquals("v2", template.customFields().get(JobTemplateProvider.PROPERTY_VERSION_KEY));
   }
 
   @Test

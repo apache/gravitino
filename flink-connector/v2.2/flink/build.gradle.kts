@@ -93,6 +93,7 @@ dependencies {
   compileOnly(libs.flinkHive21)
   compileOnly("org.apache.flink:flink-table-common:$flinkVersion")
   compileOnly("org.apache.flink:flink-table-api-java:$flinkVersion")
+  compileOnly("org.apache.flink:flink-sql-gateway:$flinkVersion")
   compileOnly("org.apache.paimon:paimon-flink-$flinkMajorVersion:$paimonVersion")
   compileOnly(libs.flinkjdbc22.core)
   compileOnly(libs.flinkjdbc22.mysql)

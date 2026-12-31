@@ -135,7 +135,11 @@ gravitino.maintenance.gravitinoAuth.oauthScope = openid profile email
 
 Open prefix for Spark jobs that talk to Iceberg REST: any non-empty suffix under the prefix is
 stripped and overlaid onto `jobOptions`. Prefer Iceberg catalog properties (`rest.auth.*`, and
-related OAuth keys such as `credential` / `oauth2-server-uri` / `scope`).
+related OAuth keys such as `credential` / `oauth2-server-uri` / `scope`). Catalog connection
+settings (`type`, `uri`) also belong here or in policy `jobOptions`. Submit fails closed when
+`type` or `uri` is missing. For `type=rest`, TMS sets `warehouse` to the current catalog name
+unless `spark.sql.catalog.<catalog>.warehouse` is set. Short names `warehouse` and
+`warehouse_location` are overridden by that default.
 
 Gravitino Iceberg REST (IRC) shares `gravitino.authenticators` with the Gravitino server
 (`simple`, `basic`, `oauth`, `kerberos`), but **IRC does not support Kerberos** (see
@@ -285,6 +289,7 @@ A direct job submission carries its own `jobConf`. This is `builtin-iceberg-upda
   "table_identifier": "db.t1",
   "update_mode": "all",
   "updater_options": "{\"gravitino_uri\":\"http://localhost:8090\",\"metalake\":\"test\",\"statistics_updater\":\"gravitino-statistics-updater\",\"metrics_updater\":\"gravitino-metrics-updater\",\"gravitino.optimizer.jdbcMetrics.jdbcUrl\":\"jdbc:postgresql://localhost:5432/optimizer\",\"gravitino.optimizer.jdbcMetrics.jdbcUser\":\"postgres\",\"gravitino.optimizer.jdbcMetrics.jdbcPassword\":\"postgres\",\"gravitino.optimizer.jdbcMetrics.jdbcDriver\":\"org.postgresql.Driver\",\"auth_type\":\"basic\",\"username\":\"admin\",\"password\":\"YourSecureGravitinoPassword\"}",
+  "options": "{\"target-file-size-bytes\":\"134217728\"}",
   "spark_conf": "{\"spark.hadoop.fs.defaultFS\":\"file:///\"}",
   "spark_master": "local[2]",
   "spark_executor_instances": "1",
@@ -357,7 +362,7 @@ Create a policy through `POST /api/metalakes/{metalake}/policies`:
 ```
 
 Associate the policy with a tag and attach that tag to the target table, schema, or catalog.
-Threshold fields (`minDataFileMse`, `minDeleteFileNumber`, `rewriteStrategy`, and related options)
+Threshold fields (`targetFileSizeBytes`, `tolerance`, `minDeleteFileNumber`, `rewriteStrategy`, and related options)
 are documented in [Iceberg Compaction Policy](../iceberg-compaction-policy.md). Use
 `submit-strategy-jobs --strategy-name iceberg_compaction_default`. Submission and verification
 examples are under [Rewrite Data Files](./optimizer-cli-reference.md#rewrite-data-files).
@@ -420,10 +425,11 @@ Register the handler (optional; the Recommender defaults this class when unset):
 gravitino.optimizer.strategyHandler.iceberg-snapshot-expiration.className = org.apache.gravitino.maintenance.optimizer.recommender.handler.snapshot.SnapshotExpirationStrategyHandler
 ```
 
-The built-in job adapter is registered automatically. It supplies `table_identifier` and
-`stream_results`. For `older_than` / `retain_last`, values equal to Iceberg's procedure defaults
-(`olderThanDays=5`, `retainLast=1`) are omitted so template placeholders stay empty and Iceberg
-table `history.expire.*` properties remain authoritative; non-default values are emitted explicitly.
+The built-in job adapter is registered automatically. It supplies `table_identifier`,
+`stream_results`, `older_than`, and `retain_last`. Policy defaults (`olderThanDays=5`,
+`retainLast=1`) are emitted explicitly, so Iceberg applies the policy retention instead of table
+`history.expire.*` properties. Direct template submission can still omit those keys and leave
+Iceberg table properties in effect.
 
 Create a policy through `POST /api/metalakes/{metalake}/policies`:
 
@@ -441,9 +447,9 @@ Create a policy through `POST /api/metalakes/{metalake}/policies`:
 ```
 
 Associate the policy with a tag and attach that tag to the target table, schema, or catalog.
-`olderThanDays` defaults to 5 and must be between 1 and 36500. `retainLast` defaults to 1.
-`streamResults` defaults to false. When `olderThanDays` is not 5, the adapter subtracts it from the
-current instant and emits `older_than` as an explicit UTC timestamp ending in `Z`. Each optimizer
+`olderThanDays` defaults to 5 and must be between 1 and 36500. `retainLast` defaults to 1 and must be between 1 and 2147483647.
+`streamResults` defaults to false. The adapter always emits `older_than` as a day count, including
+the default of 5, and the Spark job converts that count to a UTC timestamp. Each optimizer
 invocation may submit expire when the policy is attached; this does not install a periodic
 scheduler. See [Expire Snapshots](./optimizer-cli-reference.md#expire-snapshots).
 
@@ -483,16 +489,21 @@ The adapter supplies `table_identifier`, `older_than`, `location`, and `dry_run`
   "content": {
     "olderThanDays": 3,
     "dryRun": true,
-    "timeTrigger": "0 0 3 * * ?"
+    "timeTrigger": "0 0 3 * * ?",
+    "timeZone": "UTC"
   }
 }
 ```
 
-Optional TMS peer fields on content (`timeTrigger`, `commitTrigger`, `minIntervalMs`, `jobOptions`,
-`updaterOptions`) are shared with other maintenance policy types. A policy may set at most one of
-`timeTrigger` or `commitTrigger=true`. `minIntervalMs` is allowed only with `commitTrigger=true`.
+Optional TMS peer fields on content (`timeTrigger`, `timeZone`, `commitTrigger`,
+`minIntervalMs`, `jobOptions`, `updaterOptions`) are shared with other maintenance policy types. A
+policy may set at most one of a non-blank `timeTrigger` or `commitTrigger=true`. `timeZone`
+is required with a non-blank `timeTrigger`. `minIntervalMs` is allowed only with `commitTrigger=true`.
+See [Time Trigger](./service.md#time-trigger).
 Orphan cleanup is timeTrigger-only (`commitTrigger=true` and therefore `minIntervalMs` are
-rejected). See [Iceberg compaction policy](../iceberg-compaction-policy.md),
+rejected). `jobOptions` holds Spark and catalog/REST settings only; typed fields such as
+`olderThanDays` stay on the content object. See
+[Iceberg compaction policy](../iceberg-compaction-policy.md),
 [Iceberg snapshot expiration policy](../iceberg-snapshot-expiration-policy.md), and
 [Iceberg orphan file removal policy](../iceberg-orphan-file-removal-policy.md) for peer-field
 semantics. `olderThanDays` defaults to 3 (1–36500). The adapter always emits `older_than` as an

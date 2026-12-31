@@ -18,7 +18,7 @@ Apache Gravitino provides the ability to manage Apache Iceberg metadata.
 ### Requirements and Limitations
 
 :::info
-Builds with Apache Iceberg `1.11.0`. The Apache Iceberg table format version is `2` by default.
+Builds with Apache Iceberg `1.12.0`. The Apache Iceberg table format version is `2` by default.
 :::
 
 Flink and Spark clients may use a different Iceberg version than the server.
@@ -589,6 +589,8 @@ Supports operations:
 - `UpdateColumnPosition`
 - `UpdateColumnNullability`
 - `UpdateColumnComment`
+
+The table comment is stored as the Iceberg table property `comment`. An `UpdateComment` without a comment removes that property.
 
 :::info
 The default column position is `LAST` when you add a column. If you add a non nullability column, there may be compatibility issues.

@@ -51,6 +51,16 @@ public final class IcebergReadRestrictionConverter {
      * @return membership, or empty when the group or identity could not be resolved
      */
     Optional<Boolean> groupMembership(String group);
+
+    /** Returns a verified user attribute, or empty when unavailable. */
+    default Optional<String> userAttribute(String key) {
+      return Optional.empty();
+    }
+
+    /** Returns a verified request attribute, or empty when unavailable. */
+    default Optional<String> requestAttribute(String key) {
+      return Optional.empty();
+    }
   }
 
   /**

@@ -250,6 +250,40 @@ class TestTableUpdateRequest(unittest.TestCase):
 
         self.assertEqual(json_str, request.to_json())
 
+    def test_add_table_column_request_serialize_default_position(self) -> None:
+        request = TableUpdateRequest.AddTableColumnRequest(
+            ["column"],
+            Types.StringType.get(),
+            None,
+            None,
+            None,
+            True,
+            False,
+        )
+        json_str = _json.dumps(
+            {
+                "@type": "addColumn",
+                "fieldName": ["column"],
+                "type": "string",
+                "comment": None,
+                "position": "default",
+                "nullable": True,
+                "autoIncrement": False,
+            }
+        )
+        self.assertEqual(json_str, request.to_json())
+
+        for payload in (
+            '{"fieldName": ["column"], "type": "string", "comment": null,'
+            ' "nullable": true, "autoIncrement": false}',
+            '{"fieldName": ["column"], "type": "string", "comment": null,'
+            ' "position": null, "nullable": true, "autoIncrement": false}',
+        ):
+            deserialized = TableUpdateRequest.AddTableColumnRequest.from_json(
+                payload, infer_missing=True
+            )
+            self.assertEqual("default", _json.loads(deserialized.to_json())["position"])
+
     def test_rename_table_column_request_validate(self) -> None:
         invalid_request1 = TableUpdateRequest.RenameTableColumnRequest([], "new_column")
         invalid_request2 = TableUpdateRequest.RenameTableColumnRequest(

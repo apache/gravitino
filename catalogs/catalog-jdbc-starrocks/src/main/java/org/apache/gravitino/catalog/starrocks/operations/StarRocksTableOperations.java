@@ -45,8 +45,8 @@ import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcColumnDefaultValueConverter;
-import org.apache.gravitino.catalog.jdbc.operation.JdbcTableOperations;
 import org.apache.gravitino.catalog.jdbc.operation.JdbcTablePartitionOperations;
+import org.apache.gravitino.catalog.jdbc.operation.MysqlCompatibleTableOperations;
 import org.apache.gravitino.catalog.starrocks.utils.StarRocksUtils;
 import org.apache.gravitino.exceptions.NoSuchColumnException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
@@ -65,7 +65,7 @@ import org.apache.gravitino.rel.partitions.ListPartition;
 import org.apache.gravitino.rel.partitions.RangePartition;
 
 /** Table operations for StarRocks. */
-public class StarRocksTableOperations extends JdbcTableOperations {
+public class StarRocksTableOperations extends MysqlCompatibleTableOperations {
 
   private static final String AUTO_INCREMENT = "AUTO_INCREMENT";
   private static final String NEW_LINE = "\n";
@@ -168,7 +168,7 @@ public class StarRocksTableOperations extends JdbcTableOperations {
           alterSql.add(deleteColSql);
         }
       } else if (change instanceof TableChange.RemoveProperty) {
-        throw new IllegalArgumentException("Remove property is not supported yet.");
+        throw new UnsupportedOperationException("Remove property is not supported yet.");
       } else if (change instanceof TableChange.RenameColumn) {
         TableChange.RenameColumn renameColumn = (TableChange.RenameColumn) change;
         lazyLoadTable = getOrCreateTable(databaseName, tableName, lazyLoadTable);
@@ -241,24 +241,23 @@ public class StarRocksTableOperations extends JdbcTableOperations {
   protected Map<String, String> getTableProperties(Connection connection, String tableName)
       throws SQLException {
 
-    String showCreateTableSQL = String.format("SHOW CREATE TABLE %s", quote(tableName));
+    return Collections.unmodifiableMap(
+        StarRocksUtils.extractPropertiesFromSql(showCreateTable(connection, tableName)));
+  }
 
-    StringBuilder createTableSqlSb = new StringBuilder();
+  private String showCreateTable(Connection connection, String tableName) throws SQLException {
+    String sql = String.format("SHOW CREATE TABLE %s", quote(tableName));
     try (Statement statement = connection.createStatement();
-        ResultSet resultSet = statement.executeQuery(showCreateTableSQL)) {
-      while (resultSet.next()) {
-        createTableSqlSb.append(resultSet.getString("Create Table"));
+        ResultSet result = statement.executeQuery(sql)) {
+      if (result.next()) {
+        String ddl = result.getString("Create Table");
+        if (StringUtils.isNotEmpty(ddl)) {
+          return ddl;
+        }
       }
-    }
-
-    String createTableSql = createTableSqlSb.toString();
-
-    if (StringUtils.isEmpty(createTableSql)) {
       throw new NoSuchTableException(
           "Table %s does not exist in %s.", tableName, connection.getCatalog());
     }
-
-    return Collections.unmodifiableMap(StarRocksUtils.extractPropertiesFromSql(createTableSql));
   }
 
   @Override
@@ -347,9 +346,24 @@ public class StarRocksTableOperations extends JdbcTableOperations {
   }
 
   @Override
+  protected void purgeTable(String databaseName, String tableName) {
+    try (Connection connection = getConnection(databaseName)) {
+      requireNativeTable(connection, tableName, "StarRocks");
+      // External OLAP tables report the same TABLE_TYPE and ENGINE as native tables.
+      if (!showCreateTable(connection, tableName).startsWith("CREATE TABLE ")) {
+        throw new UnsupportedOperationException("Cannot purge non-native table " + tableName);
+      }
+      try (Statement statement = connection.createStatement()) {
+        statement.executeUpdate(generatePurgeTableSql(tableName));
+      }
+    } catch (SQLException e) {
+      throw exceptionMapper.toGravitinoException(e);
+    }
+  }
+
+  @Override
   protected String generatePurgeTableSql(String tableName) {
-    throw new UnsupportedOperationException(
-        "StarRocks does not support purge table in Gravitino, please use drop table");
+    return generateDropTableSql(tableName) + " FORCE";
   }
 
   @Override

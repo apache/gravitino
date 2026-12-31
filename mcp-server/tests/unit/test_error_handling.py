@@ -787,6 +787,29 @@ class TestEndToEndMcpErrorMapping(unittest.TestCase):
             JSONRPC_INVALID_PARAMS,
         )
 
+    def test_failed_call_logs_error_summary_without_traceback(self):
+        def not_found_handler(_request):
+            return httpx.Response(
+                404,
+                json={
+                    "code": 1003,
+                    "type": "NoSuchMetalakeException",
+                    "message": "Metalake m does not exist",
+                },
+            )
+
+        with self.assertLogs("fastmcp.errors", level="ERROR") as logs:
+            result = self._call_with_transport(
+                not_found_handler, "get_list_of_catalogs", {}
+            )
+
+        self.assertTrue(result.isError)
+        self.assertEqual(len(logs.records), 1)
+        message = logs.records[0].getMessage()
+        self.assertIn("Error in tools/call: ToolError:", message)
+        self.assertIn("Metalake m does not exist", message)
+        self.assertNotIn("Traceback", message)
+
     def test_service_identity_fallback_disabled_maps_to_unauthorized(self):
         def unused_handler(_request):
             raise AssertionError("HTTP call should not be reached")

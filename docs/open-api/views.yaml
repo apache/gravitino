@@ -229,6 +229,10 @@ components:
         sql:
           type: string
           description: The SQL text of the view
+        expandedSql:
+          type: string
+          readOnly: true
+          description: Optional SQL expanded by the catalog for the same view definition. Use sql when absent or blank.
 
     Representation:
       oneOf:

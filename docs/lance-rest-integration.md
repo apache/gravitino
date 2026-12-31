@@ -12,7 +12,7 @@ license: "This software is licensed under the Apache License version 2."
 
 ## Overview
 
-This guide provides comprehensive instructions for integrating the Apache Gravitino Lance REST service with data processing engines that support the Lance format, including Apache Spark via the [Lance Spark connector](https://lance.org/integrations/spark/) and Ray via the [Lance Ray connector](https://lance.org/integrations/ray/).
+This guide provides comprehensive instructions for integrating the Apache Gravitino Lance REST service with data processing engines that support the Lance format, including Apache Spark via the [Lance Spark connector](https://lance.org/guide/spark/) and Ray via the [Lance Ray connector](https://lance.org/integrations/ray/).
 
 This documentation assumes familiarity with the Lance REST service setup as described in the [Lance REST Service](./lance-rest-service) documentation.
 
@@ -313,7 +313,7 @@ spark.sql("""
 """)
 ```
 
-If you need a per-table override, `lance.storage.*` table properties are still supported and take precedence over catalog defaults.
+If you need a per-table override, `lance.storage.*` table properties are supported and replace the catalog's `lance.storage.*` options as a whole (catalog storage options are not merged with table storage options). Provide the full set of `lance.storage.*` properties required for that table when overriding.
 
 ## Ray Integration
 

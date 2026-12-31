@@ -135,4 +135,21 @@ public abstract class JdbcTypeConverter
           + '}';
     }
   }
+
+  /**
+   * Formats a character type after validating the length supported by the target catalog.
+   *
+   * @param name SQL type name
+   * @param length requested length
+   * @param maxLength inclusive upper bound
+   * @return the SQL column type
+   */
+  protected static String characterType(String name, int length, int maxLength) {
+    if (length < 1 || length > maxLength) {
+      throw new IllegalArgumentException(
+          String.format(
+              "Invalid %s(%d): length must be between 1 and %d", name, length, maxLength));
+    }
+    return name + "(" + length + ")";
+  }
 }

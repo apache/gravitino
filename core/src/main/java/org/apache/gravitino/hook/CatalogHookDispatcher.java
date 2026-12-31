@@ -19,7 +19,6 @@
 package org.apache.gravitino.hook;
 
 import java.util.Collections;
-import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.CatalogChange;
@@ -38,6 +37,7 @@ import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NonEmptyEntityException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.secret.SecretBinding;
 import org.apache.gravitino.secret.SecretReference;
 import org.apache.gravitino.utils.NameIdentifierUtil;
@@ -129,6 +129,14 @@ public class CatalogHookDispatcher implements CatalogDispatcher {
                   return null;
                 });
       }
+    } catch (OptimisticLockException conflict) {
+      // A delayed grant can discover that its original catalog was replaced. A force drop
+      // by name could then delete the replacement along with its newly published grants.
+      LOG.warn(
+          "Catalog creation conflicted during authorization for {}. Check the current catalog before retrying. Skipping rollback by name.",
+          ident,
+          conflict);
+      throw conflict;
     } catch (Exception postHookException) {
       LOG.warn(
           "Failed to execute post hook operations, rolling back catalog " + ident,
@@ -136,7 +144,10 @@ public class CatalogHookDispatcher implements CatalogDispatcher {
       try {
         dispatcher.dropCatalog(ident, true);
       } catch (Exception rollbackException) {
-        LOG.warn("Failed to roll back the catalog during the post hook", rollbackException);
+        LOG.warn(
+            "Failed to roll back catalog {}. Check whether it still exists and retry the drop after restoring the plugin.",
+            ident,
+            rollbackException);
         postHookException.addSuppressed(rollbackException);
       }
       throw postHookException;
@@ -170,17 +181,6 @@ public class CatalogHookDispatcher implements CatalogDispatcher {
   @Override
   public boolean dropCatalog(NameIdentifier ident, boolean force)
       throws NonEmptyEntityException, CatalogInUseException {
-    if (!dispatcher.catalogExists(ident)) {
-      return false;
-    }
-
-    List<String> locations =
-        AuthorizationUtils.getMetadataObjectLocation(ident, Entity.EntityType.CATALOG);
-    AuthorizationUtils.removeCatalogPrivileges(ident, locations);
-
-    // We should call the authorization plugin before dropping the catalog, because the dropping
-    // catalog will close the authorization plugin. Child schema/fileset write-through secrets are
-    // cleaned in CatalogManager.dropCatalog / FilesetCatalogOperations.dropSchema.
     return dispatcher.dropCatalog(ident, force);
   }
 

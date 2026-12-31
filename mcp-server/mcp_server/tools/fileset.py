@@ -17,9 +17,11 @@
 
 from fastmcp import Context, FastMCP
 
+from mcp_server.tools.annotations import ADDITIVE, DESTRUCTIVE, READ_ONLY
+
 
 def load_fileset_tools(mcp: FastMCP):
-    @mcp.tool(tags={"fileset"})
+    @mcp.tool(tags={"fileset"}, annotations=READ_ONLY)
     async def list_of_filesets(
         ctx: Context,
         catalog_name: str,
@@ -54,7 +56,7 @@ def load_fileset_tools(mcp: FastMCP):
             catalog_name, schema_name
         )
 
-    @mcp.tool(tags={"fileset"})
+    @mcp.tool(tags={"fileset"}, annotations=READ_ONLY)
     async def load_fileset(
         ctx: Context,
         catalog_name: str,
@@ -97,7 +99,7 @@ def load_fileset_tools(mcp: FastMCP):
         )
 
     # pylint: disable=too-many-positional-arguments
-    @mcp.tool(tags={"fileset"})
+    @mcp.tool(tags={"fileset"}, annotations=READ_ONLY)
     async def list_files_in_fileset(
         ctx: Context,
         catalog_name: str,
@@ -145,7 +147,7 @@ def load_fileset_tools(mcp: FastMCP):
         )
 
     # pylint: disable=too-many-positional-arguments
-    @mcp.tool(tags={"fileset"})
+    @mcp.tool(tags={"fileset"}, annotations=ADDITIVE)
     async def create_fileset(
         ctx: Context,
         catalog_name: str,
@@ -194,7 +196,7 @@ def load_fileset_tools(mcp: FastMCP):
             storage_locations,
         )
 
-    @mcp.tool(tags={"fileset"})
+    @mcp.tool(tags={"fileset"}, annotations=DESTRUCTIVE)
     async def alter_fileset(
         ctx: Context,
         catalog_name: str,
@@ -225,7 +227,7 @@ def load_fileset_tools(mcp: FastMCP):
             catalog_name, schema_name, fileset_name, updates
         )
 
-    @mcp.tool(tags={"fileset"})
+    @mcp.tool(tags={"fileset"}, annotations=DESTRUCTIVE)
     async def drop_fileset(
         ctx: Context, catalog_name: str, schema_name: str, fileset_name: str
     ) -> str:

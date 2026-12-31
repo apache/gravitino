@@ -19,6 +19,7 @@
 package org.apache.gravitino.maintenance.jobs;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -62,6 +63,10 @@ public class TestMaintenanceActionHttpClient {
           if (exchange.getRequestURI().getPath().contains("/fail")) {
             status = 500;
             payload = "{\"code\":-1}".getBytes(StandardCharsets.UTF_8);
+          }
+          if (exchange.getRequestURI().getPath().contains("/refuse")) {
+            status = 404;
+            payload = "{\"code\":1003}".getBytes(StandardCharsets.UTF_8);
           }
           exchange.sendResponseHeaders(status, payload.length);
           exchange.getResponseBody().write(payload);
@@ -120,6 +125,17 @@ public class TestMaintenanceActionHttpClient {
         () ->
             client.reportBeforeMetrics(1L, new MaintenanceActionMetricsRequest(1L, 20L, 2L, "{}")));
     client.close();
+  }
+
+  @Test
+  public void testHttpNotFoundIsRefusedWrite() {
+    Map<String, String> options = baseOptions();
+    options.put("gravitino_uri", gravitinoUri() + "/refuse");
+    try (MaintenanceActionHttpClient client =
+        MaintenanceActionHttpClient.fromUpdaterOptions(options)) {
+      assertFalse(
+          client.reportBeforeMetrics(1L, new MaintenanceActionMetricsRequest(1L, 20L, 2L, "{}")));
+    }
   }
 
   private Map<String, String> baseOptions() {

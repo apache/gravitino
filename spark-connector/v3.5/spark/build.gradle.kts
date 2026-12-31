@@ -21,6 +21,7 @@ import com.diffplug.gradle.spotless.SpotlessExtension
 plugins {
   `maven-publish`
   id("java")
+  id("scala")
   id("idea")
   alias(libs.plugins.shadow)
 }
@@ -47,8 +48,13 @@ val artifactName = "${rootProject.name}-spark-${sparkMajorVersion}_$scalaVersion
 // version this repository pins.
 val sparkCommonDir = project(":spark-connector").projectDir.resolve("spark-common")
 
+tasks.withType<ScalaCompile>().configureEach {
+  scalaCompileOptions.additionalParameters = listOf("-target:jvm-1.8")
+}
+
 sourceSets {
   named("main") {
+    scala.srcDir("$sparkCommonDir/src/main/scala")
     java {
       setSrcDirs(
         listOf(
@@ -291,6 +297,7 @@ tasks.test {
     dependsOn(":iceberg:iceberg-rest-server:jar")
     dependsOn(":lance:lance-rest-server:jar")
     dependsOn(":catalogs:catalog-lakehouse-paimon:jar")
+    dependsOn(":catalogs:catalog-jdbc-doris:jar")
     dependsOn(":catalogs:catalog-jdbc-mysql:jar")
     dependsOn(":catalogs:catalog-jdbc-postgresql:jar")
   }

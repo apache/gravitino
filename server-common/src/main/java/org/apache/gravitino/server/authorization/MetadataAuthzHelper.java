@@ -22,6 +22,7 @@ import java.lang.reflect.Array;
 import java.security.Principal;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -44,8 +45,10 @@ import org.apache.gravitino.authorization.GravitinoAuthorizer;
 import org.apache.gravitino.authorization.Privilege;
 import org.apache.gravitino.cache.BaseEntityCache;
 import org.apache.gravitino.dto.tag.MetadataObjectDTO;
+import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
+import org.apache.gravitino.storage.relational.service.SemanticModelMetaService;
 import org.apache.gravitino.utils.EntityClassMapper;
 import org.apache.gravitino.utils.MetadataObjectUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
@@ -284,12 +287,14 @@ public class MetadataAuthzHelper {
    */
   public static MetadataObjectDTO[] filterMetadataObject(
       String metalake, MetadataObjectDTO[] metadataObjects) {
+    AuthorizationRequestContext requestContext = new AuthorizationRequestContext();
+    preloadSemanticModelPublicationStates(metalake, metadataObjects, requestContext);
     return doFilter(
         AuthorizationExpressionConstants.CAN_ACCESS_METADATA,
         metadataObjects,
         PrincipalUtils.getCurrentPrincipal(),
         GravitinoAuthorizerProvider.getInstance().getGravitinoAuthorizer(),
-        new AuthorizationRequestContext(),
+        requestContext,
         metadataObject ->
             NameIdentifierUtil.splitNameIdentifier(
                 metalake,
@@ -328,18 +333,73 @@ public class MetadataAuthzHelper {
       MetadataObject[] metadataObjects,
       Principal principal,
       GravitinoAuthorizer authorizer) {
+    AuthorizationRequestContext requestContext = new AuthorizationRequestContext();
+    preloadSemanticModelPublicationStates(metalake, metadataObjects, requestContext);
     return doFilter(
         AuthorizationExpressionConstants.CAN_ACCESS_METADATA,
         metadataObjects,
         principal,
         authorizer,
-        new AuthorizationRequestContext(),
+        requestContext,
         metadataObject ->
             NameIdentifierUtil.splitNameIdentifier(
                 metalake,
                 MetadataObjectUtil.toEntityType(metadataObject.type()),
                 MetadataObjectUtil.toEntityIdent(metalake, metadataObject)),
         metadataObject -> MetadataObjectUtil.toEntityType(metadataObject.type()));
+  }
+
+  private static void preloadSemanticModelPublicationStates(
+      String metalake,
+      MetadataObject[] metadataObjects,
+      AuthorizationRequestContext requestContext) {
+    if (!enableAuthorization() || metadataObjects.length == 0) {
+      return;
+    }
+    List<NameIdentifier> semanticModels = new ArrayList<>();
+    for (MetadataObject metadataObject : metadataObjects) {
+      if (metadataObject.type() != MetadataObject.Type.SEMANTIC_MODEL) {
+        continue;
+      }
+      try {
+        semanticModels.add(SemanticModelDraftAccess.normalizeIdentifier(metalake, metadataObject));
+      } catch (NotFoundException e) {
+        LOG.debug(
+            "Catalog not found while normalizing Semantic Model {} in metalake {}; keeping read "
+                + "check result",
+            metadataObject.fullName(),
+            metalake,
+            e);
+      } catch (RuntimeException e) {
+        LOG.warn(
+            "Failed to normalize Semantic Model {} in metalake {}; hiding it from the caller",
+            metadataObject.fullName(),
+            metalake,
+            e);
+      }
+    }
+    if (semanticModels.isEmpty()) {
+      return;
+    }
+    Map<NameIdentifier, Optional<Boolean>> cachedStates = new LinkedHashMap<>();
+    try {
+      Map<NameIdentifier, Boolean> publishedStates =
+          SemanticModelMetaService.getInstance().getSemanticModelPublishedStates(semanticModels);
+      for (NameIdentifier identifier : semanticModels) {
+        cachedStates.put(identifier, Optional.ofNullable(publishedStates.get(identifier)));
+      }
+    } catch (RuntimeException e) {
+      LOG.warn(
+          "Failed to preload publication states for {} Semantic Model(s) in metalake {}; hiding "
+              + "only the affected models",
+          semanticModels.size(),
+          metalake,
+          e);
+      for (NameIdentifier identifier : semanticModels) {
+        cachedStates.put(identifier, Optional.of(false));
+      }
+    }
+    requestContext.putSemanticModelPublishedStates(cachedStates);
   }
 
   /**

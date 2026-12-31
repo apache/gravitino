@@ -20,6 +20,7 @@ package org.apache.gravitino.trino.connector.integration.test;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.NameIdentifier;
@@ -31,6 +32,7 @@ import org.apache.gravitino.function.FunctionImpl;
 import org.apache.gravitino.function.FunctionImpls;
 import org.apache.gravitino.function.FunctionParams;
 import org.apache.gravitino.function.FunctionType;
+import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
@@ -172,6 +174,56 @@ public class TrinoUDFIT extends TrinoQueryITBase {
 
     // Cleanup
     functionCatalog.dropFunction(NameIdentifier.of(SCHEMA_NAME, functionName));
+  }
+
+  @Test
+  public void testMixedCaseFunctionInvocation() {
+    NameIdentifier name = NameIdentifier.of(SCHEMA_NAME, "Atk17_Case");
+    registerUnaryFunction(name, Types.IntegerType.get(), true, "RETURN x");
+    try {
+      String schema = CATALOG_NAME + "." + SCHEMA_NAME;
+      String listed = trinoQueryRunner.runQuery("SHOW FUNCTIONS FROM " + schema);
+      Assertions.assertTrue(listed.toLowerCase(Locale.ENGLISH).contains("atk17_case"), listed);
+      Assertions.assertEquals(
+          "\"3\"", trinoQueryRunner.runQuery("SELECT " + schema + ".atk17_case(3)").trim());
+    } finally {
+      catalog.asFunctionCatalog().dropFunction(name);
+    }
+  }
+
+  @Test
+  public void testFunctionPathSkipsMissingSchema() {
+    NameIdentifier name = NameIdentifier.of(SCHEMA_NAME, "PathFunction");
+    registerUnaryFunction(name, Types.IntegerType.get(), true, "RETURN x");
+    try {
+      String path = CATALOG_NAME + ".missing_schema, " + CATALOG_NAME + "." + SCHEMA_NAME;
+      Assertions.assertEquals(
+          "\"3\"", trinoQueryRunner.runQueryWithPath("SELECT pathfunction(3)", path).trim());
+    } finally {
+      catalog.asFunctionCatalog().dropFunction(name);
+    }
+  }
+
+  @Test
+  public void testNonDeterministicSqlBody() {
+    NameIdentifier pure = NameIdentifier.of(SCHEMA_NAME, "nondet_pure");
+    NameIdentifier random = NameIdentifier.of(SCHEMA_NAME, "nondet_random");
+    registerUnaryFunction(pure, Types.DoubleType.get(), false, "RETURN x");
+    try {
+      registerUnaryFunction(random, Types.DoubleType.get(), false, "RETURN random()");
+      String schema = CATALOG_NAME + "." + SCHEMA_NAME;
+      String rejected = trinoQueryRunner.runQuery("SELECT " + schema + ".nondet_pure(3.0)");
+      Assertions.assertTrue(
+          rejected.contains("Deterministic function declared NOT DETERMINISTIC"), rejected);
+      Assertions.assertEquals(
+          "\"true\"",
+          trinoQueryRunner
+              .runQuery("SELECT " + schema + ".nondet_random(3.0) BETWEEN 0 AND 1")
+              .trim());
+    } finally {
+      catalog.asFunctionCatalog().dropFunction(pure);
+      catalog.asFunctionCatalog().dropFunction(random);
+    }
   }
 
   @Test
@@ -318,5 +370,21 @@ public class TrinoUDFIT extends TrinoQueryITBase {
 
     // Cleanup
     catalog.asSchemas().dropSchema(emptySchema, false);
+  }
+
+  private static void registerUnaryFunction(
+      NameIdentifier name, Type type, boolean deterministic, String body) {
+    catalog
+        .asFunctionCatalog()
+        .registerFunction(
+            name,
+            null,
+            FunctionType.SCALAR,
+            deterministic,
+            FunctionDefinitions.of(
+                FunctionDefinitions.of(
+                    FunctionParams.of(FunctionParams.of("x", type)),
+                    type,
+                    FunctionImpls.of(FunctionImpls.ofSql(FunctionImpl.RuntimeType.TRINO, body)))));
   }
 }

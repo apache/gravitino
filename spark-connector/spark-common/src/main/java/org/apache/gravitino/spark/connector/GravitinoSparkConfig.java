@@ -27,6 +27,10 @@ public class GravitinoSparkConfig {
   public static final String GRAVITINO_URI = GRAVITINO_PREFIX + "uri";
   public static final String GRAVITINO_METALAKE = GRAVITINO_PREFIX + "metalake";
 
+  /** Internal mapping from each driver-registered catalog name to its Spark implementation. */
+  public static final String GRAVITINO_REGISTERED_CATALOG_PREFIX =
+      GRAVITINO_PREFIX + "registeredCatalog.";
+
   /** Whether configuration, client creation or catalog discovery failures abort Spark startup. */
   public static final String GRAVITINO_FAIL_FAST = GRAVITINO_PREFIX + "failFast";
 

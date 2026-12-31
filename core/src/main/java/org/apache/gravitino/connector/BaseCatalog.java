@@ -368,7 +368,7 @@ public abstract class BaseCatalog<T extends BaseCatalog>
     boolean metalakeInuse = Boolean.parseBoolean(metaLakeInUseStr);
     if (!metalakeInuse) {
       throw new MetalakeNotInUseException(
-          "Metalake %s is not in use, please enable it first", entity().name());
+          "Metalake %s is not in use, please enable it first", entity().namespace());
     }
   }
 

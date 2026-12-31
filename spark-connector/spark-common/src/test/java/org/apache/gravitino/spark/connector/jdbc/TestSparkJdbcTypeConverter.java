@@ -49,15 +49,27 @@ public class TestSparkJdbcTypeConverter {
   }
 
   @Test
-  void testConvertVarCharTypeToSparkString() {
+  void testConvertJdbcCharacterTypesToSparkString() {
     Assertions.assertEquals(
         DataTypes.StringType, sparkJdbcTypeConverter.toSparkType(Types.VarCharType.of(10)));
+    Assertions.assertEquals(
+        DataTypes.StringType, sparkJdbcTypeConverter.toSparkType(Types.FixedCharType.of(10)));
   }
 
   @Test
   void testConvertFixedTypeToSparkBinary() {
     Assertions.assertEquals(
         DataTypes.BinaryType, sparkJdbcTypeConverter.toSparkType(Types.FixedType.of(16)));
+  }
+
+  @Test
+  void testNativeBinaryColumnsKeepTheirBytes() {
+    for (String declaration : new String[] {"binary(0)", "binary(1)", "BINARY(16)"}) {
+      Assertions.assertEquals(
+          DataTypes.BinaryType,
+          sparkJdbcTypeConverter.toSparkType(Types.ExternalType.of(declaration)),
+          declaration);
+    }
   }
 
   @Test

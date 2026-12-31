@@ -768,9 +768,11 @@ public class ExceptionHandlers {
     @Override
     protected String getPermissionErrorMsg(
         String object, String operation, String parent, String reason) {
+      // Overriding privileges targets no single object, and bulk operations target no single role.
+      String target = StringUtil.isBlank(object) ? "privileges" : "object" + object;
+      String role = StringUtil.isBlank(parent) ? "" : " under role [" + parent + "]";
       return String.format(
-          "Failed to operate object(%s) operation [%s] under role [%s], reason [%s]",
-          object, operation, parent, reason);
+          "Failed to operate %s operation [%s]%s, reason [%s]", target, operation, role, reason);
     }
   }
 
@@ -914,10 +916,11 @@ public class ExceptionHandlers {
 
     @Override
     public Response handle(OperationType op, String name, String metalake, Exception e) {
+      String formatted = StringUtil.isBlank(name) ? "" : " on [" + name + "]";
       String message =
           String.format(
-              "Failed to execute domain operation [%s] on [%s] under metalake [%s], reason [%s]",
-              op, name, metalake, getErrorMsg(e));
+              "Failed to execute domain operation [%s]%s under metalake [%s], reason [%s]",
+              op, formatted, metalake, getErrorMsg(e));
       LOG.warn(message, e);
       if (e instanceof IllegalArgumentException) {
         return Utils.illegalArguments(message, e);

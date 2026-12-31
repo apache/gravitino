@@ -55,6 +55,17 @@ public class TestBaseCatalogInUse {
   }
 
   @Test
+  void testCheckMetalakeInUseNamesMetalake() throws IllegalAccessException {
+    CatalogEntity entity = buildCatalogEntity(props(false, true));
+    TestCatalogImpl catalog = new TestCatalogImpl();
+    FieldUtils.writeField(catalog, "entity", entity, true);
+    MetalakeNotInUseException exception =
+        Assertions.assertThrows(MetalakeNotInUseException.class, catalog::checkMetalakeInUse);
+    Assertions.assertEquals(
+        "Metalake metalake is not in use, please enable it first", exception.getMessage());
+  }
+
+  @Test
   void testCatalogNotInUseThrows() throws IllegalAccessException {
     CatalogEntity entity = buildCatalogEntity(props(true, false));
     TestCatalogImpl catalog = new TestCatalogImpl();

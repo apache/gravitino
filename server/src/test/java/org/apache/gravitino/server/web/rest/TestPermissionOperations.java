@@ -604,7 +604,13 @@ public class TestPermissionOperations extends BaseOperationsTest {
       Assertions.assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
       ErrorResponse error = response.readEntity(ErrorResponse.class);
       Assertions.assertEquals(NoSuchMetadataObjectException.class.getSimpleName(), error.getType());
-      Assertions.assertTrue(error.getMessage().contains("catalog.schema.model"));
+      Assertions.assertTrue(
+          error
+              .getMessage()
+              .startsWith(
+                  "Failed to operate object [catalog.schema.model] operation [GRANT] "
+                      + "under role [role1], "),
+          error.getMessage());
     }
     verify(modelDispatcher).modelExists(any());
     verify(manager, never()).grantPrivilegeToRole(any(), any(), any(), any());
@@ -896,6 +902,11 @@ public class TestPermissionOperations extends BaseOperationsTest {
     Assertions.assertEquals(ErrorConstants.NOT_FOUND_CODE, errorResponse.getCode());
     Assertions.assertEquals(
         NoSuchMetadataObjectException.class.getSimpleName(), errorResponse.getType());
+    Assertions.assertTrue(
+        errorResponse
+            .getMessage()
+            .startsWith("Failed to operate privileges operation [UPDATE] under role [role1], "),
+        errorResponse.getMessage());
 
     // Throw runtime exception
     when(tableDispatcher.tableExists(any())).thenReturn(true);
@@ -988,6 +999,12 @@ public class TestPermissionOperations extends BaseOperationsTest {
             .accept("application/vnd.gravitino.v1+json")
             .put(Entity.entity(new byte[0], MediaType.APPLICATION_JSON_TYPE));
 
+    // Buffer the entity because it is read twice.
+    resp.bufferEntity();
     assertNullRequestBodyRejected(resp);
+    Assertions.assertEquals(
+        "Failed to operate privileges operation [UPDATE] under role [role1], "
+            + "reason [Request body cannot be null]",
+        resp.readEntity(ErrorResponse.class).getMessage());
   }
 }

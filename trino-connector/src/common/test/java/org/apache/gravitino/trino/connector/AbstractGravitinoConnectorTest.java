@@ -19,6 +19,7 @@
 package org.apache.gravitino.trino.connector;
 
 import io.trino.plugin.memory.MemoryPlugin;
+import io.trino.server.testing.TestingTrinoServer;
 import io.trino.testing.AbstractTestQueryFramework;
 import io.trino.testing.DistributedQueryRunner;
 import io.trino.testing.QueryRunner;
@@ -39,16 +40,23 @@ abstract class AbstractGravitinoConnectorTest extends AbstractTestQueryFramework
 
       DistributedQueryRunner queryRunner = createTrinoQueryRunner();
 
-      GravitinoPlugin gravitinoPlugin = createGravitinoPlugin(gravitinoClient);
-      queryRunner.installPlugin(gravitinoPlugin);
+      GravitinoPlugin coordinatorPlugin = createGravitinoPlugin(gravitinoClient);
+      // Each Trino node loads its own plugin and owns its own catalog registration manager.
+      for (TestingTrinoServer node : queryRunner.getServers()) {
+        GravitinoPlugin plugin =
+            node == queryRunner.getCoordinator()
+                ? coordinatorPlugin
+                : createGravitinoPlugin(gravitinoClient);
+        node.installPlugin(plugin);
+      }
 
       configureCatalogs(queryRunner, gravitinoClient);
 
       GravitinoConnectorPluginManager.instance(this.getClass().getClassLoader())
           .installPlugin("memory", new MemoryPlugin());
       CatalogConnectorManager catalogConnectorManager =
-          gravitinoPlugin.getCatalogConnectorManager();
-      trinoVersion = gravitinoPlugin.getTrinoVersion();
+          coordinatorPlugin.getCatalogConnectorManager();
+      trinoVersion = coordinatorPlugin.getTrinoVersion();
       server.setCatalogConnectorManager(catalogConnectorManager, trinoVersion);
 
       // Wait for the catalog to be created. Wait for at least 30 seconds.

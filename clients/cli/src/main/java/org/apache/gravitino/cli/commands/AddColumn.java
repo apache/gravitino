@@ -116,9 +116,9 @@ public class AddColumn extends Command {
   @Override
   public void handle() {
     String[] columns = {column};
-    Type convertedDatatype = ParseType.toType(datatype);
 
     try {
+      Type convertedDatatype = ParseType.toType(datatype);
       GravitinoClient client = buildClient(metalake);
       NameIdentifier name = NameIdentifier.of(schema, table);
       TableChange change =
@@ -145,5 +145,11 @@ public class AddColumn extends Command {
     }
 
     printInformation(column + " added to table " + table + ".");
+  }
+
+  @Override
+  public Command validate() {
+    if (datatype == null) exitWithError(ErrorMessages.MISSING_DATATYPE);
+    return super.validate();
   }
 }

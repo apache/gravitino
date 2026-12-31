@@ -22,8 +22,10 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.MetadataObject;
@@ -95,6 +97,43 @@ public class ChainedAuthorizationPlugin implements AuthorizationPlugin {
     for (AuthorizationPlugin plugin : plugins) {
       plugin.close();
     }
+  }
+
+  @Override
+  public boolean requiresCatalogLocation() {
+    return plugins.stream().anyMatch(AuthorizationPlugin::requiresCatalogLocation);
+  }
+
+  @Override
+  public Set<String> sharedCatalogLocationServices(Map<String, String> identity) {
+    Set<String> services = new HashSet<>();
+    for (AuthorizationPlugin plugin : plugins) {
+      services.addAll(plugin.sharedCatalogLocationServices(identity));
+    }
+    return services;
+  }
+
+  @Override
+  public Boolean onCatalogRemoval(
+      MetadataObjectChange.RemoveMetadataObject removal,
+      Map<String, Set<String>> peerLocations,
+      Runnable validateLocations) {
+    return chainedAction(
+        plugin ->
+            Boolean.TRUE.equals(
+                plugin.onCatalogRemoval(removal, peerLocations, validateLocations)));
+  }
+
+  @Override
+  public Boolean onWarehouseRemoval(
+      MetadataObjectChange.RemoveMetadataObject removal,
+      Map<String, Set<String>> peerLocations,
+      Runnable validateLocations) {
+    return chainedAction(
+        plugin ->
+            !plugin.requiresCatalogLocation()
+                || Boolean.TRUE.equals(
+                    plugin.onWarehouseRemoval(removal, peerLocations, validateLocations)));
   }
 
   @Override

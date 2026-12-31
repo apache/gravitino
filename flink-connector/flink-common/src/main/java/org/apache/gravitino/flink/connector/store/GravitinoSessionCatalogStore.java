@@ -29,6 +29,7 @@ import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 import org.apache.flink.configuration.ConfigOption;
 import org.apache.flink.configuration.ConfigOptions;
@@ -130,6 +131,7 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
   private final Set<String> excludedCatalogs;
   private final boolean sessionCatalogShadowing;
   private final Set<String> accessedGravitinoCatalogs = ConcurrentHashMap.newKeySet();
+  private volatile Consumer<Set<String>> onCatalogsListed;
 
   /**
    * Creates a session catalog store without excluded catalog names.
@@ -308,6 +310,13 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
     return gravitinoDescriptor;
   }
 
+  synchronized void onCatalogsListed(Consumer<Set<String>> listener) {
+    Preconditions.checkState(
+        onCatalogsListed == null,
+        "Catalog visibility requires a separate CatalogStore for each TableEnvironment");
+    onCatalogsListed = listener;
+  }
+
   /**
    * Lists the catalogs of both stores. Gravitino catalogs whose names are excluded are omitted.
    *
@@ -332,6 +341,9 @@ public class GravitinoSessionCatalogStore extends AbstractCatalogStore {
       if (!isExcluded(catalogName)) {
         catalogs.add(catalogName);
       }
+    }
+    if (onCatalogsListed != null) {
+      onCatalogsListed.accept(catalogs);
     }
     return catalogs;
   }

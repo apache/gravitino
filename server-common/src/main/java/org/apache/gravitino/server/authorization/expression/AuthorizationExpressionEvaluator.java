@@ -36,6 +36,7 @@ import org.apache.gravitino.authorization.GravitinoAuthorizer;
 import org.apache.gravitino.exceptions.IllegalMetadataObjectException;
 import org.apache.gravitino.exceptions.IllegalNameIdentifierException;
 import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
+import org.apache.gravitino.server.authorization.SemanticModelDraftAccess;
 import org.apache.gravitino.server.authorization.TagAuthorizationAdapter;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
@@ -181,6 +182,7 @@ public class AuthorizationExpressionEvaluator {
     ognlContext.put("principal", currentPrincipal);
     ognlContext.put("authorizer", authorizer);
     ognlContext.put("tagAuthorization", new TagAuthorizationAdapter(authorizer));
+    ognlContext.put("semanticModelDraftAccess", SemanticModelDraftAccess.INSTANCE);
     ognlContext.put("authorizationContext", requestContext);
     ognlContext.put("entityType", entityType.orElse(null));
     ognlContext.putAll(pathParams);

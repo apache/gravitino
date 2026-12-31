@@ -29,6 +29,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.common.collect.Lists;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import javax.servlet.http.HttpServletResponse;
@@ -52,6 +53,8 @@ public class TestConfigServlet {
         Lists.newArrayList("simple"), configs.get(Configs.AUTHENTICATORS.getKey()));
     Assertions.assertEquals(false, configs.get(Configs.ENABLE_AUTHORIZATION.getKey()));
     Assertions.assertEquals(":", configs.get(Configs.SCHEMA_SEPARATOR.getKey()));
+    Assertions.assertFalse(configs.containsKey(Configs.OAUTH_USER_ATTRIBUTES.getKey()));
+    Assertions.assertFalse(configs.containsKey(Configs.OAUTH_REQUEST_ATTRIBUTES.getKey()));
   }
 
   @Test
@@ -129,6 +132,24 @@ public class TestConfigServlet {
   }
 
   @Test
+  void testOAuthAttributeAllowlistsAreJsonArrays() throws Exception {
+    ServerConfig config = new ServerConfig(false);
+    Properties properties = new Properties();
+    properties.setProperty(Configs.AUTHENTICATORS.getKey(), "oauth");
+    properties.setProperty(Configs.OAUTH_USER_ATTRIBUTES.getKey(), "country, departmentCode");
+    properties.setProperty(Configs.OAUTH_REQUEST_ATTRIBUTES.getKey(), "client_id");
+    properties.setProperty(OAuthConfig.DEFAULT_SIGN_KEY.getKey(), "private-key");
+    config.loadFromProperties(properties);
+
+    Map<String, Object> configs = fetchConfigs(config);
+    Assertions.assertEquals(
+        List.of("country", "departmentCode"), configs.get(Configs.OAUTH_USER_ATTRIBUTES.getKey()));
+    Assertions.assertEquals(
+        List.of("client_id"), configs.get(Configs.OAUTH_REQUEST_ATTRIBUTES.getKey()));
+    Assertions.assertFalse(configs.containsKey(OAuthConfig.DEFAULT_SIGN_KEY.getKey()));
+  }
+
+  @Test
   public void testConfigServletWithOAuthJwksValidator() throws Exception {
     ServerConfig serverConfig = new ServerConfig();
 
@@ -140,7 +161,9 @@ public class TestConfigServlet {
         OAuthConfig.TOKEN_VALIDATOR_CLASS,
         "org.apache.gravitino.server.authentication.JwksTokenValidator");
 
-    assertDoesNotThrow(() -> new ConfigServlet(serverConfig));
+    Map<String, Object> configs = fetchConfigs(serverConfig);
+    Assertions.assertEquals(List.of(), configs.get(Configs.OAUTH_USER_ATTRIBUTES.getKey()));
+    Assertions.assertEquals(List.of(), configs.get(Configs.OAUTH_REQUEST_ATTRIBUTES.getKey()));
   }
 
   @Test

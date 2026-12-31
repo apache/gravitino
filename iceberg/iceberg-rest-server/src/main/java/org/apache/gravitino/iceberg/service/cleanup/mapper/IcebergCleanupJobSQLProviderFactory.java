@@ -89,6 +89,17 @@ public class IcebergCleanupJobSQLProviderFactory {
     return getProvider().recordFailure(id, reason, maxAttempts, now, heartbeat);
   }
 
+  /**
+   * @param id job id
+   * @param heartbeat the caller's last heartbeat
+   * @param now state-change timestamp
+   * @return the statement to release an owned job
+   */
+  public static String releaseJob(
+      @Param("id") long id, @Param("heartbeat") long heartbeat, @Param("now") long now) {
+    return getProvider().releaseJob(id, heartbeat, now);
+  }
+
   public static String heartbeat(
       @Param("id") long id, @Param("lastHeartbeat") long lastHeartbeat, @Param("now") long now) {
     return getProvider().heartbeat(id, lastHeartbeat, now);

@@ -23,11 +23,13 @@ import static io.trino.spi.StandardErrorCode.NOT_SUPPORTED;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import io.airlift.log.Logger;
+import io.trino.spi.StandardErrorCode;
 import io.trino.spi.TrinoException;
 import io.trino.spi.connector.SchemaTableName;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -72,9 +74,11 @@ public class CatalogConnectorMetadata {
 
   private static final String CATALOG_DOES_NOT_EXIST_MSG = "Catalog does not exist";
   private static final String SCHEMA_DOES_NOT_EXIST_MSG = "Schema does not exist";
+  private static final String GLUE_PROVIDER = "glue";
 
   private final String catalogName;
   private final boolean singleMetalakeMode;
+  private final boolean jdbcCatalog;
   private final SupportsSchemas schemaCatalog;
   private final TableCatalog tableCatalog;
   @Nullable private final FunctionCatalog functionCatalog;
@@ -93,6 +97,8 @@ public class CatalogConnectorMetadata {
     try {
       this.catalogName = catalogIdentifier.name();
       Catalog catalog = metalake.loadCatalog(catalogName);
+      String provider = catalog.provider();
+      this.jdbcCatalog = provider != null && provider.startsWith("jdbc-");
       // Make sure the catalog support schema operations.
       this.schemaCatalog = catalog.asSchemas();
       this.tableCatalog = catalog.asTableCatalog();
@@ -104,10 +110,18 @@ public class CatalogConnectorMetadata {
       }
       this.functionCatalog = fc;
       ViewCatalog vc = null;
-      try {
-        vc = catalog.asViewCatalog();
-      } catch (UnsupportedOperationException e) {
-        LOG.debug("Catalog %s does not support view operations", catalogName);
+      // The client exposes a view catalog for every relational catalog, so it cannot tell whether
+      // the server supports views. Trino asks for a view on every table lookup; skip providers
+      // known to have none, or each lookup sends a request that the server can only reject.
+      if (jdbcCatalog || GLUE_PROVIDER.equals(provider)) {
+        LOG.debug(
+            "Skip view operations for catalog %s: provider %s has no views", catalogName, provider);
+      } else {
+        try {
+          vc = catalog.asViewCatalog();
+        } catch (UnsupportedOperationException e) {
+          LOG.debug("Catalog %s does not support view operations", catalogName);
+        }
       }
       this.viewCatalog = vc;
     } catch (NoSuchCatalogException e) {
@@ -121,6 +135,11 @@ public class CatalogConnectorMetadata {
     } catch (RuntimeException e) {
       throw GravitinoErrorCode.toTrinoException(e);
     }
+  }
+
+  /** Returns whether the catalog uses a JDBC provider. */
+  public boolean isJdbcCatalog() {
+    return jdbcCatalog;
   }
 
   /**
@@ -243,8 +262,9 @@ public class CatalogConnectorMetadata {
     try {
       return viewCatalog.viewExists(NameIdentifier.of(schemaName, viewName));
     } catch (UnsupportedOperationException | NoSuchSchemaException e) {
-      // The client exposes a view catalog for every relational catalog, so a catalog without view
-      // support (for example JDBC) only reports it when called. A missing schema has no views.
+      // The client exposes a view catalog for every relational catalog, so one without view
+      // support that the constructor did not skip only reports it when called. A missing schema has
+      // no views.
       return false;
     } catch (RuntimeException e) {
       throw GravitinoErrorCode.toTrinoException(e);
@@ -529,7 +549,7 @@ public class CatalogConnectorMetadata {
   }
 
   /**
-   * Retrieves a function by its schema and function name.
+   * Resolves a Trino routine name against the identifiers stored in the Gravitino schema.
    *
    * @param schemaName the name of the schema
    * @param functionName the name of the function
@@ -542,7 +562,30 @@ public class CatalogConnectorMetadata {
       throw new UnsupportedOperationException("Catalog does not support functions");
     }
     try {
-      return functionCatalog.getFunction(NameIdentifier.of(schemaName, functionName));
+      // Trino folds routine names. Even an exact lowercase match can have a case-only sibling.
+      String folded = functionName.toLowerCase(Locale.ENGLISH);
+      NameIdentifier match = null;
+      for (NameIdentifier candidate : functionCatalog.listFunctions(Namespace.of(schemaName))) {
+        if (candidate.name().toLowerCase(Locale.ENGLISH).equals(folded)) {
+          if (match != null) {
+            throw new TrinoException(
+                StandardErrorCode.AMBIGUOUS_FUNCTION_CALL,
+                String.format(
+                    "Ambiguous function name %s.%s: %s and %s",
+                    schemaName, functionName, match.name(), candidate.name()));
+          }
+          match = candidate;
+        }
+      }
+      if (match == null) {
+        throw new NoSuchFunctionException(
+            "Function %s.%s does not exist", schemaName, functionName);
+      }
+      return functionCatalog.getFunction(match);
+    } catch (NoSuchSchemaException e) {
+      // A missing schema in the SQL path must not prevent lookup in later schemas.
+      throw new NoSuchFunctionException(
+          e, "Function %s.%s does not exist", schemaName, functionName);
     } catch (NoSuchFunctionException e) {
       // Callers treat a missing function as an empty result.
       throw e;

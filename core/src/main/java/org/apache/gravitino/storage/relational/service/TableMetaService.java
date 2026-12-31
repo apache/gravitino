@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.HasIdentifier;
@@ -409,12 +410,38 @@ public class TableMetaService {
 
   @Monitored(metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME, baseMetricName = "deleteTable")
   public boolean deleteTable(NameIdentifier identifier) {
-    TablePO tablePO = getTablePOByIdentifier(identifier);
+    return deleteTable(identifier, null);
+  }
 
-    // Delete the table row first and only if it still has the version we read. A stale drop stops
-    // there, before it can remove columns, tags, policies, or any other related data.
-    SessionUtils.doMultipleWithCommit(
-        () -> deleteTableWithVersion(identifier, tablePO), () -> deleteTableDependents(tablePO));
+  /**
+   * Deletes a registration using the same ID and version for the row check and dependent cleanup.
+   *
+   * @param identifier the table identifier
+   * @param matches registration check, or null for an unconditional delete
+   * @return false if the name now belongs to another table
+   * @throws NoSuchEntityException if the registration no longer exists
+   */
+  public boolean deleteTable(NameIdentifier identifier, @Nullable Predicate<TableEntity> matches) {
+    TablePO tablePO = getTablePOByIdentifier(identifier, matches == null ? ops : snapshotOps);
+    if (matches != null
+        && !matches.test(
+            POConverters.fromTableAndColumnPOs(
+                tablePO, tablePO.requireColumnPOs(), identifier.namespace()))) {
+      return false;
+    }
+
+    // Hold a shared lock on the parent schema so concurrent cascade schema/catalog drops serialize
+    // on schema_meta before touching table_meta, preventing MySQL primary-key vs secondary-index
+    // lock-inversion deadlocks. Delete the table row first and only if it still has the version we
+    // read so a stale drop stops before removing columns, tags, policies, or other dependents.
+    SchemaMetaService.getInstance()
+        .doWithSchemaWriteLock(
+            identifier,
+            tablePO.getSchemaId(),
+            tablePO.getCatalogId(),
+            tablePO.getMetalakeId(),
+            () -> deleteTableWithVersion(identifier, tablePO),
+            () -> deleteTableDependents(tablePO));
 
     return true;
   }

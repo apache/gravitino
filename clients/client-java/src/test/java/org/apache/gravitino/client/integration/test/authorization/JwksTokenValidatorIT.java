@@ -123,9 +123,16 @@ public class JwksTokenValidatorIT extends BaseIT {
     String expiredToken =
         JwksMockServerHelper.mintToken(
             rsaKey, SUBJECT, SERVICE_AUDIENCE, Instant.now().minusSeconds(3600));
-    withToken(
-        expiredToken,
-        badClient -> Assertions.assertThrows(RuntimeException.class, badClient::serverVersion));
+    // Bypass client-side renewal so the expired token reaches the JWKS validator.
+    OAuthMockDataProvider provider = new OAuthMockDataProvider();
+    provider.setTokenData(expiredToken.getBytes(StandardCharsets.UTF_8));
+    try (GravitinoAdminClient badClient =
+        GravitinoAdminClient.builder(serverUri)
+            .withVersionCheckDisabled()
+            .withOAuth(provider)
+            .build()) {
+      Assertions.assertThrows(RuntimeException.class, badClient::serverVersion);
+    }
   }
 
   @Test

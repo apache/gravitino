@@ -248,6 +248,7 @@ class DTOConverters:
             dto.auto_increment(),
             default_value,
             initial_default_value,
+            generated=dto.generated(),
         )
 
     @from_dto.register
@@ -563,6 +564,7 @@ class DTOConverters:
             .with_comment(obj.comment())
             .with_nullable(obj.nullable())
             .with_auto_increment(obj.auto_increment())
+            .with_generated(obj.generated())
             .with_default_value(
                 Column.DEFAULT_VALUE_NOT_SET
                 if obj.default_value() is None
