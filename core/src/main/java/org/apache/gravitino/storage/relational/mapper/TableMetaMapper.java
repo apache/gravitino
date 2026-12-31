@@ -54,7 +54,7 @@ public interface TableMetaMapper {
   @Select({
     "<script>",
     "SELECT t.table_id AS tableId, t.table_name AS tableName, s.schema_name AS schemaName,",
-    "c.catalog_name AS catalogName FROM table_meta t",
+    "c.metalake_id AS metalakeId, c.catalog_name AS catalogName FROM table_meta t",
     "LEFT JOIN schema_meta s ON s.schema_id = t.schema_id AND s.deleted_at = 0",
     "LEFT JOIN catalog_meta c ON c.catalog_id = s.catalog_id AND c.deleted_at = 0",
     "WHERE t.deleted_at = 0 AND t.table_id IN",

@@ -21,9 +21,11 @@ package org.apache.gravitino.meta;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Maps;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Auditable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityFieldLimits;
@@ -58,6 +60,15 @@ public class RoleEntity implements Role, Entity, Auditable, HasIdentifier {
   private AuditInfo auditInfo;
   private Namespace namespace;
   private List<SecurableObject> securableObjects;
+
+  // Snapshot-local hints, excluded from the persisted fields and the role's value semantics.
+  @Nullable private transient IdentityHashMap<SecurableObject, Long> resolvedTableIds;
+
+  /** Returns the table ID observed for this exact grant instance, if supplied by the store. */
+  @Nullable
+  public Long resolvedTableId(SecurableObject grant) {
+    return resolvedTableIds == null ? null : resolvedTableIds.get(grant);
+  }
 
   /**
    * The name of the role.
@@ -177,6 +188,15 @@ public class RoleEntity implements Role, Entity, Auditable, HasIdentifier {
 
     private Builder() {
       roleEntity = new RoleEntity();
+    }
+
+    /** Attaches the table identity observed while materializing this exact grant. */
+    public Builder withResolvedTableId(SecurableObject grant, long id) {
+      if (roleEntity.resolvedTableIds == null) {
+        roleEntity.resolvedTableIds = new IdentityHashMap<>();
+      }
+      roleEntity.resolvedTableIds.put(grant, id);
+      return this;
     }
 
     /**

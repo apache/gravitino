@@ -1382,16 +1382,19 @@ public class POConverters {
 
   public static RoleEntity fromRolePO(
       RolePO rolePO, List<SecurableObject> securableObjects, Namespace namespace) {
+    return roleBuilderFromPO(rolePO, namespace).withSecurableObjects(securableObjects).build();
+  }
+
+  /** Initializes the role metadata before the store attaches its grants and their identities. */
+  public static RoleEntity.Builder roleBuilderFromPO(RolePO rolePO, Namespace namespace) {
     try {
       return RoleEntity.builder()
           .withId(rolePO.getRoleId())
           .withName(rolePO.getRoleName())
           .withNamespace(namespace)
           .withProperties(JsonUtils.anyFieldMapper().readValue(rolePO.getProperties(), Map.class))
-          .withSecurableObjects(securableObjects)
           .withAuditInfo(
-              JsonUtils.anyFieldMapper().readValue(rolePO.getAuditInfo(), AuditInfo.class))
-          .build();
+              JsonUtils.anyFieldMapper().readValue(rolePO.getAuditInfo(), AuditInfo.class));
     } catch (JsonProcessingException e) {
       throw new RuntimeException("Failed to deserialize json object:", e);
     }

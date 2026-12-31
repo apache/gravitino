@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
+import javax.annotation.Nullable;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
@@ -129,6 +130,14 @@ public class JcasbinAuthorizationLookups {
   // Preserve normalization failures as distinct from missing objects for DENY-policy consumers.
   MetadataIdResolution resolveMetadataIdResult(
       MetadataObject metadataObject, String metalake, AuthorizationRequestContext requestContext) {
+    return resolveMetadataIdResult(metadataObject, metalake, requestContext, null);
+  }
+
+  MetadataIdResolution resolveMetadataIdResult(
+      MetadataObject metadataObject,
+      String metalake,
+      AuthorizationRequestContext requestContext,
+      @Nullable Long resolvedTableId) {
     MetadataObject cacheObject;
     try {
       // Use the same capability rules as ID resolution so hooks and peer change-log replay
@@ -167,6 +176,14 @@ public class JcasbinAuthorizationLookups {
       // Never use a raw key after normalization fails. Only this request remembers the failure;
       // entity-store and cache-loader failures below still propagate.
       return new MetadataIdResolution(Optional.empty(), true);
+    }
+    // Keep the existing missing-object and DENY handling above. An alias that normalizes
+    // to a different spelling still needs the canonical lookup. Never publish a grant's
+    // snapshot ID in the request or shared name cache used to resolve authorization targets.
+    if (resolvedTableId != null
+        && metadataObject.type() == MetadataObject.Type.TABLE
+        && metadataObject.fullName().equals(cacheObject.fullName())) {
+      return new MetadataIdResolution(Optional.of(resolvedTableId), false);
     }
     String cacheKey = JcasbinAuthorizationCacheKeys.metadataIdCacheKey(metalake, cacheObject);
     try {

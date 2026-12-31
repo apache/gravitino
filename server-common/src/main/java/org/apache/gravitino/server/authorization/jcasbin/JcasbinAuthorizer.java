@@ -2382,7 +2382,11 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
 
     for (SecurableObject securableObject : securableObjects) {
       JcasbinAuthorizationLookups.MetadataIdResolution resolution =
-          lookups.resolveMetadataIdResult(securableObject, metalake, requestContext);
+          lookups.resolveMetadataIdResult(
+              securableObject,
+              metalake,
+              requestContext,
+              roleEntity.resolvedTableId(securableObject));
       Optional<Long> metadataId = resolution.metadataId();
       if (!metadataId.isPresent()) {
         unresolvedObjects.add(securableObject.type().name() + ":" + securableObject.fullName());

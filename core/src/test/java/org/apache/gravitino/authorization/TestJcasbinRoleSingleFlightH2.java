@@ -23,12 +23,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.withSettings;
 
 import java.io.IOException;
 import java.nio.file.Path;
 import java.security.Principal;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -53,13 +59,22 @@ import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.cache.GravitinoCache;
+import org.apache.gravitino.catalog.CatalogManager;
+import org.apache.gravitino.connector.BaseCatalog;
+import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.EntityIdResolver;
 import org.apache.gravitino.meta.RoleEntity;
+import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SchemaVersion;
+import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.meta.UserEntity;
+import org.apache.gravitino.rel.expressions.distributions.Distributions;
+import org.apache.gravitino.rel.expressions.sorts.SortOrder;
+import org.apache.gravitino.rel.expressions.transforms.Transform;
+import org.apache.gravitino.rel.indexes.Indexes;
 import org.apache.gravitino.server.authorization.jcasbin.JcasbinAuthorizer;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.storage.relational.CoreBackend;
@@ -68,6 +83,7 @@ import org.apache.gravitino.storage.relational.mapper.RoleMetaMapper;
 import org.apache.gravitino.storage.relational.service.EntityIdService;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
+import org.apache.gravitino.utils.ThrowableFunction;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -211,6 +227,86 @@ public class TestJcasbinRoleSingleFlightH2 {
   }
 
   @Test
+  void testTablePoliciesReuseBatchIdsWithoutSeedingTargetCache() throws Exception {
+    Object previousManager =
+        FieldUtils.readField(GravitinoEnv.getInstance(), "catalogManager", true);
+    try {
+      CatalogManager catalogs = mock(CatalogManager.class, withSettings().stubOnly());
+      BaseCatalog<?> catalog = mock(BaseCatalog.class, withSettings().stubOnly());
+      when(catalog.capability()).thenReturn(Capability.DEFAULT);
+      doAnswer(
+              invocation -> {
+                ThrowableFunction<BaseCatalog<?>, Object> operation = invocation.getArgument(1);
+                return operation.apply(catalog);
+              })
+          .when(catalogs)
+          .doWithCatalog(any(), any());
+      FieldUtils.writeField(GravitinoEnv.getInstance(), "catalogManager", catalogs, true);
+
+      store.put(
+          SchemaEntity.builder()
+              .withId(201L)
+              .withName("db")
+              .withNamespace(Namespace.of(METALAKE, CATALOG))
+              .withProperties(Collections.emptyMap())
+              .withAuditInfo(AUDIT)
+              .build(),
+          false);
+      List<SecurableObject> grants = new ArrayList<>();
+      grants.add(SecurableObjects.ofCatalog(CATALOG, List.of(Privileges.UseCatalog.allow())));
+      for (int i = 0; i < 8; i++) {
+        String name = "t" + i;
+        store.put(
+            TableEntity.builder()
+                .withId(301L + i)
+                .withName(name)
+                .withNamespace(Namespace.of(METALAKE, CATALOG, "db"))
+                .withProperties(Collections.emptyMap())
+                .withColumns(List.of())
+                .withPartitioning(new Transform[0])
+                .withSortOrders(new SortOrder[0])
+                .withIndexes(Indexes.EMPTY_INDEXES)
+                .withDistribution(Distributions.NONE)
+                .withAuditInfo(AUDIT)
+                .build(),
+            false);
+        grants.add(
+            SecurableObjects.parse(
+                CATALOG + ".db." + name,
+                MetadataObject.Type.TABLE,
+                List.of(Privileges.SelectTable.allow(), Privileges.ModifyTable.deny())));
+      }
+      store.update(
+          NameIdentifier.of(AuthorizationUtils.ofRoleNamespace(METALAKE), ROLE),
+          RoleEntity.class,
+          Entity.EntityType.ROLE,
+          old -> role(grants));
+      store.resetCounts();
+      assertTrue(authorize());
+      assertEquals(0, store.tableReads.get());
+      assertEquals(17, policies().size());
+      MetadataObject table = MetadataObjects.parse(CATALOG + ".db.t3", MetadataObject.Type.TABLE);
+      assertTrue(
+          authorizer.authorize(
+              PRINCIPAL,
+              METALAKE,
+              table,
+              Privilege.Name.SELECT_TABLE,
+              new AuthorizationRequestContext()));
+      assertTrue(
+          authorizer.deny(
+              PRINCIPAL,
+              METALAKE,
+              table,
+              Privilege.Name.MODIFY_TABLE,
+              new AuthorizationRequestContext()));
+      assertEquals(1, store.tableReads.get());
+    } finally {
+      FieldUtils.writeField(GravitinoEnv.getInstance(), "catalogManager", previousManager, true);
+    }
+  }
+
+  @Test
   void testPersistedRevocationReloadsPolicies() throws Exception {
     assertTrue(authorize());
     assertEquals(1, store.roleBatchReads.get());
@@ -306,6 +402,7 @@ public class TestJcasbinRoleSingleFlightH2 {
     final AtomicInteger roleBatchReads = new AtomicInteger();
     final AtomicInteger roleEntitiesRequested = new AtomicInteger();
     final AtomicInteger rolePointReads = new AtomicInteger();
+    final AtomicInteger tableReads = new AtomicInteger();
     final AtomicInteger catalogReads = new AtomicInteger();
     final CountDownLatch firstRoleRead = new CountDownLatch(1);
     final CountDownLatch releaseRoleReads = new CountDownLatch(1);
@@ -316,6 +413,13 @@ public class TestJcasbinRoleSingleFlightH2 {
       roleEntitiesRequested.set(0);
       rolePointReads.set(0);
       catalogReads.set(0);
+      tableReads.set(0);
+    }
+
+    @Override
+    public long getTableId(NameIdentifier ident) throws IOException {
+      tableReads.incrementAndGet();
+      return super.getTableId(ident);
     }
 
     @Override
