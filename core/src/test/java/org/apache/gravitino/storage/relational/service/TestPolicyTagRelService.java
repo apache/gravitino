@@ -141,11 +141,70 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
           "{\"type\":\"TAG_VALUES\",\"value\":\"west\",\"values\":[\"east\"]}",
           "{\"type\":\"TAG_VALUE\",\"value\":\"west\",\"values\":[\"east\"]}",
           "{\"type\":\"ALL_VALUES\",\"values\":[\"east\"]}",
-          "{\"type\":\"ALL_VALUES\",\"value\":\"west\"}"
+          "{\"type\":\"ALL_VALUES\",\"value\":\"west\"}",
+          "{\"type\":\"EXPRESSION\",\"expression\":\"has_tag('domain')\",\"value\":\"west\"}",
+          "{\"type\":\"EXPRESSION\",\"expression\":\"has_tag('domain')\",\"values\":[\"east\"]}",
+          "{\"type\":\"ALL_VALUES\",\"expression\":\"has_tag('domain')\"}"
         }) {
       Assertions.assertThrows(
           IllegalArgumentException.class,
           () -> backend.updateEntityRelations(relationUpdate(endpoints, invalid, true)));
+      Assertions.assertNull(getRelation(endpoints));
+    }
+  }
+
+  /** Verifies transactional validation of every tag and value referenced by an expression. */
+  @TestTemplate
+  public void testExpressionSelectorValidationAndPersistence() throws IOException {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints endpoints =
+        createEndpoints(METALAKE, "classification", "mask_pii", new String[] {"pii", "public"});
+    TagEntity domainTag =
+        TagEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName("domain")
+            .withNamespace(NamespaceUtil.ofTag(METALAKE))
+            .withProperties(Collections.emptyMap())
+            .withAllowedValues(new String[] {"finance", "medical"})
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    TagEntity flagTag =
+        TagEntity.builder()
+            .withId(RandomIdGenerator.INSTANCE.nextId())
+            .withName("certified")
+            .withNamespace(NamespaceUtil.ofTag(METALAKE))
+            .withProperties(Collections.emptyMap())
+            .withAllowedValues(new String[0])
+            .withAuditInfo(AUDIT_INFO)
+            .build();
+    backend.insert(domainTag, false);
+    backend.insert(flagTag, false);
+
+    // Valid cross-tag expression including has_tag on a NO_VALUE tag is persisted verbatim.
+    String valid =
+        "{\"type\":\"EXPRESSION\",\"expression\":\"has_tag_value('classification', 'pii') AND "
+            + "(has_tag_value('domain', 'finance') OR has_tag('certified'))\"}";
+    backend.updateEntityRelations(relationUpdate(endpoints, valid, true));
+    Assertions.assertEquals(valid, getRelation(endpoints).getSelector());
+    backend.updateEntityRelations(relationUpdate(endpoints, valid, false));
+
+    // Rejects unknown tag, invalid value in OR branch, value on NO_VALUE tag, NOT, and reserved
+    // tag.
+    String[] invalidSelectors = {
+      "{\"type\":\"EXPRESSION\",\"expression\":\"has_tag_value('classification', 'pii') AND has_tag('unknown_tag')\"}",
+      "{\"type\":\"EXPRESSION\",\"expression\":\"has_tag_value('classification', 'pii') OR has_tag_value('domain', 'finanec')\"}",
+      "{\"type\":\"EXPRESSION\",\"expression\":\"has_tag_value('classification', 'pii') AND has_tag_value('domain', 'Finance')\"}",
+      "{\"type\":\"EXPRESSION\",\"expression\":\"has_tag_value('certified', 'yes')\"}",
+      "{\"type\":\"EXPRESSION\",\"expression\":\"has_tag_value('classification', 'pii') AND NOT has_tag('certified')\"}",
+      "{\"type\":\"EXPRESSION\",\"expression\":\"has_tag('"
+          + HiddenPolicyTag.name(endpoints.policy.id())
+          + "')\"}"
+    };
+    for (String invalid : invalidSelectors) {
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () -> backend.updateEntityRelations(relationUpdate(endpoints, invalid, true)),
+          "Expected rejection for: " + invalid);
       Assertions.assertNull(getRelation(endpoints));
     }
   }

@@ -79,6 +79,7 @@ import org.apache.gravitino.exceptions.PolicyAlreadyExistsException;
 import org.apache.gravitino.exceptions.RESTException;
 import org.apache.gravitino.exceptions.TagAlreadyExistsException;
 import org.apache.gravitino.policy.AllValuesSelector;
+import org.apache.gravitino.policy.ExpressionSelector;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyChange;
 import org.apache.gravitino.policy.PolicyContents;
@@ -885,6 +886,23 @@ public class TestGravitinoMetalake extends TestBase {
     buildMockResource(Method.GET, tagPath, null, new TagResponse(tag), HttpStatus.SC_OK);
     Assertions.assertEquals(
         namedValues, gravitinoClient.addPolicyForTag(tagName, policyName, namedValues).selector());
+
+    ExpressionSelector expressionSelector =
+        ExpressionSelector.of(
+            "has_tag_value('tag1', 'pii') AND has_tag_value('domain', 'finance')");
+    PolicyAssociationSelectorDTO expressionDto =
+        PolicyAssociationSelectorDTO.fromSelector(expressionSelector);
+    buildMockResource(
+        Method.POST,
+        tagPolicyPath + "/" + policyName,
+        new PolicyTagAddRequest(expressionDto),
+        new PolicyTagAssociationResponse(policyName, tagName, expressionDto),
+        HttpStatus.SC_OK);
+    buildMockResource(Method.GET, policyPath, null, new PolicyResponse(policy), HttpStatus.SC_OK);
+    buildMockResource(Method.GET, tagPath, null, new TagResponse(tag), HttpStatus.SC_OK);
+    Assertions.assertEquals(
+        expressionSelector,
+        gravitinoClient.addPolicyForTag(tagName, policyName, expressionSelector).selector());
 
     ErrorResponse alreadyAssociated =
         ErrorResponse.alreadyExists(

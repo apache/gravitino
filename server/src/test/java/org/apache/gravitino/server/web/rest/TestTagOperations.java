@@ -74,6 +74,7 @@ import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.policy.AllValuesSelector;
+import org.apache.gravitino.policy.ExpressionSelector;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.PolicyContents;
@@ -449,6 +450,33 @@ public class TestTagOperations extends BaseOperationsTest {
       }
       Mockito.verify(tagManager, Mockito.never())
           .addPolicyForTag(metalake, "tag1", "policy1", TagValuesSelector.of("risk", value));
+    }
+  }
+
+  @Test
+  void testAddPolicyForTagExpression() {
+    PolicyAssociationSelector selector =
+        ExpressionSelector.of(
+            "has_tag_value('tag1', 'pii') AND has_tag_value('domain', 'finance')");
+    try (Response response = addPolicyForTag(selector)) {
+      Assertions.assertEquals(Response.Status.OK.getStatusCode(), response.getStatus());
+      PolicyTagAssociationResponse association =
+          response.readEntity(PolicyTagAssociationResponse.class);
+      association.validate();
+      Assertions.assertEquals(selector, association.getSelector().toSelector());
+    }
+    Mockito.verify(tagManager).addPolicyForTag(metalake, "tag1", "policy1", selector);
+
+    for (String badExpr :
+        new String[] {
+          "NOT has_tag('exempt')", "has_tag_value('domain', 'finance ')", "has_tag('tag1') AND"
+        }) {
+      PolicyAssociationSelector invalid = ExpressionSelector.of(badExpr);
+      try (Response response = addPolicyForTag(invalid)) {
+        Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
+      }
+      Mockito.verify(tagManager, Mockito.never())
+          .addPolicyForTag(metalake, "tag1", "policy1", invalid);
     }
   }
 

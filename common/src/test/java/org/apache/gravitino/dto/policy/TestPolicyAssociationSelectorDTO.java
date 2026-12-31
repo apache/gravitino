@@ -22,7 +22,9 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import org.apache.gravitino.dto.requests.PolicyTagAddRequest;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.policy.AllValuesSelector;
+import org.apache.gravitino.policy.ExpressionSelector;
 import org.apache.gravitino.policy.TagValueSelector;
+import org.apache.gravitino.policy.TagValuesSelector;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -93,5 +95,63 @@ public class TestPolicyAssociationSelectorDTO {
       Assertions.assertThrows(
           IllegalArgumentException.class, new PolicyTagAddRequest(restored)::validate);
     }
+  }
+
+  @Test
+  public void testExpressionSelectorRequestSerDeAndValidation() throws JsonProcessingException {
+    String expression =
+        "has_tag_value('classification', 'pii') AND has_tag_value('domain', 'finance')";
+    PolicyAssociationSelectorDTO selector =
+        PolicyAssociationSelectorDTO.fromSelector(ExpressionSelector.of(expression));
+    PolicyTagAddRequest request = new PolicyTagAddRequest(selector);
+
+    String json = JsonUtils.objectMapper().writeValueAsString(request);
+    Assertions.assertFalse(json.contains("\"value\""));
+    Assertions.assertFalse(json.contains("\"values\""));
+    PolicyTagAddRequest deserialized =
+        JsonUtils.objectMapper().readValue(json, PolicyTagAddRequest.class);
+
+    deserialized.validate();
+    Assertions.assertEquals(ExpressionSelector.of(expression), deserialized.selector());
+
+    // Rejects expressions exceeding max length on write while preserving stored structure on read
+    String tooLong = "has_tag('" + "x".repeat(ExpressionSelector.MAX_EXPRESSION_LENGTH) + "')";
+    PolicyAssociationSelectorDTO oversized =
+        new PolicyAssociationSelectorDTO(ExpressionSelector.TYPE, null, null, tooLong);
+    oversized.validate();
+    Assertions.assertEquals(ExpressionSelector.of(tooLong), oversized.toSelector());
+    Assertions.assertThrows(IllegalArgumentException.class, oversized::validateForWrite);
+
+    // Rejects contradictory fields across selector types
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new PolicyAssociationSelectorDTO(
+                    ExpressionSelector.TYPE, "pii", null, "has_tag('domain')")
+                .validate());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new PolicyAssociationSelectorDTO(
+                    ExpressionSelector.TYPE, null, new String[] {"pii"}, "has_tag('domain')")
+                .validate());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new PolicyAssociationSelectorDTO(AllValuesSelector.TYPE, null, null, "has_tag('a')")
+                .validate());
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new PolicyAssociationSelectorDTO(
+                    TagValuesSelector.TYPE, null, new String[] {"pii"}, "has_tag('a')")
+                .validate());
+    Assertions.assertThrows(
+        JsonProcessingException.class,
+        () ->
+            JsonUtils.objectMapper()
+                .readValue(
+                    "{\"type\":\"EXPRESSION\",\"expression\":123}",
+                    PolicyAssociationSelectorDTO.class));
   }
 }

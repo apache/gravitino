@@ -312,6 +312,7 @@ association has a selector:
 | `ALL_VALUES`   | The effective tag is present, with or without assignment values.         |
 | `TAG_VALUE`    | One effective tag assignment value equals the specified value.           |
 | `TAG_VALUES`   | Any effective tag assignment value equals any listed value (OR).         |
+| `EXPRESSION`   | Bound tag is present and the boolean expression over effective tags matches. |
 
 The selector belongs to the association, not to the policy or the tag. An existing association
 cannot be replaced by another add request. Remove it and add it again to change its selector.
@@ -335,6 +336,10 @@ curl -X POST -H "Accept: application/vnd.gravitino.v1+json" \
 Use `{"selector": {"type": "ALL_VALUES"}}` to match any assignment of `data_domain`.
 To match either `finance` or `risk`, use
 `{"selector": {"type": "TAG_VALUES", "values": ["finance", "risk"]}}`.
+To match across multiple effective tags with a boolean expression, use
+`{"selector": {"type": "EXPRESSION", "expression": "has_tag_value('classification', 'pii') AND (has_tag_value('data_domain', 'finance') OR has_tag_value('data_domain', 'medical'))"}}`.
+See [Expression Selector](./policies.md#expression-selector) for the full syntax, quoting rules,
+and evaluation semantics.
 
 </TabItem>
 <TabItem value="java" label="Java">
@@ -346,6 +351,13 @@ PolicyTagAssociation association = client.addPolicyForTag(
 // Match either named value:
 PolicyTagAssociation namedValues = client.addPolicyForTag(
     "data_domain", "retention_30d", TagValuesSelector.of("finance", "risk"));
+
+// Match across multiple effective tags with an expression:
+PolicyTagAssociation expressionMatch = client.addPolicyForTag(
+    "classification",
+    "mask_finance_pii",
+    ExpressionSelector.of(
+        "has_tag_value('classification', 'pii') AND has_tag_value('data_domain', 'finance')"));
 
 // Match any assignment of data_domain instead:
 // client.addPolicyForTag("data_domain", "retention_30d");
@@ -378,8 +390,9 @@ A named-values selector does not match a valueless assignment. Repeated values a
 each matching policy is returned once, even if several values match. The existing `ALL_VALUES` and
 `TAG_VALUE` request and stored JSON formats remain valid.
 
-Upgrade SDKs before reading associations that use `TAG_VALUES`. Older SDKs can reject this selector
-as an unknown type. Existing `ALL_VALUES` and `TAG_VALUE` associations remain compatible.
+Upgrade SDKs before reading associations that use `TAG_VALUES` or `EXPRESSION`. Older SDKs can
+reject these selectors as unknown types. Existing `ALL_VALUES` and `TAG_VALUE` associations remain
+compatible.
 
 The request fails with a conflict if the policy is already associated with the tag.
 

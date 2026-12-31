@@ -30,6 +30,7 @@ import lombok.ToString;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.json.StrictJsonStringDeserializer;
 import org.apache.gravitino.policy.AllValuesSelector;
+import org.apache.gravitino.policy.ExpressionSelector;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
 import org.apache.gravitino.policy.TagValueSelector;
 import org.apache.gravitino.policy.TagValuesSelector;
@@ -55,6 +56,12 @@ public class PolicyAssociationSelectorDTO {
   @Nullable
   private String[] values;
 
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  @JsonProperty("expression")
+  @JsonDeserialize(using = StrictJsonStringDeserializer.class)
+  @Nullable
+  private String expression;
+
   private PolicyAssociationSelectorDTO() {}
 
   /**
@@ -64,7 +71,7 @@ public class PolicyAssociationSelectorDTO {
    * @param value The selector value, or null for {@link AllValuesSelector}.
    */
   public PolicyAssociationSelectorDTO(String type, @Nullable String value) {
-    this(type, value, null);
+    this(type, value, null, null);
   }
 
   /**
@@ -76,9 +83,23 @@ public class PolicyAssociationSelectorDTO {
    */
   public PolicyAssociationSelectorDTO(
       String type, @Nullable String value, @Nullable String[] values) {
+    this(type, value, values, null);
+  }
+
+  /**
+   * Creates a selector DTO with value, values, or expression.
+   *
+   * @param type The selector type.
+   * @param value The value for TAG_VALUE, otherwise null.
+   * @param values The values for TAG_VALUES, otherwise null.
+   * @param expression The expression for EXPRESSION, otherwise null.
+   */
+  public PolicyAssociationSelectorDTO(
+      String type, @Nullable String value, @Nullable String[] values, @Nullable String expression) {
     this.type = type;
     this.value = value;
     this.values = values == null ? null : values.clone();
+    this.expression = expression;
   }
 
   /**
@@ -100,12 +121,25 @@ public class PolicyAssociationSelectorDTO {
       return new PolicyAssociationSelectorDTO(
           TagValuesSelector.TYPE, null, ((TagValuesSelector) selector).values());
     }
+    if (selector instanceof ExpressionSelector) {
+      return new PolicyAssociationSelectorDTO(
+          ExpressionSelector.TYPE, null, null, ((ExpressionSelector) selector).expression());
+    }
     throw new IllegalArgumentException("Unsupported selector type: " + selector.type());
   }
 
   /** Validates the selector structure while preserving legacy values in responses. */
   public void validate() {
     Preconditions.checkArgument(StringUtils.isNotBlank(type), "Selector type cannot be blank");
+    if (ExpressionSelector.TYPE.equals(type)) {
+      Preconditions.checkArgument(value == null, "EXPRESSION selector must not define a value");
+      Preconditions.checkArgument(values == null, "EXPRESSION selector must not define values");
+      Preconditions.checkArgument(
+          StringUtils.isNotBlank(expression), "Selector expression cannot be blank");
+      return;
+    }
+    Preconditions.checkArgument(
+        expression == null, "%s selector must not define an expression", type);
     if (TagValuesSelector.TYPE.equals(type)) {
       Preconditions.checkArgument(value == null, "TAG_VALUES selector must not define a value");
       Preconditions.checkArgument(
@@ -132,6 +166,12 @@ public class PolicyAssociationSelectorDTO {
       TagValue.validateValue(value);
     } else if (TagValuesSelector.TYPE.equals(type)) {
       Arrays.stream(values).forEach(TagValue::validateValue);
+    } else if (ExpressionSelector.TYPE.equals(type)) {
+      Preconditions.checkArgument(
+          expression.length() <= ExpressionSelector.MAX_EXPRESSION_LENGTH,
+          "Selector expression length %s exceeds maximum allowed length %s",
+          expression.length(),
+          ExpressionSelector.MAX_EXPRESSION_LENGTH);
     }
   }
 
@@ -147,6 +187,9 @@ public class PolicyAssociationSelectorDTO {
     }
     if (TagValuesSelector.TYPE.equals(type)) {
       return TagValuesSelector.of(values);
+    }
+    if (ExpressionSelector.TYPE.equals(type)) {
+      return ExpressionSelector.of(expression);
     }
     return TagValueSelector.of(value);
   }

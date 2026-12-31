@@ -55,11 +55,13 @@ import org.apache.gravitino.iceberg.service.provider.IcebergConfigProvider;
 import org.apache.gravitino.listener.api.event.IcebergRequestContext;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.PolicyEntity;
+import org.apache.gravitino.policy.ObjectPolicyResolver;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyContent;
 import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.policy.PolicyDispatcher;
 import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
+import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.iceberg.Labels;
@@ -864,6 +866,127 @@ public class TestExperimentalIcebergReadRestrictionLoader {
           environment, "internalAccessControlDispatcher", originalAccessControl, true);
       FieldUtils.writeStaticField(contextHolder, "INSTANCE", originalContext, true);
     }
+  }
+
+  @Test
+  void testLoadRejectsRowFilterAndColumnMaskSelectorErrorsAndIgnoresUnrelatedErrors()
+      throws Exception {
+    PolicyEntity brokenRowFilter =
+        rowPolicy(10L, "broken_row", "(region STRING) RETURNS BOOLEAN -> region = 'US'");
+    PolicyEntity brokenColumnMask =
+        maskPolicy(11L, "broken_mask", "(value STRING) RETURNS STRING -> show_last_4(value)");
+    PolicyEntity validRowFilter =
+        rowPolicy(12L, "valid_row", "(region STRING) RETURNS BOOLEAN -> region = 'US'");
+    PolicyEntity brokenCustom =
+        policy(
+            13L,
+            "broken_custom",
+            Policy.BuiltInType.CUSTOM,
+            PolicyContents.custom(
+                Collections.singletonMap("k", "v"),
+                Collections.singleton(MetadataObject.Type.TABLE),
+                null));
+
+    // Row-filter association error on the table must fail closed (reject the load).
+    PolicyDispatcher rowErrorDispatcher = mock(PolicyDispatcher.class);
+    when(rowErrorDispatcher.resolvePoliciesForMetadataObjects(eq(METALAKE), any()))
+        .thenAnswer(
+            invocation -> {
+              List<MetadataObject> objects = invocation.getArgument(1);
+              Map<MetadataObject, ObjectPolicyResolver.ResolutionResult> results =
+                  new LinkedHashMap<>();
+              for (MetadataObject object : objects) {
+                if (object.type() == MetadataObject.Type.TABLE) {
+                  results.put(
+                      object,
+                      new ObjectPolicyResolver.ResolutionResult(
+                          new ObjectPolicyResolver.Match[0],
+                          List.of(
+                              new ObjectPolicyResolver.AssociationError(
+                                  brokenRowFilter,
+                                  NameIdentifierUtil.ofTag(METALAKE, "classification"),
+                                  "{\"type\":\"EXPRESSION\",\"expression\":\"has_tag('missing')\"}",
+                                  new IllegalStateException(
+                                      "Tag 'missing' referenced by selector expression does not exist")))));
+                } else {
+                  results.put(object, ObjectPolicyResolver.ResolutionResult.EMPTY);
+                }
+              }
+              return results;
+            });
+    IllegalStateException rowError =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                load(rowErrorDispatcher, TableIdentifier.of("schema", "table"), response(SCHEMA)));
+    assertEquals(
+        "Unable to resolve read restrictions for the requested table", rowError.getMessage());
+
+    // Column-mask association error on a column must fail closed (reject the load).
+    PolicyDispatcher maskErrorDispatcher = mock(PolicyDispatcher.class);
+    when(maskErrorDispatcher.resolvePoliciesForMetadataObjects(eq(METALAKE), any()))
+        .thenAnswer(
+            invocation -> {
+              List<MetadataObject> objects = invocation.getArgument(1);
+              Map<MetadataObject, ObjectPolicyResolver.ResolutionResult> results =
+                  new LinkedHashMap<>();
+              for (MetadataObject object : objects) {
+                if (object.type() == MetadataObject.Type.COLUMN && "region".equals(object.name())) {
+                  results.put(
+                      object,
+                      new ObjectPolicyResolver.ResolutionResult(
+                          new ObjectPolicyResolver.Match[0],
+                          List.of(
+                              new ObjectPolicyResolver.AssociationError(
+                                  brokenColumnMask,
+                                  NameIdentifierUtil.ofTag(METALAKE, "classification"),
+                                  "{corrupt",
+                                  new IllegalArgumentException("Failed to deserialize")))));
+                } else {
+                  results.put(object, ObjectPolicyResolver.ResolutionResult.EMPTY);
+                }
+              }
+              return results;
+            });
+    IllegalStateException maskError =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                load(maskErrorDispatcher, TableIdentifier.of("schema", "table"), response(SCHEMA)));
+    assertEquals(
+        "Unable to resolve read restrictions for the requested table", maskError.getMessage());
+
+    // Unrelated CUSTOM policy error must not disrupt valid row-filter resolution.
+    PolicyDispatcher unrelatedErrorDispatcher = mock(PolicyDispatcher.class);
+    when(unrelatedErrorDispatcher.resolvePoliciesForMetadataObjects(eq(METALAKE), any()))
+        .thenAnswer(
+            invocation -> {
+              List<MetadataObject> objects = invocation.getArgument(1);
+              Map<MetadataObject, ObjectPolicyResolver.ResolutionResult> results =
+                  new LinkedHashMap<>();
+              for (MetadataObject object : objects) {
+                if (object.type() == MetadataObject.Type.TABLE) {
+                  results.put(
+                      object,
+                      new ObjectPolicyResolver.ResolutionResult(
+                          new ObjectPolicyResolver.Match[] {
+                            new ObjectPolicyResolver.Match(validRowFilter, List.of(object))
+                          },
+                          List.of(
+                              new ObjectPolicyResolver.AssociationError(
+                                  brokenCustom,
+                                  NameIdentifierUtil.ofTag(METALAKE, "classification"),
+                                  "{corrupt",
+                                  new IllegalArgumentException("Failed to deserialize")))));
+                } else {
+                  results.put(object, ObjectPolicyResolver.ResolutionResult.EMPTY);
+                }
+              }
+              return results;
+            });
+    IcebergReadRestrictionLoader.Result result =
+        load(unrelatedErrorDispatcher, TableIdentifier.of("schema", "table"), response(SCHEMA));
+    assertTrue(result.etagSeed().isPresent());
   }
 
   private static PolicyEntity maskPolicy(long id, String name, String expression) {

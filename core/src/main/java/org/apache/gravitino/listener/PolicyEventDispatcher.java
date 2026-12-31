@@ -53,6 +53,7 @@ import org.apache.gravitino.listener.api.event.policy.ListPolicyInfosForMetadata
 import org.apache.gravitino.listener.api.event.policy.ListPolicyInfosPreEvent;
 import org.apache.gravitino.listener.api.info.PolicyInfo;
 import org.apache.gravitino.meta.PolicyEntity;
+import org.apache.gravitino.policy.ObjectPolicyResolver;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyChange;
 import org.apache.gravitino.policy.PolicyContent;
@@ -326,5 +327,38 @@ public class PolicyEventDispatcher implements PolicyDispatcher {
         policy.enabled(),
         policy.content(),
         policy.auditInfo());
+  }
+
+  @Override
+  public Map<MetadataObject, ObjectPolicyResolver.ResolutionResult>
+      resolvePoliciesForMetadataObjects(String metalake, List<MetadataObject> metadataObjects) {
+    metadataObjects.forEach(
+        object ->
+            eventBus.dispatchEvent(
+                new ListPolicyInfosForMetadataObjectPreEvent(
+                    PrincipalUtils.getCurrentUserName(), metalake, object)));
+    try {
+      Map<MetadataObject, ObjectPolicyResolver.ResolutionResult> results =
+          dispatcher.resolvePoliciesForMetadataObjects(metalake, metadataObjects);
+      metadataObjects.forEach(
+          object -> {
+            ObjectPolicyResolver.ResolutionResult resolution = results.get(object);
+            PolicyEntity[] policies = resolution == null ? null : resolution.policies();
+            eventBus.dispatchEvent(
+                new ListPolicyInfosForMetadataObjectEvent(
+                    PrincipalUtils.getCurrentUserName(),
+                    metalake,
+                    object,
+                    policies != null ? policies.length : -1));
+          });
+      return results;
+    } catch (Exception e) {
+      metadataObjects.forEach(
+          object ->
+              eventBus.dispatchEvent(
+                  new ListPolicyInfosForMetadataObjectFailureEvent(
+                      PrincipalUtils.getCurrentUserName(), metalake, object, e)));
+      throw e;
+    }
   }
 }

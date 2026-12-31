@@ -66,8 +66,10 @@ import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.metrics.MetricNames;
+import org.apache.gravitino.policy.ExpressionSelector;
 import org.apache.gravitino.policy.HiddenPolicyTag;
 import org.apache.gravitino.policy.PolicyAssociationSelector;
+import org.apache.gravitino.policy.selector.PolicySelectorExpression;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationFullName;
@@ -432,6 +434,10 @@ public class TagOperations {
             }
             request.validate();
             PolicyAssociationSelector selector = request.selector();
+            if (selector instanceof ExpressionSelector) {
+              PolicySelectorExpression.validateForWrite(
+                  ((ExpressionSelector) selector).expression());
+            }
             tagDispatcher.addPolicyForTag(metalake, tagName, policyName, selector);
             return Utils.ok(
                 new PolicyTagAssociationResponse(

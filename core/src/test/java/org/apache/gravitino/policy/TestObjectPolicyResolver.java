@@ -18,7 +18,10 @@
  */
 package org.apache.gravitino.policy;
 
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -418,6 +421,218 @@ public class TestObjectPolicyResolver {
     Assertions.assertFalse(result.get(OBJECT)[0].inherited().orElseThrow());
     Assertions.assertFalse(result.get(OBJECT)[1].inherited().orElseThrow());
     Assertions.assertArrayEquals(new PolicyEntity[] {second}, result.get(CATALOG));
+  }
+
+  /** Verifies multi-tag expression matching and bound-tag-only source/inheritance semantics. */
+  @Test
+  public void testExpressionSelectorCrossTagAndBoundTagSource() throws Exception {
+    MetadataObject schema =
+        MetadataObjects.of(Arrays.asList("catalog", "schema"), MetadataObject.Type.SCHEMA);
+    // Bound tag classification is inherited from schema; domain is directly assigned on the table.
+    TagEntity classification =
+        tag(1L, "classification", TagAssignment.ofValues("pii")).copyWithInherited(true);
+    TagEntity domain =
+        tag(2L, "domain", TagAssignment.ofValues("finance")).copyWithInherited(false);
+    PolicyEntity maskPolicy = policy(20L, "mask_finance_pii", true);
+    ExpressionSelector selector =
+        ExpressionSelector.of(
+            "has_tag_value('classification', 'pii') AND "
+                + "(has_tag_value('domain', 'finance') OR has_tag_value('domain', 'medical'))");
+
+    when(effectiveTagResolver.resolveWithSources(METALAKE, OBJECT))
+        .thenReturn(
+            new ResolvedTag[] {
+              new ResolvedTag(classification, schema), new ResolvedTag(domain, OBJECT)
+            });
+    when(relationOperations.batchListEntitiesByRelation(
+            SupportsRelationOperations.Type.POLICY_TAG_REL,
+            List.of(classification.nameIdentifier(), domain.nameIdentifier()),
+            Entity.EntityType.TAG))
+        .thenReturn(List.of(relation(classification, maskPolicy, selector)));
+
+    ObjectPolicyResolver.ResolutionResult result = resolver.resolveResult(METALAKE, OBJECT);
+    Assertions.assertFalse(result.hasErrors());
+    Assertions.assertEquals(1, result.matches().length);
+    // Only the bound tag determines source and inherited flag, not the directly assigned domain
+    // tag.
+    Assertions.assertTrue(result.matches()[0].policy().inherited().orElseThrow());
+    Assertions.assertEquals(List.of(schema), result.matches()[0].sources());
+    // All referenced tags were already among the object's effective tags, so no batchGet was
+    // needed.
+    verify(entityStore, never())
+        .batchGet(anyList(), eq(Entity.EntityType.TAG), eq(TagEntity.class));
+  }
+
+  /**
+   * Verifies an existing but unassigned referenced tag returns false without error, while a missing
+   * tag definition records an association error even when a branch would short-circuit.
+   */
+  @Test
+  public void testExpressionSelectorUnassignedTagVsMissingTagDefinition() throws Exception {
+    TagEntity classification =
+        tag(1L, "classification", TagAssignment.ofValues("pii")).copyWithInherited(false);
+    TagEntity existingUnassigned = tag(2L, "domain", TagAssignment.noValue());
+    PolicyEntity existingTagPolicy = policy(20L, "existing_tag_policy", true);
+    PolicyEntity missingTagPolicy = policy(21L, "missing_tag_policy", true);
+
+    when(effectiveTagResolver.resolveWithSources(METALAKE, OBJECT))
+        .thenReturn(new ResolvedTag[] {new ResolvedTag(classification, OBJECT)});
+    when(relationOperations.batchListEntitiesByRelation(
+            SupportsRelationOperations.Type.POLICY_TAG_REL,
+            List.of(classification.nameIdentifier()),
+            Entity.EntityType.TAG))
+        .thenReturn(
+            List.of(
+                relation(
+                    classification,
+                    existingTagPolicy,
+                    ExpressionSelector.of(
+                        "has_tag_value('classification', 'pii') AND has_tag_value('domain', 'finance')")),
+                relation(
+                    classification,
+                    missingTagPolicy,
+                    ExpressionSelector.of(
+                        "has_tag_value('classification', 'pii') OR has_tag('deleted_tag')"))));
+    when(entityStore.batchGet(
+            List.of(
+                NameIdentifierUtil.ofTag(METALAKE, "domain"),
+                NameIdentifierUtil.ofTag(METALAKE, "deleted_tag")),
+            Entity.EntityType.TAG,
+            TagEntity.class))
+        .thenReturn(List.of(existingUnassigned));
+
+    ObjectPolicyResolver.ResolutionResult result = resolver.resolveResult(METALAKE, OBJECT);
+    Assertions.assertEquals(0, result.matches().length);
+    Assertions.assertEquals(1, result.errors().size());
+    Assertions.assertEquals(missingTagPolicy, result.errors().get(0).policy());
+    Assertions.assertEquals(
+        classification.nameIdentifier(), result.errors().get(0).tagIdentifier());
+    Assertions.assertTrue(result.errors().get(0).message().contains("deleted_tag"));
+    verify(entityStore, times(1))
+        .batchGet(
+            List.of(
+                NameIdentifierUtil.ofTag(METALAKE, "domain"),
+                NameIdentifierUtil.ofTag(METALAKE, "deleted_tag")),
+            Entity.EntityType.TAG,
+            TagEntity.class);
+  }
+
+  /**
+   * Verifies selector parse errors are isolated per association, grant nothing for access control,
+   * and do not disrupt unrelated policies on the same bound tag.
+   */
+  @Test
+  public void testPerAssociationErrorIsolationAndAccessControlNoGrant() throws Exception {
+    AuthorizationRequestContext context = new AuthorizationRequestContext();
+    TagEntity classification =
+        tag(1L, "classification", TagAssignment.ofValues("pii")).copyWithInherited(false);
+    PolicyEntity brokenAccess =
+        PolicyEntity.builder()
+            .withId(10L)
+            .withName("broken_access")
+            .withNamespace(NamespaceUtil.ofPolicy(METALAKE))
+            .withPolicyType(Policy.BuiltInType.ACCESS_CONTROL)
+            .withEnabled(true)
+            .withContent(
+                PolicyContents.accessControl(
+                    List.of(Privilege.Name.SELECT_TABLE), List.of("analyst")))
+            .withAuditInfo(audit())
+            .build();
+    PolicyEntity validAccess =
+        PolicyEntity.builder()
+            .withId(11L)
+            .withName("valid_access")
+            .withNamespace(NamespaceUtil.ofPolicy(METALAKE))
+            .withPolicyType(Policy.BuiltInType.ACCESS_CONTROL)
+            .withEnabled(true)
+            .withContent(
+                PolicyContents.accessControl(
+                    List.of(Privilege.Name.SELECT_TABLE), List.of("analyst")))
+            .withAuditInfo(audit())
+            .build();
+    PolicyEntity disabledBroken = policy(12L, "disabled_broken", false);
+
+    List<RelationalEntity<?>> relations =
+        List.of(
+            new RelationalEntity<>(
+                SupportsRelationOperations.Type.POLICY_TAG_REL,
+                classification.nameIdentifier(),
+                Entity.EntityType.TAG,
+                brokenAccess,
+                "{\"type\":\"EXPRESSION\",\"expression\":\"NOT has_tag('exempt')\"}"),
+            relation(
+                classification,
+                validAccess,
+                ExpressionSelector.of("has_tag_value('classification', 'pii')")),
+            new RelationalEntity<>(
+                SupportsRelationOperations.Type.POLICY_TAG_REL,
+                classification.nameIdentifier(),
+                Entity.EntityType.TAG,
+                disabledBroken,
+                "{malformed json"));
+
+    when(effectiveTagResolver.resolveWithSources(METALAKE, OBJECT))
+        .thenReturn(new ResolvedTag[] {new ResolvedTag(classification, OBJECT)});
+    when(effectiveTagResolver.resolveWithSources(METALAKE, OBJECT, context))
+        .thenReturn(new ResolvedTag[] {new ResolvedTag(classification, OBJECT)});
+    when(relationOperations.batchListEntitiesByRelation(
+            SupportsRelationOperations.Type.POLICY_TAG_REL,
+            List.of(classification.nameIdentifier()),
+            Entity.EntityType.TAG))
+        .thenReturn(relations);
+
+    ObjectPolicyResolver.ResolutionResult result = resolver.resolveResult(METALAKE, OBJECT);
+    Assertions.assertEquals(1, result.matches().length);
+    Assertions.assertEquals(validAccess, result.matches()[0].policy());
+    // Disabled broken policy does not report an error; only the enabled broken policy does.
+    Assertions.assertEquals(1, result.errors().size());
+    Assertions.assertEquals(brokenAccess, result.errors().get(0).policy());
+
+    // Access control drops the broken association (no grant) while still returning validAccess.
+    List<PolicyEntity> accessPolicies = resolver.resolve(METALAKE, OBJECT, context);
+    Assertions.assertEquals(List.of(validAccess), accessPolicies);
+  }
+
+  /** Verifies column tags apply on columns and do not leak onto their parent table. */
+  @Test
+  public void testColumnVsTableEffectiveTagVisibility() throws Exception {
+    MetadataObject column =
+        MetadataObjects.of(
+            Arrays.asList("catalog", "schema", "table", "email"), MetadataObject.Type.COLUMN);
+    TagEntity domain = tag(1L, "domain", TagAssignment.ofValues("finance"));
+    TagEntity pii = tag(2L, "pii", TagAssignment.noValue());
+    PolicyEntity policy = policy(30L, "finance_pii", true);
+    ExpressionSelector selector =
+        ExpressionSelector.of("has_tag_value('domain', 'finance') AND has_tag('pii')");
+
+    Map<MetadataObject, ResolvedTag[]> tagsByObject = new LinkedHashMap<>();
+    // Table sees only its own domain tag, not the column's pii tag.
+    tagsByObject.put(
+        OBJECT, new ResolvedTag[] {new ResolvedTag(domain.copyWithInherited(false), OBJECT)});
+    // Column sees its own pii tag plus the inherited domain tag from the table.
+    tagsByObject.put(
+        column,
+        new ResolvedTag[] {
+          new ResolvedTag(domain.copyWithInherited(true), OBJECT),
+          new ResolvedTag(pii.copyWithInherited(false), column)
+        });
+    when(effectiveTagResolver.resolveWithSources(METALAKE, List.of(OBJECT, column)))
+        .thenReturn(tagsByObject);
+    when(relationOperations.batchListEntitiesByRelation(
+            SupportsRelationOperations.Type.POLICY_TAG_REL,
+            List.of(domain.nameIdentifier(), pii.nameIdentifier()),
+            Entity.EntityType.TAG))
+        .thenReturn(List.of(relation(domain, policy, selector)));
+
+    Map<MetadataObject, ObjectPolicyResolver.ResolutionResult> results =
+        resolver.resolveResults(METALAKE, List.of(OBJECT, column));
+    Assertions.assertFalse(results.get(OBJECT).hasErrors());
+    Assertions.assertEquals(0, results.get(OBJECT).matches().length);
+    Assertions.assertFalse(results.get(column).hasErrors());
+    Assertions.assertEquals(1, results.get(column).matches().length);
+    Assertions.assertEquals(policy, results.get(column).matches()[0].policy());
+    Assertions.assertTrue(results.get(column).matches()[0].policy().inherited().orElseThrow());
+    Assertions.assertEquals(List.of(OBJECT), results.get(column).matches()[0].sources());
   }
 
   private static RelationalEntity<PolicyEntity> relation(

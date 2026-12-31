@@ -20,6 +20,10 @@ grammar RestrictedSql;
 
 options { caseInsensitive = true; }
 
+@header {
+package org.apache.gravitino.policy.sql.antlr;
+}
+
 definition: LPAREN (parameter (COMMA parameter)*)? RPAREN RETURNS dataType ARROW expression EOF;
 parameter: identifier dataType;
 dataType

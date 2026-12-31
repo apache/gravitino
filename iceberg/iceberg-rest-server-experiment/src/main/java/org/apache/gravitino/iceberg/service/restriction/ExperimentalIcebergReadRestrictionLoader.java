@@ -41,6 +41,7 @@ import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerConte
 import org.apache.gravitino.listener.api.event.IcebergRequestContext;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.policy.ColumnMaskContent;
+import org.apache.gravitino.policy.ObjectPolicyResolver;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyDispatcher;
 import org.apache.gravitino.policy.RowFilterContent;
@@ -121,11 +122,20 @@ public final class ExperimentalIcebergReadRestrictionLoader
       objects.add(column);
       columns.put(field.fieldId(), column);
     }
-    Map<MetadataObject, PolicyEntity[]> policies =
-        policyDispatcher.listPolicyInfosForMetadataObjects(metalake, objects);
-    PolicyEntity[] rowPolicies = policies.get(table);
+    Map<MetadataObject, ObjectPolicyResolver.ResolutionResult> resolutions =
+        policyDispatcher.resolvePoliciesForMetadataObjects(metalake, objects);
+    ObjectPolicyResolver.ResolutionResult tableResolution =
+        resolutions.getOrDefault(table, ObjectPolicyResolver.ResolutionResult.EMPTY);
+    rejectIfReadRestrictionError(table, tableResolution, Policy.BuiltInType.ROW_FILTER);
+    PolicyEntity[] rowPolicies = tableResolution.policies();
     Map<Integer, PolicyEntity[]> maskPolicies = new LinkedHashMap<>();
-    columns.forEach((fieldId, column) -> maskPolicies.put(fieldId, policies.get(column)));
+    columns.forEach(
+        (fieldId, column) -> {
+          ObjectPolicyResolver.ResolutionResult columnResolution =
+              resolutions.getOrDefault(column, ObjectPolicyResolver.ResolutionResult.EMPTY);
+          rejectIfReadRestrictionError(column, columnResolution, Policy.BuiltInType.COLUMN_MASK);
+          maskPolicies.put(fieldId, columnResolution.policies());
+        });
 
     IdentityBindingContext bindingContext =
         new IdentityBindingContext(
@@ -240,6 +250,33 @@ public final class ExperimentalIcebergReadRestrictionLoader
       distinct.values().stream().findFirst().ifPresent(mask -> resolvedMasks.put(fieldId, mask));
     }
     return resolvedMasks;
+  }
+
+  private static void rejectIfReadRestrictionError(
+      MetadataObject object,
+      ObjectPolicyResolver.ResolutionResult resolution,
+      Policy.BuiltInType requiredPolicyType) {
+    for (ObjectPolicyResolver.AssociationError error : resolution.errors()) {
+      if (error.policy().policyType() == requiredPolicyType) {
+        LOG.error(
+            "Failed to evaluate {} selector for policy '{}' bound to tag '{}' on {}: {}",
+            requiredPolicyType,
+            error.policy().name(),
+            error.tagIdentifier().name(),
+            object,
+            error.message(),
+            error.error());
+        throw new IllegalStateException(
+            "Unable to resolve read restrictions for the requested table");
+      }
+      LOG.warn(
+          "Ignoring selector error for unrelated policy '{}' ({}) bound to tag '{}' on {}: {}",
+          error.policy().name(),
+          error.policy().policyType(),
+          error.tagIdentifier().name(),
+          object,
+          error.message());
+    }
   }
 
   private static LoadTableResponse.Builder copyResponseBuilder(
