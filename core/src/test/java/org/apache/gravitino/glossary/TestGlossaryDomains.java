@@ -42,7 +42,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -2432,6 +2431,115 @@ class TestGlossaryDomains extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testRelationEditRechecksAllReferencedTermsAfterDomainMove() throws Exception {
+    configureReferencedTermEditors();
+    GlossaryTermEntity before = create("Source");
+    create("Stable");
+    create("Moving", "Retail");
+    as("oldEditor", () -> manager.getTerm(LAKE, "Moving"));
+    TermChange[] changes = {TermChange.addRelated("Stable"), TermChange.addRelated("Moving")};
+    try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
+      assertThrows(
+          NoSuchTermException.class,
+          () -> as("oldEditor", () -> manager.alterTerm(LAKE, before.name(), changes)));
+    }
+    GlossaryTermEntity unchanged = as("lakeOwner", () -> manager.getTerm(LAKE, before.name()));
+    assertEquals(before.revisionToken(), unchanged.revisionToken());
+    assertEquals(List.of(), relatedNames(before.name()));
+    env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Finance");
+    as("newEditor", () -> manager.alterTerm(LAKE, before.name(), changes));
+    assertEquals(List.of("Moving", "Stable"), relatedNames(before.name()));
+  }
+
+  @TestTemplate
+  void testCandidatePublicationRechecksAllReferencedTermsAfterDomainMove() throws Exception {
+    configureReferencedTermEditors();
+    GlossaryTermEntity before = create("Source");
+    create("Stable");
+    create("Moving", "Retail");
+    GlossaryManager gated = approvalManager();
+    var candidate =
+        as(
+            "oldEditor",
+            () ->
+                gated.alterTerm(
+                    LAKE,
+                    before.name(),
+                    TermChange.addRelated("Stable"),
+                    TermChange.addRelated("Moving")));
+    long version = candidate.publication().revisionId();
+    try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
+      assertThrows(
+          NoSuchTermException.class,
+          () -> as("oldEditor", () -> gated.publishCandidate(LAKE, before.id(), version)));
+    }
+    assertEquals(
+        TermPublication.State.SUBMITTED,
+        as("lakeOwner", () -> gated.getTermRevision(LAKE, before.id(), version))
+            .term()
+            .publication()
+            .state());
+    assertEquals(List.of(), relatedNames(before.name()));
+    env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Finance");
+    as("newEditor", () -> gated.publishCandidate(LAKE, before.id(), version));
+    assertEquals(List.of("Moving", "Stable"), relatedNames(before.name()));
+  }
+
+  private List<String> relatedNames(String name) throws Exception {
+    return as(
+        "lakeOwner",
+        () ->
+            names(
+                manager.listRelations(LAKE, name, GlossaryManager.Direction.RELATED, false, null)));
+  }
+
+  @TestTemplate
+  void testDraftRelationEditRechecksReferencedTermAfterDomainMove() throws Exception {
+    configureReferencedTermEditors();
+    GlossaryTermEntity source = create("Source");
+    create("Moving", "Retail");
+    var gated = approvalManager();
+    var draft =
+        as(
+            "oldEditor",
+            () ->
+                gated.alterTerm(
+                    LAKE, source.name(), TermChange.setStatus(GlossaryTerm.Status.DRAFT)));
+    try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
+      assertThrows(
+          NoSuchTermException.class,
+          () ->
+              as(
+                  "oldEditor",
+                  () ->
+                      gated.alterTerm(
+                          LAKE,
+                          source.name(),
+                          draft.revisionToken(),
+                          TermChange.addRelated("Moving"))));
+    }
+    assertEquals(
+        draft.publication().revisionId(),
+        as("lakeOwner", () -> gated.listTermRevisions(LAKE, source.id())).get(0));
+    env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Finance");
+    var edited =
+        as(
+            "newEditor",
+            () ->
+                gated.alterTerm(
+                    LAKE, source.name(), draft.revisionToken(), TermChange.addRelated("Moving")));
+    assertTrue(edited.publication().revisionId() > draft.publication().revisionId());
+  }
+
+  private void configureReferencedTermEditors() throws Exception {
+    domainRole("editSource", Domain.GENERAL, Privileges.ManageDefinitions.allow());
+    domainRole("viewSales", "Sales", Privileges.ViewDefinition.allow());
+    domainRole("viewFinance", "Finance", Privileges.ViewDefinition.allow());
+    user("oldEditor", "editSource", "viewSales", "useSales");
+    user("newEditor", "editSource", "viewFinance", "useFinance");
+  }
+
+  @TestTemplate
   void testEditRechecksInheritedGrantWhenTheMemberDomainMoves() throws Exception {
     domainRole("salesCreate", "Sales", Privileges.CreateDefinition.allow());
     user("salesAuthor", "salesCreate", "useSales");
@@ -2473,39 +2581,21 @@ class TestGlossaryDomains extends TestJDBCBackend {
     domainRole("financeCreate", "Finance", Privileges.CreateDefinition.allow());
     user("steward", "salesManage", "financeCreate", "useSales", "useFinance");
     create("Parent", "Retail");
-    GravitinoAuthorizer observed =
-        Mockito.mock(GravitinoAuthorizer.class, AdditionalAnswers.delegatesTo(authorizer));
-    env.setGravitinoAuthorizer(observed);
-    MetadataObject sales = MetadataObjects.of(null, "Sales", MetadataObject.Type.DOMAIN);
-    AtomicBoolean moved = new AtomicBoolean(false);
-    // Move the selected domain after relation visibility caches its old parent, before locking it.
-    Mockito.doAnswer(
-            call -> {
-              if (moved.compareAndSet(false, true)) {
-                env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Finance");
-              }
-              return AdditionalAnswers.delegatesTo(authorizer).answer(call);
-            })
-        .when(observed)
-        .authorize(
-            Mockito.any(),
-            Mockito.eq(LAKE),
-            Mockito.eq(sales),
-            Mockito.eq(Privilege.Name.VIEW_DEFINITION),
-            Mockito.any());
-    assertThrows(
-        ForbiddenException.class,
-        () ->
-            as(
-                "steward",
-                () ->
-                    manager.createTerm(
-                        LAKE,
-                        TermSpec.builder("Child")
-                            .withDomains("Retail")
-                            .withBroader("Parent")
-                            .withStatus(GlossaryTerm.Status.APPROVED)
-                            .build())));
+    try (MockedStatic<SqlSessions> ignored = moveRetailBeforeDomainLock()) {
+      assertThrows(
+          ForbiddenException.class,
+          () ->
+              as(
+                  "steward",
+                  () ->
+                      manager.createTerm(
+                          LAKE,
+                          TermSpec.builder("Child")
+                              .withDomains("Retail")
+                              .withBroader("Parent")
+                              .withStatus(GlossaryTerm.Status.APPROVED)
+                              .build())));
+    }
     assertThrows(
         NoSuchTermException.class, () -> as("lakeOwner", () -> manager.getTerm(LAKE, "Child")));
   }
@@ -3047,25 +3137,10 @@ class TestGlossaryDomains extends TestJDBCBackend {
   }
 
   private MockedStatic<SqlSessions> moveRetailBeforeDomainLock() throws Exception {
-    long retail = domainId("Retail");
-    AtomicBoolean moved = new AtomicBoolean();
-    return observeMapper(
-        DomainMetaMapper.class,
-        call -> {
-          if (call.getMethod().getName().equals("selectDomainMetaByIdForShare")
-              && call.getArgument(0, Long.class) == retail
-              && moved.compareAndSet(false, true)) {
-            Runnable move =
-                () -> env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Finance");
-            // H2 implements the shared metalake lock as an exclusive lock. Model the move in
-            // the active transaction there; the other backends commit it on a separate connection.
-            if ("h2".equalsIgnoreCase(backendType)) {
-              move.run();
-            } else {
-              CompletableFuture.runAsync(move).orTimeout(15, TimeUnit.SECONDS).join();
-            }
-          }
-        });
+    return GlossaryDomainFixtures.moveBeforeSharedLock(
+        domainId("Retail"),
+        backendType,
+        () -> env.internalDomainDispatcher().attachDomain(LAKE, "Retail", "Finance"));
   }
 
   private boolean canLockDomain(long id) throws SQLException {

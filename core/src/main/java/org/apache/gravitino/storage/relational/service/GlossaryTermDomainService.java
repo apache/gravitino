@@ -170,6 +170,23 @@ public final class GlossaryTermDomainService {
             DomainMemberMapper.class, mapper -> mapper.domains(metalakeId, GLOSSARY_TERM, termId)));
   }
 
+  /** Returns the union of current member domain IDs for terms already locked by the caller. */
+  public Set<Long> domainIdsForTerms(long metalakeId, Collection<Long> termIds) {
+    Set<Long> ids = new HashSet<>();
+    if (!termIds.isEmpty()) {
+      SessionUtils.doWithoutCommit(
+          GlossaryTermDomainRelMapper.class,
+          mapper -> {
+            for (List<Long> batch : Lists.partition(List.copyOf(termIds), BATCH_SIZE)) {
+              for (GlossaryTermDomainRelPO row : mapper.listDomainNames(metalakeId, batch)) {
+                ids.add(row.getDomainId());
+              }
+            }
+          });
+    }
+    return ids;
+  }
+
   /** Returns the live member term IDs in ascending order for stable batched definition reads. */
   public Set<Long> termIds(long metalakeId, Set<Long> domainIds) {
     Set<Long> result = new TreeSet<>();

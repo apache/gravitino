@@ -319,6 +319,104 @@ class TestGlossaryBindings extends TestJDBCBackend {
     }
   }
 
+  @TestTemplate
+  void testObjectAndMetricBindingsRecheckAllTermsAfterDomainMove() throws Exception {
+    long retail = setupBindingDomainMove();
+    for (boolean metric : List.of(false, true)) {
+      MetadataObject target =
+          metric
+              ? MetadataObjects.of(List.of(CAT, SCH, SMODEL), MetadataObject.Type.SEMANTIC_MODEL)
+              : MetadataObjects.of(List.of(CAT, SCH, TBL), MetadataObject.Type.TABLE);
+      String[] moving = {"Moving"};
+      String[] stable = {"Stable"};
+      PrivilegedExceptionAction<String[]> replace =
+          () ->
+              metric
+                  ? manager.associateMetricTerms(LAKE, target, "net_revenue", stable, moving)
+                  : manager.associateTerms(LAKE, target, stable, moving);
+      as(
+          "lakeOwner",
+          () ->
+              metric
+                  ? manager.associateMetricTerms(LAKE, target, "net_revenue", moving, null)
+                  : manager.associateTerms(LAKE, target, moving, null));
+      as("oldBinder", () -> manager.getTerm(LAKE, "Moving"));
+      var before = as("lakeOwner", () -> manager.getTerm(LAKE, "Moving"));
+      try (var ignored =
+          GlossaryDomainFixtures.moveBeforeSharedLock(
+              retail,
+              backendType,
+              () -> GlossaryDomainFixtures.moveDomain(LAKE, "Retail", "Finance", AUDIT_INFO))) {
+        assertThrows(NoSuchTermException.class, () -> as("oldBinder", replace));
+      }
+      var bindings =
+          as(
+              "lakeOwner",
+              () ->
+                  metric
+                      ? manager.listMetricTerms(LAKE, target, "net_revenue", null)
+                      : manager.listObjectTerms(LAKE, target, null));
+      assertEquals(List.of("Moving"), bindings.stream().map(GlossaryTermEntity::name).toList());
+      assertEquals(before.revisionToken(), bindings.get(0).revisionToken());
+      GlossaryDomainFixtures.moveDomain(LAKE, "Retail", "Finance", AUDIT_INFO);
+      assertArrayEquals(stable, as("newBinder", replace));
+      GlossaryDomainFixtures.moveDomain(LAKE, "Retail", "Sales", AUDIT_INFO);
+    }
+  }
+
+  @TestTemplate
+  void testMetricPublicationRechecksRemovedTermAfterDomainMove() throws Exception {
+    long retail = setupBindingDomainMove();
+    var models = SemanticModelMetaService.getInstance();
+    var ident = NameIdentifier.of(schNs, SMODEL);
+    var initial =
+        as(
+            "lakeOwner",
+            () -> saveMetricTerms(SemanticModel.Status.PUBLISHED, new String[] {"Moving"}));
+    var draft =
+        as("lakeOwner", () -> saveMetricTerms(SemanticModel.Status.DRAFT, new String[] {"Stable"}));
+    try (var ignored =
+        GlossaryDomainFixtures.moveBeforeSharedLock(
+            retail,
+            backendType,
+            () -> GlossaryDomainFixtures.moveDomain(LAKE, "Retail", "Finance", AUDIT_INFO))) {
+      assertThrows(
+          ForbiddenException.class,
+          () ->
+              as("oldBinder", () -> models.publishRevision(ident, draft.revision(), "oldBinder")));
+    }
+    assertEquals(initial.revision(), models.getSemanticModelByIdentifier(ident).revision());
+    assertArrayEquals(
+        new String[] {"Moving"},
+        models.getSemanticModelByIdentifier(ident).definition().metrics()[0].glossaryTerms());
+    GlossaryDomainFixtures.moveDomain(LAKE, "Retail", "Finance", AUDIT_INFO);
+    as("newBinder", () -> models.publishRevision(ident, draft.revision(), "newBinder"));
+    assertArrayEquals(
+        new String[] {"Stable"},
+        models.getSemanticModelByIdentifier(ident).definition().metrics()[0].glossaryTerms());
+  }
+
+  private long setupBindingDomainMove() throws Exception {
+    GlossaryDomainFixtures.insertDomain(LAKE, "Sales", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    GlossaryDomainFixtures.insertDomain(LAKE, "Finance", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    long retail =
+        GlossaryDomainFixtures.insertDomain(
+            LAKE, "Retail", Domain.Status.PUBLISHED, "Sales", AUDIT_INFO);
+    for (String domain : List.of(Domain.GENERAL, "Sales", "Finance")) {
+      role(
+          "view" + domain,
+          SecurableObjects.parse(
+              domain, MetadataObject.Type.DOMAIN, List.of(Privileges.ViewDefinition.allow())));
+    }
+    user("oldBinder", "viewGeneral", "viewSales", "modifyTable", "modifyModel");
+    user("newBinder", "viewGeneral", "viewFinance", "modifyTable", "modifyModel");
+    as(
+        "lakeOwner",
+        () -> manager.createTerm(LAKE, TermSpec.builder("Moving").withDomains("Retail").build()));
+    as("lakeOwner", () -> manager.createTerm(LAKE, TermSpec.builder("Stable").build()));
+    return retail;
+  }
+
   /**
    * Covers T11.1, T11.2, T11.6: bind and unbind on all 8 object types and a metric; reject
    * unsupported types with 400 and missing targets with 404; duplicate bind is a no-op with no

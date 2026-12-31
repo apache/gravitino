@@ -101,6 +101,7 @@ import org.apache.gravitino.storage.relational.mapper.DomainMemberMapper;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
 import org.apache.gravitino.storage.relational.service.DomainMetaService;
 import org.apache.gravitino.storage.relational.service.DomainRelService;
+import org.apache.gravitino.storage.relational.service.GlossaryDomainFixtures;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService;
 import org.apache.gravitino.storage.relational.service.KnowledgeBaseArticleMetaService.TransactionHook;
 import org.apache.gravitino.storage.relational.service.OrphanedMetadataObjectRelationService;
@@ -1322,6 +1323,65 @@ class TestArticleAuthorization extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void articleTermEditsRecheckRequiredReadAfterDomainMove() throws Exception {
+    insertDomain(LAKE, "Sales", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    insertDomain(LAKE, "Finance", Domain.Status.PUBLISHED, null, AUDIT_INFO);
+    long retail = insertDomain(LAKE, "Retail", Domain.Status.PUBLISHED, "Sales", AUDIT_INFO);
+    for (String domain : List.of("Sales", "Finance")) {
+      role(
+          "view" + domain,
+          SecurableObjects.parse(
+              domain, MetadataObject.Type.DOMAIN, List.of(Privileges.ViewDefinition.allow())));
+    }
+    role(
+        "editGeneral",
+        SecurableObjects.parse(
+            Domain.GENERAL,
+            MetadataObject.Type.DOMAIN,
+            List.of(Privileges.ManageDefinitions.allow())));
+    user("oldEditor", "editGeneral", "viewSales");
+    user("newEditor", "editGeneral", "viewFinance");
+    var glossary = new GlossaryManager(ids::incrementAndGet, true);
+    var before =
+        as(
+            "lakeOwner",
+            () -> {
+              glossary.createTerm(LAKE, TermSpec.builder("Moving").withDomains("Retail").build());
+              glossary.createTerm(LAKE, TermSpec.builder("Stable").build());
+              return manager.createArticle(LAKE, article("guide", ArticleStatus.PUBLISHED));
+            });
+    // Removing an unbound term requires read access. Combine it with a real binding change.
+    KnowledgeBaseArticleChange[] changes = {
+      KnowledgeBaseArticleChange.addTerms("Stable"),
+      KnowledgeBaseArticleChange.removeTerms("Moving")
+    };
+    as("oldEditor", () -> glossary.getTerm(LAKE, "Moving"));
+    try (var ignored =
+        GlossaryDomainFixtures.moveBeforeSharedLock(
+            retail,
+            backendType,
+            () -> GlossaryDomainFixtures.moveDomain(LAKE, "Retail", "Finance", AUDIT_INFO))) {
+      assertThrows(
+          NoSuchTermException.class,
+          () ->
+              as(
+                  "oldEditor",
+                  () -> manager.alterArticle(LAKE, "guide", before.revisionToken(), changes)));
+    }
+    assertEquals(
+        before.revisionToken(),
+        as("lakeOwner", () -> manager.loadArticle(LAKE, "guide")).revisionToken());
+    assertEquals(
+        List.of(),
+        as("lakeOwner", () -> manager.listTermNamesForEdit(LAKE, "guide", 10, 0)).names());
+    GlossaryDomainFixtures.moveDomain(LAKE, "Retail", "Finance", AUDIT_INFO);
+    as("newEditor", () -> manager.alterArticle(LAKE, "guide", before.revisionToken(), changes));
+    assertEquals(
+        List.of("Stable"),
+        as("lakeOwner", () -> manager.listTermNamesForEdit(LAKE, "guide", 10, 0)).names());
+  }
+
+  @TestTemplate
   void articleEditorManagesBindingsAcrossTermReadScopes() throws Exception {
     insertDomain(LAKE, "Finance", Domain.Status.PUBLISHED, null, AUDIT_INFO);
     insertDomain(LAKE, "Payroll", Domain.Status.PUBLISHED, "Finance", AUDIT_INFO);
@@ -1482,7 +1542,7 @@ class TestArticleAuthorization extends TestJDBCBackend {
   }
 
   @TestTemplate
-  void splitTermRemovalsShareOneDomainLookup() throws Exception {
+  void splitTermRemovalsBatchDomainLookups() throws Exception {
     var glossary = new GlossaryManager(ids::incrementAndGet, true);
     String[] names = {"Budget", "Cost", "Forecast", "Revenue"};
     as(
@@ -1507,7 +1567,8 @@ class TestArticleAuthorization extends TestJDBCBackend {
             try (var queries = ArticleQueries.record()) {
               var result = manager.alterArticle(LAKE, "guide", revision, changes);
               assertEquals(revision, result.revisionToken());
-              assertEquals(1, queries.count("listDomainNames"));
+              // One batch discovers lock IDs and one reads the current domain names under lock.
+              assertEquals(2, queries.count("listDomainNames"));
             }
             assertTrue(manager.listTermNamesForEdit(LAKE, "guide", 20, 0).names().isEmpty());
           }
