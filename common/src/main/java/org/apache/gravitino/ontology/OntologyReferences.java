@@ -59,14 +59,6 @@ public final class OntologyReferences {
         root.path("ontology"),
         "$.ontology",
         (node, path) -> {
-          if (strict) {
-            JsonNode prefixes = root.path("prefixes");
-            checkIri(node, prefixes, path);
-            visit(
-                node.path("relationships"),
-                path + ".relationships",
-                (relationship, here) -> checkIri(relationship, prefixes, here));
-          }
           String name = node.path("concept").asText();
           if (BUILT_INS.contains(name)
               || concepts.putIfAbsent(name, new Concept(node, path)) != null) {
@@ -74,7 +66,8 @@ public final class OntologyReferences {
                 "%s.concept: duplicate or built-in concept '%s'", path, name);
           }
         });
-    concepts.values().forEach(concept -> validateDeclaration(concept, strict));
+    JsonNode prefixes = root.path("prefixes");
+    concepts.values().forEach(concept -> validateDeclaration(concept, prefixes, strict));
     validateInheritance();
     concepts.forEach(
         (name, concept) ->
@@ -142,7 +135,10 @@ public final class OntologyReferences {
         });
   }
 
-  private void validateDeclaration(Concept concept, boolean strict) {
+  private void validateDeclaration(Concept concept, JsonNode prefixes, boolean strict) {
+    if (strict) {
+      checkIri(concept.node, prefixes, concept.path);
+    }
     String conceptName = concept.node.path("concept").asText();
     boolean valueType = isValueType(conceptName);
     if (strict && valueType && concept.node.path("extends").isEmpty()) {
@@ -166,6 +162,9 @@ public final class OntologyReferences {
         concept.node.path("relationships"),
         concept.path + ".relationships",
         (node, path) -> {
+          if (strict) {
+            checkIri(node, prefixes, path);
+          }
           String name = node.path("name").asText();
           if (concept.relationships.putIfAbsent(name, node) != null) {
             throw new IllegalOntologyException("%s.name: duplicate relationship '%s'", path, name);

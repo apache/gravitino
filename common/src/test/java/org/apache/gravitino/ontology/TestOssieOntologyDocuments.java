@@ -128,6 +128,8 @@ class TestOssieOntologyDocuments {
             "https://example.org/person",
             "custom://host/path",
             "urn:isbn:123",
+            "urn:x",
+            "tel:+15551234567",
             "MAILTO:me@example.org",
             "local",
             "my:custom:iri")) {
