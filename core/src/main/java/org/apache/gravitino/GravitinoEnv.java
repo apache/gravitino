@@ -893,6 +893,7 @@ public class GravitinoEnv {
 
     if (catalogManager != null) {
       catalogManager.close();
+      catalogManager = null;
     }
 
     if (metricsSystem != null) {
