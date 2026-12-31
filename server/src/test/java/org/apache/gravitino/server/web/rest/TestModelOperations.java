@@ -62,6 +62,7 @@ import org.apache.gravitino.dto.responses.ModelVersionListResponse;
 import org.apache.gravitino.dto.responses.ModelVersionResponse;
 import org.apache.gravitino.dto.responses.ModelVersionUriResponse;
 import org.apache.gravitino.exceptions.ModelAlreadyExistsException;
+import org.apache.gravitino.exceptions.ModelVersionAliasesAlreadyExistException;
 import org.apache.gravitino.exceptions.NoSuchModelException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.meta.AuditInfo;
@@ -1423,6 +1424,40 @@ public class TestModelOperations extends BaseOperationsTest {
     Assertions.assertArrayEquals(alias, modelVersion.aliases());
     Assertions.assertEquals(version, modelVersion.version());
     Assertions.assertEquals(uris, modelVersion.uris());
+  }
+
+  @Test
+  void testUpdateModelVersionAliasesAlreadyExist() {
+    NameIdentifier modelId = NameIdentifierUtil.ofModel(metalake, catalog, schema, "model1");
+    String[] aliasesToAdd = {"production"};
+    String[] aliasesToRemove = {};
+    ModelVersionChange change = ModelVersionChange.updateAliases(aliasesToAdd, aliasesToRemove);
+    ModelVersionAliasesAlreadyExistException conflict =
+        new ModelVersionAliasesAlreadyExistException("mock error");
+    when(modelDispatcher.alterModelVersion(modelId, 1, change)).thenThrow(conflict);
+    when(modelDispatcher.alterModelVersion(modelId, "candidate", change)).thenThrow(conflict);
+
+    ModelVersionUpdatesRequest req =
+        new ModelVersionUpdatesRequest(
+            Collections.singletonList(
+                new ModelVersionUpdateRequest.UpdateModelVersionAliasesRequest(
+                    aliasesToAdd, aliasesToRemove)));
+
+    for (String path : new String[] {"versions/1", "aliases/candidate"}) {
+      Response resp =
+          target(modelPath())
+              .path("model1")
+              .path(path)
+              .request(MediaType.APPLICATION_JSON_TYPE)
+              .accept("application/vnd.gravitino.v1+json")
+              .put(Entity.entity(req, MediaType.APPLICATION_JSON_TYPE));
+
+      Assertions.assertEquals(Response.Status.CONFLICT.getStatusCode(), resp.getStatus());
+      ErrorResponse error = resp.readEntity(ErrorResponse.class);
+      Assertions.assertEquals(ErrorConstants.ALREADY_EXISTS_CODE, error.getCode());
+      Assertions.assertEquals(
+          ModelVersionAliasesAlreadyExistException.class.getSimpleName(), error.getType());
+    }
   }
 
   @Test

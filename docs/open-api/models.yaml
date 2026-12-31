@@ -302,6 +302,15 @@ paths:
                   $ref: "#/components/examples/NoSuchModelException"
                 NoSuchModelVersionException:
                   $ref: "#/components/examples/NoSuchModelVersionException"
+        "409":
+          description: Conflict - An alias to add is already used by another version of the model
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "./openapi.yaml#/components/schemas/ErrorModel"
+              examples:
+                ModelVersionAliasesAlreadyExistException:
+                  $ref: "#/components/examples/ModelVersionAliasesAlreadyExistException"
         "5xx":
           $ref: "./openapi.yaml#/components/responses/ServerErrorResponse"
 
@@ -372,6 +381,15 @@ paths:
                   $ref: "#/components/examples/NoSuchModelException"
                 NoSuchModelVersionException:
                   $ref: "#/components/examples/NoSuchModelVersionException"
+        "409":
+          description: Conflict - An alias to add is already used by another version of the model
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: "./openapi.yaml#/components/schemas/ErrorModel"
+              examples:
+                ModelVersionAliasesAlreadyExistException:
+                  $ref: "#/components/examples/ModelVersionAliasesAlreadyExistException"
         "5xx":
           $ref: "./openapi.yaml#/components/responses/ServerErrorResponse"
 
@@ -867,7 +885,7 @@ components:
             - updateAliases
         aliasesToAdd:
           type: array
-          description: The aliases to add
+          description: The aliases to add. An alias used by another version of the model is rejected
           nullable: true
           items:
             type: string

@@ -588,6 +588,46 @@ class TestModelCatalog(IntegrationTestEnv):
             {"k1": "v1", "k2": "v2"}, updated_model_version.properties()
         )
 
+    def test_update_model_version_aliases_held_by_another_version(self):
+        model_name = f"model_it_model{str(randint(0, 1000))}"
+        model_ident = NameIdentifier.of(self._schema_name, model_name)
+        model_catalog = self._catalog.as_model_catalog()
+        model_catalog.register_model(model_ident, "comment", {})
+        for alias in ("production", "candidate"):
+            model_catalog.link_model_version(
+                model_ident,
+                uri="uri",
+                aliases=[alias],
+                comment="comment",
+                properties={},
+            )
+
+        # Adding an alias held by version 0 is rejected, by version number and by alias.
+        add_alias = ModelVersionChange.update_aliases(["production"], [])
+        with self.assertRaises(ModelVersionAliasesAlreadyExistException):
+            model_catalog.alter_model_version(model_ident, 1, add_alias)
+        with self.assertRaises(ModelVersionAliasesAlreadyExistException):
+            model_catalog.alter_model_version_by_alias(
+                model_ident, "candidate", add_alias
+            )
+
+        # Neither version is changed by the rejected updates.
+        self.assertEqual(
+            ["production"], model_catalog.get_model_version(model_ident, 0).aliases()
+        )
+        self.assertEqual(
+            ["candidate"], model_catalog.get_model_version(model_ident, 1).aliases()
+        )
+
+        # The alias can be added after it is removed from version 0.
+        model_catalog.alter_model_version(
+            model_ident, 0, ModelVersionChange.update_aliases([], ["production"])
+        )
+        model_catalog.alter_model_version(model_ident, 1, add_alias)
+        moved = model_catalog.get_model_version_by_alias(model_ident, "production")
+        self.assertEqual(1, moved.version())
+        self.assertEqual([], model_catalog.get_model_version(model_ident, 0).aliases())
+
     def test_link_update_model_version_aliases_from_empty(self):
         # Regression test for https://github.com/apache/gravitino/issues/9727:
         # updating aliases on a model version that was linked without any aliases must not throw.

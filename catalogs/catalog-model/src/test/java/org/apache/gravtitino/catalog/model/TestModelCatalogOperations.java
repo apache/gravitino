@@ -1867,6 +1867,58 @@ public class TestModelCatalogOperations {
   }
 
   @Test
+  void testUpdateModelVersionAliasesHeldByAnotherVersion() {
+    String schemaName = randomSchemaName();
+    createSchema(schemaName);
+    NameIdentifier modelIdent =
+        NameIdentifierUtil.ofModel(METALAKE_NAME, CATALOG_NAME, schemaName, "model1");
+    ops.registerModel(
+        modelIdent,
+        "model comment",
+        StringIdentifier.newPropertiesWithId(StringIdentifier.fromId(idGenerator.nextId()), null));
+
+    String[][] aliases = {{"production"}, {"candidate"}};
+    for (String[] versionAliases : aliases) {
+      ops.linkModelVersion(
+          modelIdent,
+          ImmutableMap.of(ModelVersion.URI_NAME_UNKNOWN, "uri"),
+          versionAliases,
+          "comment",
+          StringIdentifier.newPropertiesWithId(
+              StringIdentifier.fromId(idGenerator.nextId()), null));
+    }
+
+    ModelVersionChange[] changes = {
+      ModelVersionChange.updateComment("must roll back"),
+      ModelVersionChange.updateAliases(new String[] {"production"}, new String[] {"candidate"})
+    };
+    ModelVersionAliasesAlreadyExistException byVersion =
+        Assertions.assertThrows(
+            ModelVersionAliasesAlreadyExistException.class,
+            () -> ops.alterModelVersion(modelIdent, 1, changes));
+    Assertions.assertTrue(byVersion.getMessage().contains("[production]"), byVersion.getMessage());
+    Assertions.assertInstanceOf(EntityAlreadyExistsException.class, byVersion.getCause());
+    Assertions.assertThrows(
+        ModelVersionAliasesAlreadyExistException.class,
+        () -> ops.alterModelVersion(modelIdent, "candidate", changes));
+
+    // Neither version is changed by the rejected updates.
+    for (int version = 0; version < aliases.length; version++) {
+      ModelVersion unchanged = ops.getModelVersion(modelIdent, version);
+      Assertions.assertArrayEquals(aliases[version], unchanged.aliases());
+      Assertions.assertEquals("comment", unchanged.comment());
+    }
+
+    // The alias can be added once the version that holds it gives it up.
+    ops.alterModelVersion(
+        modelIdent,
+        0,
+        ModelVersionChange.updateAliases(new String[] {}, new String[] {"production"}));
+    ops.alterModelVersion(modelIdent, 1, changes);
+    Assertions.assertEquals(1, ops.getModelVersion(modelIdent, "production").version());
+  }
+
+  @Test
   void testUpdateModelVersionWithPartialAliasChanges() {
     String schemaName = randomSchemaName();
     createSchema(schemaName);

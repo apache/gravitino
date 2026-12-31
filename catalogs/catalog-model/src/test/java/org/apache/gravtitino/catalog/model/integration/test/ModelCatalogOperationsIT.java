@@ -41,6 +41,7 @@ import org.apache.gravitino.exceptions.NoSuchModelVersionURINameException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.integration.test.util.BaseIT;
 import org.apache.gravitino.model.Model;
+import org.apache.gravitino.model.ModelCatalog;
 import org.apache.gravitino.model.ModelChange;
 import org.apache.gravitino.model.ModelVersion;
 import org.apache.gravitino.model.ModelVersionChange;
@@ -1078,6 +1079,43 @@ public class ModelCatalogOperationsIT extends BaseIT {
     Assertions.assertArrayEquals(newAliases, reloadedModelVersion.aliases());
     Assertions.assertEquals(modelVersion.comment(), reloadedModelVersion.comment());
     Assertions.assertEquals(modelVersion.properties(), reloadedModelVersion.properties());
+  }
+
+  @Test
+  void testUpdateModelVersionAliasesHeldByAnotherVersion() {
+    NameIdentifier modelIdent =
+        NameIdentifier.of(schemaName, RandomNameUtils.genRandomName("model1"));
+    ModelCatalog modelCatalog = gravitinoCatalog.asModelCatalog();
+    modelCatalog.registerModel(modelIdent, null, null);
+    modelCatalog.linkModelVersion(modelIdent, "uri0", new String[] {"production"}, "comment", null);
+    modelCatalog.linkModelVersion(modelIdent, "uri1", new String[] {"candidate"}, "comment", null);
+
+    // Adding an alias held by version 0 is rejected, by version number and by alias.
+    ModelVersionChange addAlias =
+        ModelVersionChange.updateAliases(new String[] {"production"}, new String[] {});
+    ModelVersionAliasesAlreadyExistException exception =
+        Assertions.assertThrows(
+            ModelVersionAliasesAlreadyExistException.class,
+            () -> modelCatalog.alterModelVersion(modelIdent, 1, addAlias));
+    Assertions.assertTrue(exception.getMessage().contains("[production]"), exception.getMessage());
+    Assertions.assertThrows(
+        ModelVersionAliasesAlreadyExistException.class,
+        () -> modelCatalog.alterModelVersion(modelIdent, "candidate", addAlias));
+
+    // Neither version is changed by the rejected updates.
+    Assertions.assertArrayEquals(
+        new String[] {"production"}, modelCatalog.getModelVersion(modelIdent, 0).aliases());
+    Assertions.assertArrayEquals(
+        new String[] {"candidate"}, modelCatalog.getModelVersion(modelIdent, 1).aliases());
+
+    // The alias can be added after it is removed from version 0.
+    modelCatalog.alterModelVersion(
+        modelIdent,
+        0,
+        ModelVersionChange.updateAliases(new String[] {}, new String[] {"production"}));
+    modelCatalog.alterModelVersion(modelIdent, 1, addAlias);
+    Assertions.assertEquals(1, modelCatalog.getModelVersion(modelIdent, "production").version());
+    Assertions.assertEquals(0, modelCatalog.getModelVersion(modelIdent, 0).aliases().length);
   }
 
   @Test

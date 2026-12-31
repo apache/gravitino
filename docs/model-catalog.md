@@ -50,7 +50,9 @@ is how a moving pointer such as `production` or `champion` is expressed: link a 
 the alias, and everything resolving by that alias picks up the new release without any code
 changing.
 
-An alias belongs to one version at a time within a model.
+An alias belongs to one version at a time within a model. To move it, remove it from the version that
+holds it, then add it to the new one. See
+[Alter a Version](./manage-model-metadata-using-gravitino.md#alter-a-version).
 
 ### Several URIs on One Version
 
