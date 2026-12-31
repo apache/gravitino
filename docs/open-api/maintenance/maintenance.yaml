@@ -34,7 +34,8 @@ paths:
         `table_snapshot_metrics` row and records `before_metrics_id` on the action keyed by
         `actionId` (injected at submit). `tableId` and `policyId` must match the soft-slot row.
         Optional query `finish=true` closes that soft slot (for example on snapshot drift / skip).
-        Continue / stop stays in the job. Soft-slot release without metrics uses POST .../finish.
+        Writes are refused with 404 when the bound job is `CANCELLING`, `CANCELLED`, or `FAILED`.
+        Soft-slot release without metrics uses POST .../finish.
       requestBody:
         required: true
         content:
@@ -72,7 +73,8 @@ paths:
         metrics. Use when the maintenance type does not sample metrics, or when metrics were
         already reported and only occupancy release remains. `tableId` and `policyId` must match
         the soft-slot row addressed by `actionId`. Iceberg snapshot ids live on the metrics rows,
-        not on this request.
+        not on this request. Finish is refused with 404 when the bound job is `CANCELLING`,
+        `CANCELLED`, or `FAILED`.
       requestBody:
         required: true
         content:
@@ -110,8 +112,9 @@ paths:
         Spark callback for an in-flight maintenance action at S1: inserts a
         `table_snapshot_metrics` row and records `after_metrics_id` on the action keyed by
         `actionId`. `tableId` and `policyId` must match the soft-slot row. Optional query
-        `finish=true` closes that soft slot. Continue / stop stays in the job. Soft-slot release
-        without metrics uses POST .../finish.
+        `finish=true` closes that soft slot. Writes are refused with 404 when the bound job is
+        `CANCELLING`, `CANCELLED`, or `FAILED`. Soft-slot release without metrics uses POST
+        .../finish.
       requestBody:
         required: true
         content:
@@ -207,14 +210,14 @@ components:
         "tableId": 10,
         "policyId": 20,
         "snapshotId": 9001,
-        "metricsJson": "{\"custom-data-file-mse\":1.5,\"custom-delete-file-number\":0,\"custom-avg-file-size\":1048576,\"custom-total-file-size\":3145728,\"custom-file-number\":3,\"custom-small-file-number\":3,\"custom-data-mse-ratio\":3.7}"
+        "metricsJson": "{\"custom-data-file-mse\":1.5,\"custom-delete-file-number\":0,\"custom-data-file-number\":3,\"custom-data-total-size\":3145728,\"custom-data-small-number\":3,\"custom-data-avg-size\":1048576,\"custom-rewrite-file-number\":3,\"custom-rewrite-total-size\":3145728,\"custom-avg-file-size\":1048576,\"custom-total-file-size\":3145728,\"custom-file-number\":3,\"custom-small-file-number\":3,\"custom-data-mse-ratio\":3.7}"
       }
     MaintenanceActionAfterMetricsRequest:
       value: {
         "tableId": 10,
         "policyId": 20,
         "snapshotId": 9002,
-        "metricsJson": "{\"custom-data-file-mse\":0.2,\"custom-delete-file-number\":0,\"custom-avg-file-size\":134217728,\"custom-total-file-size\":134217728,\"custom-file-number\":1,\"custom-small-file-number\":0,\"custom-data-mse-ratio\":0.49}"
+        "metricsJson": "{\"custom-data-file-mse\":0.2,\"custom-delete-file-number\":0,\"custom-data-file-number\":1,\"custom-data-total-size\":134217728,\"custom-data-small-number\":0,\"custom-data-avg-size\":134217728,\"custom-rewrite-file-number\":0,\"custom-rewrite-total-size\":0,\"custom-avg-file-size\":134217728,\"custom-total-file-size\":134217728,\"custom-file-number\":1,\"custom-small-file-number\":0,\"custom-data-mse-ratio\":0.49}"
       }
     MaintenanceActionFinishRequest:
       value: {
