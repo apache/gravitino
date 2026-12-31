@@ -77,8 +77,7 @@ class TestGravitinoSnapshotExpirationJobAdapter {
               config, context, adapter, IdentifierUtils.DEFAULT_SCHEMA_SEPARATOR);
       Assertions.assertEquals("spark_catalog", job.get("catalog_name"));
       Assertions.assertEquals("db.table", job.get("table_identifier"));
-      // olderThanDays=5 matches Iceberg default → omit so table properties can apply
-      Assertions.assertEquals("", job.get("older_than"));
+      Assertions.assertEquals("5", job.get("older_than"));
       Assertions.assertEquals("3", job.get("retain_last"));
       Assertions.assertEquals("true", job.get("stream_results"));
     }
@@ -87,8 +86,8 @@ class TestGravitinoSnapshotExpirationJobAdapter {
   @Test
   void defaultsFillOptionalPlaceholders() {
     Map<String, String> job = jobConf(context(Map.of()));
-    Assertions.assertEquals("", job.get("older_than"));
-    Assertions.assertEquals("", job.get("retain_last"));
+    Assertions.assertEquals("5", job.get("older_than"));
+    Assertions.assertEquals("1", job.get("retain_last"));
     Assertions.assertEquals("false", job.get("stream_results"));
     Assertions.assertEquals("1", jobConf(context(Map.of("olderThanDays", "1"))).get("older_than"));
   }

@@ -21,6 +21,7 @@ package org.apache.gravitino.maintenance.scheduler;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.google.common.base.Preconditions;
+import com.google.common.collect.ImmutableSet;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -29,10 +30,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nullable;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
@@ -47,6 +50,7 @@ import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobTemplates;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.rel.Table;
+import org.apache.gravitino.utils.HierarchicalSchemaUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -68,6 +72,28 @@ public final class MaintenanceJobSpecFactory {
   private static final Pattern MEMORY_VALUE =
       Pattern.compile("^(\\d+(?:\\.\\d+)?)\\s*([kmgt]?i?b?)$", Pattern.CASE_INSENSITIVE);
 
+  /**
+   * Spark resource keys and the matching jobOptions placeholders. Only these keys may differ when
+   * sharing a Spark job; merge keeps the larger magnitude.
+   */
+  private static final Set<String> RESOURCE_KEYS =
+      ImmutableSet.of(
+          IcebergSparkConfigUtils.SPARK_EXECUTOR_MEMORY_KEY,
+          IcebergSparkConfigUtils.SPARK_EXECUTOR_CORES_KEY,
+          IcebergSparkConfigUtils.SPARK_EXECUTOR_INSTANCES_KEY,
+          IcebergSparkConfigUtils.SPARK_DRIVER_MEMORY_KEY,
+          IcebergSparkConfigUtils.PLACEHOLDER_SPARK_EXECUTOR_MEMORY,
+          IcebergSparkConfigUtils.PLACEHOLDER_SPARK_EXECUTOR_CORES,
+          IcebergSparkConfigUtils.PLACEHOLDER_SPARK_EXECUTOR_INSTANCES,
+          IcebergSparkConfigUtils.PLACEHOLDER_SPARK_DRIVER_MEMORY);
+
+  private static final Set<String> MEMORY_RESOURCE_KEYS =
+      ImmutableSet.of(
+          IcebergSparkConfigUtils.SPARK_EXECUTOR_MEMORY_KEY,
+          IcebergSparkConfigUtils.SPARK_DRIVER_MEMORY_KEY,
+          IcebergSparkConfigUtils.PLACEHOLDER_SPARK_EXECUTOR_MEMORY,
+          IcebergSparkConfigUtils.PLACEHOLDER_SPARK_DRIVER_MEMORY);
+
   private final Config gravitinoConfig;
   private final MaintenanceJobConfBuilder jobConfBuilder;
 
@@ -82,7 +108,8 @@ public final class MaintenanceJobSpecFactory {
   /**
    * Cron schedule-time spec. Each {@link TableCandidate} may carry its own policy list; every
    * (table, policy) pair becomes one {@link Task}. Shared {@code updater_options} come from the
-   * first policy encountered; {@code spark_conf} max-merges across all policies.
+   * first policy encountered; {@code spark_conf} merges only when non-resource keys match, and
+   * resource keys take the larger value.
    *
    * <p>All tables must share the same Spark catalog name so catalog-scoped {@code spark_conf} keys
    * stay correct for every member of a batch.
@@ -96,8 +123,9 @@ public final class MaintenanceJobSpecFactory {
 
   /**
    * Commit schedule-time spec. Same shape as {@link #forCron}: typically one {@link TableCandidate}
-   * whose {@code policies} are the onCommit chain. Caller filters cooldown and checks auth before
-   * this. Each task carries the effective {@code minIntervalMs} for submit-time cooldown.
+   * whose {@code policies} are the onCommit chain. Caller filters cooldown and checks auth and
+   * {@code spark_conf} compatibility before this. Each task carries the effective {@code
+   * minIntervalMs} for submit-time cooldown.
    *
    * @param tables table + policies units
    * @return spec with one task per (table, policy)
@@ -203,14 +231,12 @@ public final class MaintenanceJobSpecFactory {
         "identifier must be metalake.catalog.schema…table: %s",
         identifier);
     StringBuilder sparkTable = new StringBuilder();
+    String separator = HierarchicalSchemaUtil.schemaSeparator();
     for (int i = 2; i < namespace.length(); i++) {
       String level = namespace.level(i);
       Preconditions.checkArgument(
           level != null && !level.isBlank(), "blank namespace on %s", identifier);
-      if (sparkTable.length() > 0) {
-        sparkTable.append('.');
-      }
-      sparkTable.append(level);
+      appendSparkNamespaceLevels(sparkTable, level, separator);
     }
     Preconditions.checkArgument(
         !identifier.name().isBlank(), "table name must not be blank: %s", identifier);
@@ -219,6 +245,78 @@ public final class MaintenanceJobSpecFactory {
     }
     sparkTable.append(identifier.name());
     return sparkTable.toString();
+  }
+
+  /**
+   * Spark {@code schema.table} from a Gravitino {@code catalog.schema.table} metadata name. Nested
+   * schemas keep {@code gravitino.schema.separator} in {@code fullName}; Spark needs {@code .}.
+   *
+   * @param catalogAndSchemaAndTable {@code catalog.schema.table}
+   * @return Spark table identifier
+   */
+  public static String sparkTableIdentifierFromFullName(String catalogAndSchemaAndTable) {
+    Preconditions.checkArgument(
+        catalogAndSchemaAndTable != null && !catalogAndSchemaAndTable.isBlank(),
+        "table full name must not be blank");
+    int firstDot = catalogAndSchemaAndTable.indexOf('.');
+    Preconditions.checkArgument(
+        firstDot > 0 && firstDot < catalogAndSchemaAndTable.length() - 1,
+        "table full name must be catalog.schema.table: %s",
+        catalogAndSchemaAndTable);
+    return sparkTableIdentifierFromSchemaDotTable(catalogAndSchemaAndTable.substring(firstDot + 1));
+  }
+
+  static String sparkTableIdentifierFromSchemaDotTable(String schemaDotTable) {
+    int lastDot = schemaDotTable.lastIndexOf('.');
+    Preconditions.checkArgument(
+        lastDot > 0 && lastDot < schemaDotTable.length() - 1,
+        "table identifier must be schema.table: %s",
+        schemaDotTable);
+    StringBuilder sparkTable = new StringBuilder();
+    appendSparkNamespaceLevels(
+        sparkTable, schemaDotTable.substring(0, lastDot), HierarchicalSchemaUtil.schemaSeparator());
+    sparkTable.append('.').append(schemaDotTable.substring(lastDot + 1));
+    return sparkTable.toString();
+  }
+
+  private static void appendSparkNamespaceLevels(
+      StringBuilder sparkTable, String schemaLevel, String separator) {
+    Preconditions.checkArgument(
+        separator != null && !separator.isBlank(), "schema separator must not be blank");
+    String[] segments = schemaLevel.split(Pattern.quote(separator), -1);
+    for (String segment : segments) {
+      Preconditions.checkArgument(
+          segment != null && !segment.isBlank(),
+          "hierarchical schema '%s' contains an empty segment",
+          schemaLevel);
+      if (sparkTable.length() > 0) {
+        sparkTable.append('.');
+      }
+      sparkTable.append(segment);
+    }
+  }
+
+  /**
+   * Whether every policy builds a {@code spark_conf} that can share one Spark job.
+   *
+   * @param policies policies that would share one maintenance job
+   * @param catalogName Spark catalog alias used when building {@code spark_conf}
+   * @return true when non-resource {@code spark_conf} keys and values match
+   */
+  public boolean hasCompatibleSparkConf(List<PolicyEntity> policies, String catalogName) {
+    Preconditions.checkNotNull(policies, "policies");
+    Preconditions.checkArgument(StringUtils.isNotBlank(catalogName), "catalogName is blank");
+    if (policies.size() <= 1) {
+      return true;
+    }
+    String baseline = jobConfBuilder.build(policies.get(0), catalogName).sparkConf();
+    for (int i = 1; i < policies.size(); i++) {
+      if (!compatibleSparkConf(
+          baseline, jobConfBuilder.build(policies.get(i), catalogName).sparkConf())) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -372,17 +470,39 @@ public final class MaintenanceJobSpecFactory {
   }
 
   /**
-   * Merges nested {@code spark_conf} JSON into {@code into}: max resource-shaped values, otherwise
-   * first-wins {@code putIfAbsent}. Used by commit-chain build and cron snapshot-expiry merge.
+   * Returns whether two {@code spark_conf} maps can share one Spark job.
    *
-   * @param into mutable flat spark conf map
+   * <p>Resource keys {@code spark.executor.memory}, {@code spark.executor.cores}, {@code
+   * spark.executor.instances}, and {@code spark.driver.memory} may differ. Every other key must be
+   * present on both sides with the same value. An extra non-resource key on either side, or the
+   * same non-resource key with different values, is incompatible.
+   *
+   * @param leftJson left {@code spark_conf} JSON, or null/blank
+   * @param rightJson right {@code spark_conf} JSON, or null/blank
+   * @return true when the non-resource keys and values match
+   */
+  public static boolean compatibleSparkConf(@Nullable String leftJson, @Nullable String rightJson) {
+    return nonResourceSparkConf(parseSparkConf(leftJson))
+        .equals(nonResourceSparkConf(parseSparkConf(rightJson)));
+  }
+
+  /**
+   * Merges nested {@code spark_conf} JSON into an already initialized {@code into}: max
+   * resource-shaped values. Non-resource keys must already match, including when {@code into} is
+   * empty; otherwise this method throws. Used by commit-chain build and cron snapshot-expiry merge.
+   *
+   * @param into mutable flat spark conf map that already holds the baseline
    * @param fromJson candidate {@code spark_conf} JSON, or null/blank
+   * @throws IllegalArgumentException if non-resource keys or values differ
    */
   public static void mergeSparkConfMaps(Map<String, String> into, @Nullable String fromJson) {
-    if (fromJson == null || fromJson.trim().isEmpty()) {
+    Map<String, String> later = parseSparkConf(fromJson);
+    Preconditions.checkArgument(
+        nonResourceSparkConf(into).equals(nonResourceSparkConf(later)),
+        "spark_conf non-resource keys must match to merge");
+    if (later.isEmpty()) {
       return;
     }
-    Map<String, String> later = IcebergSparkConfigUtils.parseFlatJsonMap(fromJson, "spark_conf");
     mergeResourceKeys(into, later);
     for (Map.Entry<String, String> entry : later.entrySet()) {
       into.putIfAbsent(entry.getKey(), entry.getValue());
@@ -390,17 +510,24 @@ public final class MaintenanceJobSpecFactory {
   }
 
   /**
-   * Merges several schedule-time {@code spark_conf} JSON strings. Resource-shaped keys (memory /
-   * cores / instances) take the larger magnitude; other keys are first-wins.
+   * Merges several schedule-time {@code spark_conf} JSON strings. Resource keys take the larger
+   * magnitude. Non-resource keys must match on every input.
    *
-   * @param sparkConfJsons ordered {@code spark_conf} JSON strings (earlier wins non-resource keys)
+   * @param sparkConfJsons ordered {@code spark_conf} JSON strings
    * @return merged JSON, or null when empty
+   * @throws IllegalArgumentException if non-resource keys or values differ
    */
   @Nullable
   public static String mergeSparkConfJson(String... sparkConfJsons) {
     Map<String, String> merged = new LinkedHashMap<>();
+    boolean initialized = false;
     if (sparkConfJsons != null) {
       for (String sparkConfJson : sparkConfJsons) {
+        if (!initialized) {
+          merged.putAll(parseSparkConf(sparkConfJson));
+          initialized = true;
+          continue;
+        }
         mergeSparkConfMaps(merged, sparkConfJson);
       }
     }
@@ -513,13 +640,35 @@ public final class MaintenanceJobSpecFactory {
     }
   }
 
+  private static Map<String, String> parseSparkConf(@Nullable String sparkConfJson) {
+    if (sparkConfJson == null || sparkConfJson.trim().isEmpty()) {
+      return Map.of();
+    }
+    return IcebergSparkConfigUtils.parseFlatJsonMap(sparkConfJson, "spark_conf");
+  }
+
+  private static Map<String, String> nonResourceSparkConf(Map<String, String> sparkConf) {
+    Map<String, String> filtered = new TreeMap<>();
+    if (sparkConf == null) {
+      return filtered;
+    }
+    for (Map.Entry<String, String> entry : sparkConf.entrySet()) {
+      String key = entry.getKey();
+      String value = entry.getValue();
+      if (key == null || value == null || isResourceKey(key)) {
+        continue;
+      }
+      filtered.put(key, value);
+    }
+    return filtered;
+  }
+
   private static boolean isResourceKey(String key) {
-    String lower = key.toLowerCase(Locale.ROOT);
-    return lower.contains("memory") || lower.contains("cores") || lower.contains("instances");
+    return RESOURCE_KEYS.contains(key);
   }
 
   private static Optional<Long> resourceMagnitude(String key, String value) {
-    if (key.toLowerCase(Locale.ROOT).contains("memory")) {
+    if (MEMORY_RESOURCE_KEYS.contains(key)) {
       return parseMemoryBytes(value);
     }
     return leadingLong(value);
@@ -612,14 +761,23 @@ public final class MaintenanceJobSpecFactory {
     }
   }
 
+  /**
+   * Gravitino table identifier from a Spark {@code schema.table}. Spark joins nested schema levels
+   * with {@code .}; Gravitino keeps them in one schema name joined with {@code
+   * gravitino.schema.separator}.
+   */
   private static NameIdentifier tableIdent(
       String metalake, String catalogName, String tableIdentifier) {
-    String[] tableParts = tableIdentifier.split("\\.", -1);
-    String[] names = new String[2 + tableParts.length];
-    names[0] = metalake;
-    names[1] = catalogName;
-    System.arraycopy(tableParts, 0, names, 2, tableParts.length);
-    return NameIdentifier.of(names);
+    int lastDot = tableIdentifier.lastIndexOf('.');
+    Preconditions.checkArgument(
+        lastDot > 0 && lastDot < tableIdentifier.length() - 1,
+        "table identifier must be schema.table: %s",
+        tableIdentifier);
+    String schema =
+        tableIdentifier
+            .substring(0, lastDot)
+            .replace(".", HierarchicalSchemaUtil.schemaSeparator());
+    return NameIdentifier.of(metalake, catalogName, schema, tableIdentifier.substring(lastDot + 1));
   }
 
   private static Optional<Long> leadingLong(String value) {
