@@ -219,7 +219,10 @@ public class IcebergExpireSnapshotsJob implements BuiltInJob, IcebergMaintenance
       String catalogName,
       String tableIdentifier,
       Map<String, String> argsByName) {
-    long snapshotId = IcebergJobUtils.requireCurrentSnapshotId(spark, catalogName, tableIdentifier);
+    Long snapshotId = IcebergJobUtils.currentSnapshotId(spark, catalogName, tableIdentifier);
+    if (snapshotId == null) {
+      return TableSnapshotMetrics.of(null, Collections.emptyMap());
+    }
     preExpireData = collectTableData(spark, catalogName, tableIdentifier);
     Map<String, Object> metrics = new HashMap<>();
     metrics.put(
@@ -238,7 +241,7 @@ public class IcebergExpireSnapshotsJob implements BuiltInJob, IcebergMaintenance
       String catalogName,
       String tableIdentifier,
       Map<String, String> argsByName,
-      @Nullable TableSnapshotMetrics before) {
+      @Nullable TableSnapshotMetrics beforeMetrics) {
     List<Row> results =
         execute(
             spark,
@@ -267,7 +270,7 @@ public class IcebergExpireSnapshotsJob implements BuiltInJob, IcebergMaintenance
         IcebergSnapshotExpirationContent.EXPIRED_FILE_SIZE_METRIC,
         bytesReclaimed(beforeData.fileSizesByPath(), after.fileSizesByPath()));
     return TableSnapshotMetrics.of(
-        IcebergJobUtils.currentSnapshotIdOrEmpty(spark, catalogName, tableIdentifier), metrics);
+        IcebergJobUtils.requireCurrentSnapshotId(spark, catalogName, tableIdentifier), metrics);
   }
 
   /**

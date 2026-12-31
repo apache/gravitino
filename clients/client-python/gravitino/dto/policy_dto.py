@@ -165,6 +165,7 @@ class ExecutionPeersDTO:
         """Assembles the execution peers into a PolicyExecutionSpec."""
         return PolicyExecutionSpec.of(
             self._time_trigger,
+            self._time_zone,
             self._commit_trigger,
             self._min_interval_ms,
             self._job_options,
@@ -173,6 +174,9 @@ class ExecutionPeersDTO:
 
     def time_trigger(self) -> str | None:
         return self._time_trigger
+
+    def time_zone(self) -> str | None:
+        return self._time_zone
 
     def commit_trigger(self) -> bool | None:
         return self._commit_trigger
@@ -239,8 +243,11 @@ class IcebergCompactionContentDTO(
     """Data transfer object for the content of an Iceberg data-compaction
     policy."""
 
-    _min_data_file_mse: int | None = field(
-        default=None, metadata=config(field_name="minDataFileMse")
+    _target_file_size_bytes: int | None = field(
+        default=None, metadata=config(field_name="targetFileSizeBytes")
+    )
+    _tolerance: float | None = field(
+        default=None, metadata=config(field_name="tolerance")
     )
     _min_delete_file_number: int | None = field(
         default=None, metadata=config(field_name="minDeleteFileNumber")
@@ -266,6 +273,7 @@ class IcebergCompactionContentDTO(
     _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
+    _time_zone: str | None = field(default=None, metadata=config(field_name="timeZone"))
     _commit_trigger: bool | None = field(
         default=None, metadata=config(field_name="commitTrigger")
     )
@@ -279,11 +287,18 @@ class IcebergCompactionContentDTO(
         default=None, metadata=config(field_name="updaterOptions")
     )
 
-    def min_data_file_mse(self) -> int:
+    def target_file_size_bytes(self) -> int:
         return (
-            self._min_data_file_mse
-            if self._min_data_file_mse is not None
-            else IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE
+            self._target_file_size_bytes
+            if self._target_file_size_bytes is not None
+            else IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES
+        )
+
+    def tolerance(self) -> float:
+        return (
+            self._tolerance
+            if self._tolerance is not None
+            else IcebergDataCompactionContent.DEFAULT_TOLERANCE
         )
 
     def min_delete_file_number(self) -> int:
@@ -356,7 +371,6 @@ class IcebergCompactionContentDTO(
 
     def to_domain_content(self) -> IcebergDataCompactionContent:
         return IcebergDataCompactionContent(
-            self.min_data_file_mse(),
             self.min_delete_file_number(),
             self.data_file_mse_weight(),
             self.delete_file_number_weight(),
@@ -365,6 +379,8 @@ class IcebergCompactionContentDTO(
             self.sort_order(),
             self.rewrite_options(),
             self.execution_spec(),
+            self._target_file_size_bytes,
+            self._tolerance,
         )
 
 
@@ -388,6 +404,7 @@ class IcebergOrphanFileRemovalContentDTO(
     _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
+    _time_zone: str | None = field(default=None, metadata=config(field_name="timeZone"))
     _commit_trigger: bool | None = field(
         default=None, metadata=config(field_name="commitTrigger")
     )
@@ -461,19 +478,19 @@ class IcebergRewriteManifestsContentDTO(
     PolicyContentDTO, ExecutionPeersDTO
 ):  # pylint: disable=too-many-instance-attributes
     """Data transfer object for the content of an Iceberg rewrite-manifests
-    policy. Note that the threshold fields use snake_case wire names, unlike
-    the camelCase execution peer fields."""
+    policy."""
 
     _manifest_count_threshold: int | None = field(
-        default=None, metadata=config(field_name="manifest_count_threshold")
+        default=None, metadata=config(field_name="manifestCountThreshold")
     )
-    _spec_id: int | None = field(default=None, metadata=config(field_name="spec_id"))
+    _spec_id: int | None = field(default=None, metadata=config(field_name="specId"))
     _use_caching: bool | None = field(
-        default=None, metadata=config(field_name="use_caching")
+        default=None, metadata=config(field_name="useCaching")
     )
     _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
+    _time_zone: str | None = field(default=None, metadata=config(field_name="timeZone"))
     _commit_trigger: bool | None = field(
         default=None, metadata=config(field_name="commitTrigger")
     )
@@ -553,6 +570,7 @@ class IcebergSnapshotExpirationContentDTO(
     _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
+    _time_zone: str | None = field(default=None, metadata=config(field_name="timeZone"))
     _commit_trigger: bool | None = field(
         default=None, metadata=config(field_name="commitTrigger")
     )
