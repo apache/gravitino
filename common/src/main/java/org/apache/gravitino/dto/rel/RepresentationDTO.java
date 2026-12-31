@@ -67,6 +67,7 @@ public abstract class RepresentationDTO implements Representation {
       return SQLRepresentationDTO.builder()
           .withDialect(sqlRepresentation.dialect())
           .withSql(sqlRepresentation.sql())
+          .withExpandedSql(sqlRepresentation.expandedSql())
           .build();
     }
     throw new IllegalArgumentException(

@@ -19,6 +19,8 @@
 package org.apache.gravitino.dto.requests;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.Map;
 import org.apache.gravitino.dto.rel.ColumnDTO;
 import org.apache.gravitino.dto.rel.RepresentationDTO;
@@ -28,6 +30,42 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 public class TestViewCreateRequest {
+
+  @Test
+  void testCreateOmitsExpandedSql() throws JsonProcessingException {
+    SQLRepresentationDTO hive =
+        SQLRepresentationDTO.builder()
+            .withDialect("hive")
+            .withSql("SELECT id FROM src")
+            .withExpandedSql("SELECT id FROM db.src")
+            .build();
+    RepresentationDTO[] reps = {hive};
+    ViewCreateRequest request = ViewCreateRequest.builder().name("v").representations(reps).build();
+    String json = JsonUtils.objectMapper().writeValueAsString(request);
+    JsonNode body = JsonUtils.objectMapper().readTree(json);
+    JsonNode sql = body.at("/representations/0");
+    Assertions.assertEquals("sql", sql.path("type").asText());
+    Assertions.assertEquals("hive", sql.path("dialect").asText());
+    Assertions.assertEquals(hive.sql(), sql.path("sql").asText());
+    Assertions.assertFalse(sql.has("expandedSql"));
+    Assertions.assertSame(hive, reps[0]);
+    Assertions.assertEquals("SELECT id FROM db.src", hive.expandedSql());
+    // Ignore the read-only field even when a client sends a full view representation.
+    ((ObjectNode) sql).put("expandedSql", hive.expandedSql());
+    ViewCreateRequest parsed = JsonUtils.objectMapper().treeToValue(body, ViewCreateRequest.class);
+    Assertions.assertEquals(request, parsed);
+  }
+
+  @Test
+  void testIgnoringExpandedSqlDoesNotRepairInvalidType() throws JsonProcessingException {
+    String json =
+        "{\"name\":\"v\",\"representations\":[{\"type\":\"invalid\",\"dialect\":\"hive\","
+            + "\"sql\":\"SELECT id FROM src\",\"expandedSql\":\"SELECT id FROM db.src\"}]}";
+    ViewCreateRequest request = JsonUtils.objectMapper().readValue(json, ViewCreateRequest.class);
+    IllegalArgumentException error =
+        Assertions.assertThrows(IllegalArgumentException.class, request::validate);
+    Assertions.assertEquals("\"type\" must be \"sql\"", error.getMessage());
+  }
 
   @Test
   public void testViewCreateRequestSerDeAndValidate() throws JsonProcessingException {

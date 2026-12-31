@@ -80,7 +80,7 @@ The Lance REST service provides comprehensive support for namespace management a
 | TableExists       | Check whether a table exists                                              | POST        | `/lance/v1/table/{id}/exists`         |
 | RegisterTable     | Register an existing Lance table to a namespace                           | POST        | `/lance/v1/table/{id}/register`       |
 | DeregisterTable   | Unregister a table from a namespace (metadata only, data remains)         | POST        | `/lance/v1/table/{id}/deregister`     |
-| DeclareTable      | Declare a table and store the metadata without touching lance table data. | POST        | `/lance/v1/table/{id}/declare`        |
+| DeclareTable      | Check the location and declare a table without writing a Lance dataset    | POST        | `/lance/v1/table/{id}/declare`        |
 
 More details, refer to the [Lance REST API specification](https://lance.org/format/catalog/rest/)
 
@@ -106,6 +106,15 @@ canonical form.
 - Use `DropTable` explicitly to delete a table's data; namespace deletion is not a storage purge
 
 #### Table Operations
+
+Before `DeclareTable` stores catalog metadata, the server's Lance session performs a read-only
+check for a dataset at the target location. The server needs read access through the configured
+storage options even if the client can access the location with its own credentials. If the
+server cannot verify that the dataset is absent, the declaration fails.
+
+If a Lance dataset already exists, `DeclareTable` returns HTTP 409 (Conflict). Use `RegisterTable`
+to register that dataset, or choose a new location. A successful declaration creates only
+catalog metadata. It does not create the directory or write a dataset.
 
 **RegisterTable vs CreateTable**:
 - **RegisterTable**: Links existing Lance datasets into Gravitino catalog without data movement
@@ -160,7 +169,7 @@ To enable the Lance REST service within Gravitino server, configure the followin
 | `gravitino.lance-rest.classpath`              | Classpath for Lance REST service, relative to Gravitino home directory                                                                                                                                   | lance-rest-server/libs  | Yes      |
 | `gravitino.lance-rest.httpPort`               | Port number for Lance REST service                                                                                                                                                                       | 9101                    | No       |
 | `gravitino.lance-rest.host`                   | Hostname for Lance REST service                                                                                                                                                                          | 0.0.0.0                 | No       |
-| `gravitino.lance-rest.includeErrorStackTrace` | Whether eligible backend errors include stack traces in `detail`; request/validation errors always omit them. Set this to `false` in new deployments                                                     | true                    | No       |
+| `gravitino.lance-rest.includeErrorStackTrace` | Whether backend Java stack traces can appear in HTTP `5xx` error details. HTTP `4xx` responses omit them. Set this to `false` in new deployments.                                                        | true                    | No       |
 | `gravitino.lance-rest.trustedProxies`         | Comma-separated IP addresses or CIDR blocks of reverse proxies whose `X-Forwarded-For` is trusted for audit client addresses                                                                             | (none)                  | No       |
 | `gravitino.lance-rest.requestHeaderAllowlist` | Comma-separated HTTP header names to capture in request MDC and audit events; sensitive names are rejected. See [request correlation headers](./gravitino-server-config.md#request-correlation-headers). | (none)                  | No       |
 | `gravitino.lance-rest.namespace-backend`      | Namespace metadata backend (currently only `gravitino` is supported)                                                                                                                                     | gravitino               | Yes      |
@@ -216,7 +225,7 @@ Configure the service by editing `{GRAVITINO_HOME}/conf/gravitino-lance-rest-ser
 | `gravitino.lance-rest.gravitino-metalake`       | Gravitino metalake name                                                                                                                                                                                  | (none)                   | Yes        |
 | `gravitino.lance-rest.httpPort`                 | Service port number                                                                                                                                                                                      | 9101                     | No         |
 | `gravitino.lance-rest.host`                     | Service hostname                                                                                                                                                                                         | 0.0.0.0                  | No         |
-| `gravitino.lance-rest.includeErrorStackTrace`   | Whether eligible backend errors include stack traces; request/validation errors always omit them                                                                                                         | true                     | No         |
+| `gravitino.lance-rest.includeErrorStackTrace`   | Whether backend Java stack traces can appear in HTTP `5xx` error details. HTTP `4xx` responses omit them.                                                                                                | true                     | No         |
 | `gravitino.lance-rest.metrics.enabled`          | Enable standalone metrics endpoints                                                                                                                                                                      | false                    | No         |
 | `gravitino.lance-rest.trustedProxies`           | Reverse proxies trusted for X-Forwarded-For                                                                                                                                                              | (none)                   | No         |
 | `gravitino.lance-rest.requestHeaderAllowlist`   | Comma-separated HTTP header names to capture in request MDC and audit events; sensitive names are rejected. See [request correlation headers](./gravitino-server-config.md#request-correlation-headers). | (none)                   | No         |
@@ -321,10 +330,17 @@ URL encoded:        lance_catalog%24schema%24table01
 
 ## Error responses
 
-Malformed requests and backend validation errors return HTTP `400` without stack traces in `detail`,
-regardless of `gravitino.lance-rest.includeErrorStackTrace`. Details explicitly supplied by a backend
-Lance exception are preserved. Expected backend client errors are logged at INFO; server failures
-are logged at ERROR with the original exception for diagnosis.
+Lance REST omits Java stack traces from HTTP `4xx` responses regardless of
+`gravitino.lance-rest.includeErrorStackTrace`. For HTTP `5xx` responses, a backend Java stack trace
+in `detail` is returned only when this setting is enabled. Ordinary backend validation details are
+preserved. Expected client errors are logged at INFO. Server failures are logged at ERROR with the
+original exception for diagnosis.
+
+Malformed requests and validation errors return HTTP `400` (`InvalidInput`). Before changing columns
+on a declared table, write the dataset to initialize its schema. Attempting to change columns before
+the first write returns HTTP `400`. Listing tables in a disabled catalog returns HTTP `409`. If
+multiple clients concurrently create the same namespace in `create` mode, duplicate requests return
+HTTP `409` (`NamespaceAlreadyExists`).
 
 Unrecognized or unimplemented routes under the Lance REST servlet return HTTP `406` with Lance
 error code `0` (`Unsupported`), allowing clients to select a fallback. The error identifies the HTTP

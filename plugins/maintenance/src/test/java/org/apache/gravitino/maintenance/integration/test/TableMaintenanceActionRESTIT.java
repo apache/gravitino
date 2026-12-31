@@ -43,6 +43,7 @@ import org.apache.gravitino.integration.test.util.BaseIT;
 import org.apache.gravitino.integration.test.util.ITUtils;
 import org.apache.gravitino.maintenance.TableMaintenanceConfig;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
+import org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils;
 import org.apache.gravitino.maintenance.storage.mapper.provider.MaintenanceMapperPackageProvider;
 import org.apache.gravitino.maintenance.storage.po.TableMaintenanceActionPO;
 import org.apache.gravitino.maintenance.storage.service.TableMaintenanceActionMetaService;
@@ -129,6 +130,7 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
     long tableId = seedTableUnderMetalake(metalake);
     long policyId = RandomIdGenerator.INSTANCE.nextId();
     long jobId = 88001L;
+    TableMaintenanceActionTestUtils.insertJobRun(jobId, "STARTED");
 
     TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
     OccupancyClaim claim =
@@ -136,6 +138,7 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
             .tryAcquireInFlight(
                 tableId,
                 policyId,
+                "system_iceberg_compaction",
                 TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10).claimTimeoutMs())
             .orElseThrow();
     assertNotNull(claim);
@@ -154,6 +157,7 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
     TableMaintenanceActionPO afterBefore = actions.getById(actionId);
     assertNotNull(afterBefore);
     assertEquals(jobId, afterBefore.jobId());
+    assertEquals("system_iceberg_compaction", afterBefore.policyType());
     assertNotNull(afterBefore.beforeMetricsId());
     assertEquals(0L, afterBefore.finishedAt());
     assertEquals(
@@ -161,6 +165,11 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
         TableSnapshotMetricsMetaService.getInstance()
             .getMetrics(afterBefore.beforeMetricsId())
             .metricsValue());
+    assertEquals(
+        "system_iceberg_compaction",
+        TableSnapshotMetricsMetaService.getInstance()
+            .getMetrics(afterBefore.beforeMetricsId())
+            .policyType());
     assertEquals(
         100L,
         TableSnapshotMetricsMetaService.getInstance()
@@ -187,10 +196,56 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
             .getMetrics(finished.afterMetricsId())
             .metricsValue());
     assertEquals(
+        "system_iceberg_compaction",
+        TableSnapshotMetricsMetaService.getInstance()
+            .getMetrics(finished.afterMetricsId())
+            .policyType());
+    assertEquals(
         200L,
         TableSnapshotMetricsMetaService.getInstance()
             .getMetrics(finished.afterMetricsId())
             .snapshotId());
+  }
+
+  @Test
+  void testCancellingJobRefusesMetricsAndFinish() throws Exception {
+    assumeTrue(
+        ITUtils.EMBEDDED_TEST_MODE.equals(testMode),
+        "Happy-path seeds table_maintenance_action via MetaService in the server JVM");
+
+    long tableId = seedTableUnderMetalake(metalake);
+    long policyId = RandomIdGenerator.INSTANCE.nextId();
+    long jobId = 88002L;
+    TableMaintenanceActionTestUtils.insertJobRun(jobId, "STARTED");
+
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    OccupancyClaim claim =
+        actions
+            .tryAcquireInFlight(
+                tableId,
+                policyId,
+                "system_iceberg_compaction",
+                TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10).claimTimeoutMs())
+            .orElseThrow();
+    actions.bindJobId(claim, jobId);
+    long actionId = claim.actionId();
+
+    TableMaintenanceActionTestUtils.setJobRunStatus(jobId, "CANCELLING");
+
+    String beforeBody =
+        "{\"tableId\":"
+            + tableId
+            + ",\"policyId\":"
+            + policyId
+            + ",\"snapshotId\":100,\"metricsJson\":\"{\\\"mse\\\":1}\"}";
+    HttpResponse<String> before = postJson(actionPath(actionId, "metrics/before"), beforeBody);
+    assertEquals(404, before.statusCode(), before.body());
+    assertTrue(actions.getById(actionId).beforeMetricsId() == null);
+
+    String finishBody = "{\"tableId\":" + tableId + ",\"policyId\":" + policyId + "}";
+    HttpResponse<String> finish = postJson(actionPath(actionId, "finish"), finishBody);
+    assertEquals(404, finish.statusCode(), finish.body());
+    assertEquals(0L, actions.getById(actionId).finishedAt());
   }
 
   private static String actionPath(long actionId, String suffix) {

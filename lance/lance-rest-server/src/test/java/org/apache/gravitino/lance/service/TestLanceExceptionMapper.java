@@ -35,9 +35,14 @@ import javax.ws.rs.core.Application;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
 import javax.ws.rs.ext.ReaderInterceptorContext;
+import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
+import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.ForbiddenException;
+import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
+import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
+import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.exceptions.UnauthorizedException;
 import org.apache.gravitino.rest.RESTUtils;
 import org.apache.logging.log4j.Level;
@@ -218,6 +223,51 @@ public class TestLanceExceptionMapper extends JerseyTest {
   @Test
   public void testBackendUnauthorized() {
     assertAuthenticationError(new UnauthorizedException("Invalid credentials"), 401);
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testClientErrorsDoNotGenerateStackTraces(boolean include) {
+    try {
+      LanceExceptionMapper.setIncludeErrorStackTrace(include);
+      assertClientError(
+          new CatalogAlreadyExistsException("duplicate"), 409, ErrorCode.NAMESPACE_ALREADY_EXISTS);
+      assertClientError(
+          new SchemaAlreadyExistsException("duplicate"), 409, ErrorCode.NAMESPACE_ALREADY_EXISTS);
+      assertClientError(
+          new CatalogNotInUseException("disabled"), 409, ErrorCode.CONCURRENT_MODIFICATION);
+      assertClientError(new NoSuchSchemaException("missing"), 404, ErrorCode.NAMESPACE_NOT_FOUND);
+      assertClientError(
+          new java.lang.UnsupportedOperationException("unsupported"), 406, ErrorCode.UNSUPPORTED);
+      assertClientError(new NoSuchTableException("missing"), 404, ErrorCode.TABLE_NOT_FOUND);
+      assertClientError(
+          new TableAlreadyExistsException("duplicate"), 409, ErrorCode.TABLE_ALREADY_EXISTS);
+      assertClientError(
+          new OptimisticLockException("conflict"), 409, ErrorCode.CONCURRENT_MODIFICATION);
+    } finally {
+      LanceExceptionMapper.setIncludeErrorStackTrace(true);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testBackendJavaStackOnlyAllowedForServerDiagnostics(boolean include) {
+    String trace =
+        "java.lang.IllegalStateException: failure\n\tat example.Backend.read(Backend.java:10)";
+    LanceExceptionMapper.setIncludeErrorStackTrace(include);
+    try (Response response =
+        LanceExceptionMapper.toRESTResponse(
+            "table", new InternalException("failure", trace, "table"))) {
+      Assertions.assertEquals(500, response.getStatus());
+      Assertions.assertEquals(
+          include ? trace : "", ((ErrorResponse) response.getEntity()).getDetail());
+      assertClientError(
+          new InvalidInputException("invalid", trace, "catalog.schema"),
+          400,
+          ErrorCode.INVALID_INPUT);
+    } finally {
+      LanceExceptionMapper.setIncludeErrorStackTrace(true);
+    }
   }
 
   /** Verifies optimistic-lock conflicts map to HTTP 409 ConcurrentModificationException. */
@@ -542,7 +592,7 @@ public class TestLanceExceptionMapper extends JerseyTest {
       Assertions.assertEquals("failure", entity.getError());
       Assertions.assertEquals("", entity.getDetail());
 
-      // Lance exceptions that already carry a detail keep it; only generated stacks are omitted.
+      // Preserve ordinary validation details supplied by Lance.
       Response nativeResponse =
           LanceExceptionMapper.toRESTResponse(
               "instance", new InvalidInputException("bad input", "native detail", "instance"));
@@ -550,6 +600,17 @@ public class TestLanceExceptionMapper extends JerseyTest {
           "native detail", ((ErrorResponse) nativeResponse.getEntity()).getDetail());
     } finally {
       LanceExceptionMapper.setIncludeErrorStackTrace(true);
+    }
+  }
+
+  private static void assertClientError(Exception failure, int status, ErrorCode code) {
+    try (Response response = LanceExceptionMapper.toRESTResponse("catalog.schema", failure)) {
+      Assertions.assertEquals(status, response.getStatus());
+      ErrorResponse error = (ErrorResponse) response.getEntity();
+      Assertions.assertEquals(code.getCode(), error.getCode());
+      Assertions.assertEquals(failure.getMessage(), error.getError());
+      Assertions.assertEquals("catalog.schema", error.getInstance());
+      Assertions.assertEquals("", error.getDetail());
     }
   }
 

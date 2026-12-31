@@ -86,11 +86,15 @@ class SupportsTags(ABC):
     ) -> list[str]:
         """Assign tag-value pairs to the specific object.
 
+        If any tag in `tags_to_add` does not exist, the call fails and nothing is changed. Tags in
+        `tags_to_remove` that do not exist are ignored.
+
         Args:
             tags_to_add: The tag-value pairs to be added to the object.
             tags_to_remove: The tag-value pairs to be removed from the object.
 
         Raises:
+            NoSuchTagException: If any tag in `tags_to_add` does not exist.
             UnsupportedOperationException: The assign_tags method is not supported.
 
         Returns:
@@ -107,7 +111,8 @@ class SupportsTags(ABC):
         The `tags_to_add` will be added to the object, and the `tags_to_remove` will be removed from the object.
 
         Note that:
-        1. Adding or removing tags that are not existed will be ignored.
+        1. If any tag in `tags_to_add` does not exist, the call fails and nothing is changed. Tags in
+           `tags_to_remove` that do not exist are ignored.
         2. If the same name tag is in both `tags_to_add` and `tags_to_remove`, it will be ignored.
         3. If the tag is already associated with the object, it will raise `TagAlreadyAssociatedException`.
 
@@ -116,6 +121,7 @@ class SupportsTags(ABC):
             tags_to_remove (list[str]): The array of tag name to be removed from the object.
 
         Raises:
+            NoSuchTagException: If any tag in `tags_to_add` does not exist.
             TagAlreadyAssociatedException: If the tag is already associated with the object.
 
         Returns:

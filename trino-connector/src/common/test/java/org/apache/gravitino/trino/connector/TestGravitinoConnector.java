@@ -90,6 +90,26 @@ public abstract class TestGravitinoConnector extends AbstractGravitinoConnectorT
   }
 
   @Test
+  void testInformationSchemaColumns() {
+    assertUpdate("CREATE SCHEMA memory.gt_columns");
+    try {
+      assertUpdate("CREATE TABLE memory.gt_columns.orders (id bigint, amount integer)");
+      assertUpdate("CREATE TABLE memory.gt_columns.items (sku varchar)");
+      String query =
+          "SELECT table_name || '.' || column_name FROM memory.information_schema.columns "
+              + "WHERE table_schema = 'gt_columns'";
+      assertThat(computeActual(query + " AND table_name = 'orders'").getOnlyColumnAsSet())
+          .containsExactlyInAnyOrder("orders.id", "orders.amount");
+      assertThat(computeActual(query).getOnlyColumnAsSet())
+          .containsExactlyInAnyOrder("orders.id", "orders.amount", "items.sku");
+    } finally {
+      assertUpdate("DROP TABLE IF EXISTS memory.gt_columns.items");
+      assertUpdate("DROP TABLE IF EXISTS memory.gt_columns.orders");
+      assertUpdate("DROP SCHEMA memory.gt_columns");
+    }
+  }
+
+  @Test
   public void testCreateSchema() {
     String catalogName = "memory";
     String schemaName = "db_01";

@@ -21,6 +21,7 @@ package org.apache.gravitino.trino.connector;
 import static io.trino.spi.StandardErrorCode.NOT_SUPPORTED;
 import static io.trino.spi.StandardErrorCode.TRANSACTION_ALREADY_ABORTED;
 import static org.apache.gravitino.trino.connector.GravitinoErrorCode.GRAVITINO_COLUMN_NOT_EXISTS;
+import static org.apache.gravitino.trino.connector.GravitinoErrorCode.GRAVITINO_SCHEMA_NOT_EXISTS;
 import static org.apache.gravitino.trino.connector.GravitinoErrorCode.GRAVITINO_TABLE_NOT_EXISTS;
 import static org.apache.gravitino.trino.connector.catalog.jdbc.mysql.MySQLPropertyMeta.TABLE_PRIMARY_KEY;
 import static org.apache.gravitino.trino.connector.catalog.jdbc.mysql.MySQLPropertyMeta.TABLE_UNIQUE_KEY;
@@ -53,12 +54,14 @@ import io.trino.spi.connector.JoinStatistics;
 import io.trino.spi.connector.JoinType;
 import io.trino.spi.connector.LimitApplicationResult;
 import io.trino.spi.connector.ProjectionApplicationResult;
+import io.trino.spi.connector.RelationColumnsMetadata;
 import io.trino.spi.connector.RetryMode;
 import io.trino.spi.connector.RowChangeParadigm;
 import io.trino.spi.connector.SaveMode;
 import io.trino.spi.connector.SchemaTableName;
 import io.trino.spi.connector.SortItem;
 import io.trino.spi.connector.SystemTable;
+import io.trino.spi.connector.TableNotFoundException;
 import io.trino.spi.connector.TopNApplicationResult;
 import io.trino.spi.expression.ConnectorExpression;
 import io.trino.spi.expression.Constant;
@@ -75,6 +78,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -84,6 +88,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.exceptions.NoSuchFunctionException;
@@ -197,12 +202,21 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
   public ConnectorTableMetadata getTableMetadata(
       ConnectorSession session, ConnectorTableHandle tableHandle) {
     GravitinoTableHandle gravitinoTableHandle = (GravitinoTableHandle) tableHandle;
+    return getReadableTableMetadata(session, gravitinoTableHandle)
+        .orElseThrow(
+            () ->
+                new TrinoException(
+                    NOT_SUPPORTED,
+                    "No readable JDBC columns in " + gravitinoTableHandle.toSchemaTableName()));
+  }
+
+  private Optional<ConnectorTableMetadata> getReadableTableMetadata(
+      ConnectorSession session, GravitinoTableHandle tableHandle) {
     GravitinoTable table =
-        catalogConnectorMetadata.getTable(
-            gravitinoTableHandle.getSchemaName(), gravitinoTableHandle.getTableName());
+        catalogConnectorMetadata.getTable(tableHandle.getSchemaName(), tableHandle.getTableName());
     ConnectorTableMetadata metadata = metadataAdapter.getTableMetadata(table);
     if (!catalogConnectorMetadata.isJdbcCatalog()) {
-      return metadata;
+      return Optional.of(metadata);
     }
 
     // JDBC may skip an unsupported column or map it to a native type. Advertising a
@@ -215,7 +229,7 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
             .map(column -> column.getName().toLowerCase(Locale.ENGLISH))
             .collect(Collectors.toSet());
     if (external.isEmpty()) {
-      return metadata;
+      return Optional.of(metadata);
     }
 
     // Quoted names can collapse to the same Trino name. Only the reader knows which
@@ -256,18 +270,19 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
       }
     }
     if (columns.isEmpty()) {
-      throw new TrinoException(NOT_SUPPORTED, "No readable JDBC columns in " + metadata.getTable());
+      return Optional.empty();
     }
     Set<String> visibleColumnNames =
         columns.stream().map(ColumnMetadata::getName).collect(Collectors.toSet());
     Map<String, Object> properties =
         filterSkippedIndexProperties(metadata.getProperties(), visibleColumnNames);
-    return new ConnectorTableMetadata(
-        metadata.getTable(),
-        columns,
-        properties,
-        metadata.getComment(),
-        metadata.getCheckConstraints());
+    return Optional.of(
+        new ConnectorTableMetadata(
+            metadata.getTable(),
+            columns,
+            properties,
+            metadata.getComment(),
+            metadata.getCheckConstraints()));
   }
 
   private static Map<String, Object> filterSkippedIndexProperties(
@@ -354,6 +369,35 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
       }
     }
     return builder.build();
+  }
+
+  @Override
+  public Iterator<RelationColumnsMetadata> streamRelationColumns(
+      ConnectorSession session,
+      Optional<String> schemaName,
+      UnaryOperator<Set<SchemaTableName>> relationFilter) {
+    List<String> schemas = schemaName.map(List::of).orElseGet(() -> listSchemaNames(session));
+    Set<SchemaTableName> relations = new LinkedHashSet<>();
+    Set<SchemaTableName> views = new LinkedHashSet<>();
+    for (String schema : schemas) {
+      try {
+        for (String table : catalogConnectorMetadata.listTables(schema)) {
+          relations.add(new SchemaTableName(schema, table));
+        }
+        views.addAll(listViews(session, Optional.of(schema)));
+      } catch (TrinoException e) {
+        if (!e.getErrorCode().equals(GRAVITINO_SCHEMA_NOT_EXISTS.toErrorCode())) {
+          throw e;
+        }
+      }
+    }
+    relations.addAll(views);
+
+    // Apply Trino's visibility filter before fetching individual table definitions.
+    return relationFilter.apply(relations).stream()
+        .map(name -> getRelationColumns(session, name, views.contains(name)))
+        .flatMap(Optional::stream)
+        .iterator();
   }
 
   @Override
@@ -1337,5 +1381,37 @@ public abstract class GravitinoMetadata implements ConnectorMetadata {
       pending.addAll(expression.getChildren());
     }
     return types;
+  }
+
+  private Optional<RelationColumnsMetadata> getRelationColumns(
+      ConnectorSession session, SchemaTableName name, boolean view) {
+    if (view) {
+      return getView(session, name)
+          .map(definition -> RelationColumnsMetadata.forView(name, definition.getColumns()));
+    }
+    boolean jdbc = catalogConnectorMetadata.isJdbcCatalog();
+    try {
+      if (jdbc) {
+        // JDBC column types and visibility can depend on the native reader.
+        GravitinoTableHandle handle =
+            getTableHandle(session, name, Optional.empty(), Optional.empty());
+        if (handle == null) {
+          return Optional.empty();
+        }
+        return getReadableTableMetadata(session, handle)
+            .map(table -> RelationColumnsMetadata.forTable(name, table.getColumns()));
+      }
+      GravitinoTable table =
+          catalogConnectorMetadata.getTable(name.getSchemaName(), name.getTableName());
+      return Optional.of(
+          RelationColumnsMetadata.forTable(name, metadataAdapter.getColumnMetadataList(table)));
+    } catch (TrinoException e) {
+      // A listed table can disappear. JDBC readers can also report an unreadable table as missing.
+      if (e.getErrorCode().equals(GRAVITINO_TABLE_NOT_EXISTS.toErrorCode())
+          || (jdbc && e instanceof TableNotFoundException)) {
+        return Optional.empty();
+      }
+      throw e;
+    }
   }
 }

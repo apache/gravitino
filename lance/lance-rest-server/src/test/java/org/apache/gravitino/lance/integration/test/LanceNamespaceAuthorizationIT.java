@@ -151,6 +151,30 @@ public class LanceNamespaceAuthorizationIT extends BaseIT {
     assertStatus(200, post(ADMIN, HIDDEN_CATALOG, "describe"));
   }
 
+  /** Checks that invalid paths return a client error even for a service administrator. */
+  @Test
+  public void testMalformedIdentifiersReturnBadRequest() throws Exception {
+    assertStatus(
+        400,
+        send(ADMIN, "/v1/table/" + id(VISIBLE_CATALOG, VISIBLE_SCHEMA) + "/describe", Map.of()));
+    assertStatus(400, post(ADMIN, id(VISIBLE_CATALOG, "", VISIBLE_SCHEMA), "describe"));
+    assertStatus(
+        400,
+        httpClient.send(
+            request(ADMIN, "/v1/namespace/" + VISIBLE_CATALOG + "/table/list").GET().build(),
+            HttpResponse.BodyHandlers.ofString()));
+    HttpRequest emptyDelimiter =
+        request(ADMIN, "/v1/table/abc/describe")
+            .uri(
+                URI.create(
+                    "http://localhost:"
+                        + getLanceRESTServerPort()
+                        + "/lance/v1/table/abc/describe?delimiter="))
+            .POST(HttpRequest.BodyPublishers.ofString("{}"))
+            .build();
+    assertStatus(400, httpClient.send(emptyDelimiter, HttpResponse.BodyHandlers.ofString()));
+  }
+
   /** Tests root delimiter listing with visibility filtering and user validation. */
   @Test
   public void testRootDelimiterListingPreservesAuthorization() throws Exception {

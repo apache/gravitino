@@ -28,10 +28,13 @@ import javax.ws.rs.core.Response;
 import javax.ws.rs.core.UriInfo;
 import javax.ws.rs.ext.ExceptionMapper;
 import javax.ws.rs.ext.Provider;
+import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
+import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NotFoundException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
+import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.exceptions.UnauthorizedException;
 import org.apache.gravitino.server.web.JettyServerConfig;
 import org.apache.gravitino.server.web.ServerHealth;
@@ -182,24 +185,28 @@ public class LanceExceptionMapper implements ExceptionMapper<Throwable> {
       return new UnauthenticatedException(ex.getMessage(), "", instance);
 
     } else if (ex instanceof NoSuchTableException) {
-      return new TableNotFoundException(ex.getMessage(), errorDetail(ex), instance);
+      return new TableNotFoundException(ex.getMessage(), "", instance);
 
     } else if (ex instanceof NotFoundException) {
-      return new NamespaceNotFoundException(ex.getMessage(), errorDetail(ex), instance);
+      return new NamespaceNotFoundException(ex.getMessage(), "", instance);
 
     } else if (ex instanceof IllegalArgumentException) {
       // Validation failures never expose generated stacks, independent of the diagnostic setting.
       return new InvalidInputException(ex.getMessage(), "", instance);
 
     } else if (ex instanceof org.apache.gravitino.exceptions.TableAlreadyExistsException) {
-      return new TableAlreadyExistsException(ex.getMessage(), errorDetail(ex), instance);
+      return new TableAlreadyExistsException(ex.getMessage(), "", instance);
 
-    } else if (ex instanceof OptimisticLockException) {
-      return new ConcurrentModificationException(ex.getMessage(), errorDetail(ex), instance);
+    } else if (ex instanceof CatalogAlreadyExistsException
+        || ex instanceof SchemaAlreadyExistsException) {
+      return new NamespaceAlreadyExistsException(ex.getMessage(), "", instance);
+
+    } else if (ex instanceof OptimisticLockException || ex instanceof CatalogNotInUseException) {
+      return new ConcurrentModificationException(ex.getMessage(), "", instance);
 
     } else if (ex instanceof UnsupportedOperationException) {
       return new org.lance.namespace.errors.UnsupportedOperationException(
-          ex.getMessage(), errorDetail(ex), instance);
+          ex.getMessage(), "", instance);
 
     } else {
       return new InternalException("Internal server error", "", instance);
@@ -254,7 +261,15 @@ public class LanceExceptionMapper implements ExceptionMapper<Throwable> {
     ErrorResponse errResp = new ErrorResponse();
     errResp.setCode(ex.getCode());
     errResp.setError(ex.getMessage());
-    errResp.setDetail(ex.getDetail());
+    // Backends can supply their own detail. Keep protocol hints, but suppress Java stack frames
+    // on client errors and when server diagnostics are disabled.
+    String detail = ex.getDetail();
+    if (detail != null
+        && detail.contains("\n\tat ")
+        && (!includeErrorStackTrace || toHttpStatus(ex) < 500)) {
+      detail = "";
+    }
+    errResp.setDetail(detail);
     errResp.setInstance(ex.getInstance());
     return errResp;
   }

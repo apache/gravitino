@@ -222,14 +222,15 @@ CREATE TABLE IF NOT EXISTS `table_maintenance_action` (
     `job_id` BIGINT COMMENT 'job run id, maps to job_run_meta.job_run_id',
     `table_id` BIGINT NOT NULL COMMENT 'table id from table_meta',
     `policy_id` BIGINT NOT NULL COMMENT 'policy id from policy_meta',
+    `policy_type` VARCHAR(64) NOT NULL COMMENT 'policy type snapshot, kept after the policy is deleted',
     `before_metrics_id` BIGINT COMMENT 'table_snapshot_metrics.metrics_id for S0 sample',
     `after_metrics_id` BIGINT COMMENT 'table_snapshot_metrics.metrics_id for S1 sample',
     `created_at` BIGINT NOT NULL COMMENT 'creation timestamp in milliseconds',
-    `finished_at` BIGINT NOT NULL DEFAULT 0 COMMENT 'finish millis, 0 = soft in-flight slot (one per table/policy)',
+    `finished_at` BIGINT NOT NULL DEFAULT 0 COMMENT 'finish millis, 0 = soft in-flight slot (one per table/policy type)',
     PRIMARY KEY (`action_id`)
 ) COMMENT='table maintenance action metadata';
 CREATE INDEX IF NOT EXISTS `idx_tma_job_id` ON `table_maintenance_action`(`job_id`);
--- Soft slot: finished_at=0 is exclusive per table/policy (one in-flight finish).
+-- Soft slot: finished_at=0 is exclusive per table/policy type (one in-flight finish).
 CREATE UNIQUE INDEX IF NOT EXISTS `uk_tma_table_policy_finished` ON `table_maintenance_action`(`table_id`, `policy_id`, `finished_at`);
 CREATE INDEX IF NOT EXISTS `idx_tma_before_metrics` ON `table_maintenance_action`(`before_metrics_id`);
 CREATE INDEX IF NOT EXISTS `idx_tma_after_metrics` ON `table_maintenance_action`(`after_metrics_id`);
@@ -239,6 +240,7 @@ CREATE TABLE IF NOT EXISTS `table_snapshot_metrics` (
     `metrics_id` BIGINT AUTO_INCREMENT NOT NULL COMMENT 'metrics row id',
     `table_id` BIGINT NOT NULL COMMENT 'table id from table_meta',
     `policy_id` BIGINT NOT NULL COMMENT 'policy id from policy_meta',
+    `policy_type` VARCHAR(64) NOT NULL COMMENT 'policy type snapshot, kept after the policy is deleted',
     `snapshot_id` BIGINT NOT NULL COMMENT 'Iceberg snapshot id',
     `metrics_value` CLOB NOT NULL COMMENT 'metrics value as JSON',
     `created_at` BIGINT NOT NULL COMMENT 'creation timestamp in milliseconds',
@@ -728,3 +730,27 @@ WHERE a.`deleted_at` = 0
       WHERE r.`metalake_id` = a.`metalake_id` AND r.`member_type` = 'KNOWLEDGE_BASE_ARTICLE'
         AND r.`member_id` = a.`article_id` AND r.`deleted_at` = 0
   );
+
+-- Snapshot policy type onto maintenance history so metrics stay interpretable after policy deletion.
+ALTER TABLE `table_maintenance_action` ADD COLUMN IF NOT EXISTS `policy_type` VARCHAR(64) NOT NULL DEFAULT '' COMMENT 'policy type snapshot, kept after the policy is deleted' AFTER `policy_id`;
+ALTER TABLE `table_snapshot_metrics` ADD COLUMN IF NOT EXISTS `policy_type` VARCHAR(64) NOT NULL DEFAULT '' COMMENT 'policy type snapshot, kept after the policy is deleted' AFTER `policy_id`;
+
+UPDATE `table_maintenance_action`
+SET `policy_type` = (
+    SELECT p.`policy_type` FROM `policy_meta` p
+    WHERE p.`policy_id` = `table_maintenance_action`.`policy_id`)
+WHERE `policy_type` = ''
+  AND EXISTS (
+    SELECT 1 FROM `policy_meta` p
+    WHERE p.`policy_id` = `table_maintenance_action`.`policy_id`);
+
+UPDATE `table_snapshot_metrics`
+SET `policy_type` = (
+    SELECT p.`policy_type` FROM `policy_meta` p
+    WHERE p.`policy_id` = `table_snapshot_metrics`.`policy_id`)
+WHERE `policy_type` = ''
+  AND EXISTS (
+    SELECT 1 FROM `policy_meta` p
+    WHERE p.`policy_id` = `table_snapshot_metrics`.`policy_id`);
+
+CREATE UNIQUE INDEX IF NOT EXISTS `uk_tma_table_type_finished` ON `table_maintenance_action`(`table_id`, `policy_type`, `finished_at`);

@@ -88,6 +88,7 @@ import org.apache.gravitino.catalog.TreeLockTestSupport;
 import org.apache.gravitino.catalog.ViewDispatcher;
 import org.apache.gravitino.connector.BaseCatalog;
 import org.apache.gravitino.connector.CatalogOperations;
+import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
 import org.apache.gravitino.connector.SupportsTableNameResolution;
 import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.connector.capability.CapabilityResult;
@@ -599,6 +600,40 @@ public class TestPolicyManager {
   }
 
   @Test
+  public void testCreateAndUpdateRejectMaskedJobOptionPlaceholder() {
+    String policyName = "policy_" + UUID.randomUUID().toString().replace("-", "");
+    PolicyContent masked =
+        compactionWithJobOptions(
+            ImmutableMap.of(
+                "s3.secret-access-key",
+                HiddenPropertyMaskUtils.MASKED_VALUE,
+                "spark.executor.memory",
+                "2g"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            policyManager.createPolicy(
+                METALAKE, policyName, Policy.BuiltInType.ICEBERG_COMPACTION, null, true, masked));
+
+    PolicyContent withSecret =
+        compactionWithJobOptions(
+            ImmutableMap.of("s3.secret-access-key", "plain-secret", "spark.executor.memory", "1g"));
+    PolicyEntity created =
+        policyManager.createPolicy(
+            METALAKE, policyName, Policy.BuiltInType.ICEBERG_COMPACTION, null, true, withSecret);
+    Assertions.assertEquals(withSecret, created.content());
+
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            policyManager.alterPolicy(
+                METALAKE,
+                policyName,
+                PolicyChange.updateContent("system_iceberg_compaction", masked)));
+    Assertions.assertEquals(withSecret, policyManager.getPolicy(METALAKE, policyName).content());
+  }
+
+  @Test
   public void testAlterBuiltInPolicyContent() {
     String policyName = "policy_" + UUID.randomUUID().toString().replace("-", "");
     policyManager.createPolicy(
@@ -756,6 +791,37 @@ public class TestPolicyManager {
   }
 
   @Test
+  public void testUnusedRowFilterParameterRejectedOnCreateAndUpdate() {
+    String name = "unused_filter_" + UUID.randomUUID().toString().replace("-", "");
+    PolicyContent invalid = PolicyContents.rowFilter("(region STRING) RETURNS BOOLEAN -> TRUE");
+    IllegalArgumentException error =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                policyManager.createPolicy(
+                    METALAKE, name, Policy.BuiltInType.ROW_FILTER, null, true, invalid));
+    Assertions.assertTrue(error.getMessage().contains("REGION"));
+    PolicyContent valid =
+        PolicyContents.rowFilter("(region STRING) RETURNS BOOLEAN -> region = 'US'");
+    policyManager.createPolicy(METALAKE, name, Policy.BuiltInType.ROW_FILTER, null, true, valid);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            policyManager.alterPolicy(
+                METALAKE, name, PolicyChange.updateContent("system_row_filter", invalid)));
+    Assertions.assertEquals(valid, policyManager.getPolicy(METALAKE, name).content());
+    Assertions.assertDoesNotThrow(
+        () ->
+            policyManager.createPolicy(
+                METALAKE,
+                name + "_constant",
+                Policy.BuiltInType.ROW_FILTER,
+                null,
+                true,
+                PolicyContents.rowFilter("() RETURNS BOOLEAN -> TRUE")));
+  }
+
+  @Test
   public void testRenameAndCommentUpdateDoNotRevalidateStoredRowFilter() throws IOException {
     String policyName = "stored_row_filter_" + UUID.randomUUID().toString().replace("-", "");
     PolicyContent storedContent =
@@ -794,7 +860,11 @@ public class TestPolicyManager {
     String policyName = "legacy_compaction_" + UUID.randomUUID().toString().replace("-", "");
     // Constructed without content validate(); would fail rewriteOptions allowlist on create.
     PolicyContent legacyContent =
-        PolicyContents.icebergDataCompaction(1000L, 1L, ImmutableMap.of("no-such-option", "x"));
+        PolicyContents.icebergDataCompaction(
+            IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+            IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+            1L,
+            ImmutableMap.of("no-such-option", "x"));
     PolicyEntity legacyPolicy =
         PolicyEntity.builder()
             .withId(new RandomIdGenerator().nextId())
@@ -824,7 +894,10 @@ public class TestPolicyManager {
                 PolicyChange.updateContent(
                     "system_iceberg_compaction",
                     PolicyContents.icebergDataCompaction(
-                        1000L, 1L, ImmutableMap.of("no-such-option", "y")))));
+                        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                        IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                        1L,
+                        ImmutableMap.of("no-such-option", "y")))));
   }
 
   @Test
@@ -985,6 +1058,31 @@ public class TestPolicyManager {
             () -> policyManager.listPoliciesForMetadataObject(METALAKE, nonExistentObject));
     Assertions.assertTrue(
         e.getMessage().contains("non_existent_catalog"), "Actual message: " + e.getMessage());
+  }
+
+  @Test
+  void testInvalidPolicyLookupTargets() {
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> policyManager.listPolicyInfosForMetadataObject(METALAKE, null));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> policyManager.listPolicyInfosForMetadataObjects(METALAKE, null));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            policyManager.listPolicyInfosForMetadataObjects(
+                METALAKE, Collections.singletonList(null)));
+
+    // Unsupported object types (e.g. TAG) are rejected with IllegalArgumentException instead of
+    // throwing a ClassCastException from TAG_METADATA_OBJECT_REL.
+    MetadataObject tagObject = MetadataObjects.of(null, "sales_tag", MetadataObject.Type.TAG);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> policyManager.listPolicyInfosForMetadataObject(METALAKE, tagObject));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> policyManager.listPolicyInfosForMetadataObjects(METALAKE, List.of(tagObject)));
   }
 
   @ParameterizedTest
@@ -1371,6 +1469,27 @@ public class TestPolicyManager {
         Assertions.assertEquals(expected, actual);
       }
     }
+  }
+
+  private static PolicyContent compactionWithJobOptions(Map<String, String> jobOptions) {
+    IcebergDataCompactionContent defaults =
+        (IcebergDataCompactionContent) PolicyContents.icebergDataCompaction();
+    return PolicyContents.icebergDataCompaction(
+        defaults.targetFileSizeBytes(),
+        defaults.tolerance(),
+        defaults.minDeleteFileNumber(),
+        defaults.dataFileMseWeight(),
+        defaults.deleteFileNumberWeight(),
+        defaults.maxPartitionNum(),
+        defaults.rewriteStrategy(),
+        defaults.sortOrder(),
+        defaults.rewriteOptions(),
+        null,
+        null,
+        null,
+        null,
+        jobOptions,
+        null);
   }
 
   private PolicyEntity createNormalizationPolicy(String name) {
