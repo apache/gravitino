@@ -94,33 +94,39 @@ public final class RequestHeaderCapture {
     for (String name : headerNames) {
       String value = request.getHeader(name);
       if (value != null) {
-        int length = Math.min(value.length(), MAX_VALUE_LENGTH);
-        // Do not truncate between the two UTF-16 code units of a supplementary character.
-        if (length < value.length() && Character.isHighSurrogate(value.charAt(length - 1))) {
-          length--;
-        }
-        StringBuilder safe = new StringBuilder(length);
-        for (int i = 0; i < length; ) {
-          int codePoint = value.codePointAt(i);
-          int type = Character.getType(codePoint);
-          if (Character.isISOControl(codePoint)
-              || type == Character.FORMAT
-              || type == Character.SURROGATE
-              || codePoint == '\u2028'
-              || codePoint == '\u2029') {
-            safe.append(' ');
-          } else {
-            safe.appendCodePoint(codePoint);
-          }
-          i += Character.charCount(codePoint);
-        }
-        if (value.length() > length) {
-          safe.append(TRUNCATED_SUFFIX);
-        }
-        captured.put(name, AuditLogRedactor.redactValue(name, safe.toString()));
+        String safe = sanitize(value);
+        String redacted = AuditLogRedactor.redactValue(name, safe);
+        captured.put(name, redacted.equals(safe) ? safe : sanitize(redacted));
       }
     }
     return captured.build();
+  }
+
+  private static String sanitize(String value) {
+    int length = Math.min(value.length(), MAX_VALUE_LENGTH);
+    // Do not truncate between the two UTF-16 code units of a supplementary character.
+    if (length < value.length() && Character.isHighSurrogate(value.charAt(length - 1))) {
+      length--;
+    }
+    StringBuilder safe = new StringBuilder(length);
+    for (int i = 0; i < length; ) {
+      int codePoint = value.codePointAt(i);
+      int type = Character.getType(codePoint);
+      if (Character.isISOControl(codePoint)
+          || type == Character.FORMAT
+          || type == Character.SURROGATE
+          || codePoint == '\u2028'
+          || codePoint == '\u2029') {
+        safe.append(' ');
+      } else {
+        safe.appendCodePoint(codePoint);
+      }
+      i += Character.charCount(codePoint);
+    }
+    if (value.length() > length) {
+      safe.append(TRUNCATED_SUFFIX);
+    }
+    return safe.toString();
   }
 
   List<String> headerNames() {

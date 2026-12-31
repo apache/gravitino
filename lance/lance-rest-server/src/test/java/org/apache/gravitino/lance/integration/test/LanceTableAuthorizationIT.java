@@ -135,7 +135,15 @@ public class LanceTableAuthorizationIT extends BaseIT {
     registerTable(VISIBLE_TABLE);
     registerTable(HIDDEN_TABLE);
     createTable(WRITE_SCHEMA, MUTABLE_TABLE);
-    createTable(WRITE_SCHEMA, EXIST_OK_TABLE);
+    assertStatus(
+        200,
+        createTable(
+            ADMIN,
+            WRITE_SCHEMA,
+            EXIST_OK_TABLE,
+            null,
+            location(EXIST_OK_TABLE),
+            Map.of("lance.storage.aws_secret_access_key", "table-value")));
     createTable(WRITE_SCHEMA, CREATE_OVERWRITE_TABLE);
     Catalog catalog = metalake.loadCatalog(CATALOG);
     catalog
@@ -374,8 +382,25 @@ public class LanceTableAuthorizationIT extends BaseIT {
     // The prober may create tables in the write schema but cannot read or remove this one.
     assertStatus(403, table(PROBER, WRITE_SCHEMA, EXIST_OK_TABLE, "describe"));
 
+    GravitinoMetalake metalake = client.loadMetalake(getLanceRESTServerMetalakeName());
+    SecurableObject catalogScope = SecurableObjects.ofCatalog(CATALOG, new ArrayList<>());
+    SecurableObject schemaScope =
+        SecurableObjects.ofSchema(catalogScope, WRITE_SCHEMA, new ArrayList<>());
+    grant(
+        metalake,
+        "exist_ok_secrets",
+        PROBER,
+        List.of(
+            SecurableObjects.ofTable(
+                schemaScope,
+                EXIST_OK_TABLE,
+                new ArrayList<>(
+                    List.of(
+                        Privileges.UseSecrets.allow(),
+                        Privileges.IncludeCredentialSecrets.allow())))));
+
     // The response still carries the existing table's metadata; authorizing that is #12955.
-    assertStatus(200, createTable(PROBER, WRITE_SCHEMA, EXIST_OK_TABLE, "exist_ok"));
+    assertExistOkStorageCredential("******");
 
     // exist_ok returned the existing table without creating it, so its owner is unchanged and the
     // prober still cannot read or remove it.
@@ -390,6 +415,34 @@ public class LanceTableAuthorizationIT extends BaseIT {
     assertStatus(403, table(PROBER, WRITE_SCHEMA, EXIST_OK_TABLE, "describe"));
     assertStatus(403, table(PROBER, WRITE_SCHEMA, EXIST_OK_TABLE, "drop"));
     Assertions.assertTrue(new File(location(EXIST_OK_TABLE)).exists());
+
+    grant(
+        metalake,
+        "exist_ok_read",
+        PROBER,
+        List.of(
+            SecurableObjects.ofTable(
+                schemaScope,
+                EXIST_OK_TABLE,
+                new ArrayList<>(List.of(Privileges.SelectTable.allow())))));
+    try {
+      assertExistOkStorageCredential("table-value");
+    } finally {
+      metalake.deleteRole("exist_ok_read");
+      metalake.deleteRole("exist_ok_secrets");
+    }
+  }
+
+  private void assertExistOkStorageCredential(String expected) throws Exception {
+    HttpResponse<String> response = createTable(PROBER, WRITE_SCHEMA, EXIST_OK_TABLE, "exist_ok");
+    assertStatus(200, response);
+    Assertions.assertEquals(
+        expected,
+        ObjectMapperProvider.objectMapper()
+            .readTree(response.body())
+            .path("storage_options")
+            .path("aws_secret_access_key")
+            .asText());
   }
 
   @Test
@@ -698,6 +751,17 @@ public class LanceTableAuthorizationIT extends BaseIT {
   private HttpResponse<String> createTable(
       String user, String schemaName, String tableName, String mode, String tableLocation)
       throws Exception {
+    return createTable(user, schemaName, tableName, mode, tableLocation, Map.of());
+  }
+
+  private HttpResponse<String> createTable(
+      String user,
+      String schemaName,
+      String tableName,
+      String mode,
+      String tableLocation,
+      Map<String, String> properties)
+      throws Exception {
     Schema schema =
         new Schema(
             List.of(
@@ -710,6 +774,9 @@ public class LanceTableAuthorizationIT extends BaseIT {
                 mode == null ? "" : "&mode=" + mode)
             .setHeader("Content-Type", "application/vnd.apache.arrow.stream")
             .setHeader(LanceConstants.LANCE_TABLE_LOCATION_HEADER, tableLocation)
+            .setHeader(
+                LanceConstants.LANCE_TABLE_PROPERTIES_PREFIX_HEADER,
+                ObjectMapperProvider.objectMapper().writeValueAsString(properties))
             .POST(HttpRequest.BodyPublishers.ofByteArray(ArrowUtils.generateIpcStream(schema)))
             .build();
     return httpClient.send(request, HttpResponse.BodyHandlers.ofString());

@@ -23,13 +23,16 @@ import static org.apache.gravitino.TestCatalog.PROPERTY_KEY1;
 import static org.apache.gravitino.TestCatalog.PROPERTY_KEY2;
 import static org.apache.gravitino.TestCatalog.PROPERTY_KEY5_PREFIX;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 import org.apache.commons.lang3.reflect.FieldUtils;
@@ -49,14 +52,17 @@ import org.apache.gravitino.catalog.TestOperationDispatcher;
 import org.apache.gravitino.catalog.TopicOperationDispatcher;
 import org.apache.gravitino.catalog.ViewOperationDispatcher;
 import org.apache.gravitino.connector.HasPropertyMetadata;
+import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.BaseMetalake;
+import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SchemaVersion;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Representation;
 import org.apache.gravitino.rel.SQLRepresentation;
+import org.apache.gravitino.rel.TableCatalog;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.storage.S3Properties;
@@ -212,6 +218,54 @@ public class TestSecretPropertyOperationDispatcher extends TestOperationDispatch
   }
 
   @Test
+  void testColdCatalogSecretsSkipOmittedCredentialProvider() throws IOException {
+    NameIdentifier id = NameIdentifier.of(metalake, "cold_secret_catalog");
+    String key = "lance.storage.aws_secret_access_key";
+    catalogManager.createCatalog(
+        id,
+        Catalog.Type.RELATIONAL,
+        "test",
+        "comment",
+        Map.of(
+            PROPERTY_KEY1,
+            "value1",
+            PROPERTY_KEY2,
+            "value2",
+            PROPERTY_KEY5_PREFIX + "1",
+            "value3",
+            "custom-token",
+            "keep"));
+    CatalogEntity entity = entityStore.get(id, Entity.EntityType.CATALOG, CatalogEntity.class);
+    String urn = "urn:gravitino-secret:memory:catalog:" + entity.id() + ":" + key;
+    Map<String, String> raw = new HashMap<>(entity.getProperties());
+    raw.put(key, urn);
+    entityStore.put(entity.toBuilder().withProperties(raw).build(), true);
+
+    Config config = new Config(false) {};
+    config.set(Configs.CATALOG_LOAD_ISOLATED, false);
+    SecretManager manager = spy(secretManager);
+    doThrow(new ServiceUnavailableException("Fixture provider unavailable"))
+        .when(manager)
+        .readSecret(SecretUrn.parse(urn));
+    try (CatalogManager cold = new CatalogManager(config, entityStore, idGenerator, manager)) {
+      // Keep the catalog out of the connector cache.
+      cold.setMetalakeInUseStatus(id, true);
+      var dispatcher =
+          new SecretPropertyOperationDispatcher(cold, entityStore, idGenerator, manager);
+      Assertions.assertEquals(
+          Map.of("custom-token", "keep"),
+          dispatcher.getSecrets(id, Entity.EntityType.CATALOG, false));
+      verifyNoInteractions(manager);
+      Assertions.assertThrows(
+          ServiceUnavailableException.class,
+          () -> dispatcher.getSecrets(id, Entity.EntityType.CATALOG, true));
+    } finally {
+      entityStore.put(entity, true);
+      catalogManager.dropCatalog(id, true);
+    }
+  }
+
+  @Test
   public void testGetSecretsForMetalake() throws IOException {
     BaseMetalake stored =
         entityStore.get(
@@ -245,6 +299,31 @@ public class TestSecretPropertyOperationDispatcher extends TestOperationDispatch
         secretDispatcher.getSecrets(tableIdent, Entity.EntityType.TABLE, true);
     Assertions.assertEquals("s3cr3t", secrets.get("custom-token"));
     Assertions.assertFalse(secrets.containsKey("visible"));
+  }
+
+  @Test
+  void testTableSecretsIgnoreLegacyConnectorReferences() {
+    NameIdentifier tableIdent = NameIdentifier.of(metalake, catalog, SCHEMA, "legacy_secret_table");
+    String key = "lance.storage.aws_secret_access_key";
+    String urn = "urn:gravitino-secret:memory:catalog:5:" + key;
+    catalogManager.doWithCatalog(
+        NameIdentifier.of(metalake, catalog),
+        c ->
+            ((TableCatalog) c.ops())
+                .createTable(
+                    tableIdent,
+                    new Column[] {Column.of("id", Types.IntegerType.get())},
+                    "comment",
+                    Map.of(key, urn, "custom-token", "inline-value"),
+                    new Transform[0]));
+    SecretManager manager = mock(SecretManager.class);
+    when(manager.readSecret(SecretUrn.parse(urn))).thenReturn("different-object-value");
+    var dispatcher =
+        new SecretPropertyOperationDispatcher(catalogManager, entityStore, idGenerator, manager);
+    Assertions.assertEquals(
+        Map.of("custom-token", "inline-value"),
+        dispatcher.getSecrets(tableIdent, Entity.EntityType.TABLE, true));
+    verifyNoInteractions(manager);
   }
 
   @Test

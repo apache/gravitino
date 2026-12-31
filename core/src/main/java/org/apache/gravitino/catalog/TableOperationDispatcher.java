@@ -237,6 +237,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     TableEntity.NAME.validate(ident.name(), TABLE);
     WritableDataTypeValidator.validateTable(columns, partitions, distribution, sortOrders);
     validateColumns(columns);
+    secretManager.checkSecretKeys(properties, null, null);
 
     // Load the schema to make sure the schema exists.
     SchemaDispatcher schemaDispatcher = getSchemaDispatcher();
@@ -300,6 +301,10 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     Arrays.stream(changes).forEach(TableOperationDispatcher::validateColumnChange);
     for (int i = 0; i < changes.length; i++) {
       WritableDataTypeValidator.validateTableChange(changes[i], "updates[" + i + "]");
+      if (changes[i] instanceof TableChange.SetProperty property) {
+        secretManager.checkSecretKeys(
+            Collections.singletonMap(property.getProperty(), property.getValue()), null, null);
+      }
     }
     for (TableChange change : changes) {
       if (change instanceof TableChange.RenameTable) {

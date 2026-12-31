@@ -104,9 +104,12 @@ public class TestRequestHeaderContext {
   void testLancePropertiesHeaderIsRedactedInAuditAndMdc(boolean truncated) throws Exception {
     String name = "x-lance-table-properties";
     String key = RequestContext.REQUEST_HEADER_PREFIX + name;
-    String region = truncated ? "x".repeat(RequestHeaderCapture.MAX_VALUE_LENGTH) : "test-region";
+    String region =
+        truncated
+            ? "x".repeat(RequestHeaderCapture.MAX_VALUE_LENGTH)
+            : "test-\\u202eregion\\u2028west";
     String value = "{\"password\":\"fixture-value\",\"region\":\"" + region + "\"}";
-    String expected = truncated ? "***" : "{\"password\":\"***\",\"region\":\"test-region\"}";
+    String expected = truncated ? "***" : "{\"password\":\"***\",\"region\":\"test- region west\"}";
     EventBus bus = mock(EventBus.class);
     var capture = new RequestHeaderCapture(List.of(name));
     var context = new RequestContextFilter(bus, ClientAddressResolver.noTrustedProxies(), capture);

@@ -203,31 +203,24 @@ public class GravitinoLanceNamespaceWrapper extends NamespaceWrapper {
     String schemaName = tableIdent.namespace().level(0);
     String tableName = tableIdent.name();
     LanceMetadataFilter filter = metadataFilter();
+    // The standalone client can only fetch secrets by name, which cannot identify this snapshot.
+    if (!isAuxMode() || !(table instanceof EntityCombinedTable snapshot)) {
+      return Map.of();
+    }
     try {
-      if (!filter.canUseSecrets(Entity.EntityType.TABLE, catalogName, schemaName, tableName)) {
+      if (!filter.canReadTable(catalogName, schemaName, tableName)
+          || !filter.canUseSecrets(Entity.EntityType.TABLE, catalogName, schemaName, tableName)) {
         return Map.of();
       }
       boolean includeStaticCredentials =
           filter.canIncludeCredentialSecrets(
               Entity.EntityType.TABLE, catalogName, schemaName, tableName);
-      if (isAuxMode()) {
-        if (!(table instanceof EntityCombinedTable snapshot)) {
-          return Map.of();
-        }
-        if (filter != LanceMetadataFilter.NOOP
-            && !matchesRegistration(snapshot, tableIdent(catalogName, tableIdent))) {
-          return Map.of();
-        }
-        return snapshot.resolveMaskedProperties(
-            GravitinoEnv.getInstance().secretManager(),
-            LANCE_STORAGE_OPTIONS_PREFIX,
-            includeStaticCredentials);
+      if (filter != LanceMetadataFilter.NOOP
+          && !matchesRegistration(snapshot, tableIdent(catalogName, tableIdent))) {
+        return Map.of();
       }
-
-      Map<String, String> secrets = table.supportsSecrets().getSecrets();
-      return includeStaticCredentials
-          ? secrets
-          : SecretPropertyUtils.omitStaticCredentialSecrets(secrets, null, table.properties());
+      return snapshot.recoverMaskedProperties(
+          LANCE_STORAGE_OPTIONS_PREFIX, includeStaticCredentials);
     } catch (IOException | RuntimeException e) {
       // Table creation may already be committed. Preserve the response with masked properties.
       LOG.warn(

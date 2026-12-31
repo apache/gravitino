@@ -19,6 +19,7 @@
 package org.apache.gravitino.secret;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.Map;
 import javax.annotation.Nullable;
 import javax.ws.rs.NotSupportedException;
@@ -61,6 +62,8 @@ import org.apache.gravitino.utils.ThrowableFunction;
  */
 public class SecretPropertyOperationDispatcher extends OperationDispatcher {
 
+  private final CatalogManager catalogManager;
+
   /**
    * Creates a new SecretPropertyOperationDispatcher.
    *
@@ -75,6 +78,7 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
       IdGenerator idGenerator,
       SecretManager secretManager) {
     super(catalogManager, store, idGenerator, secretManager);
+    this.catalogManager = catalogManager;
   }
 
   /**
@@ -91,15 +95,35 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
    */
   public Map<String, String> getSecrets(
       NameIdentifier identifier, Entity.EntityType entityType, boolean includeStaticCredentials) {
+    if (entityType == Entity.EntityType.CATALOG) {
+      return catalogManager.doWithCatalogMetadata(
+          identifier,
+          catalog -> {
+            PropertiesMetadata metadata;
+            try {
+              metadata = catalog.catalogPropertiesMetadata();
+            } catch (UnsupportedOperationException e) {
+              metadata = FallbackPropertiesMetadata.INSTANCE;
+            }
+            return recoverSecrets(
+                catalog.entity().getProperties(), metadata, includeStaticCredentials);
+          });
+    }
     RawPropertiesAndMetadata loaded = loadRawPropertiesAndMetadata(identifier, entityType);
+    return recoverSecrets(loaded.rawProperties, loaded.metadata, includeStaticCredentials);
+  }
+
+  private Map<String, String> recoverSecrets(
+      Map<String, String> rawProperties,
+      PropertiesMetadata metadata,
+      boolean includeStaticCredentials) {
     // Filter raw keys before contacting providers. An omitted credential may be unavailable
     // and must not prevent the caller from reading other secrets.
     Map<String, String> allowed =
         includeStaticCredentials
-            ? loaded.rawProperties
-            : StaticCredentialSecretKeys.omit(
-                loaded.rawProperties, StaticCredentialSecretKeys.allKeys());
-    return SecretPropertyUtils.buildSecrets(secretManager, allowed, loaded.metadata);
+            ? rawProperties
+            : StaticCredentialSecretKeys.omit(rawProperties, StaticCredentialSecretKeys.allKeys());
+    return SecretPropertyUtils.buildSecrets(secretManager, allowed, metadata);
   }
 
   /**
@@ -116,20 +140,6 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
       case METALAKE:
         return new RawPropertiesAndMetadata(
             loadMetalakeRawProperties(identifier), new MetalakePropertiesMetadata());
-      case CATALOG:
-        return doWithCatalog(
-            identifier,
-            wrapper -> {
-              wrapper.catalog().checkMetalakeInUse();
-              // Every key a provider can contribute to the omit set is already a canonical
-              // static key. Only keys present in this raw map can be returned. Inferring
-              // providers here would resolve even the URNs we are about to exclude.
-              return new RawPropertiesAndMetadata(
-                  wrapper.catalog().entity().getProperties(),
-                  resolvePropertiesMetadata(
-                      wrapper, HasPropertyMetadata::catalogPropertiesMetadata));
-            },
-            NoSuchCatalogException.class);
       case SCHEMA:
         return loadSchemaRawPropertiesAndMetadata(identifier);
       case FILESET:
@@ -201,7 +211,13 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
           // Load from the connector so we get the same raw property map that EntityCombinedTable
           // masks for API responses (including Flink connector options like flink.password).
           Table table = wrapper.doWithTableOps(ops -> ops.loadTable(identifier));
-          Map<String, String> raw = table.properties() == null ? Map.of() : table.properties();
+          Map<String, String> raw =
+              table.properties() == null ? new HashMap<>() : new HashMap<>(table.properties());
+          // Tables have no typed binding/reference API. Connector properties are not authority
+          // to resolve a provider reference, including values stored before write validation.
+          raw.entrySet()
+              .removeIf(
+                  entry -> SecretPropertyUtils.isSecretProperty(entry.getKey(), entry.getValue()));
           return new RawPropertiesAndMetadata(
               raw,
               resolvePropertiesMetadata(wrapper, HasPropertyMetadata::tablePropertiesMetadata));

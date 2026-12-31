@@ -18,6 +18,8 @@
  */
 package org.apache.gravitino.lance.service.authorization;
 
+import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_TABLE_AUTHORIZATION_EXPRESSION;
+
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Function;
@@ -68,6 +70,14 @@ public class LanceAuthorizationMetadataFilter implements LanceMetadataFilter {
         Entity.EntityType.TABLE,
         AuthorizationExpressionConstants.FILTER_TABLE_AUTHORIZATION_EXPRESSION,
         name -> NameIdentifierUtil.ofTable(metalakeName, catalogName, schemaName, name));
+  }
+
+  @Override
+  public boolean canReadTable(String catalogName, String schemaName, String tableName) {
+    return MetadataAuthzHelper.checkAccess(
+        NameIdentifierUtil.ofTable(metalakeName, catalogName, schemaName, tableName),
+        Entity.EntityType.TABLE,
+        LOAD_TABLE_AUTHORIZATION_EXPRESSION);
   }
 
   @Override

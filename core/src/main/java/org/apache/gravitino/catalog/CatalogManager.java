@@ -790,6 +790,47 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
   }
 
   /**
+   * Runs a metadata callback against the stored catalog and its property declarations, without
+   * resolving the catalog configuration or initializing connector operations.
+   *
+   * @param ident the catalog identifier
+   * @param operation the metadata callback, which must return a detached result
+   * @param <R> the result type
+   * @return the callback result
+   * @throws NoSuchCatalogException if the catalog does not exist
+   */
+  public <R> R doWithCatalogMetadata(
+      NameIdentifier ident, ThrowableFunction<BaseCatalog<?>, R> operation)
+      throws NoSuchCatalogException {
+    checkOpen();
+    CatalogEntity entity;
+    try {
+      entity = store.get(ident, EntityType.CATALOG, CatalogEntity.class).withCurrentProvider();
+    } catch (NoSuchEntityException e) {
+      throw new NoSuchCatalogException(CATALOG_DOES_NOT_EXIST_MSG, ident);
+    } catch (IOException e) {
+      throw new RuntimeException("Failed to load catalog metadata: " + ident, e);
+    }
+
+    String provider = entity.getProvider();
+    try (IsolatedClassLoader classLoader = createClassLoader(provider, entity.getProperties())) {
+      return classLoader.withClassLoader(
+          cl -> {
+            try (BaseCatalog<?> catalog = createCatalogInstance(classLoader, provider)) {
+              catalog.withCatalogConf(entity.getProperties()).withCatalogEntity(entity);
+              catalog.checkMetalakeInUse();
+              return operation.apply(catalog);
+            }
+          },
+          RuntimeException.class);
+    } catch (RuntimeException e) {
+      throw e;
+    } catch (Exception e) {
+      throw new RuntimeException("Failed to read catalog metadata: " + ident, e);
+    }
+  }
+
+  /**
    * Runs a callback with one leased wrapper and the catalog ClassLoader installed as the thread
    * context ClassLoader. The lease is deliberately kept inside CatalogManager so callers cannot
    * release it before they have detached connector-backed results.

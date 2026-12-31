@@ -28,6 +28,11 @@ public interface LanceMetadataFilter {
   LanceMetadataFilter NOOP =
       new LanceMetadataFilter() {
         @Override
+        public boolean canReadTable(String catalogName, String schemaName, String tableName) {
+          return true;
+        }
+
+        @Override
         public boolean canUseSecrets(Entity.EntityType entityType, String... names) {
           return true;
         }
@@ -70,6 +75,18 @@ public interface LanceMetadataFilter {
   default List<String> filterTables(
       String catalogName, String schemaName, List<String> tableNames) {
     return tableNames;
+  }
+
+  /**
+   * Checks the permission required by DescribeTable before returning table-scoped secrets.
+   *
+   * @param catalogName the catalog holding the schema
+   * @param schemaName the schema holding the table
+   * @param tableName the table name
+   * @return whether the caller has table metadata access
+   */
+  default boolean canReadTable(String catalogName, String schemaName, String tableName) {
+    return false;
   }
 
   /**

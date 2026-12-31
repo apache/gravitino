@@ -27,6 +27,7 @@ import java.nio.channels.Channels;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import javax.ws.rs.core.HttpHeaders;
 import javax.ws.rs.core.MultivaluedHashMap;
@@ -55,7 +56,6 @@ import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.TableCatalog;
 import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.secret.SecretManager;
-import org.apache.gravitino.secret.SecretUrn;
 import org.apache.gravitino.secret.SupportsSecrets;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -287,7 +287,7 @@ class TestGravitinoLanceTableOperations {
       throws Exception {
     String key = "lance.storage.aws_secret_access_key";
     String regionKey = "lance.storage.region";
-    String regionUrn = "urn:gravitino-secret:memory:table:5:" + regionKey;
+    String regionUrn = "urn:gravitino-secret:memory:catalog:9:" + regionKey;
     Table connectorTable = Mockito.mock(Table.class);
     Mockito.when(connectorTable.properties())
         .thenReturn(
@@ -313,6 +313,11 @@ class TestGravitinoLanceTableOperations {
     wrapper.asTableOps();
     wrapper.setMetadataFilter(
         new LanceMetadataFilter() {
+          @Override
+          public boolean canReadTable(String catalogName, String schemaName, String tableName) {
+            return true;
+          }
+
           @Override
           public boolean canUseSecrets(Entity.EntityType entityType, String... names) {
             Assertions.assertEquals(Entity.EntityType.TABLE, entityType);
@@ -341,22 +346,15 @@ class TestGravitinoLanceTableOperations {
           .thenReturn(registration);
       FieldUtils.writeField(env, "entityStore", store, true);
       var manager = Mockito.mock(SecretManager.class);
-      Mockito.when(manager.toPlaintextProperties(Mockito.anyMap())).thenCallRealMethod();
-      Mockito.when(manager.readSecret(SecretUrn.parse(regionUrn)))
-          .thenReturn("test-region")
-          .thenThrow(new IllegalStateException("Fixture provider unavailable"));
       FieldUtils.writeField(env, "secretManager", manager, true);
-      var expected =
-          includeStaticCredentials
-              ? Map.of(key, "fixture-value", regionKey, "test-region")
-              : Map.of(regionKey, "test-region");
+      var expected = includeStaticCredentials ? Map.of(key, "fixture-value") : Map.of();
       var identifier = NameIdentifier.of("schema", "table");
       // A grant on a replacement or an unverifiable registration cannot unlock this snapshot.
       Assertions.assertTrue(wrapper.tableSecrets("cat", identifier, snapshot).isEmpty());
       Assertions.assertTrue(wrapper.tableSecrets("cat", identifier, snapshot).isEmpty());
       Mockito.verifyNoInteractions(manager);
       Assertions.assertEquals(expected, wrapper.tableSecrets("cat", identifier, snapshot));
-      Assertions.assertTrue(wrapper.tableSecrets("cat", identifier, snapshot).isEmpty());
+      Mockito.verifyNoInteractions(manager);
       Assertions.assertEquals(Map.of(key, "******", regionKey, "******"), snapshot.properties());
       Mockito.verify(connectorTable, Mockito.never()).supportsSecrets();
     } finally {
@@ -365,31 +363,68 @@ class TestGravitinoLanceTableOperations {
     }
   }
 
-  @ParameterizedTest
-  @ValueSource(ints = {0, 1, 2})
-  void testStandaloneReadsTableSecretsUnderTheBackendIdentity(int backendPrivileges) {
-    String staticKey = "lance.storage.aws_secret_access_key";
-    String otherKey = "lance.storage.region";
+  @Test
+  void testStandaloneDoesNotMixReplacementSecretsWithSnapshot() {
+    String key = "lance.storage.aws_secret_access_key";
+    String endpoint = "lance.storage.endpoint";
     var config = new LanceConfig(Map.of(LanceConfig.METALAKE_NAME.getKey(), "test_metalake"));
-    var wrapper = new GravitinoLanceNamespaceWrapper(config, false);
-    var table = Mockito.mock(Table.class);
-    var supportsSecrets = Mockito.mock(SupportsSecrets.class);
-    Mockito.when(table.supportsSecrets()).thenReturn(supportsSecrets);
-    // The remote getSecrets endpoint applies the backend identity's privileges.
-    var remoteSecrets =
-        switch (backendPrivileges) {
-          case 2 -> Map.of(staticKey, "fixture-value", otherKey, "test-region");
-          case 1 -> Map.of(otherKey, "test-region");
-          default -> Map.<String, String>of();
+    var operator = Mockito.mock(GravitinoLanceNamespaceWrapper.CatalogOperator.class);
+    var wrapper =
+        new GravitinoLanceNamespaceWrapper(config, false) {
+          @Override
+          CatalogOperator createCatalogOperator(String metalakeName) {
+            return operator;
+          }
         };
-    Mockito.when(supportsSecrets.getSecrets()).thenReturn(remoteSecrets);
+    var catalog = Mockito.mock(Catalog.class);
+    Mockito.when(catalog.name()).thenReturn("cat");
+    Mockito.when(catalog.type()).thenReturn(Catalog.Type.RELATIONAL);
+    Mockito.when(catalog.provider()).thenReturn("lakehouse-generic");
+    Mockito.when(operator.loadCatalog("cat")).thenReturn(catalog);
+    var tableCatalog = Mockito.mock(TableCatalog.class);
+    Mockito.when(catalog.asTableCatalog()).thenReturn(tableCatalog);
+    var snapshot = Mockito.mock(Table.class);
+    var replacement = Mockito.mock(Table.class);
+    Mockito.when(snapshot.properties())
+        .thenReturn(
+            Map.of(
+                Table.PROPERTY_TABLE_FORMAT,
+                "lance",
+                Table.PROPERTY_LOCATION,
+                "/original",
+                key,
+                "******",
+                endpoint,
+                "old-endpoint"));
+    Mockito.when(replacement.properties())
+        .thenReturn(
+            Map.of(
+                Table.PROPERTY_TABLE_FORMAT,
+                "lance",
+                Table.PROPERTY_LOCATION,
+                "/replacement",
+                key,
+                "******",
+                endpoint,
+                "new-endpoint"));
     var identifier = NameIdentifier.of("schema", "table");
-    Assertions.assertEquals(remoteSecrets, wrapper.tableSecrets("cat", identifier, table));
-    Mockito.verify(supportsSecrets).getSecrets();
+    Mockito.when(tableCatalog.loadTable(identifier)).thenReturn(snapshot, replacement);
+    var nameBasedSecrets = Mockito.mock(SupportsSecrets.class);
+    Mockito.when(snapshot.supportsSecrets()).thenReturn(nameBasedSecrets);
+    Mockito.when(nameBasedSecrets.getSecrets()).thenReturn(Map.of(key, "new-credential"));
 
-    wrapper.setMetadataFilter(new LanceMetadataFilter() {});
-    Assertions.assertTrue(wrapper.tableSecrets("cat", identifier, table).isEmpty());
-    Mockito.verifyNoMoreInteractions(supportsSecrets);
+    var operations = wrapper.asTableOps();
+    var first = operations.describeTable("cat.schema.table", ".", Optional.empty(), true, false);
+    Assertions.assertEquals("/original", first.getLocation());
+    Assertions.assertEquals(
+        Map.of("aws_secret_access_key", "******", "endpoint", "old-endpoint"),
+        first.getStorageOptions());
+    var second = operations.describeTable("cat.schema.table", ".", Optional.empty(), true, false);
+    Assertions.assertEquals("/replacement", second.getLocation());
+    Assertions.assertEquals(
+        Map.of("aws_secret_access_key", "******", "endpoint", "new-endpoint"),
+        second.getStorageOptions());
+    Mockito.verifyNoInteractions(nameBasedSecrets);
   }
 
   @Test

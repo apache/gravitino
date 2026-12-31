@@ -36,7 +36,6 @@ import org.apache.gravitino.rel.expressions.distributions.Distribution;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.indexes.Index;
-import org.apache.gravitino.secret.SecretManager;
 import org.apache.gravitino.secret.SecretPropertyUtils;
 
 /**
@@ -157,30 +156,34 @@ public final class EntityCombinedTable implements Table {
   }
 
   /**
-   * Resolves selected masked properties from this table snapshot without reloading the table. The
-   * caller must authorize secret access before invoking this server-internal method.
+   * Recovers selected inline masked properties from this table snapshot without reloading the
+   * table. The caller must authorize secret access before invoking this server-internal method.
+   * Tables do not support typed secret bindings or references, so stored URNs are untrusted.
    *
-   * @param secretManager the manager used to resolve secret references
    * @param prefix property key prefix to resolve
    * @param includeStaticCredentials whether to include static credential properties
    * @return the resolved properties matching the prefix
    */
-  public Map<String, String> resolveMaskedProperties(
-      SecretManager secretManager, String prefix, boolean includeStaticCredentials) {
+  public Map<String, String> recoverMaskedProperties(
+      String prefix, boolean includeStaticCredentials) {
     Map<String, String> raw = table.properties();
     if (raw == null || raw.isEmpty()) {
       return Map.of();
     }
     Map<String, String> selected = new HashMap<>();
     for (String key : keysToMask) {
-      if (key.startsWith(prefix) && !keysToOmit.contains(key) && raw.get(key) != null) {
-        selected.put(key, raw.get(key));
+      String value = raw.get(key);
+      if (key.startsWith(prefix)
+          && !keysToOmit.contains(key)
+          && value != null
+          && !SecretPropertyUtils.isSecretProperty(key, value)) {
+        selected.put(key, value);
       }
     }
     if (!includeStaticCredentials) {
       selected = SecretPropertyUtils.omitStaticCredentialSecrets(selected, null, raw);
     }
-    return secretManager.toPlaintextProperties(selected);
+    return selected;
   }
 
   @Override
