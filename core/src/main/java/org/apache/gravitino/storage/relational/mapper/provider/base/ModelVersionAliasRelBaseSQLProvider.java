@@ -102,41 +102,29 @@ public class ModelVersionAliasRelBaseSQLProvider {
   public String softDeleteModelVersionAliasRelsBySchemaIds(
       @Param("schemaIds") List<Long> schemaIds) {
     return "<script>"
-        + "UPDATE "
-        + ModelVersionAliasRelMapper.TABLE_NAME
-        + " SET deleted_at = "
-        + DatabaseTimeSQL.MYSQL
-        + " WHERE model_id IN ("
-        + " SELECT model_id FROM "
-        + ModelMetaMapper.TABLE_NAME
-        + " WHERE schema_id IN "
-        + "<foreach collection='schemaIds' item='schemaId' open='(' close=')' separator=','>"
-        + "#{schemaId}"
-        + "</foreach>"
-        + " AND deleted_at = 0) AND deleted_at = 0"
+        + softDeleteByModelIds(
+            " SELECT model_id FROM "
+                + ModelMetaMapper.TABLE_NAME
+                + " WHERE schema_id IN "
+                + "<foreach collection='schemaIds' item='schemaId' open='(' close=')' separator=','>"
+                + "#{schemaId}"
+                + "</foreach>"
+                + " AND deleted_at = 0")
         + "</script>";
   }
 
   public String softDeleteModelVersionAliasRelsByCatalogId(@Param("catalogId") Long catalogId) {
-    return "UPDATE "
-        + ModelVersionAliasRelMapper.TABLE_NAME
-        + " SET deleted_at = "
-        + DatabaseTimeSQL.MYSQL
-        + " WHERE model_id IN ("
-        + " SELECT model_id FROM "
-        + ModelMetaMapper.TABLE_NAME
-        + " WHERE catalog_id = #{catalogId} AND deleted_at = 0) AND deleted_at = 0";
+    return softDeleteByModelIds(
+        " SELECT model_id FROM "
+            + ModelMetaMapper.TABLE_NAME
+            + " WHERE catalog_id = #{catalogId} AND deleted_at = 0");
   }
 
   public String softDeleteModelVersionAliasRelsByMetalakeId(@Param("metalakeId") Long metalakeId) {
-    return "UPDATE "
-        + ModelVersionAliasRelMapper.TABLE_NAME
-        + " SET deleted_at = "
-        + DatabaseTimeSQL.MYSQL
-        + " WHERE model_id IN ("
-        + " SELECT model_id FROM "
-        + ModelMetaMapper.TABLE_NAME
-        + " WHERE metalake_id = #{metalakeId} AND deleted_at = 0) AND deleted_at = 0";
+    return softDeleteByModelIds(
+        " SELECT model_id FROM "
+            + ModelMetaMapper.TABLE_NAME
+            + " WHERE metalake_id = #{metalakeId} AND deleted_at = 0");
   }
 
   public String deleteModelVersionAliasRelsByLegacyTimeline(
@@ -160,5 +148,21 @@ public class ModelVersionAliasRelBaseSQLProvider {
         + " #{item.deletedAt})"
         + " </foreach>"
         + "</script>";
+  }
+
+  /**
+   * Builds the statement soft-deleting the live rows of the models a subquery selects.
+   *
+   * @param modelIds subquery selecting the IDs
+   * @return the SQL statement
+   */
+  protected String softDeleteByModelIds(String modelIds) {
+    return "UPDATE "
+        + ModelVersionAliasRelMapper.TABLE_NAME
+        + " SET deleted_at = "
+        + DatabaseTimeSQL.MYSQL
+        + " WHERE model_id IN ("
+        + modelIds
+        + ") AND deleted_at = 0";
   }
 }

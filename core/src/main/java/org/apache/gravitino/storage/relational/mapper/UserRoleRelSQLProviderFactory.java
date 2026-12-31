@@ -23,7 +23,9 @@ import com.google.common.collect.ImmutableMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.storage.relational.JDBCBackend.JDBCBackendType;
+import org.apache.gravitino.storage.relational.mapper.provider.DatabaseTimeSQL;
 import org.apache.gravitino.storage.relational.mapper.provider.base.UserRoleRelBaseSQLProvider;
+import org.apache.gravitino.storage.relational.mapper.provider.h2.H2SubqueryStatements;
 import org.apache.gravitino.storage.relational.mapper.provider.postgresql.UserRoleRelPostgreSQLProvider;
 import org.apache.gravitino.storage.relational.po.UserRoleRelPO;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
@@ -51,7 +53,16 @@ public class UserRoleRelSQLProviderFactory {
 
   static class UserRoleRelMySQLProvider extends UserRoleRelBaseSQLProvider {}
 
-  static class UserRoleRelH2Provider extends UserRoleRelBaseSQLProvider {}
+  static class UserRoleRelH2Provider extends UserRoleRelBaseSQLProvider {
+    @Override
+    protected String softDeleteByUserIds(String userIds) {
+      return H2SubqueryStatements.softDelete(
+          UserRoleRelMapper.USER_ROLE_RELATION_TABLE_NAME,
+          "user_id",
+          userIds,
+          DatabaseTimeSQL.MYSQL);
+    }
+  }
 
   public static String batchInsertUserRoleRel(
       @Param("userRoleRels") List<UserRoleRelPO> userRoleRelPOs) {

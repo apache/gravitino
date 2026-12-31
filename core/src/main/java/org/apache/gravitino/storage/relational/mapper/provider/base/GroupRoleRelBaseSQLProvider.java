@@ -107,14 +107,10 @@ public class GroupRoleRelBaseSQLProvider {
   }
 
   public String softDeleteGroupRoleRelByMetalakeId(@Param("metalakeId") Long metalakeId) {
-    return "UPDATE "
-        + GROUP_ROLE_RELATION_TABLE_NAME
-        + " SET deleted_at = "
-        + DatabaseTimeSQL.MYSQL
-        + " WHERE group_id IN (SELECT group_id FROM "
-        + GROUP_TABLE_NAME
-        + " WHERE metalake_id = #{metalakeId} AND deleted_at = 0)"
-        + " AND deleted_at = 0";
+    return softDeleteByGroupIds(
+        "SELECT group_id FROM "
+            + GROUP_TABLE_NAME
+            + " WHERE metalake_id = #{metalakeId} AND deleted_at = 0");
   }
 
   public String softDeleteGroupRoleRelByRoleId(@Param("roleId") Long roleId) {
@@ -130,5 +126,21 @@ public class GroupRoleRelBaseSQLProvider {
     return "DELETE FROM "
         + GROUP_ROLE_RELATION_TABLE_NAME
         + " WHERE deleted_at > 0 AND deleted_at < #{legacyTimeline} LIMIT #{limit}";
+  }
+
+  /**
+   * Builds the statement soft-deleting the live rows of the groups a subquery selects.
+   *
+   * @param groupIds subquery selecting the IDs
+   * @return the SQL statement
+   */
+  protected String softDeleteByGroupIds(String groupIds) {
+    return "UPDATE "
+        + GROUP_ROLE_RELATION_TABLE_NAME
+        + " SET deleted_at = "
+        + DatabaseTimeSQL.MYSQL
+        + " WHERE group_id IN ("
+        + groupIds
+        + ") AND deleted_at = 0";
   }
 }

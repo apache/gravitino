@@ -29,6 +29,30 @@ import org.apache.ibatis.annotations.Update;
 /** Storage queries for ontology identities, mappings, and their snapshots. */
 public interface OntologyMapper {
 
+  /** Selects a batch of ontology snapshots past the retention cutoff. */
+  String RETIRABLE_ONTOLOGY_VERSIONS =
+      "SELECT v.id FROM ontology_version_info v JOIN ontology_meta m"
+          + " ON v.ontology_id = m.ontology_id WHERE m.deleted_at = 0 AND v.deleted_at = 0"
+          + " AND v.version < m.current_version AND m.current_version - v.version >= #{count}"
+          + " ORDER BY v.id LIMIT #{limit}";
+
+  /** Selects a batch of retired ontology snapshots old enough to remove. */
+  String PURGEABLE_ONTOLOGY_VERSIONS =
+      "SELECT id FROM ontology_version_info WHERE deleted_at > 0 AND deleted_at < #{before}"
+          + " ORDER BY id LIMIT #{limit}";
+
+  /** Selects a batch of mapping snapshots past the retention cutoff. */
+  String RETIRABLE_MAPPING_VERSIONS =
+      "SELECT v.id FROM ontology_mapping_version_info v JOIN ontology_mapping_meta m"
+          + " ON v.mapping_id = m.mapping_id WHERE m.deleted_at = 0 AND v.deleted_at = 0"
+          + " AND v.version < m.current_version AND m.current_version - v.version >= #{count}"
+          + " ORDER BY v.id LIMIT #{limit}";
+
+  /** Selects a batch of retired mapping snapshots old enough to remove. */
+  String PURGEABLE_MAPPING_VERSIONS =
+      "SELECT id FROM ontology_mapping_version_info WHERE deleted_at > 0 AND deleted_at < #{before}"
+          + " ORDER BY id LIMIT #{limit}";
+
   /** Ontology identity table. */
   String ONTOLOGY_TABLE = "ontology_meta";
 
@@ -173,10 +197,17 @@ public interface OntologyMapper {
   /** Retires a batch of snapshots past the retention cutoff, preserving the current version. */
   @Update(
       "UPDATE ontology_version_info SET deleted_at = #{at} WHERE deleted_at = 0 AND id IN ("
-          + " SELECT expired.id FROM (SELECT v.id FROM ontology_version_info v JOIN ontology_meta m"
-          + " ON v.ontology_id = m.ontology_id WHERE m.deleted_at = 0 AND v.deleted_at = 0"
-          + " AND v.version < m.current_version AND m.current_version - v.version >= #{count}"
-          + " ORDER BY v.id LIMIT #{limit}) expired)")
+          + " SELECT expired.id FROM ("
+          + RETIRABLE_ONTOLOGY_VERSIONS
+          + ") expired)")
+  @Update(
+      databaseId = "h2",
+      value =
+          "MERGE INTO ontology_version_info t USING ("
+              + RETIRABLE_ONTOLOGY_VERSIONS
+              + ") s ON t.id = s.id"
+              // Kept out of ON, where H2 picks the deleted_at index and scans every live row.
+              + " WHEN MATCHED AND t.deleted_at = 0 THEN UPDATE SET deleted_at = #{at}")
   int retireOntologyVersions(
       @Param("count") long count, @Param("limit") int limit, @Param("at") long at);
 
@@ -189,9 +220,15 @@ public interface OntologyMapper {
 
   /** Permanently removes a batch of retired ontology versions. */
   @Delete(
-      "DELETE FROM ontology_version_info WHERE id IN (SELECT expired.id FROM"
-          + " (SELECT id FROM ontology_version_info WHERE deleted_at > 0 AND deleted_at < #{before}"
-          + " ORDER BY id LIMIT #{limit}) expired)")
+      "DELETE FROM ontology_version_info WHERE id IN (SELECT expired.id FROM ("
+          + PURGEABLE_ONTOLOGY_VERSIONS
+          + ") expired)")
+  @Delete(
+      databaseId = "h2",
+      value =
+          "MERGE INTO ontology_version_info t USING ("
+              + PURGEABLE_ONTOLOGY_VERSIONS
+              + ") s ON t.id = s.id WHEN MATCHED THEN DELETE")
   int purgeOntologyVersions(@Param("before") long before, @Param("limit") int limit);
 
   /** Inserts a live mapping identity at version one. */
@@ -226,10 +263,17 @@ public interface OntologyMapper {
   /** Retires a batch of snapshots past the retention cutoff, preserving the current version. */
   @Update(
       "UPDATE ontology_mapping_version_info SET deleted_at = #{at} WHERE deleted_at = 0 AND id IN ("
-          + " SELECT expired.id FROM (SELECT v.id FROM ontology_mapping_version_info v JOIN ontology_mapping_meta m"
-          + " ON v.mapping_id = m.mapping_id WHERE m.deleted_at = 0 AND v.deleted_at = 0"
-          + " AND v.version < m.current_version AND m.current_version - v.version >= #{count}"
-          + " ORDER BY v.id LIMIT #{limit}) expired)")
+          + " SELECT expired.id FROM ("
+          + RETIRABLE_MAPPING_VERSIONS
+          + ") expired)")
+  @Update(
+      databaseId = "h2",
+      value =
+          "MERGE INTO ontology_mapping_version_info t USING ("
+              + RETIRABLE_MAPPING_VERSIONS
+              + ") s ON t.id = s.id"
+              // Kept out of ON, where H2 picks the deleted_at index and scans every live row.
+              + " WHEN MATCHED AND t.deleted_at = 0 THEN UPDATE SET deleted_at = #{at}")
   int retireMappingVersions(
       @Param("count") long count, @Param("limit") int limit, @Param("at") long at);
 
@@ -242,9 +286,15 @@ public interface OntologyMapper {
 
   /** Permanently removes a batch of retired mapping versions. */
   @Delete(
-      "DELETE FROM ontology_mapping_version_info WHERE id IN (SELECT expired.id FROM"
-          + " (SELECT id FROM ontology_mapping_version_info WHERE deleted_at > 0 AND deleted_at < #{before}"
-          + " ORDER BY id LIMIT #{limit}) expired)")
+      "DELETE FROM ontology_mapping_version_info WHERE id IN (SELECT expired.id FROM ("
+          + PURGEABLE_MAPPING_VERSIONS
+          + ") expired)")
+  @Delete(
+      databaseId = "h2",
+      value =
+          "MERGE INTO ontology_mapping_version_info t USING ("
+              + PURGEABLE_MAPPING_VERSIONS
+              + ") s ON t.id = s.id WHEN MATCHED THEN DELETE")
   int purgeMappingVersions(@Param("before") long before, @Param("limit") int limit);
 
   /** Cascades deletion to ontology versions within the metalake. */

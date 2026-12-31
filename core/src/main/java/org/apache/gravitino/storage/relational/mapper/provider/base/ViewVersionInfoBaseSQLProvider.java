@@ -66,46 +66,37 @@ public class ViewVersionInfoBaseSQLProvider {
 
   public String softDeleteViewVersionsBySchemaIds(@Param("schemaIds") List<Long> schemaIds) {
     return "<script>"
-        + "UPDATE "
-        + ViewVersionInfoMapper.TABLE_NAME
-        + " SET deleted_at = "
-        + DatabaseTimeSQL.MYSQL
         // History follows the stable entity ID, not the parent recorded in each snapshot.
         // Include deleted roots: cascade cleanup soft-deletes roots before their versions.
-        + " WHERE view_id IN (SELECT vm.view_id FROM "
-        + ViewMetaMapper.TABLE_NAME
-        + " vm WHERE vm.schema_id IN ("
-        + "<foreach collection='schemaIds' item='schemaId' separator=','>"
-        + "#{schemaId}"
-        + "</foreach>"
-        + ")"
-        + MetadataObjectSQL.excludeOtherActiveSchemas(ViewMetaMapper.TABLE_NAME, "view_id", "vm")
-        + ") AND deleted_at = 0"
+        + softDeleteByViewIds(
+            "SELECT vm.view_id FROM "
+                + ViewMetaMapper.TABLE_NAME
+                + " vm WHERE vm.schema_id IN ("
+                + "<foreach collection='schemaIds' item='schemaId' separator=','>"
+                + "#{schemaId}"
+                + "</foreach>"
+                + ")"
+                + MetadataObjectSQL.excludeOtherActiveSchemas(
+                    ViewMetaMapper.TABLE_NAME, "view_id", "vm"))
         + "</script>";
   }
 
   public String softDeleteViewVersionsByCatalogId(@Param("catalogId") Long catalogId) {
-    return "UPDATE "
-        + ViewVersionInfoMapper.TABLE_NAME
-        + " SET deleted_at = "
-        + DatabaseTimeSQL.MYSQL
-        + " WHERE view_id IN (SELECT vm.view_id FROM "
-        + ViewMetaMapper.TABLE_NAME
-        + " vm WHERE vm.catalog_id = #{catalogId}"
-        + MetadataObjectSQL.excludeOtherActiveCatalogs(ViewMetaMapper.TABLE_NAME, "view_id", "vm")
-        + ") AND deleted_at = 0";
+    return softDeleteByViewIds(
+        "SELECT vm.view_id FROM "
+            + ViewMetaMapper.TABLE_NAME
+            + " vm WHERE vm.catalog_id = #{catalogId}"
+            + MetadataObjectSQL.excludeOtherActiveCatalogs(
+                ViewMetaMapper.TABLE_NAME, "view_id", "vm"));
   }
 
   public String softDeleteViewVersionsByMetalakeId(@Param("metalakeId") Long metalakeId) {
-    return "UPDATE "
-        + ViewVersionInfoMapper.TABLE_NAME
-        + " SET deleted_at = "
-        + DatabaseTimeSQL.MYSQL
-        + " WHERE view_id IN (SELECT vm.view_id FROM "
-        + ViewMetaMapper.TABLE_NAME
-        + " vm WHERE vm.metalake_id = #{metalakeId}"
-        + MetadataObjectSQL.excludeOtherActiveMetalakes(ViewMetaMapper.TABLE_NAME, "view_id", "vm")
-        + ") AND deleted_at = 0";
+    return softDeleteByViewIds(
+        "SELECT vm.view_id FROM "
+            + ViewMetaMapper.TABLE_NAME
+            + " vm WHERE vm.metalake_id = #{metalakeId}"
+            + MetadataObjectSQL.excludeOtherActiveMetalakes(
+                ViewMetaMapper.TABLE_NAME, "view_id", "vm"));
   }
 
   public String deleteViewVersionsByLegacyTimeline(
@@ -113,5 +104,21 @@ public class ViewVersionInfoBaseSQLProvider {
     return "DELETE FROM "
         + ViewVersionInfoMapper.TABLE_NAME
         + " WHERE deleted_at > 0 AND deleted_at < #{legacyTimeline} LIMIT #{limit}";
+  }
+
+  /**
+   * Builds the statement soft-deleting the live rows of the views a subquery selects.
+   *
+   * @param viewIds subquery selecting the IDs
+   * @return the SQL statement
+   */
+  protected String softDeleteByViewIds(String viewIds) {
+    return "UPDATE "
+        + ViewVersionInfoMapper.TABLE_NAME
+        + " SET deleted_at = "
+        + DatabaseTimeSQL.MYSQL
+        + " WHERE view_id IN ("
+        + viewIds
+        + ") AND deleted_at = 0";
   }
 }

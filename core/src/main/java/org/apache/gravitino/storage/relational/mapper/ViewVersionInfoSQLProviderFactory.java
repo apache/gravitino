@@ -22,7 +22,9 @@ import com.google.common.collect.ImmutableMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.storage.relational.JDBCBackend.JDBCBackendType;
+import org.apache.gravitino.storage.relational.mapper.provider.DatabaseTimeSQL;
 import org.apache.gravitino.storage.relational.mapper.provider.base.ViewVersionInfoBaseSQLProvider;
+import org.apache.gravitino.storage.relational.mapper.provider.h2.H2SubqueryStatements;
 import org.apache.gravitino.storage.relational.mapper.provider.postgresql.ViewVersionInfoPostgreSQLProvider;
 import org.apache.gravitino.storage.relational.po.ViewVersionInfoPO;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
@@ -32,7 +34,13 @@ public class ViewVersionInfoSQLProviderFactory {
 
   static class ViewVersionInfoMySQLProvider extends ViewVersionInfoBaseSQLProvider {}
 
-  static class ViewVersionInfoH2Provider extends ViewVersionInfoBaseSQLProvider {}
+  static class ViewVersionInfoH2Provider extends ViewVersionInfoBaseSQLProvider {
+    @Override
+    protected String softDeleteByViewIds(String viewIds) {
+      return H2SubqueryStatements.softDelete(
+          ViewVersionInfoMapper.TABLE_NAME, "view_id", viewIds, DatabaseTimeSQL.MYSQL);
+    }
+  }
 
   private static final Map<JDBCBackendType, ViewVersionInfoBaseSQLProvider>
       VIEW_VERSION_INFO_SQL_PROVIDER_MAP =

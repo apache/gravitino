@@ -23,7 +23,9 @@ import com.google.common.collect.ImmutableMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.storage.relational.JDBCBackend.JDBCBackendType;
+import org.apache.gravitino.storage.relational.mapper.provider.DatabaseTimeSQL;
 import org.apache.gravitino.storage.relational.mapper.provider.base.TableVersionBaseSQLProvider;
+import org.apache.gravitino.storage.relational.mapper.provider.h2.H2SubqueryStatements;
 import org.apache.gravitino.storage.relational.mapper.provider.postgresql.TableVersionPostgreSQLProvider;
 import org.apache.gravitino.storage.relational.po.TablePO;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
@@ -51,7 +53,13 @@ public class TableVersionSQLProviderFactory {
 
   static class TableVersionMySQLProvider extends TableVersionBaseSQLProvider {}
 
-  static class TableVersionH2Provider extends TableVersionBaseSQLProvider {}
+  static class TableVersionH2Provider extends TableVersionBaseSQLProvider {
+    @Override
+    protected String softDeleteByTableIds(String tableIds) {
+      return H2SubqueryStatements.softDelete(
+          TableVersionMapper.TABLE_NAME, "table_id", tableIds, DatabaseTimeSQL.MYSQL);
+    }
+  }
 
   public static String insertTableVersion(@Param("tablePO") TablePO tablePO) {
     return getProvider().insertTableVersion(tablePO);

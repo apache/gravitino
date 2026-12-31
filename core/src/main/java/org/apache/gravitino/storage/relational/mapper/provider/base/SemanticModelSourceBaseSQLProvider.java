@@ -50,21 +50,21 @@ public class SemanticModelSourceBaseSQLProvider {
   /** Returns SQL for retiring associations owned by models in the given schemas. */
   public String softDeleteBySchemaIds(@Param("schemaIds") List<Long> schemaIds) {
     return "<script>"
-        + softDeleteBy(
-            "semantic_model_id IN (SELECT semantic_model_id FROM "
+        + softDeleteBySemanticModelIds(
+            "SELECT semantic_model_id FROM "
                 + SemanticModelMetaMapper.TABLE_NAME
                 + " WHERE schema_id IN ("
                 + "<foreach collection='schemaIds' item='schemaId' separator=','>"
-                + "#{schemaId}</foreach>))")
+                + "#{schemaId}</foreach>)")
         + "</script>";
   }
 
   /** Returns SQL for retiring associations owned by models in a catalog. */
   public String softDeleteByCatalogId(@Param("catalogId") Long catalogId) {
-    return softDeleteBy(
-        "semantic_model_id IN (SELECT semantic_model_id FROM "
+    return softDeleteBySemanticModelIds(
+        "SELECT semantic_model_id FROM "
             + SemanticModelMetaMapper.TABLE_NAME
-            + " WHERE catalog_id = #{catalogId})");
+            + " WHERE catalog_id = #{catalogId}");
   }
 
   /** Returns SQL for retiring associations owned by models in a metalake. */
@@ -84,6 +84,17 @@ public class SemanticModelSourceBaseSQLProvider {
   protected String currentTimestampMillis() {
     return "(UNIX_TIMESTAMP() * 1000.0)"
         + " + EXTRACT(MICROSECOND FROM CURRENT_TIMESTAMP(3)) / 1000";
+  }
+
+  /**
+   * Builds the statement soft-deleting the live source rows of the semantic models a subquery
+   * selects.
+   *
+   * @param modelIds subquery selecting the IDs
+   * @return the SQL statement
+   */
+  protected String softDeleteBySemanticModelIds(String modelIds) {
+    return softDeleteBy("semantic_model_id IN (" + modelIds + ")");
   }
 
   private String softDeleteBy(String condition) {

@@ -35,7 +35,12 @@ public class GlossaryTermBindingSQLProviderFactory {
       new GlossaryTermBindingBaseSQLProvider();
   private static final Map<JDBCBackendType, GlossaryTermBindingBaseSQLProvider> PROVIDERS =
       ImmutableMap.of(
-          JDBCBackendType.MYSQL, BASE, JDBCBackendType.H2, BASE, JDBCBackendType.POSTGRESQL, BASE);
+          JDBCBackendType.MYSQL,
+          BASE,
+          JDBCBackendType.H2,
+          new GlossaryTermBindingH2Provider(),
+          JDBCBackendType.POSTGRESQL,
+          BASE);
 
   /** Delegates {@link GlossaryTermBindingBaseSQLProvider#insert}. */
   public static String insert(
@@ -155,5 +160,19 @@ public class GlossaryTermBindingSQLProviderFactory {
             .getConfiguration()
             .getDatabaseId();
     return PROVIDERS.get(JDBCBackendType.fromString(databaseId));
+  }
+
+  static class GlossaryTermBindingH2Provider extends GlossaryTermBindingBaseSQLProvider {
+    @Override
+    protected String liveTarget(String modifier, String column, String table, String scope) {
+      // Correlated on purpose: H2 reruns an uncorrelated IN subquery for every binding row.
+      return "EXISTS (SELECT 1 FROM "
+          + table
+          + " o WHERE o."
+          + column
+          + "=b.target_id AND "
+          + scope
+          + " AND o.deleted_at=0)";
+    }
   }
 }

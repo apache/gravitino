@@ -22,7 +22,9 @@ import com.google.common.collect.ImmutableMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.storage.relational.JDBCBackend.JDBCBackendType;
+import org.apache.gravitino.storage.relational.mapper.provider.DatabaseTimeSQL;
 import org.apache.gravitino.storage.relational.mapper.provider.base.FunctionVersionMetaBaseSQLProvider;
+import org.apache.gravitino.storage.relational.mapper.provider.h2.H2SubqueryStatements;
 import org.apache.gravitino.storage.relational.mapper.provider.postgresql.FunctionVersionMetaPostgreSQLProvider;
 import org.apache.gravitino.storage.relational.po.FunctionVersionPO;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
@@ -32,7 +34,13 @@ public class FunctionVersionMetaSQLProviderFactory {
 
   static class FunctionVersionMetaMySQLProvider extends FunctionVersionMetaBaseSQLProvider {}
 
-  static class FunctionVersionMetaH2Provider extends FunctionVersionMetaBaseSQLProvider {}
+  static class FunctionVersionMetaH2Provider extends FunctionVersionMetaBaseSQLProvider {
+    @Override
+    protected String softDeleteByFunctionIds(String functionIds) {
+      return H2SubqueryStatements.softDelete(
+          FunctionVersionMetaMapper.TABLE_NAME, "function_id", functionIds, DatabaseTimeSQL.MYSQL);
+    }
+  }
 
   private static final Map<JDBCBackendType, FunctionVersionMetaBaseSQLProvider>
       FUNCTION_VERSION_META_SQL_PROVIDER_MAP =

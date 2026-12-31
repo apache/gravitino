@@ -23,6 +23,7 @@ import com.google.common.collect.ImmutableMap;
 import java.util.Map;
 import org.apache.gravitino.storage.relational.JDBCBackend.JDBCBackendType;
 import org.apache.gravitino.storage.relational.mapper.provider.base.GlossaryTermRevisionBaseSQLProvider;
+import org.apache.gravitino.storage.relational.mapper.provider.h2.H2SubqueryStatements;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 
 /** Selects glossary term revision statements for the configured database. */
@@ -31,7 +32,12 @@ public class GlossaryTermRevisionSQLProviderFactory {
       new GlossaryTermRevisionBaseSQLProvider();
   private static final Map<JDBCBackendType, GlossaryTermRevisionBaseSQLProvider> PROVIDERS =
       ImmutableMap.of(
-          JDBCBackendType.MYSQL, BASE, JDBCBackendType.H2, BASE, JDBCBackendType.POSTGRESQL, BASE);
+          JDBCBackendType.MYSQL,
+          BASE,
+          JDBCBackendType.H2,
+          new GlossaryTermRevisionH2Provider(),
+          JDBCBackendType.POSTGRESQL,
+          BASE);
 
   /** Delegates {@link GlossaryTermRevisionBaseSQLProvider#getRevisionHeadByMetalakeAndTermId}. */
   public static String getRevisionHeadByMetalakeAndTermId() {
@@ -110,5 +116,17 @@ public class GlossaryTermRevisionSQLProviderFactory {
             .getConfiguration()
             .getDatabaseId();
     return PROVIDERS.get(JDBCBackendType.fromString(databaseId));
+  }
+
+  static class GlossaryTermRevisionH2Provider extends GlossaryTermRevisionBaseSQLProvider {
+    @Override
+    public String deleteRevisionsByMetalakeId() {
+      return H2SubqueryStatements.merge(
+          "glossary_term_revision_info",
+          "term_id",
+          "SELECT term_id FROM glossary_term_revision_head WHERE metalake_id = #{metalakeId}",
+          "",
+          "DELETE");
+    }
   }
 }

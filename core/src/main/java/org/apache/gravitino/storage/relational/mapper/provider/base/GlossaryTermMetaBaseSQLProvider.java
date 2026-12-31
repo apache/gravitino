@@ -272,9 +272,7 @@ public class GlossaryTermMetaBaseSQLProvider {
         </if>
         <if test="!wordKeys.isEmpty()">AND (t.name_key IN
           <foreach collection="wordKeys" item="k" open="(" separator="," close=")">#{k}</foreach>
-          OR t.term_id IN (SELECT s.term_id FROM %s s
-            WHERE s.metalake_id=#{metalakeId} AND s.deleted_at=0 AND s.synonym_key IN
-            <foreach collection="wordKeys" item="k" open="(" separator="," close=")">#{k}</foreach>))
+          OR %s)
         </if>
         <if test="domainIds != null">AND EXISTS (SELECT 1 FROM %s m
           WHERE m.metalake_id=t.metalake_id AND m.member_type='GLOSSARY_TERM'
@@ -289,7 +287,10 @@ public class GlossaryTermMetaBaseSQLProvider {
             GlossaryTermMetaMapper.TABLE_NAME,
             sigmaFoldedNameKey(),
             SqlLikePattern.ESCAPE_CLAUSE,
-            GlossaryTermMetaMapper.SYNONYM_TABLE_NAME,
+            termWithSynonym(
+                "s.metalake_id=#{metalakeId} AND s.deleted_at=0 AND s.synonym_key IN "
+                    + "<foreach collection=\"wordKeys\" item=\"k\" open=\"(\" separator=\",\""
+                    + " close=\")\">#{k}</foreach>"),
             DomainMemberMapper.TABLE_NAME);
   }
 
@@ -308,6 +309,20 @@ public class GlossaryTermMetaBaseSQLProvider {
   /** Returns the name key with final sigma folded to medial sigma for substring matching. */
   protected String sigmaFoldedNameKey() {
     return "REPLACE(t.name_key, 'ς', 'σ')";
+  }
+
+  /**
+   * Builds the condition that the term {@code t} has a synonym matching a filter.
+   *
+   * @param synonymFilter condition on the synonym row {@code s}
+   * @return the SQL condition
+   */
+  protected String termWithSynonym(String synonymFilter) {
+    return "t.term_id IN (SELECT s.term_id FROM "
+        + GlossaryTermMetaMapper.SYNONYM_TABLE_NAME
+        + " s WHERE "
+        + synonymFilter
+        + ")";
   }
 
   /** Compares source references with the same semantics as the unique index. */

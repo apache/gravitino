@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.storage.relational.JDBCBackend.JDBCBackendType;
 import org.apache.gravitino.storage.relational.mapper.provider.base.SemanticModelSourceBaseSQLProvider;
+import org.apache.gravitino.storage.relational.mapper.provider.h2.H2SubqueryStatements;
 import org.apache.gravitino.storage.relational.mapper.provider.postgresql.SemanticModelSourcePostgreSQLProvider;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.ibatis.annotations.Param;
@@ -32,7 +33,7 @@ public class SemanticModelSourceSQLProviderFactory {
   private static final Map<JDBCBackendType, SemanticModelSourceBaseSQLProvider> PROVIDERS =
       ImmutableMap.of(
           JDBCBackendType.MYSQL, new SemanticModelSourceBaseSQLProvider(),
-          JDBCBackendType.H2, new SemanticModelSourceBaseSQLProvider(),
+          JDBCBackendType.H2, new SemanticModelSourceH2Provider(),
           JDBCBackendType.POSTGRESQL, new SemanticModelSourcePostgreSQLProvider());
 
   /** Returns the SQL provider for the configured relational backend. */
@@ -74,5 +75,16 @@ public class SemanticModelSourceSQLProviderFactory {
   public static String deleteByLegacyTimeline(
       @Param("legacyTimeline") Long legacyTimeline, @Param("limit") int limit) {
     return getProvider().deleteByLegacyTimeline(legacyTimeline, limit);
+  }
+
+  static class SemanticModelSourceH2Provider extends SemanticModelSourceBaseSQLProvider {
+    @Override
+    protected String softDeleteBySemanticModelIds(String modelIds) {
+      return H2SubqueryStatements.softDelete(
+          SemanticModelSourceMapper.TABLE_NAME,
+          "semantic_model_id",
+          modelIds,
+          currentTimestampMillis());
+    }
   }
 }

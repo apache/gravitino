@@ -106,14 +106,10 @@ public class UserRoleRelBaseSQLProvider {
   }
 
   public String softDeleteUserRoleRelByMetalakeId(Long metalakeId) {
-    return "UPDATE "
-        + USER_ROLE_RELATION_TABLE_NAME
-        + " SET deleted_at = "
-        + DatabaseTimeSQL.MYSQL
-        + " WHERE user_id IN (SELECT user_id FROM "
-        + USER_TABLE_NAME
-        + " WHERE metalake_id = #{metalakeId} AND deleted_at = 0)"
-        + " AND deleted_at = 0";
+    return softDeleteByUserIds(
+        "SELECT user_id FROM "
+            + USER_TABLE_NAME
+            + " WHERE metalake_id = #{metalakeId} AND deleted_at = 0");
   }
 
   public String softDeleteUserRoleRelByRoleId(@Param("roleId") Long roleId) {
@@ -129,5 +125,21 @@ public class UserRoleRelBaseSQLProvider {
     return "DELETE FROM "
         + USER_ROLE_RELATION_TABLE_NAME
         + " WHERE deleted_at > 0 AND deleted_at < #{legacyTimeline} LIMIT #{limit}";
+  }
+
+  /**
+   * Builds the statement soft-deleting the live rows of the users a subquery selects.
+   *
+   * @param userIds subquery selecting the IDs
+   * @return the SQL statement
+   */
+  protected String softDeleteByUserIds(String userIds) {
+    return "UPDATE "
+        + USER_ROLE_RELATION_TABLE_NAME
+        + " SET deleted_at = "
+        + DatabaseTimeSQL.MYSQL
+        + " WHERE user_id IN ("
+        + userIds
+        + ") AND deleted_at = 0";
   }
 }

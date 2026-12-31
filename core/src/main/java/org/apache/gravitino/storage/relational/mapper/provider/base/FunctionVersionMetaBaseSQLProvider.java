@@ -43,40 +43,31 @@ public class FunctionVersionMetaBaseSQLProvider {
   public String softDeleteFunctionVersionMetasBySchemaIds(
       @Param("schemaIds") List<Long> schemaIds) {
     return "<script>"
-        + "UPDATE "
-        + FunctionVersionMetaMapper.TABLE_NAME
-        + " SET deleted_at = "
-        + DatabaseTimeSQL.MYSQL
         // History follows the stable entity ID, not the parent recorded in each snapshot.
         // Include deleted roots: cascade cleanup soft-deletes roots before their versions.
-        + " WHERE function_id IN (SELECT function_id FROM "
-        + FunctionMetaMapper.TABLE_NAME
-        + " WHERE schema_id IN ("
-        + "<foreach collection='schemaIds' item='schemaId' separator=','>"
-        + "#{schemaId}"
-        + "</foreach>"
-        + ")) AND deleted_at = 0"
+        + softDeleteByFunctionIds(
+            "SELECT function_id FROM "
+                + FunctionMetaMapper.TABLE_NAME
+                + " WHERE schema_id IN ("
+                + "<foreach collection='schemaIds' item='schemaId' separator=','>"
+                + "#{schemaId}"
+                + "</foreach>"
+                + ")")
         + "</script>";
   }
 
   public String softDeleteFunctionVersionMetasByCatalogId(@Param("catalogId") Long catalogId) {
-    return "UPDATE "
-        + FunctionVersionMetaMapper.TABLE_NAME
-        + " SET deleted_at = "
-        + DatabaseTimeSQL.MYSQL
-        + " WHERE function_id IN (SELECT function_id FROM "
-        + FunctionMetaMapper.TABLE_NAME
-        + " WHERE catalog_id = #{catalogId}) AND deleted_at = 0";
+    return softDeleteByFunctionIds(
+        "SELECT function_id FROM "
+            + FunctionMetaMapper.TABLE_NAME
+            + " WHERE catalog_id = #{catalogId}");
   }
 
   public String softDeleteFunctionVersionMetasByMetalakeId(@Param("metalakeId") Long metalakeId) {
-    return "UPDATE "
-        + FunctionVersionMetaMapper.TABLE_NAME
-        + " SET deleted_at = "
-        + DatabaseTimeSQL.MYSQL
-        + " WHERE function_id IN (SELECT function_id FROM "
-        + FunctionMetaMapper.TABLE_NAME
-        + " WHERE metalake_id = #{metalakeId}) AND deleted_at = 0";
+    return softDeleteByFunctionIds(
+        "SELECT function_id FROM "
+            + FunctionMetaMapper.TABLE_NAME
+            + " WHERE metalake_id = #{metalakeId}");
   }
 
   public String deleteFunctionVersionMetasByLegacyTimeline(
@@ -114,5 +105,21 @@ public class FunctionVersionMetaBaseSQLProvider {
         + " SET deleted_at = "
         + DatabaseTimeSQL.MYSQL
         + " WHERE function_id = #{functionId} AND deleted_at = 0";
+  }
+
+  /**
+   * Builds the statement soft-deleting the live rows of the functions a subquery selects.
+   *
+   * @param functionIds subquery selecting the IDs
+   * @return the SQL statement
+   */
+  protected String softDeleteByFunctionIds(String functionIds) {
+    return "UPDATE "
+        + FunctionVersionMetaMapper.TABLE_NAME
+        + " SET deleted_at = "
+        + DatabaseTimeSQL.MYSQL
+        + " WHERE function_id IN ("
+        + functionIds
+        + ") AND deleted_at = 0";
   }
 }

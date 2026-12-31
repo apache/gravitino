@@ -186,46 +186,40 @@ public class GlossaryTermBindingBaseSQLProvider {
         + "(b.target_type='SCHEMA' AND b.target_id IN "
         + inSchemas
         + ") OR "
-        + "(b.target_type='TABLE' AND b.target_id IN (SELECT table_id FROM "
-        + TableMetaMapper.TABLE_NAME
-        + " WHERE schema_id IN "
-        + inSchemas
-        + " AND deleted_at=0)) OR "
-        + "(b.target_type='COLUMN' AND b.target_id IN (SELECT DISTINCT column_id FROM "
-        + TableColumnMapper.COLUMN_TABLE_NAME
-        + " WHERE schema_id IN "
-        + inSchemas
-        + " AND deleted_at=0)) OR "
-        + "(b.target_type IN ('VIEW','VIEW_COLUMN') AND b.target_id IN (SELECT view_id FROM "
-        + ViewMetaMapper.TABLE_NAME
-        + " WHERE schema_id IN "
-        + inSchemas
-        + " AND deleted_at=0)) OR "
-        + "(b.target_type='FILESET' AND b.target_id IN (SELECT fileset_id FROM "
-        + FilesetMetaMapper.META_TABLE_NAME
-        + " WHERE schema_id IN "
-        + inSchemas
-        + " AND deleted_at=0)) OR "
-        + "(b.target_type='TOPIC' AND b.target_id IN (SELECT topic_id FROM "
-        + TopicMetaMapper.TABLE_NAME
-        + " WHERE schema_id IN "
-        + inSchemas
-        + " AND deleted_at=0)) OR "
-        + "(b.target_type='MODEL' AND b.target_id IN (SELECT model_id FROM "
-        + ModelMetaMapper.TABLE_NAME
-        + " WHERE schema_id IN "
-        + inSchemas
-        + " AND deleted_at=0)) OR "
-        + "(b.target_type='SEMANTIC_MODEL' AND b.target_id IN (SELECT semantic_model_id FROM "
-        + SemanticModelMetaMapper.TABLE_NAME
-        + " WHERE schema_id IN "
-        + inSchemas
-        + " AND deleted_at=0)) OR "
-        + "(b.target_type='METRIC' AND b.target_id IN (SELECT metric_id FROM "
-        + SemanticModelMetricMapper.TABLE_NAME
-        + " WHERE schema_id IN "
-        + inSchemas
-        + " AND deleted_at=0))"
+        + "(b.target_type='TABLE' AND "
+        + liveTarget("", "table_id", TableMetaMapper.TABLE_NAME, "schema_id IN " + inSchemas)
+        + ") OR "
+        + "(b.target_type='COLUMN' AND "
+        + liveTarget(
+            "DISTINCT ",
+            "column_id",
+            TableColumnMapper.COLUMN_TABLE_NAME,
+            "schema_id IN " + inSchemas)
+        + ") OR "
+        + "(b.target_type IN ('VIEW','VIEW_COLUMN') AND "
+        + liveTarget("", "view_id", ViewMetaMapper.TABLE_NAME, "schema_id IN " + inSchemas)
+        + ") OR "
+        + "(b.target_type='FILESET' AND "
+        + liveTarget(
+            "", "fileset_id", FilesetMetaMapper.META_TABLE_NAME, "schema_id IN " + inSchemas)
+        + ") OR "
+        + "(b.target_type='TOPIC' AND "
+        + liveTarget("", "topic_id", TopicMetaMapper.TABLE_NAME, "schema_id IN " + inSchemas)
+        + ") OR "
+        + "(b.target_type='MODEL' AND "
+        + liveTarget("", "model_id", ModelMetaMapper.TABLE_NAME, "schema_id IN " + inSchemas)
+        + ") OR "
+        + "(b.target_type='SEMANTIC_MODEL' AND "
+        + liveTarget(
+            "",
+            "semantic_model_id",
+            SemanticModelMetaMapper.TABLE_NAME,
+            "schema_id IN " + inSchemas)
+        + ") OR "
+        + "(b.target_type='METRIC' AND "
+        + liveTarget(
+            "", "metric_id", SemanticModelMetricMapper.TABLE_NAME, "schema_id IN " + inSchemas)
+        + ")"
         + ") ORDER BY b.term_id, b.target_type, b.target_id, b.view_column_name</script>";
   }
 
@@ -238,33 +232,39 @@ public class GlossaryTermBindingBaseSQLProvider {
         + TABLE
         + " b WHERE b.metalake_id=#{metalakeId} AND b.deleted_at=0 AND ("
         + "(b.target_type='CATALOG' AND b.target_id=#{catalogId}) OR "
-        + "(b.target_type='SCHEMA' AND b.target_id IN (SELECT schema_id FROM "
-        + SchemaMetaMapper.TABLE_NAME
-        + " WHERE catalog_id=#{catalogId} AND deleted_at=0)) OR "
-        + "(b.target_type='TABLE' AND b.target_id IN (SELECT table_id FROM "
-        + TableMetaMapper.TABLE_NAME
-        + " WHERE catalog_id=#{catalogId} AND deleted_at=0)) OR "
-        + "(b.target_type='COLUMN' AND b.target_id IN (SELECT DISTINCT column_id FROM "
-        + TableColumnMapper.COLUMN_TABLE_NAME
-        + " WHERE catalog_id=#{catalogId} AND deleted_at=0)) OR "
-        + "(b.target_type IN ('VIEW','VIEW_COLUMN') AND b.target_id IN (SELECT view_id FROM "
-        + ViewMetaMapper.TABLE_NAME
-        + " WHERE catalog_id=#{catalogId} AND deleted_at=0)) OR "
-        + "(b.target_type='FILESET' AND b.target_id IN (SELECT fileset_id FROM "
-        + FilesetMetaMapper.META_TABLE_NAME
-        + " WHERE catalog_id=#{catalogId} AND deleted_at=0)) OR "
-        + "(b.target_type='TOPIC' AND b.target_id IN (SELECT topic_id FROM "
-        + TopicMetaMapper.TABLE_NAME
-        + " WHERE catalog_id=#{catalogId} AND deleted_at=0)) OR "
-        + "(b.target_type='MODEL' AND b.target_id IN (SELECT model_id FROM "
-        + ModelMetaMapper.TABLE_NAME
-        + " WHERE catalog_id=#{catalogId} AND deleted_at=0)) OR "
-        + "(b.target_type='SEMANTIC_MODEL' AND b.target_id IN (SELECT semantic_model_id FROM "
-        + SemanticModelMetaMapper.TABLE_NAME
-        + " WHERE catalog_id=#{catalogId} AND deleted_at=0)) OR "
-        + "(b.target_type='METRIC' AND b.target_id IN (SELECT metric_id FROM "
-        + SemanticModelMetricMapper.TABLE_NAME
-        + " WHERE catalog_id=#{catalogId} AND deleted_at=0))"
+        + "(b.target_type='SCHEMA' AND "
+        + liveTarget("", "schema_id", SchemaMetaMapper.TABLE_NAME, "catalog_id=#{catalogId}")
+        + ") OR "
+        + "(b.target_type='TABLE' AND "
+        + liveTarget("", "table_id", TableMetaMapper.TABLE_NAME, "catalog_id=#{catalogId}")
+        + ") OR "
+        + "(b.target_type='COLUMN' AND "
+        + liveTarget(
+            "DISTINCT ",
+            "column_id",
+            TableColumnMapper.COLUMN_TABLE_NAME,
+            "catalog_id=#{catalogId}")
+        + ") OR "
+        + "(b.target_type IN ('VIEW','VIEW_COLUMN') AND "
+        + liveTarget("", "view_id", ViewMetaMapper.TABLE_NAME, "catalog_id=#{catalogId}")
+        + ") OR "
+        + "(b.target_type='FILESET' AND "
+        + liveTarget("", "fileset_id", FilesetMetaMapper.META_TABLE_NAME, "catalog_id=#{catalogId}")
+        + ") OR "
+        + "(b.target_type='TOPIC' AND "
+        + liveTarget("", "topic_id", TopicMetaMapper.TABLE_NAME, "catalog_id=#{catalogId}")
+        + ") OR "
+        + "(b.target_type='MODEL' AND "
+        + liveTarget("", "model_id", ModelMetaMapper.TABLE_NAME, "catalog_id=#{catalogId}")
+        + ") OR "
+        + "(b.target_type='SEMANTIC_MODEL' AND "
+        + liveTarget(
+            "", "semantic_model_id", SemanticModelMetaMapper.TABLE_NAME, "catalog_id=#{catalogId}")
+        + ") OR "
+        + "(b.target_type='METRIC' AND "
+        + liveTarget(
+            "", "metric_id", SemanticModelMetricMapper.TABLE_NAME, "catalog_id=#{catalogId}")
+        + ")"
         + ") ORDER BY b.term_id, b.target_type, b.target_id, b.view_column_name";
   }
 
@@ -317,5 +317,25 @@ public class GlossaryTermBindingBaseSQLProvider {
         </script>
         """
         .formatted(TABLE);
+  }
+
+  /**
+   * Builds the condition that a binding's target is a live row of an object table.
+   *
+   * @param modifier {@code DISTINCT } when the table holds several rows per object, else empty
+   * @param column ID column of the object table
+   * @param table object table
+   * @param scope condition selecting the parents, starting with their ID column
+   * @return the SQL condition on {@code b.target_id}
+   */
+  protected String liveTarget(String modifier, String column, String table, String scope) {
+    return "b.target_id IN (SELECT "
+        + modifier
+        + column
+        + " FROM "
+        + table
+        + " WHERE "
+        + scope
+        + " AND deleted_at=0)";
   }
 }
