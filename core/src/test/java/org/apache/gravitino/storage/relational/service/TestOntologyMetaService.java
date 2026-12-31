@@ -686,6 +686,70 @@ public class TestOntologyMetaService extends TestJDBCBackend {
     assertEquals(1, STORE.retireVersions(true, 1, 100));
   }
 
+  /** The explicit type of a shared object must still fit after an ontology update. */
+  @TestTemplate
+  public void testRejectChangingTheTypeOfAnUnnamedLink() {
+    String text =
+        """
+        version: 0.3.0.dev0
+        name: Sales
+        ontology:
+          - concept: Party
+            type: EntityType
+            identify_by: [id]
+            relationships:
+              - {name: id, roles: [{concept: Integer}], verbalizes: ["{Party} has {Integer}"]}
+              - name: price
+                roles: [{concept: String}, {concept: Decimal}]
+                verbalizes: ["{Party} has {String} and {Decimal}"]
+        """;
+    OntologyDefinition original =
+        OssieOntologyDocuments.importOntology(OssieDocument.yaml(text)).definition();
+    createOntology(original);
+    String mapping =
+        """
+        version: 0.3.0.dev0
+        name: sales_mapping
+        ontology_ref: {name: Sales}
+        semantic_model_ref: {name: sales_model}
+        concept_mappings:
+          - concept: Party
+            link_mappings:
+              - object_mapping: {expression: orders.id}
+                children:
+                  - object_mapping: {concept: String, expression: orders.code}
+                    children:
+                      - relationship: price
+                        object_mapping: {concept: Decimal, expression: orders.price}
+        """;
+    OntologyMappingDefinition parsed =
+        OssieOntologyDocuments.importMapping(OssieDocument.yaml(mapping), MODEL.name())
+            .definition();
+    STORE.createMapping(
+        RandomIdGenerator.INSTANCE,
+        MODEL,
+        MAPPING,
+        null,
+        ONTOLOGY,
+        parsed,
+        Map.of(),
+        ignored -> {});
+    OntologyDefinition incompatible =
+        OssieOntologyDocuments.importOntology(OssieDocument.yaml(text.replace("String", "Integer")))
+            .definition();
+    assertThrows(
+        OntologyInUseException.class,
+        () ->
+            STORE.alterOntology(
+                METALAKE,
+                ONTOLOGY,
+                (m, published) -> true,
+                OntologyChange.replaceDefinition(incompatible)));
+    assertEquals(
+        original, STORE.getEntity(NameIdentifierUtil.ofOntology(METALAKE, ONTOLOGY)).definition());
+    assertEquals(parsed, STORE.loadMapping(MODEL, MAPPING, ignored -> true).definition());
+  }
+
   /** A mapping remains valid when its concept stops repeating an inherited identifier. */
   @TestTemplate
   public void testReplaceOntologyWithInheritedIdentifier() {

@@ -418,6 +418,57 @@ class TestOssieOntologyDocuments {
   }
 
   @Test
+  void testUnnamedLinkConstrainsEachChildAtItsOwnPosition() {
+    String ontology =
+        """
+        version: dev
+        name: Sales
+        ontology:
+          - {concept: Code, type: ValueType, extends: [String]}
+          - concept: Order
+            type: EntityType
+            identify_by: [id]
+            relationships:
+              - {name: id, roles: [{concept: Integer}], verbalizes: [id]}
+              - {name: price, roles: [{concept: String}, {concept: Decimal}], verbalizes: [price]}
+              - {name: cost, roles: [{concept: Integer}, {concept: Decimal}], verbalizes: [cost]}
+        """;
+    OntologyDefinition definition =
+        OssieOntologyDocuments.importOntology(OssieDocument.yaml(ontology)).definition();
+    OntologyReferences references = OntologyReferences.of(definition);
+    String mapping =
+        """
+        version: dev
+        name: prices
+        ontology_ref: {name: Sales}
+        semantic_model_ref: {name: shop}
+        concept_mappings:
+          - concept: Order
+            link_mappings:
+              - object_mapping: {expression: orders.id}
+                children:
+                  - object_mapping: {concept: Code, expression: orders.code}
+                    children:
+                      - {relationship: price, object_mapping: {expression: orders.price}}
+                      - {relationship: cost, object_mapping: {expression: orders.cost}}
+        """;
+    OntologyMappingDefinition links =
+        OssieOntologyDocuments.importMapping(OssieDocument.yaml(mapping), "shop").definition();
+    IllegalOntologyMappingException error =
+        Assertions.assertThrows(
+            IllegalOntologyMappingException.class, () -> references.validateMapping(links));
+    Assertions.assertTrue(error.getMessage().contains(".children[0].children[1].relationship"));
+    Assertions.assertTrue(error.getMessage().contains("position 2"));
+    Assertions.assertThrows(
+        IllegalOntologyMappingException.class,
+        () -> OntologyReferences.validateMappingReplacement(definition, links));
+    references.validateMapping(
+        OssieOntologyDocuments.importMapping(
+                OssieDocument.yaml(mapping.replace("concept: Code, ", "")), "shop")
+            .definition());
+  }
+
+  @Test
   void testIdentifyByUsesTheDeclaredRelationshipName() {
     String ontology =
         """
