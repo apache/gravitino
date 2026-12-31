@@ -153,6 +153,36 @@ class TestSnapshotExpirationPolicyDTO {
                 .readValue(update, PolicyUpdateRequest.UpdatePolicyContentRequest.class));
   }
 
+  @Test
+  void createRequestRejectsReservedJobOptionsAndAcceptsCatalogPrefix() throws Exception {
+    String reserved =
+        "{\"name\":\"expire\",\"policyType\":\"system_iceberg_snapshot_expiration\","
+            + "\"enabled\":true,\"content\":{\"jobOptions\":{\"older_than\":\"1\"}}}";
+    PolicyCreateRequest reservedRequest =
+        JsonUtils.objectMapper().readValue(reserved, PolicyCreateRequest.class);
+    IllegalArgumentException reservedEx =
+        Assertions.assertThrows(IllegalArgumentException.class, reservedRequest::validate);
+    Assertions.assertTrue(reservedEx.getMessage().contains("older_than"));
+
+    String sparkConf =
+        "{\"name\":\"expire\",\"policyType\":\"system_iceberg_snapshot_expiration\","
+            + "\"enabled\":true,\"content\":{\"jobOptions\":"
+            + "{\"spark_conf\":\"{\\\"spark.executor.memory\\\":\\\"1g\\\"}\"}}}";
+    PolicyCreateRequest sparkConfRequest =
+        JsonUtils.objectMapper().readValue(sparkConf, PolicyCreateRequest.class);
+    IllegalArgumentException sparkConfEx =
+        Assertions.assertThrows(IllegalArgumentException.class, sparkConfRequest::validate);
+    Assertions.assertTrue(sparkConfEx.getMessage().contains("spark_conf"));
+
+    String prefixed =
+        "{\"name\":\"expire\",\"policyType\":\"system_iceberg_snapshot_expiration\","
+            + "\"enabled\":true,\"content\":{\"jobOptions\":"
+            + "{\"spark.sql.catalog.iceberg.type\":\"rest\"}}}";
+    PolicyCreateRequest prefixedRequest =
+        JsonUtils.objectMapper().readValue(prefixed, PolicyCreateRequest.class);
+    Assertions.assertDoesNotThrow(prefixedRequest::validate);
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
   void booleanStreamResultsValues(boolean streamResults) throws Exception {

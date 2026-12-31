@@ -57,6 +57,16 @@ public class TableSnapshotMetricsSQLProviderFactory {
   }
 
   /**
+   * @param metricsMeta metrics row
+   * @param actionId maintenance action id
+   * @return INSERT statement
+   */
+  public static String insertMetricsIfWritable(
+      @Param("metricsMeta") TableSnapshotMetricsPO metricsMeta, @Param("actionId") long actionId) {
+    return getProvider().insertMetricsIfWritable(metricsMeta, actionId);
+  }
+
+  /**
    * @param metricsId metrics row id
    * @return SELECT statement
    */
