@@ -114,6 +114,7 @@ public class FilesetCreateRequest implements RESTRequest {
   @Override
   public void validate() throws IllegalArgumentException {
     RequestValidation.properties(properties);
+    RequestValidation.entries(storageLocations, "storageLocations");
     Preconditions.checkArgument(
         StringUtils.isNotBlank(name), "\"name\" field is required and cannot be empty");
   }

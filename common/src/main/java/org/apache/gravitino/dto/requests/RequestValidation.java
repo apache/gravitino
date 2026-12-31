@@ -25,11 +25,15 @@ final class RequestValidation {
   private RequestValidation() {}
 
   static void properties(Map<String, String> properties) {
-    if (properties != null) {
-      properties.forEach(
+    entries(properties, "properties");
+  }
+
+  static void entries(Map<String, String> entries, String field) {
+    if (entries != null) {
+      entries.forEach(
           (key, value) -> {
-            Preconditions.checkArgument(key != null, "properties must not contain null keys");
-            Preconditions.checkArgument(value != null, "properties[%s] must not be null", key);
+            Preconditions.checkArgument(key != null, "%s must not contain null keys", field);
+            Preconditions.checkArgument(value != null, "%s[%s] must not be null", field, key);
           });
     }
   }

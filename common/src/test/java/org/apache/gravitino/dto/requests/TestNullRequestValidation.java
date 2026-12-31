@@ -207,6 +207,34 @@ class TestNullRequestValidation {
   }
 
   @Test
+  void testNullValuesInOtherFields() throws Exception {
+    assertNullValueRejected(
+        JobRunRequest.class,
+        "{\"jobTemplateName\":\"t\",\"jobConf\":{\"k\":%s}}",
+        "jobConf[k] must not be null");
+    assertNullValueRejected(
+        FilesetCreateRequest.class,
+        "{\"name\":\"f\",\"storageLocations\":{\"k\":%s}}",
+        "storageLocations[k] must not be null");
+    for (String field : List.of("aliasesToAdd", "aliasesToRemove")) {
+      assertNullValueRejected(
+          ModelVersionUpdatesRequest.class,
+          "{\"updates\":[{\"@type\":\"updateAliases\",\"" + field + "\":[%s]}]}",
+          field + "[0] must not be null");
+    }
+  }
+
+  private static void assertNullValueRejected(
+      Class<? extends RESTRequest> type, String json, String message) throws Exception {
+    RESTRequest valid = JsonUtils.objectMapper().readValue(String.format(json, "\"v\""), type);
+    assertDoesNotThrow(valid::validate);
+    RESTRequest request = JsonUtils.objectMapper().readValue(String.format(json, "null"), type);
+    IllegalArgumentException error =
+        assertThrows(IllegalArgumentException.class, request::validate);
+    assertEquals(message, error.getMessage());
+  }
+
+  @Test
   void testNullableDefaultsAndOptionalFields() throws Exception {
     ColumnDTO unset =
         JsonUtils.objectMapper()
