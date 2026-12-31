@@ -99,7 +99,7 @@ public class CapabilityHelpers {
             }
             return normalizedIdent;
           });
-    } catch (NoSuchCatalogException e) {
+    } catch (NoSuchCatalogException | IllegalArgumentException e) {
       throw e;
     } catch (RuntimeException e) {
       throw new RuntimeException(

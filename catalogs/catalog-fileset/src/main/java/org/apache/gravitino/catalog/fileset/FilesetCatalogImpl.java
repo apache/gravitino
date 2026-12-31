@@ -79,8 +79,10 @@ public class FilesetCatalogImpl extends BaseCatalog<FilesetCatalogImpl> {
    * configured by users.
    */
   @Override
-  public Map<String, String> propertiesWithCredentialProviders() {
-    Map<String, String> properties = new HashMap<>(super.propertiesWithCredentialProviders());
+  public Map<String, String> propertiesWithCredentialProviders(
+      Map<String, String> resolvedProperties) {
+    Map<String, String> properties =
+        new HashMap<>(super.propertiesWithCredentialProviders(resolvedProperties));
     properties.put(CredentialConstants.S3_CREDENTIAL_LIST_LOCATION_PREFIX, "true");
     return properties;
   }
