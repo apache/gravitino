@@ -29,19 +29,22 @@ import java.io.File;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import org.apache.gravitino.maintenance.jobs.BuiltInJobTemplateProvider;
 import org.apache.gravitino.maintenance.optimizer.common.util.OrphanFileLocationUtils;
 import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
+import org.apache.iceberg.io.BulkDeletionFailureException;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.io.FileInfo;
 import org.apache.iceberg.io.InputFile;
 import org.apache.iceberg.io.OutputFile;
+import org.apache.iceberg.io.SupportsBulkOperations;
 import org.apache.iceberg.io.SupportsPrefixOperations;
 import org.junit.jupiter.api.Test;
 
-/** Tests orphan cleanup templates, SQL arguments, and location boundaries. */
+/** Tests orphan cleanup templates, argument parsing, and location boundaries. */
 public class TestIcebergRemoveOrphanFilesJob {
   /** Verifies template registration. */
   @Test
@@ -88,13 +91,6 @@ public class TestIcebergRemoveOrphanFilesJob {
   /** Verifies defaults and explicit dry run. */
   @Test
   public void testDefaultsAndExplicitDryRun() {
-    assertEquals(
-        "CALL `cat`.system.remove_orphan_files(table => 'db.tbl', dry_run => false)",
-        IcebergRemoveOrphanFilesJob.buildProcedureCall("cat", "db.tbl", null, null, false, null));
-    assertEquals(
-        "CALL `cat`.system.remove_orphan_files(table => 'db.tbl', older_than => TIMESTAMP '2024-01-01 00:00:00', location => '/warehouse/tbl/data', dry_run => true, prefix_listing => true)",
-        IcebergRemoveOrphanFilesJob.buildProcedureCall(
-            "cat", "db.tbl", "2024-01-01 00:00:00", "/warehouse/tbl/data", true, true));
     assertFalse(IcebergRemoveOrphanFilesJob.parseDryRun(null));
     assertFalse(IcebergRemoveOrphanFilesJob.parseDryRun("false"));
     assertTrue(IcebergRemoveOrphanFilesJob.parseDryRun("true"));
@@ -102,17 +98,44 @@ public class TestIcebergRemoveOrphanFilesJob {
         IllegalArgumentException.class, () -> IcebergRemoveOrphanFilesJob.parseDryRun("yes"));
   }
 
-  /** Verifies prefix_listing is appended only when resolved. */
+  /** Verifies prefix_listing remains a template argument. */
   @Test
-  public void testPrefixListingInProcedureCall() {
-    assertEquals(
-        "CALL `cat`.system.remove_orphan_files(table => 'db.tbl', dry_run => true, prefix_listing => false)",
-        IcebergRemoveOrphanFilesJob.buildProcedureCall("cat", "db.tbl", null, null, true, false));
+  public void testPrefixListingTemplateArgument() {
     assertTrue(
         new IcebergRemoveOrphanFilesJob()
             .jobTemplate()
             .arguments()
             .contains("{{prefix_listing:-}}"));
+  }
+
+  /**
+   * Verifies bulk FileIO deletes use {@code deleteFiles} instead of per-path {@code deleteFile}.
+   */
+  @Test
+  public void testDeleteOrphanFilesUsesBulkApiWhenSupported() {
+    RecordingBulkFileIO io = new RecordingBulkFileIO();
+    IcebergRemoveOrphanFilesJob.deleteOrphanFiles(io, Arrays.asList("a", "b"));
+    assertEquals(Arrays.asList("a", "b"), io.bulkDeleted);
+    assertTrue(io.singleDeleted.isEmpty());
+  }
+
+  /** Verifies FileIO without bulk support still deletes each scanned path. */
+  @Test
+  public void testDeleteOrphanFilesFallsBackToDeleteFile() {
+    RecordingFileIO io = new RecordingFileIO();
+    IcebergRemoveOrphanFilesJob.deleteOrphanFiles(io, Arrays.asList("a", "b"));
+    assertEquals(Arrays.asList("a", "b"), io.singleDeleted);
+  }
+
+  /** Verifies a bulk delete failure fails the job instead of reporting files as removed. */
+  @Test
+  public void testBulkDeleteFailurePropagates() {
+    RecordingBulkFileIO io = new RecordingBulkFileIO();
+    io.failBulk = true;
+    assertThrows(
+        BulkDeletionFailureException.class,
+        () -> IcebergRemoveOrphanFilesJob.deleteOrphanFiles(io, Collections.singletonList("a")));
+    assertTrue(io.singleDeleted.isEmpty());
   }
 
   /** Verifies explicit and FileIO-based prefix_listing resolution. */
@@ -148,6 +171,31 @@ public class TestIcebergRemoveOrphanFilesJob {
     }
   }
 
+  private static class RecordingFileIO extends StubFileIO {
+    final List<String> singleDeleted = new ArrayList<>();
+
+    @Override
+    public void deleteFile(String path) {
+      singleDeleted.add(path);
+    }
+  }
+
+  private static final class RecordingBulkFileIO extends RecordingFileIO
+      implements SupportsBulkOperations {
+    final List<String> bulkDeleted = new ArrayList<>();
+    boolean failBulk;
+
+    @Override
+    public void deleteFiles(Iterable<String> pathsToDelete) {
+      if (failBulk) {
+        throw new BulkDeletionFailureException(1);
+      }
+      for (String path : pathsToDelete) {
+        bulkDeleted.add(path);
+      }
+    }
+  }
+
   private static final class StubPrefixFileIO extends StubFileIO
       implements SupportsPrefixOperations {
     @Override
@@ -161,23 +209,15 @@ public class TestIcebergRemoveOrphanFilesJob {
     }
   }
 
-  /** Verifies sql escaping. */
-  @Test
-  public void testSqlEscaping() {
-    String sql =
-        IcebergRemoveOrphanFilesJob.buildProcedureCall(
-            "ca`t", "db.ta'ble", null, "/a/b'c", true, null);
-    assertTrue(sql.contains("`ca``t`"));
-    assertTrue(sql.contains("db.ta\\'ble"));
-    assertTrue(sql.contains("/a/b\\'c"));
-  }
-
   @Test
   public void testOrphanAfterMetricNames() {
     assertEquals(
         "custom-removed-file-number", IcebergOrphanFileRemovalContent.REMOVED_FILE_NUMBER_METRIC);
     assertEquals(
         "custom-removed-file-size", IcebergOrphanFileRemovalContent.REMOVED_FILE_SIZE_METRIC);
+    assertEquals(
+        "custom-found-file-number", IcebergOrphanFileRemovalContent.FOUND_FILE_NUMBER_METRIC);
+    assertEquals("custom-found-file-size", IcebergOrphanFileRemovalContent.FOUND_FILE_SIZE_METRIC);
   }
 
   /** Verifies location boundaries. */

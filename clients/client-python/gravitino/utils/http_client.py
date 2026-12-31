@@ -36,7 +36,7 @@ from threading import Lock
 from time import monotonic, sleep, time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from gravitino.auth.auth_constants import AuthConstants
 from gravitino.auth.auth_data_provider import AuthDataProvider
@@ -103,6 +103,19 @@ class _Failure:
     error: ErrorResponse | HTTPResponseException | OSError
     retryable: bool = False
     retry_after: str | None = None
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    """Refuse redirects so credentials are never forwarded to another origin."""
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        # Returning None lets the default HTTP error handler raise HTTPError
+        # for the original request, without parsing the Location header
+        # first. Parsing it here could raise ValueError for a malformed
+        # target, leaking it and bypassing the HTTPError cleanup.
+        return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
 class Response:
@@ -253,7 +266,7 @@ class HTTPClient:
             _check_retry_timeout(timeout)
             deadline = monotonic() + (self._config.retry_timeout or timeout)
 
-        opener = build_opener()
+        opener = build_opener(_NoRedirectHandler())
         backoff = 0.1
         result = None
         while attempts:
@@ -298,6 +311,12 @@ class HTTPClient:
                     response.close()
         except HTTPError as err:
             try:
+                if 300 <= err.code < 400:
+                    return _Failure(
+                        self._http_response_exception(
+                            err.code, request, "Redirects are disabled"
+                        )
+                    )
                 hint = (err.headers or {}).get("Retry-After")
                 try:
                     error = self._read_error_response(err, request)

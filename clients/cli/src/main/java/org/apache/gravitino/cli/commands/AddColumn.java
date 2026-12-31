@@ -146,4 +146,10 @@ public class AddColumn extends Command {
 
     printInformation(column + " added to table " + table + ".");
   }
+
+  @Override
+  public Command validate() {
+    if (datatype == null) exitWithError(ErrorMessages.MISSING_DATATYPE);
+    return super.validate();
+  }
 }

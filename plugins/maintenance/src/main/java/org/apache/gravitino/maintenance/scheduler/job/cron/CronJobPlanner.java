@@ -107,6 +107,10 @@ public class CronJobPlanner {
       int scheduled = 0;
       int limit = Math.min(candidates.size(), Math.max(1, expandBatchCapacity));
       for (TableCandidate candidate : candidates.subList(0, limit)) {
+        if (isTableAlreadyQueued(
+            client, candidate.tableId(), policy.id(), policy.policyType().policyType())) {
+          continue;
+        }
         Optional<MaintenanceJobSpec> spec = buildSpec(List.of(candidate));
         if (spec.isEmpty()) {
           continue;
@@ -122,7 +126,8 @@ public class CronJobPlanner {
     int batchCapacity = SNAPSHOT_EXPIRY_BATCH_CAPACITY;
     List<TableCandidate> toSchedule = new ArrayList<>();
     for (TableCandidate candidate : candidates) {
-      if (isTableAlreadyQueued(client, candidate.tableId(), policy.id())) {
+      if (isTableAlreadyQueued(
+          client, candidate.tableId(), policy.id(), policy.policyType().policyType())) {
         continue;
       }
       toSchedule.add(candidate);
@@ -155,37 +160,45 @@ public class CronJobPlanner {
     List<TableCandidate> remaining = new ArrayList<>(tables);
     int newRows = 0;
     while (!remaining.isEmpty()) {
-      Optional<QueuedExpireJob> incompleteBatch =
-          findIncompleteExpireBatch(client, batchCapacity, catalogName);
-      if (incompleteBatch.isPresent()) {
-        QueuedExpireJob target = incompleteBatch.get();
+      boolean attached = false;
+      for (QueuedExpireJob target :
+          listIncompleteExpireBatches(client, batchCapacity, catalogName)) {
         int remainingCapacity = batchCapacity - target.spec.tableIds().size();
         int takeCount = Math.min(remainingCapacity, remaining.size());
         List<TableCandidate> scheduleTables = new ArrayList<>(remaining.subList(0, takeCount));
         Optional<MaintenanceJobSpec> scheduleSpec = buildSpec(scheduleTables);
-        if (scheduleSpec.isPresent()) {
-          Set<Long> excludeTableIds = new HashSet<>(target.spec.tableIds());
-          for (TableCandidate table : scheduleTables) {
-            excludeTableIds.add(table.tableId());
-          }
-          List<QueuedExpireJob> mergeCandidates =
-              selectMergeCandidates(
-                  client,
-                  catalogName,
-                  remainingCapacity - scheduleTables.size(),
-                  batchCapacity,
-                  Set.of(target.instanceId.getId()),
-                  excludeTableIds);
-          if (mergeInto(
-              target,
-              scheduleSpec.get().getTasks(),
-              scheduleSpec.get(),
-              mergeCandidates,
-              batchCapacity)) {
-            remaining.subList(0, takeCount).clear();
-            continue;
-          }
+        if (scheduleSpec.isEmpty()) {
+          continue;
         }
+        if (!canMergeExpireSpecs(target.spec, scheduleSpec.get())) {
+          continue;
+        }
+        Set<Long> excludeTableIds = new HashSet<>(target.spec.tableIds());
+        for (TableCandidate table : scheduleTables) {
+          excludeTableIds.add(table.tableId());
+        }
+        List<QueuedExpireJob> mergeCandidates =
+            selectMergeCandidates(
+                client,
+                catalogName,
+                remainingCapacity - scheduleTables.size(),
+                batchCapacity,
+                Set.of(target.instanceId.getId()),
+                excludeTableIds,
+                target.spec);
+        if (mergeInto(
+            target,
+            scheduleSpec.get().getTasks(),
+            scheduleSpec.get(),
+            mergeCandidates,
+            batchCapacity)) {
+          remaining.subList(0, takeCount).clear();
+          attached = true;
+          break;
+        }
+      }
+      if (attached) {
+        continue;
       }
       int takeCount = Math.min(batchCapacity, remaining.size());
       List<TableCandidate> scheduleTables = new ArrayList<>(remaining.subList(0, takeCount));
@@ -201,7 +214,8 @@ public class CronJobPlanner {
                   batchCapacity - batchJob.get().spec.tableIds().size(),
                   batchCapacity,
                   Set.of(batchJob.get().instanceId.getId()),
-                  new HashSet<>(batchJob.get().spec.tableIds()));
+                  new HashSet<>(batchJob.get().spec.tableIds()),
+                  batchJob.get().spec);
           if (!mergeCandidates.isEmpty()) {
             mergeInto(batchJob.get(), List.of(), null, mergeCandidates, batchCapacity);
           }
@@ -237,7 +251,8 @@ public class CronJobPlanner {
               remainingCapacity,
               batchCapacity,
               Set.of(mergeTarget.instanceId.getId()),
-              new HashSet<>(mergeTarget.spec.tableIds()));
+              new HashSet<>(mergeTarget.spec.tableIds()),
+              mergeTarget.spec);
       if (mergeCandidates.isEmpty()) {
         saturatedInstanceIds.add(mergeTarget.instanceId.getId());
         continue;
@@ -272,8 +287,8 @@ public class CronJobPlanner {
   /**
    * Claim-first merge into {@code target}: cancel each unpicked merge candidate then reschedule the
    * target's {@code task_data} in one JDBC transaction. Target {@code task_instance} is unchanged.
-   * Envelope {@code spark_conf} is max-merged across target, optional schedule spec, and merged
-   * candidates.
+   * Envelope {@code spark_conf} merges only when non-resource keys match; resource keys take the
+   * larger value.
    *
    * @return true when the target was updated, or when there was nothing to merge
    */
@@ -290,12 +305,28 @@ public class CronJobPlanner {
           target.instanceId.getId());
       return false;
     }
+    if (scheduleSpec != null
+        && !MaintenanceJobSpecFactory.compatibleSparkConf(
+            target.spec.getSparkConf(), scheduleSpec.getSparkConf())) {
+      LOG.debug(
+          "Skipping snapshot-expiry merge into {}: schedule spark_conf mismatch with target",
+          target.instanceId.getId());
+      return false;
+    }
 
     List<QueuedExpireJob> mergeCandidates = new ArrayList<>();
     for (QueuedExpireJob candidate : candidates) {
       if (!MaintenanceAuthConsistency.hasSameAuth(gravitinoConfig, target.spec, candidate.spec)) {
         LOG.debug(
             "Skipping merge candidate {} for snapshot-expiry merge: auth mismatch with target {}",
+            candidate.instanceId.getId(),
+            target.instanceId.getId());
+        continue;
+      }
+      if (!MaintenanceJobSpecFactory.compatibleSparkConf(
+          target.spec.getSparkConf(), candidate.spec.getSparkConf())) {
+        LOG.debug(
+            "Skipping merge candidate {} for snapshot-expiry merge: spark_conf mismatch with target {}",
             candidate.instanceId.getId(),
             target.instanceId.getId());
         continue;
@@ -333,6 +364,12 @@ public class CronJobPlanner {
               if (claimedSpec.isEmpty()) {
                 continue;
               }
+              if (!MaintenanceAuthConsistency.hasSameAuth(
+                      gravitinoConfig, target.spec, claimedSpec.get())
+                  || !MaintenanceJobSpecFactory.compatibleSparkConf(
+                      target.spec.getSparkConf(), claimedSpec.get().getSparkConf())) {
+                throw new MergeTransactionAborted();
+              }
               claimedTasks.addAll(claimedSpec.get().getTasks());
               sparkConfJsons.add(claimedSpec.get().getSparkConf());
             }
@@ -345,8 +382,14 @@ public class CronJobPlanner {
               }
               throw new MergeTransactionAborted();
             }
-            String mergedSparkConf =
-                MaintenanceJobSpecFactory.mergeSparkConfJson(sparkConfJsons.toArray(new String[0]));
+            String mergedSparkConf;
+            try {
+              mergedSparkConf =
+                  MaintenanceJobSpecFactory.mergeSparkConfJson(
+                      sparkConfJsons.toArray(new String[0]));
+            } catch (IllegalArgumentException e) {
+              throw new MergeTransactionAborted();
+            }
             if (!rescheduleMergedTaskData(
                 txClient, target, tasksToAdd, mergedSparkConf, batchCapacity)) {
               throw new MergeTransactionAborted();
@@ -412,13 +455,14 @@ public class CronJobPlanner {
    * Selects whole unpicked expire cron rows that fit in {@code remainingCapacity} without exceeding
    * {@code batchCapacity}. Skips rows already at capacity. All-or-nothing per row.
    */
-  private static List<QueuedExpireJob> selectMergeCandidates(
+  private List<QueuedExpireJob> selectMergeCandidates(
       SchedulerClient client,
       String catalogName,
       int remainingCapacity,
       int batchCapacity,
       Set<String> excludeInstanceIds,
-      Set<Long> excludeTableIds) {
+      Set<Long> excludeTableIds,
+      MaintenanceJobSpec targetSpec) {
     if (remainingCapacity <= 0) {
       return List.of();
     }
@@ -429,6 +473,7 @@ public class CronJobPlanner {
             .filter(job -> !excludeInstanceIds.contains(job.instanceId.getId()))
             .filter(job -> job.spec.tableIds().size() < batchCapacity)
             .filter(job -> job.spec.tableIds().stream().noneMatch(excludeTableIds::contains))
+            .filter(job -> canMergeExpireSpecs(targetSpec, job.spec))
             .sorted(
                 Comparator.comparingInt((QueuedExpireJob job) -> job.spec.tableIds().size())
                     .thenComparing(job -> job.instanceId.getId()))
@@ -456,7 +501,7 @@ public class CronJobPlanner {
 
   /**
    * Reschedules {@code target} with claimed/schedule tasks appended. Per-task {@code policyId} is
-   * preserved; {@code sparkConf} is the already max-merged {@code spark_conf}.
+   * preserved; {@code sparkConf} is the already merged {@code spark_conf}.
    */
   private boolean rescheduleMergedTaskData(
       SchedulerClient client,
@@ -562,12 +607,19 @@ public class CronJobPlanner {
     }
   }
 
-  private static Optional<QueuedExpireJob> findIncompleteExpireBatch(
+  private static List<QueuedExpireJob> listIncompleteExpireBatches(
       SchedulerClient client, int batchCapacity, String catalogName) {
     return listQueuedExpireJobs(client).stream()
         .filter(j -> j.isBatch && !j.picked && j.spec.tableIds().size() < batchCapacity)
         .filter(j -> catalogName.equals(j.catalog))
-        .min(Comparator.comparingLong(j -> j.batchId));
+        .sorted(Comparator.comparingLong(j -> j.batchId))
+        .toList();
+  }
+
+  private boolean canMergeExpireSpecs(MaintenanceJobSpec target, MaintenanceJobSpec candidate) {
+    return MaintenanceAuthConsistency.hasSameAuth(gravitinoConfig, target, candidate)
+        && MaintenanceJobSpecFactory.compatibleSparkConf(
+            target.getSparkConf(), candidate.getSparkConf());
   }
 
   private static List<QueuedExpireJob> listQueuedExpireJobs(SchedulerClient client) {
@@ -616,15 +668,19 @@ public class CronJobPlanner {
 
   /**
    * True when the table should not be scheduled again: a {@code table:} row already exists for this
-   * policy, any queued snapshot-expiry cron-job (any policy) already covers the table, or a
-   * non-expire {@code batch:} for this policy already includes the table.
+   * policy, any queued snapshot-expiry cron-job (any policy) already covers the table, a non-expire
+   * {@code batch:} for this policy already includes the table, or a queued job of the same policy
+   * type already covers the table under a different policy id.
    *
    * @param client cron-job scheduler client
    * @param tableId table entity id
    * @param policyId policy entity id
+   * @param policyType policy type being scheduled
    * @return true when a queued cron-job already covers the table
    */
-  public boolean isTableAlreadyQueued(SchedulerClient client, long tableId, long policyId) {
+  public boolean isTableAlreadyQueued(
+      SchedulerClient client, long tableId, long policyId, String policyType) {
+    Preconditions.checkArgument(policyType != null && !policyType.isBlank(), "policyType");
     if (client
         .getScheduledExecution(
             TaskInstanceId.of(
@@ -641,13 +697,20 @@ public class CronJobPlanner {
     for (ScheduledExecution<MaintenanceJobSpec> execution :
         client.getScheduledExecutionsForTask(
             MaintenanceSchedulerPools.CRON_JOB, MaintenanceJobSpec.class)) {
+      MaintenanceJobSpec data = execution.getData();
+      if (data != null && data.isValid()) {
+        for (Task task : data.getTasks()) {
+          if (task.getTableId() == tableId && policyType.equals(task.getPolicyType())) {
+            return true;
+          }
+        }
+      }
       Optional<long[]> parsed =
           MaintenanceTaskIds.parseCronBatch(execution.getTaskInstance().getId());
       // [batchId, policyId]
       if (parsed.isEmpty() || parsed.get()[1] != policyId) {
         continue;
       }
-      MaintenanceJobSpec data = execution.getData();
       if (data != null
           && data.isValid()
           && !data.isSnapshotExpiration()
