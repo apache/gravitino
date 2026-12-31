@@ -30,6 +30,71 @@ from gravitino.exceptions.base import (
     UnsupportedOperationException,
 )
 
+_RESERVED_OPTION_KEYS = frozenset(
+    {
+        "timeTrigger",
+        "timeZone",
+        "commitTrigger",
+        "minIntervalMs",
+        "jobOptions",
+        "updaterOptions",
+        "olderThanDays",
+        "retainLast",
+        "streamResults",
+        "older_than",
+        "retain_last",
+        "stream_results",
+        "location",
+        "dryRun",
+        "prefixListing",
+        "dry_run",
+        "prefix_listing",
+        "minDataFileMse",
+        "minDeleteFileNumber",
+        "dataFileMseWeight",
+        "deleteFileNumberWeight",
+        "maxPartitionNum",
+        "rewriteStrategy",
+        "sortOrder",
+        "rewriteOptions",
+        "strategy",
+        "sort_order",
+        "options",
+        "where_clause",
+        "spark_conf",
+        "max-partition-num",
+        "manifestCountThreshold",
+        "specId",
+        "useCaching",
+        "manifest_count_threshold",
+        "spec_id",
+        "use_caching",
+        "action_ids",
+    }
+)
+
+
+def _validate_reserved_option_keys(options: dict[str, str], map_name: str) -> None:
+    for key in options:
+        if key in _RESERVED_OPTION_KEYS:
+            raise IllegalArgumentException(
+                f"{map_name} cannot contain reserved key '{key}'"
+            )
+
+
+def validate_job_options(job_options: dict[str, str] | None) -> None:
+    """Rejects reserved keys in policy jobOptions."""
+    if not job_options:
+        return
+    _validate_reserved_option_keys(job_options, "jobOptions")
+
+
+def validate_updater_options(updater_options: dict[str, str] | None) -> None:
+    """Rejects reserved keys in policy updaterOptions."""
+    if not updater_options:
+        return
+    _validate_reserved_option_keys(updater_options, "updaterOptions")
+
 
 class PolicyExecutionSpec:
     """Immutable maintenance execution peers for executable policy contents.
@@ -283,6 +348,11 @@ class AbstractExecutablePolicyContent(ExecutablePolicyContent):
 
     def execution_spec(self) -> PolicyExecutionSpec:
         return self._execution_spec
+
+    def validate(self) -> None:
+        super().validate()
+        validate_job_options(self._execution_spec.job_options())
+        validate_updater_options(self._execution_spec.updater_options())
 
     def _execution_fields_equal(self, that: AbstractExecutablePolicyContent) -> bool:
         return self.execution_spec() == that.execution_spec()
@@ -827,6 +897,7 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
             )
         for key, value in self._rewrite_options.items():
             self._validate_rewrite_option(key, value)
+        self._validate_rewrite_file_size_relation()
         rewrite_target = self._rewrite_options.get(self.TARGET_FILE_SIZE_OPTION)
         if (
             rewrite_target is None
@@ -926,10 +997,32 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
             raise IllegalArgumentException(
                 f"rewrite option '{key}' must be a number between 0 and 1"
             ) from None
-        if not 0.0 <= ratio <= 1.0:
+        if not 0.0 < ratio <= 1.0:
             raise IllegalArgumentException(
-                f"rewrite option '{key}' must be a number between 0 and 1"
+                f"rewrite option '{key}' must be a number greater than 0 and at most 1"
             )
+
+    def _validate_rewrite_file_size_relation(self) -> None:
+        # The target is always present: it is filled from target_file_size_bytes.
+        target = int(self._rewrite_options[self.TARGET_FILE_SIZE_OPTION].strip())
+        min_size = self._rewrite_option_long("min-file-size-bytes")
+        max_size = self._rewrite_option_long("max-file-size-bytes")
+        effective_min = min_size if min_size is not None else int(target * 0.75)
+        effective_max = max_size if max_size is not None else int(target * 1.8)
+        if target <= effective_min:
+            raise IllegalArgumentException(
+                f"'target-file-size-bytes' ({target}) must be > "
+                f"'min-file-size-bytes' ({effective_min})"
+            )
+        if target >= effective_max:
+            raise IllegalArgumentException(
+                f"'target-file-size-bytes' ({target}) must be < "
+                f"'max-file-size-bytes' ({effective_max})"
+            )
+
+    def _rewrite_option_long(self, key: str) -> int | None:
+        value = self._rewrite_options.get(key)
+        return None if value is None else int(value.strip())
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, IcebergDataCompactionContent):
@@ -1295,8 +1388,10 @@ class IcebergSnapshotExpirationContent(AbstractExecutablePolicyContent):
 
     @staticmethod
     def validate_retain_last(retain_last: int) -> None:
-        if retain_last < 1:
-            raise IllegalArgumentException("retainLast must be a positive long")
+        if not 1 <= retain_last <= 2147483647:
+            raise IllegalArgumentException(
+                "retainLast must be between 1 and 2147483647"
+            )
 
     def validate(self) -> None:
         super().validate()

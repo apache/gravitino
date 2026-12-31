@@ -45,8 +45,7 @@ curl -s -X POST -H "Accept: application/vnd.gravitino.v1+json" \
       "timeZone": "UTC",
       "jobOptions": {
         "catalog_type": "rest",
-        "catalog_uri": "http://localhost:9001/iceberg",
-        "warehouse_location": "rest_catalog"
+        "catalog_uri": "http://localhost:9001/iceberg"
       }
     }
   }' \
@@ -143,17 +142,22 @@ The cron path is what `timeTrigger` does after it is due.
 1. The expand pool wakes on the policy cron.
 2. It lists schemas and tables from the catalog. A missing Gravitino schema or table is imported by `loadSchema` or `loadTable`.
 3. It drops tables that lost the nearest-policy check or that are already in flight.
-4. It inserts one cron-job per remaining table. The cron pool submits one `builtin-iceberg-maintenance-task` Spark job for that row.
-5. The job calls the maintenance REST callbacks below.
+4. It inserts one cron-job per remaining table. Before submit, the cron pool loads each table. Compaction, rewrite manifests, and snapshot expiry whose `current-snapshot-id` is `none` are dropped (nothing to do). If no tasks remain, Spark is not started.
+5. Otherwise the cron pool submits one `builtin-iceberg-maintenance-task` Spark job for the remaining tasks.
+6. The job calls the maintenance REST callbacks below. The Spark job rechecks HEAD before the Iceberg procedure and skips the same types if the table still has no current snapshot. After the procedure starts, a missing snapshot fails the task.
 
 TMS fills `action_ids` when it builds the job. Do not put `action_ids` in policy `jobOptions`.
+
+`jobOptions` is for Spark settings and Iceberg catalog / REST connection settings. Keys that start with `spark.` stay unchanged, except `spark.sql.catalog.<catalog>.*`: TMS writes those keys to `spark_conf` only when `<catalog>` equals `tasks[].params.catalog_name`. Other keys become `spark.sql.catalog.<catalog>.<key>` for the table catalog. An explicit matching `spark.sql.catalog.<catalog>.*` key overrides the expanded short name for that catalog property. Placeholders `catalog_type`, `catalog_uri`, `warehouse_location`, `spark_master`, `spark_executor_instances`, `spark_executor_cores`, `spark_executor_memory`, and `spark_driver_memory` are still converted. Do not put `spark_conf`, typed policy fields, or Iceberg procedure parameters such as `where_clause` in `jobOptions` or `updaterOptions`. Create and update reject those keys. TMS also fails the job if a stored policy still contains them. TMS writes the assembled Spark settings to job `spark_conf`. Policy list, get, and create responses replace sensitive `jobOptions` and `updaterOptions` values with `******`. Create and `updateContent` reject `******`.
+
+When TMS puts more than one snapshot-expiry table, or more than one commit-triggered policy, in one Spark job, it merges the assembled `spark_conf` maps only when every Spark key other than `spark.executor.memory`, `spark.executor.cores`, `spark.executor.instances`, and `spark.driver.memory` is present on both sides with the same value. Those resource keys take the larger value. Snapshot-expiry jobs stay separate when the non-resource keys or values differ. TMS skips a commit-triggered chain in that case.
 
 The job reads two bags that were snapshotted at enqueue time:
 
 - `gravitinoAuth` becomes `updater_options`, including `gravitino_uri` and `metalake`. `metalake` always comes from the policy namespace.
 - `ircAuth` becomes Iceberg REST catalog properties under `spark.sql.catalog.<catalog>.*`.
 
-Spark catalog `type`, `uri`, and `warehouse` must be set in policy `jobOptions` (`catalog_type` / `type`, `catalog_uri` / `uri`, `warehouse_location` / `warehouse`) or in `gravitino.maintenance.ircAuth.*`. TMS does not derive these three values from Gravitino catalog metadata. Cron and commit enqueue, and later submit, fail closed when any of them is missing.
+Spark catalog `type` and `uri` must be set in policy `jobOptions` (`catalog_type` / `type`, `catalog_uri` / `uri`) or in `gravitino.maintenance.ircAuth.*`. For `type=rest`, TMS sets `warehouse` to the current catalog name when the policy or cluster config uses the short names `warehouse` / `warehouse_location`, or when warehouse is omitted. An explicit `spark.sql.catalog.<catalog>.warehouse` is kept. Cron and commit enqueue, and later submit, fail closed when `type` or `uri` is missing.
 
 On Kubernetes, leave `spark_master` empty. See [Built-in jobs](../k8s-job-executor.md#built-in-jobs).
 
@@ -164,6 +168,8 @@ These endpoints are for the Spark job, not for operators. Schemas are in the [ma
 | Before-maintenance metrics  | `POST /api/metalakes/{metalake}/maintenance/actions/{actionId}/metrics/before` |
 | After-maintenance metrics   | `POST /api/metalakes/{metalake}/maintenance/actions/{actionId}/metrics/after`  |
 | Finish and release the slot | `POST /api/metalakes/{metalake}/maintenance/actions/{actionId}/finish`         |
+
+When the bound job is `CANCELLING`, `CANCELLED`, or `FAILED`, metrics and finish callbacks return 404. The Spark job treats that 404 as a stop signal, skips remaining steps, and does not finish the soft slot. `SUCCEEDED` still accepts writes during the occupancy grace period. `CANCELLED` and `FAILED` release occupancy immediately; `CANCELLING` still occupies the table slot for that policy type. Occupancy follows the table and policy type, so replacing the effective policy does not start a second job of the same type while the first is still open. An in-flight Iceberg `CALL` cannot be interrupted.
 
 ### Validation before and after metrics
 
@@ -263,7 +269,9 @@ Without the listener, time triggers still run. Commit-triggered maintenance does
 2. TMS loads the nearest policies with `commitTrigger` set to `true`, in order: compaction, manifest rewrite, then snapshot expiry.
 3. A policy still inside `minIntervalMs` is dropped from the chain.
 4. If the effective `gravitinoAuth` or `ircAuth` bags disagree across the remaining policies, the chain is not submitted.
-5. Otherwise one chained `builtin-iceberg-maintenance-task` job runs every remaining policy. The job needs the same Spark catalog `type`, `uri`, and `warehouse` settings as the cron path.
+5. If the remaining policies disagree on assembled non-resource `spark_conf` keys or values, the chain is not submitted. Resource keys may still take the larger value.
+6. Before submit, TMS loads the table. Compaction, rewrite manifests, and snapshot expiry are dropped when `current-snapshot-id` is `none`. If no chain policy remains, Spark is not started.
+7. Otherwise one chained `builtin-iceberg-maintenance-task` job runs every remaining policy. The job needs the same Spark catalog settings as the cron path. The Spark job rechecks HEAD before the Iceberg procedure if a write or expire races with the check in step 6.
 
 ## Related
 

@@ -1344,8 +1344,9 @@ CREATE TABLE IF NOT EXISTS table_maintenance_action (
     finished_at BIGINT NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_tma_job_id ON table_maintenance_action (job_id);
--- Soft slot: finished_at=0 is exclusive per table/policy (one in-flight finish).
+-- Soft slot: finished_at=0 is exclusive per table/policy type (one in-flight finish).
 CREATE UNIQUE INDEX IF NOT EXISTS uk_tma_table_policy_finished ON table_maintenance_action (table_id, policy_id, finished_at);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_tma_table_type_finished ON table_maintenance_action (table_id, policy_type, finished_at);
 CREATE INDEX IF NOT EXISTS idx_tma_before_metrics ON table_maintenance_action (before_metrics_id);
 CREATE INDEX IF NOT EXISTS idx_tma_after_metrics ON table_maintenance_action (after_metrics_id);
 CREATE INDEX IF NOT EXISTS idx_tma_created_at ON table_maintenance_action (created_at);
@@ -1358,7 +1359,7 @@ COMMENT ON COLUMN table_maintenance_action.policy_type IS 'policy type snapshot,
 COMMENT ON COLUMN table_maintenance_action.before_metrics_id IS 'table_snapshot_metrics.metrics_id for S0 sample';
 COMMENT ON COLUMN table_maintenance_action.after_metrics_id IS 'table_snapshot_metrics.metrics_id for S1 sample';
 COMMENT ON COLUMN table_maintenance_action.created_at IS 'creation timestamp in milliseconds';
-COMMENT ON COLUMN table_maintenance_action.finished_at IS 'finish millis, 0 = soft in-flight slot (one per table/policy)';
+COMMENT ON COLUMN table_maintenance_action.finished_at IS 'finish millis, 0 = soft in-flight slot (one per table/policy type)';
 
 CREATE TABLE IF NOT EXISTS table_snapshot_metrics (
     metrics_id BIGSERIAL PRIMARY KEY,

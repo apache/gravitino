@@ -100,6 +100,50 @@ class TestPolicyExecutionSpec(unittest.TestCase):
         self.assertEqual(hash(left), hash(right))
         self.assertNotEqual(left, PolicyExecutionSpec.empty())
 
+    def test_content_validate_rejects_reserved_job_options(self) -> None:
+        content = PolicyContents.iceberg_snapshot_expiration(
+            job_options={"older_than": "1", "catalog_type": "rest"}
+        )
+        with self.assertRaises(IllegalArgumentException) as ctx:
+            content.validate()
+        self.assertIn("older_than", str(ctx.exception))
+
+    def test_content_validate_rejects_spark_conf_and_where_clause(self) -> None:
+        spark_conf = PolicyContents.iceberg_data_compaction(
+            job_options={"spark_conf": '{"spark.executor.memory":"1g"}'}
+        )
+        with self.assertRaises(IllegalArgumentException) as spark_ctx:
+            spark_conf.validate()
+        self.assertIn("spark_conf", str(spark_ctx.exception))
+
+        where_clause = PolicyContents.iceberg_data_compaction(
+            job_options={"where_clause": "id > 1"}
+        )
+        with self.assertRaises(IllegalArgumentException) as where_ctx:
+            where_clause.validate()
+        self.assertIn("where_clause", str(where_ctx.exception))
+
+        action_ids = PolicyContents.iceberg_data_compaction(
+            job_options={"action_ids": "1"}
+        )
+        with self.assertRaises(IllegalArgumentException) as action_ctx:
+            action_ids.validate()
+        self.assertIn("action_ids", str(action_ctx.exception))
+
+    def test_content_validate_accepts_spark_sql_catalog_job_options(self) -> None:
+        content = PolicyContents.iceberg_snapshot_expiration(
+            job_options={"spark.sql.catalog.iceberg.type": "rest"}
+        )
+        content.validate()
+
+    def test_content_validate_rejects_reserved_updater_options(self) -> None:
+        content = PolicyContents.iceberg_snapshot_expiration(
+            updater_options={"olderThanDays": "7"}
+        )
+        with self.assertRaises(IllegalArgumentException) as ctx:
+            content.validate()
+        self.assertIn("olderThanDays", str(ctx.exception))
+
     def test_accepts_time_trigger_with_zone(self) -> None:
         spec = PolicyExecutionSpec.of(time_trigger="0 0 * * * ?", time_zone="UTC")
         self.assertEqual("0 0 * * * ?", spec.time_trigger())
@@ -382,6 +426,13 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
                 "delete-ratio-threshold": "0.5",
             },
         ).validate()
+        PolicyContents.iceberg_data_compaction(
+            target_file_size_bytes=101,
+            rewrite_options={
+                "min-file-size-bytes": "100",
+                "max-file-size-bytes": "102",
+            },
+        ).validate()
 
     def test_rewrite_all_forces_trigger(self) -> None:
         content = PolicyContents.iceberg_data_compaction(
@@ -402,7 +453,12 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
             {"rewrite-all": "yes"},
             {"rewrite-job-order": "random"},
             {"delete-ratio-threshold": "1.5"},
+            {"delete-ratio-threshold": "0"},
             {"delete-ratio-threshold": "abc"},
+            {"target-file-size-bytes": "1"},
+            {"min-file-size-bytes": "9223372036854775807"},
+            {"max-file-size-bytes": "1"},
+            {"min-file-size-bytes": "100", "max-file-size-bytes": "102"},
             {"unknown-option": "1"},
             {"job.options.target-file-size-bytes": "1"},
             {"bad key!": "1"},
@@ -497,6 +553,10 @@ class TestIcebergSnapshotExpirationContent(unittest.TestCase):
             PolicyContents.iceberg_snapshot_expiration(older_than_days=0).validate()
         with self.assertRaises(IllegalArgumentException):
             PolicyContents.iceberg_snapshot_expiration(retain_last=0).validate()
+        with self.assertRaises(IllegalArgumentException):
+            PolicyContents.iceberg_snapshot_expiration(
+                retain_last=2147483648
+            ).validate()
 
 
 class TestCustomContent(unittest.TestCase):

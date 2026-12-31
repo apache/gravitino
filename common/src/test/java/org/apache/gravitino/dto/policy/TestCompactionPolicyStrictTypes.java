@@ -70,6 +70,36 @@ class TestCompactionPolicyStrictTypes {
   }
 
   @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "{\"jobOptions\":{\"spark.executor.memory\":null}}",
+        "{\"updaterOptions\":{\"metalake\":null}}"
+      })
+  void rejectNullMapEntryValues(String content) throws Exception {
+    String create =
+        "{\"name\":\"compact\",\"policyType\":\"system_iceberg_compaction\","
+            + "\"enabled\":true,\"content\":"
+            + content
+            + "}";
+    String update =
+        "{\"@type\":\"updateContent\",\"policyType\":\"system_iceberg_compaction\","
+            + "\"newContent\":"
+            + content
+            + "}";
+    PolicyCreateRequest createRequest =
+        JsonUtils.objectMapper().readValue(create, PolicyCreateRequest.class);
+    PolicyUpdateRequest.UpdatePolicyContentRequest updateRequest =
+        JsonUtils.objectMapper()
+            .readValue(update, PolicyUpdateRequest.UpdatePolicyContentRequest.class);
+    IllegalArgumentException createError =
+        Assertions.assertThrows(IllegalArgumentException.class, createRequest::validate);
+    IllegalArgumentException updateError =
+        Assertions.assertThrows(IllegalArgumentException.class, updateRequest::validate);
+    Assertions.assertTrue(createError.getMessage().contains("must have non-empty value"));
+    Assertions.assertTrue(updateError.getMessage().contains("must have non-empty value"));
+  }
+
+  @ParameterizedTest
   @ValueSource(strings = {"{\"minDataFileMse\":7}"})
   void rejectRemovedMinDataFileMse(String content) {
     assertRejected(content);

@@ -20,6 +20,7 @@ package org.apache.gravitino.maintenance;
 
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.deleteJobRunRow;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.expireClaim;
+import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.insertJobRun;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobDeletedAt;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobFinishedAt;
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobRunStatus;
@@ -48,6 +49,9 @@ import org.junit.jupiter.api.TestTemplate;
 
 class TestMaintenanceActionManager extends TestJDBCBackend {
 
+  private static final String COMPACTION = "system_iceberg_compaction";
+  private static final String SNAPSHOT_EXPIRATION = "system_iceberg_snapshot_expiration";
+
   @TestTemplate
   void testUnboundClaimAndBoundSlotOccupyUntilMarkFinished() throws Exception {
     String metalakeName = "maint_occ_ml";
@@ -63,24 +67,21 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
     MaintenanceActionManager actionManager = new MaintenanceActionManager(actions);
     long policyId = insertPolicy(metalakeName, "occ-policy").id();
 
-    Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertFalse(actionManager.isOccupied(table.id(), COMPACTION));
 
     OccupancyClaim claim =
         actions
             .tryAcquireInFlight(
-                table.id(),
-                policyId,
-                "system_iceberg_compaction",
-                TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS)
+                table.id(), policyId, COMPACTION, TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS)
             .orElseThrow();
-    Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertTrue(actionManager.isOccupied(table.id(), COMPACTION));
 
     actions.bindJobId(claim, job.id());
-    Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId));
-    Assertions.assertFalse(actionManager.canStart(table.id(), policyId, 3_600_000L));
+    Assertions.assertTrue(actionManager.isOccupied(table.id(), COMPACTION));
+    Assertions.assertFalse(actionManager.canStart(table.id(), policyId, COMPACTION, 3_600_000L));
 
     actions.markFinished(claim.actionId());
-    Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertFalse(actionManager.isOccupied(table.id(), COMPACTION));
     long finishedAt = actions.getByJobIdAndTableId(job.id(), table.id()).finishedAt();
     Assertions.assertTrue(finishedAt > 0L);
   }
@@ -100,12 +101,10 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
     OccupancyClaim claim =
         actions
             .tryAcquireInFlight(
-                table.id(),
-                policyId,
-                "system_iceberg_compaction",
-                TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS)
+                table.id(), policyId, COMPACTION, TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS)
             .orElseThrow();
     long jobId = 8001L;
+    insertJobRun(jobId, "STARTED");
     actions.bindJobId(claim, jobId);
     actions.markFinished(claim.actionId());
     // Move the finish 10s into the past on the database clock, so a 500ms window has elapsed.
@@ -129,22 +128,18 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
     long policyId = insertPolicy(metalakeName, "occ-policy-3").id();
 
     OccupancyClaim claim =
-        actions
-            .tryAcquireInFlight(table.id(), policyId, "system_iceberg_compaction", claimTimeoutMs)
-            .orElseThrow();
-    Assertions.assertTrue(actions.hasLiveUnboundClaim(table.id(), policyId, claimTimeoutMs));
-    Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId));
+        actions.tryAcquireInFlight(table.id(), policyId, COMPACTION, claimTimeoutMs).orElseThrow();
+    Assertions.assertTrue(actions.hasLiveUnboundClaim(table.id(), COMPACTION, claimTimeoutMs));
+    Assertions.assertTrue(actionManager.isOccupied(table.id(), COMPACTION));
 
     expireClaim(claim, claimTimeoutMs);
 
     // Unbound TTL is evaluated in the DAO against the database clock, so the manager agrees with
     // acquire/reclaim even when the JVM clock would disagree (multi-node skew).
-    Assertions.assertFalse(actions.hasLiveUnboundClaim(table.id(), policyId, claimTimeoutMs));
-    Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertFalse(actions.hasLiveUnboundClaim(table.id(), COMPACTION, claimTimeoutMs));
+    Assertions.assertFalse(actionManager.isOccupied(table.id(), COMPACTION));
     Assertions.assertTrue(
-        actions
-            .tryAcquireInFlight(table.id(), policyId, "system_iceberg_compaction", claimTimeoutMs)
-            .isPresent());
+        actions.tryAcquireInFlight(table.id(), policyId, COMPACTION, claimTimeoutMs).isPresent());
     Assertions.assertEquals(claim.actionId(), actions.getById(claim.actionId()).actionId());
   }
 
@@ -163,35 +158,32 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
     MaintenanceActionManager actionManager = new MaintenanceActionManager(actions, claimTimeoutMs);
 
     // Cancelling deletes the SparkApplication, so the driver never reaches the finish callback.
-    // A job that failed or succeeded without closing its action leaves the same stale row.
+    // A failed job that never closed its action leaves the same stale row. TMS follows the job
+    // system: CANCELLED and FAILED release the slot at once.
     for (JobHandle.Status terminal :
-        new JobHandle.Status[] {
-          JobHandle.Status.CANCELLED, JobHandle.Status.FAILED, JobHandle.Status.SUCCEEDED
-        }) {
+        new JobHandle.Status[] {JobHandle.Status.CANCELLED, JobHandle.Status.FAILED}) {
       long policyId = insertPolicy(metalakeName, "occ-policy-" + terminal).id();
       JobEntity job = insertJob(metalakeName, template.name());
       OccupancyClaim claim =
-          actions
-              .tryAcquireInFlight(table.id(), policyId, "system_iceberg_compaction", claimTimeoutMs)
-              .get();
+          actions.tryAcquireInFlight(table.id(), policyId, COMPACTION, claimTimeoutMs).get();
       actions.bindJobId(claim, job.id());
-      Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId), terminal.name());
+      Assertions.assertTrue(actionManager.isOccupied(table.id(), COMPACTION), terminal.name());
 
-      // CANCELLING is not terminal: the driver may still be shutting down and can still call back.
+      // CANCELLING is not terminal: the job system has not recorded a result yet.
       setJobRunStatus(job.id(), JobHandle.Status.CANCELLING.name());
-      Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId), terminal.name());
+      Assertions.assertTrue(actionManager.isOccupied(table.id(), COMPACTION), terminal.name());
 
       setJobRunStatus(job.id(), terminal.name());
-      // Terminal alone is not enough: the driver gets a grace period to finish exiting.
-      setJobFinishedAt(job.id(), System.currentTimeMillis() - 2 * claimTimeoutMs);
-      Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId), terminal.name());
-      Assertions.assertTrue(actionManager.canStart(table.id(), policyId, 0L));
+      setJobFinishedAt(job.id(), System.currentTimeMillis());
+      Assertions.assertFalse(actionManager.isOccupied(table.id(), COMPACTION), terminal.name());
+      Assertions.assertTrue(
+          actionManager.canStart(table.id(), policyId, COMPACTION, 0L), terminal.name());
       // The occupancy check only reads; closing the row is left to the acquire below.
       Assertions.assertEquals(0L, actions.getById(claim.actionId()).finishedAt());
 
       OccupancyClaim next =
           actions
-              .tryAcquireInFlight(table.id(), policyId, "system_iceberg_compaction", claimTimeoutMs)
+              .tryAcquireInFlight(table.id(), policyId, COMPACTION, claimTimeoutMs)
               .orElseThrow();
       Assertions.assertNotEquals(claim.actionId(), next.actionId(), terminal.name());
       TableMaintenanceActionPO closed = actions.getById(claim.actionId());
@@ -200,12 +192,32 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
       // Closing a stale row must not invent metrics.
       Assertions.assertNull(closed.beforeMetricsId());
       Assertions.assertNull(closed.afterMetricsId());
-      Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId), terminal.name());
+      Assertions.assertTrue(actionManager.isOccupied(table.id(), COMPACTION), terminal.name());
+      Assertions.assertTrue(actions.deleteUnboundClaim(next), terminal.name());
     }
+
+    long succeededPolicy = insertPolicy(metalakeName, "occ-policy-SUCCEEDED").id();
+    JobEntity succeededJob = insertJob(metalakeName, template.name());
+    OccupancyClaim succeededClaim =
+        actions
+            .tryAcquireInFlight(table.id(), succeededPolicy, COMPACTION, claimTimeoutMs)
+            .orElseThrow();
+    actions.bindJobId(succeededClaim, succeededJob.id());
+    setJobRunStatus(succeededJob.id(), JobHandle.Status.SUCCEEDED.name());
+    setJobFinishedAt(succeededJob.id(), System.currentTimeMillis());
+    Assertions.assertTrue(actionManager.isOccupied(table.id(), COMPACTION));
+    setJobFinishedAt(succeededJob.id(), System.currentTimeMillis() - 2 * claimTimeoutMs);
+    Assertions.assertFalse(actionManager.isOccupied(table.id(), COMPACTION));
+    OccupancyClaim succeededNext =
+        actions
+            .tryAcquireInFlight(table.id(), succeededPolicy, COMPACTION, claimTimeoutMs)
+            .orElseThrow();
+    Assertions.assertNotEquals(succeededClaim.actionId(), succeededNext.actionId());
+    Assertions.assertTrue(actions.getById(succeededClaim.actionId()).finishedAt() > 0L);
   }
 
   @TestTemplate
-  void testTerminalJobHoldsSlotDuringClaimTimeoutAfterFinish() throws Exception {
+  void testCancelledOrFailedJobReleasesSlotImmediately() throws Exception {
     String metalakeName = "maint_occ_ml6";
     createAndInsertMakeLake(metalakeName);
     createAndInsertCatalog(metalakeName, "cat");
@@ -217,30 +229,59 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
     TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
     long claimTimeoutMs = TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS;
     MaintenanceActionManager actionManager = new MaintenanceActionManager(actions, claimTimeoutMs);
-    long policyId = insertPolicy(metalakeName, "occ-policy-grace").id();
+
+    for (JobHandle.Status terminal :
+        new JobHandle.Status[] {JobHandle.Status.CANCELLED, JobHandle.Status.FAILED}) {
+      long policyId = insertPolicy(metalakeName, "occ-policy-immediate-" + terminal).id();
+      JobEntity job = insertJob(metalakeName, template.name());
+      OccupancyClaim claim =
+          actions
+              .tryAcquireInFlight(table.id(), policyId, COMPACTION, claimTimeoutMs)
+              .orElseThrow();
+      actions.bindJobId(claim, job.id());
+
+      // Job system already recorded CANCELLED / FAILED, so TMS releases the slot at once.
+      setJobRunStatus(job.id(), terminal.name());
+      setJobFinishedAt(job.id(), System.currentTimeMillis());
+      Assertions.assertFalse(actionManager.isOccupied(table.id(), COMPACTION), terminal.name());
+      OccupancyClaim next =
+          actions
+              .tryAcquireInFlight(table.id(), policyId, COMPACTION, claimTimeoutMs)
+              .orElseThrow();
+      Assertions.assertTrue(actions.getById(claim.actionId()).finishedAt() > 0L, terminal.name());
+      Assertions.assertTrue(actions.deleteUnboundClaim(next), terminal.name());
+    }
+  }
+
+  @TestTemplate
+  void testSucceededJobHoldsSlotDuringClaimTimeoutAfterFinish() throws Exception {
+    String metalakeName = "maint_occ_ml6_succeeded";
+    createAndInsertMakeLake(metalakeName);
+    createAndInsertCatalog(metalakeName, "cat");
+    createAndInsertSchema(metalakeName, "cat", "sch");
+    TableEntity table = createAndInsertTableEntity(Namespace.of(metalakeName, "cat", "sch"), "tbl");
+    JobTemplateEntity template =
+        createAndInsertShellJobTemplateEntity("maint-template", "comment", metalakeName);
+
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    long claimTimeoutMs = TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS;
+    MaintenanceActionManager actionManager = new MaintenanceActionManager(actions, claimTimeoutMs);
+    long policyId = insertPolicy(metalakeName, "occ-policy-succeeded-grace").id();
     JobEntity job = insertJob(metalakeName, template.name());
     OccupancyClaim claim =
-        actions
-            .tryAcquireInFlight(table.id(), policyId, "system_iceberg_compaction", claimTimeoutMs)
-            .orElseThrow();
+        actions.tryAcquireInFlight(table.id(), policyId, COMPACTION, claimTimeoutMs).orElseThrow();
     actions.bindJobId(claim, job.id());
 
-    // A cancelled driver may still be exiting, so the slot stays held for the grace period.
-    setJobRunStatus(job.id(), JobHandle.Status.CANCELLED.name());
+    setJobRunStatus(job.id(), JobHandle.Status.SUCCEEDED.name());
     setJobFinishedAt(job.id(), System.currentTimeMillis());
-    Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertTrue(actionManager.isOccupied(table.id(), COMPACTION));
     Assertions.assertTrue(
-        actions
-            .tryAcquireInFlight(table.id(), policyId, "system_iceberg_compaction", claimTimeoutMs)
-            .isEmpty());
+        actions.tryAcquireInFlight(table.id(), policyId, COMPACTION, claimTimeoutMs).isEmpty());
 
-    // After the grace period the slot is free, and the next acquire closes the old row.
     setJobFinishedAt(job.id(), System.currentTimeMillis() - 2 * claimTimeoutMs);
-    Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertFalse(actionManager.isOccupied(table.id(), COMPACTION));
     Assertions.assertTrue(
-        actions
-            .tryAcquireInFlight(table.id(), policyId, "system_iceberg_compaction", claimTimeoutMs)
-            .isPresent());
+        actions.tryAcquireInFlight(table.id(), policyId, COMPACTION, claimTimeoutMs).isPresent());
     Assertions.assertTrue(actions.getById(claim.actionId()).finishedAt() > 0L);
   }
 
@@ -260,21 +301,17 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
     long policyId = insertPolicy(metalakeName, "occ-policy-soft-del").id();
     JobEntity job = insertJob(metalakeName, template.name());
     OccupancyClaim claim =
-        actions
-            .tryAcquireInFlight(table.id(), policyId, "system_iceberg_compaction", claimTimeoutMs)
-            .orElseThrow();
+        actions.tryAcquireInFlight(table.id(), policyId, COMPACTION, claimTimeoutMs).orElseThrow();
     actions.bindJobId(claim, job.id());
 
     // A template drop soft-deletes the job row while its driver may still be running.
     setJobDeletedAt(job.id(), System.currentTimeMillis());
-    Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertTrue(actionManager.isOccupied(table.id(), COMPACTION));
 
     setJobDeletedAt(job.id(), System.currentTimeMillis() - 2 * claimTimeoutMs);
-    Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertFalse(actionManager.isOccupied(table.id(), COMPACTION));
     Assertions.assertTrue(
-        actions
-            .tryAcquireInFlight(table.id(), policyId, "system_iceberg_compaction", claimTimeoutMs)
-            .isPresent());
+        actions.tryAcquireInFlight(table.id(), policyId, COMPACTION, claimTimeoutMs).isPresent());
     Assertions.assertTrue(actions.getById(claim.actionId()).finishedAt() > 0L);
   }
 
@@ -296,29 +333,23 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
     long unboundPolicy = insertPolicy(metalakeName, "occ-policy-unbound").id();
     OccupancyClaim unbound =
         actions
-            .tryAcquireInFlight(
-                table.id(), unboundPolicy, "system_iceberg_compaction", claimTimeoutMs)
+            .tryAcquireInFlight(table.id(), unboundPolicy, SNAPSHOT_EXPIRATION, claimTimeoutMs)
             .orElseThrow();
-    actions.tryAcquireInFlight(
-        table.id(), unboundPolicy, "system_iceberg_compaction", claimTimeoutMs);
-    Assertions.assertTrue(actionManager.isOccupied(table.id(), unboundPolicy));
+    actions.tryAcquireInFlight(table.id(), unboundPolicy, SNAPSHOT_EXPIRATION, claimTimeoutMs);
+    Assertions.assertTrue(actionManager.isOccupied(table.id(), SNAPSHOT_EXPIRATION));
     Assertions.assertEquals(0L, actions.getById(unbound.actionId()).finishedAt());
 
     long policyId = insertPolicy(metalakeName, "occ-policy-missing").id();
     JobEntity job = insertJob(metalakeName, template.name());
     OccupancyClaim claim =
-        actions
-            .tryAcquireInFlight(table.id(), policyId, "system_iceberg_compaction", claimTimeoutMs)
-            .orElseThrow();
+        actions.tryAcquireInFlight(table.id(), policyId, COMPACTION, claimTimeoutMs).orElseThrow();
     actions.bindJobId(claim, job.id());
-    Assertions.assertTrue(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertTrue(actionManager.isOccupied(table.id(), COMPACTION));
 
     deleteJobRunRow(job.id());
-    Assertions.assertFalse(actionManager.isOccupied(table.id(), policyId));
+    Assertions.assertFalse(actionManager.isOccupied(table.id(), COMPACTION));
     Assertions.assertTrue(
-        actions
-            .tryAcquireInFlight(table.id(), policyId, "system_iceberg_compaction", claimTimeoutMs)
-            .isPresent());
+        actions.tryAcquireInFlight(table.id(), policyId, COMPACTION, claimTimeoutMs).isPresent());
     Assertions.assertTrue(actions.getById(claim.actionId()).finishedAt() > 0L);
     // The unbound claim is still live.
     Assertions.assertEquals(0L, actions.getById(unbound.actionId()).finishedAt());
@@ -343,13 +374,11 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
     JobEntity runningJob = insertJob(metalakeName, template.name());
     OccupancyClaim cancelledClaim =
         actions
-            .tryAcquireInFlight(
-                table.id(), cancelledPolicy, "system_iceberg_compaction", claimTimeoutMs)
+            .tryAcquireInFlight(table.id(), cancelledPolicy, COMPACTION, claimTimeoutMs)
             .orElseThrow();
     OccupancyClaim runningClaim =
         actions
-            .tryAcquireInFlight(
-                table.id(), runningPolicy, "system_iceberg_compaction", claimTimeoutMs)
+            .tryAcquireInFlight(table.id(), runningPolicy, SNAPSHOT_EXPIRATION, claimTimeoutMs)
             .orElseThrow();
     actions.bindJobId(cancelledClaim, cancelledJob.id());
     actions.bindJobId(runningClaim, runningJob.id());
@@ -360,7 +389,7 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
         actions
             .tryAcquireInFlightBatch(
                 table.id(),
-                ImmutableMap.of(cancelledPolicy, "custom", runningPolicy, "custom"),
+                ImmutableMap.of(cancelledPolicy, COMPACTION, runningPolicy, SNAPSHOT_EXPIRATION),
                 claimTimeoutMs)
             .isPresent());
 
@@ -369,11 +398,50 @@ class TestMaintenanceActionManager extends TestJDBCBackend {
         actions
             .tryAcquireInFlightBatch(
                 table.id(),
-                ImmutableMap.of(cancelledPolicy, "custom", runningPolicy, "custom"),
+                ImmutableMap.of(cancelledPolicy, COMPACTION, runningPolicy, SNAPSHOT_EXPIRATION),
                 claimTimeoutMs)
             .isPresent());
     Assertions.assertTrue(actions.getById(cancelledClaim.actionId()).finishedAt() > 0L);
     Assertions.assertTrue(actions.getById(runningClaim.actionId()).finishedAt() > 0L);
+  }
+
+  @TestTemplate
+  void testPolicyChangeKeepsSameTypeOccupied() throws Exception {
+    String metalakeName = "maint_occ_ml_policy_change";
+    createAndInsertMakeLake(metalakeName);
+    createAndInsertCatalog(metalakeName, "cat");
+    createAndInsertSchema(metalakeName, "cat", "sch");
+    TableEntity table = createAndInsertTableEntity(Namespace.of(metalakeName, "cat", "sch"), "tbl");
+    JobTemplateEntity template =
+        createAndInsertShellJobTemplateEntity("maint-template", "comment", metalakeName);
+
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    long claimTimeoutMs = TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS;
+    MaintenanceActionManager actionManager = new MaintenanceActionManager(actions, claimTimeoutMs);
+    long firstPolicy = insertPolicy(metalakeName, "occ-policy-first").id();
+    long secondPolicy = insertPolicy(metalakeName, "occ-policy-second").id();
+    JobEntity job = insertJob(metalakeName, template.name());
+
+    OccupancyClaim claim =
+        actions
+            .tryAcquireInFlight(table.id(), firstPolicy, COMPACTION, claimTimeoutMs)
+            .orElseThrow();
+    actions.bindJobId(claim, job.id());
+    Assertions.assertTrue(actionManager.isOccupied(table.id(), COMPACTION));
+    Assertions.assertFalse(actionManager.canStart(table.id(), secondPolicy, COMPACTION, 0L));
+    Assertions.assertTrue(
+        actions.tryAcquireInFlight(table.id(), secondPolicy, COMPACTION, claimTimeoutMs).isEmpty());
+
+    setJobRunStatus(job.id(), JobHandle.Status.CANCELLED.name());
+    setJobFinishedAt(job.id(), System.currentTimeMillis());
+    Assertions.assertFalse(actionManager.isOccupied(table.id(), COMPACTION));
+    OccupancyClaim next =
+        actions
+            .tryAcquireInFlight(table.id(), secondPolicy, COMPACTION, claimTimeoutMs)
+            .orElseThrow();
+    Assertions.assertNotEquals(claim.actionId(), next.actionId());
+    Assertions.assertEquals(secondPolicy, actions.getById(next.actionId()).policyId());
+    Assertions.assertTrue(actions.getById(claim.actionId()).finishedAt() > 0L);
   }
 
   private JobEntity insertJob(String metalakeName, String templateName) throws IOException {
