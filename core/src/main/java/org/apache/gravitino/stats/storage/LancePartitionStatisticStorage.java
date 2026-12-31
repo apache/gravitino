@@ -69,19 +69,19 @@ import org.lance.WriteParams;
 import org.lance.ipc.LanceScanner;
 import org.lance.ipc.ScanOptions;
 import org.lance.merge.MergeInsertParams;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** LancePartitionStatisticStorage is based on Lance format files. */
 public class LancePartitionStatisticStorage implements PartitionStatisticStorage {
 
+  private static final Logger LOG = LoggerFactory.getLogger(LancePartitionStatisticStorage.class);
+
   private static final String LOCATION = "location";
   private static final String DEFAULT_LOCATION =
       String.join(File.separator, System.getenv("GRAVITINO_HOME"), "data", "lance");
-  private static final String MAX_ROWS_PER_FILE = "maxRowsPerFile";
-  private static final int DEFAULT_MAX_ROWS_PER_FILE = 1000000; // 10M
-  private static final String MAX_BYTES_PER_FILE = "maxBytesPerFile";
-  private static final int DEFAULT_MAX_BYTES_PER_FILE = 100 * 1024 * 1024; // 100 MB
-  private static final String MAX_ROWS_PER_GROUP = "maxRowsPerGroup";
-  private static final int DEFAULT_MAX_ROWS_PER_GROUP = 1000000; // 1M
+  private static final List<String> DEPRECATED_WRITE_OPTIONS =
+      List.of("maxRowsPerFile", "maxBytesPerFile", "maxRowsPerGroup");
   private static final String READ_BATCH_SIZE = "readBatchSize";
   private static final int DEFAULT_READ_BATCH_SIZE = 10000; // 10K
   private static final String METADATA_FILE_CACHE_SIZE = "metadataFileCacheSizeBytes";
@@ -110,9 +110,6 @@ public class LancePartitionStatisticStorage implements PartitionStatisticStorage
 
   private final String location;
   private final BufferAllocator allocator;
-  private final int maxRowsPerFile;
-  private final int maxBytesPerFile;
-  private final int maxRowsPerGroup;
   private final int readBatchSize;
   private final long metadataFileCacheSize;
   private final long indexCacheSize;
@@ -123,25 +120,16 @@ public class LancePartitionStatisticStorage implements PartitionStatisticStorage
   public LancePartitionStatisticStorage(Map<String, String> properties) {
     this.allocator = new RootAllocator();
     this.location = properties.getOrDefault(LOCATION, DEFAULT_LOCATION);
-    this.maxRowsPerFile =
-        Integer.parseInt(
-            properties.getOrDefault(MAX_ROWS_PER_FILE, String.valueOf(DEFAULT_MAX_ROWS_PER_FILE)));
-    Preconditions.checkArgument(
-        maxRowsPerFile > 0, "Lance partition statistics storage maxRowsPerFile must be positive");
-
-    this.maxBytesPerFile =
-        Integer.parseInt(
-            properties.getOrDefault(
-                MAX_BYTES_PER_FILE, String.valueOf(DEFAULT_MAX_BYTES_PER_FILE)));
-    Preconditions.checkArgument(
-        maxBytesPerFile > 0, "Lance partition statistics storage maxBytesPerFile must be positive");
-
-    this.maxRowsPerGroup =
-        Integer.parseInt(
-            properties.getOrDefault(
-                MAX_ROWS_PER_GROUP, String.valueOf(DEFAULT_MAX_ROWS_PER_GROUP)));
-    Preconditions.checkArgument(
-        maxRowsPerGroup > 0, "Lance partition statistics storage maxRowsPerGroup must be positive");
+    List<String> deprecatedOptions =
+        DEPRECATED_WRITE_OPTIONS.stream()
+            .filter(properties::containsKey)
+            .collect(Collectors.toList());
+    if (!deprecatedOptions.isEmpty()) {
+      LOG.warn(
+          "Ignoring deprecated Lance partition statistics write options {}. "
+              + "Lance mergeInsert uses its own file sizing.",
+          deprecatedOptions);
+    }
 
     this.readBatchSize =
         Integer.parseInt(
@@ -240,39 +228,44 @@ public class LancePartitionStatisticStorage implements PartitionStatisticStorage
 
   private void mergeStatisticsImpl(Long tableId, List<PartitionStatisticsUpdate> updates)
       throws IOException {
-    Dataset dataset = open(getFilePath(tableId));
-    ArrowArrayStream stream = null;
-    try {
-      stream = createArrowArrayStream(tableId, updates);
-      dataset.mergeInsert(
-          new MergeInsertParams(
-                  Arrays.asList(TABLE_ID_COLUMN, PARTITION_NAME_COLUMN, STATISTIC_NAME_COLUMN))
-              .withMatchedUpdateAll()
-              .withNotMatched(MergeInsertParams.WhenNotMatched.InsertAll)
-              .withConflictRetries(3),
-          stream);
-    } finally {
-      if (stream != null) {
-        stream.close();
+    try (Dataset dataset = open(getFilePath(tableId));
+        ArrowArrayStream stream = ArrowArrayStream.allocateNew(allocator)) {
+      byte[] statistics = serializeStatistics(tableId, updates);
+      try {
+        // The C stream owns the reader after export. Release it if Lance did not consume it.
+        Data.exportArrayStream(
+            allocator,
+            new ArrowStreamReader(new ByteArrayInputStream(statistics), allocator),
+            stream);
+        dataset
+            .mergeInsert(
+                new MergeInsertParams(
+                        Arrays.asList(
+                            TABLE_ID_COLUMN, PARTITION_NAME_COLUMN, STATISTIC_NAME_COLUMN))
+                    .withMatchedUpdateAll()
+                    .withNotMatched(MergeInsertParams.WhenNotMatched.InsertAll)
+                    .withConflictRetries(3),
+                stream)
+            .dataset()
+            .close();
+      } finally {
+        stream.release();
       }
-      dataset.close();
     }
   }
 
-  private ArrowArrayStream createArrowArrayStream(
-      Long tableId, List<PartitionStatisticsUpdate> updates) throws IOException {
-    try (VectorSchemaRoot root = createStatisticsRoot(tableId, updates);
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        ArrowStreamWriter writer = new ArrowStreamWriter(root, null, Channels.newChannel(output))) {
-      writer.start();
-      writer.writeBatch();
-      writer.end();
-
-      ArrowReader reader =
-          new ArrowStreamReader(new ByteArrayInputStream(output.toByteArray()), allocator);
-      ArrowArrayStream stream = ArrowArrayStream.allocateNew(allocator);
-      Data.exportArrayStream(allocator, reader, stream);
-      return stream;
+  private byte[] serializeStatistics(Long tableId, List<PartitionStatisticsUpdate> updates)
+      throws IOException {
+    try (VectorSchemaRoot root = VectorSchemaRoot.create(SCHEMA, allocator);
+        ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+      populateStatisticsRoot(root, tableId, updates);
+      try (ArrowStreamWriter writer =
+          new ArrowStreamWriter(root, null, Channels.newChannel(output))) {
+        writer.start();
+        writer.writeBatch();
+        writer.end();
+      }
+      return output.toByteArray();
     }
   }
 
@@ -321,10 +314,10 @@ public class LancePartitionStatisticStorage implements PartitionStatisticStorage
     return location + "/" + tableId + ".lance";
   }
 
-  private VectorSchemaRoot createStatisticsRoot(
-      Long tableId, List<PartitionStatisticsUpdate> updates) throws JsonProcessingException {
+  private void populateStatisticsRoot(
+      VectorSchemaRoot root, Long tableId, List<PartitionStatisticsUpdate> updates)
+      throws JsonProcessingException {
     int count = 0;
-    VectorSchemaRoot root = VectorSchemaRoot.create(SCHEMA, allocator);
     for (PartitionStatisticsUpdate update : updates) {
       count += update.statistics().size();
     }
@@ -371,7 +364,6 @@ public class LancePartitionStatisticStorage implements PartitionStatisticStorage
     }
 
     root.setRowCount(index);
-    return root;
   }
 
   private static String getPartitionFilter(PartitionRange range) {
