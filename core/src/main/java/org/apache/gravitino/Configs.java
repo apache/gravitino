@@ -476,6 +476,16 @@ public class Configs {
           .longConf()
           .createWithDefault(DEFAULT_GRAVITINO_AUTHORIZATION_CACHE_EXPIRATION_SECS);
 
+  /** Write-based lifetime for fully loaded policies. Zero inherits the general cache lifetime. */
+  public static final ConfigEntry<Long> GRAVITINO_AUTHORIZATION_ROLE_POLICY_CACHE_EXPIRATION_SECS =
+      new ConfigBuilder("gravitino.authorization.jcasbin.rolePolicyCacheExpirationSecs")
+          .doc(
+              "Expiration in seconds for fully loaded role policies. Zero uses cacheExpirationSecs.")
+          .version(ConfigConstants.VERSION_2_1_0)
+          .longConf()
+          .checkValue(value -> value >= 0, "Role policy cache expiration must be non-negative.")
+          .createWithDefault(0L);
+
   public static final long DEFAULT_GRAVITINO_AUTHORIZATION_ROLE_CACHE_SIZE = 10000L;
 
   public static final ConfigEntry<Long> GRAVITINO_AUTHORIZATION_ROLE_CACHE_SIZE =

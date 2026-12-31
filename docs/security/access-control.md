@@ -652,6 +652,7 @@ Settings live in `${GRAVITINO_HOME}/conf/gravitino.conf`. Authorization is off b
 | `tagBasedAuthorization.enabled`    | Evaluate access-control policies on effective tags with the built-in authorizer                               | `false`    |
 | `threadPoolSize`                   | Thread pool size for metadata authorization requests                                                          | `10`       |
 | `jcasbin.cacheExpirationSecs`      | How long a cache entry stays valid. Lowering it reduces staleness and increases backend reads                 | `3600`     |
+| `jcasbin.rolePolicyCacheExpirationSecs` | Lifetime in seconds for fully loaded role policies. Zero inherits `jcasbin.cacheExpirationSecs` | `0` |
 | `jcasbin.roleCacheSize`            | Maximum size of each role-related cache. Applied to three caches, so real memory use is about 3x this value   | `10000`    |
 | `jcasbin.ownerCacheSize`           | Maximum size of the owner cache                                                                               | `100000`   |
 | `jcasbin.metadataIdCacheSize`      | Maximum size of the metadata name-to-ID cache                                                                 | `100000`   |
@@ -678,6 +679,13 @@ deployment pick the change up on their next poll, so a revocation can take up to
 `jcasbin.changePollIntervalSecs` to take effect across the cluster. Lower the interval if that window
 is unacceptable for your environment. The default authorizer reads glossary term ownership from the
 metadata store by term ID, so a request started after an ownership transfer sees the new owner on any node.
+
+For large roles, set `gravitino.authorization.jcasbin.rolePolicyCacheExpirationSecs` to a longer
+interval (for example, `21600` seconds) to avoid rebuilding unchanged policies every time the
+general cache interval elapses. New requests still check role versions. A changed version triggers
+a reload without waiting for expiration. Membership caches and partial-load retries keep their
+existing intervals. Reads never renew the deadline. A longer interval also extends the time before
+a forced rebuild can repair a missed invalidation if the version check does not detect the change.
 
 ### Authentication
 

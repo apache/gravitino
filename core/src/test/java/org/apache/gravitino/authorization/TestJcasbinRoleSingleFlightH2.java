@@ -22,8 +22,11 @@ import static org.apache.gravitino.authorization.Privilege.Name.USE_CATALOG;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Policy;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.security.Principal;
@@ -225,6 +228,69 @@ public class TestJcasbinRoleSingleFlightH2 {
     assertFalse(authorize(), "a fresh request must not retain the revoked catalog privilege");
     assertEquals(2, store.roleBatchReads.get());
     assertTrue(policies().isEmpty());
+  }
+
+  @Test
+  void testRolePolicyExpirationDefaultsToConfiguredCacheLifetime() throws Exception {
+    Config config = GravitinoEnv.getInstance().config();
+    config.set(Configs.GRAVITINO_AUTHORIZATION_CACHE_EXPIRATION_SECS, 73L);
+    restartAuthorizer();
+    assertEquals(73L, expiration("loadedRoles").getExpiresAfter(TimeUnit.SECONDS));
+    config.set(Configs.GRAVITINO_AUTHORIZATION_ROLE_POLICY_CACHE_EXPIRATION_SECS, -1L);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> config.get(Configs.GRAVITINO_AUTHORIZATION_ROLE_POLICY_CACHE_EXPIRATION_SECS));
+  }
+
+  @Test
+  void testLongerPolicyLifetimeStillChecksVersionsAndHonorsInvalidation() throws Exception {
+    Config config = GravitinoEnv.getInstance().config();
+    config.set(Configs.GRAVITINO_AUTHORIZATION_CACHE_EXPIRATION_SECS, 73L);
+    config.set(Configs.GRAVITINO_AUTHORIZATION_ROLE_POLICY_CACHE_EXPIRATION_SECS, 21600L);
+    restartAuthorizer();
+    assertTrue(authorize());
+    assertEquals(21600L, expiration("loadedRoles").getExpiresAfter(TimeUnit.SECONDS));
+    for (String name :
+        List.of("userRoleCache", "groupRoleCache", "metadataIdCache", "ownerRelCache")) {
+      assertEquals(73L, expiration(name).getExpiresAfter(TimeUnit.SECONDS));
+      expiration(name).setExpiresAfter(0, TimeUnit.SECONDS);
+    }
+    assertTrue(authorize());
+    assertEquals(1, store.roleBatchReads.get());
+
+    // Persist through the store, bypassing the local authorizer change hook.
+    NameIdentifier ident = NameIdentifier.of(AuthorizationUtils.ofRoleNamespace(METALAKE), ROLE);
+    store.update(ident, RoleEntity.class, Entity.EntityType.ROLE, old -> role(List.of()));
+    assertFalse(authorize());
+    assertEquals(2, store.roleBatchReads.get());
+    assertTrue(policies().isEmpty());
+    store.update(
+        ident,
+        RoleEntity.class,
+        Entity.EntityType.ROLE,
+        old ->
+            role(
+                List.of(
+                    SecurableObjects.ofCatalog(CATALOG, List.of(Privileges.UseCatalog.allow())))));
+    assertTrue(authorize());
+    assertEquals(3, store.roleBatchReads.get());
+
+    authorizer.handleRolePrivilegeChange(ROLE_ID);
+    assertTrue(policies().isEmpty());
+    assertTrue(authorize());
+    assertEquals(4, store.roleBatchReads.get());
+  }
+
+  private void restartAuthorizer() throws Exception {
+    authorizer.close();
+    authorizer = new JcasbinAuthorizer();
+    authorizer.initialize();
+  }
+
+  private Policy.Expiration<?, ?> expiration(String name) throws IllegalAccessException {
+    Object wrapper = FieldUtils.readField(authorizer, name, true);
+    Cache<?, ?> cache = (Cache<?, ?>) FieldUtils.readField(wrapper, "cache", true);
+    return cache.policy().expireAfterWrite().orElseThrow();
   }
 
   private boolean authorize() {

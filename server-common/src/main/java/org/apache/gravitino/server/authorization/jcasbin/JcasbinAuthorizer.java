@@ -337,6 +337,10 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
         GravitinoEnv.getInstance()
             .config()
             .get(Configs.GRAVITINO_AUTHORIZATION_CACHE_EXPIRATION_SECS);
+    Long rolePolicyExpirationSecs =
+        GravitinoEnv.getInstance()
+            .config()
+            .get(Configs.GRAVITINO_AUTHORIZATION_ROLE_POLICY_CACHE_EXPIRATION_SECS);
     long roleCacheSize =
         GravitinoEnv.getInstance().config().get(Configs.GRAVITINO_AUTHORIZATION_ROLE_CACHE_SIZE);
     long ownerCacheSize =
@@ -359,10 +363,17 @@ public class JcasbinAuthorizer implements GravitinoAuthorizer {
     denyEnforcer = new SyncedEnforcer(getModel("/jcasbin_model.conf"), new GravitinoAdapter());
     denyInternalAuthorizer = new InternalAuthorizer(denyEnforcer, false, true);
 
+    // Only complete policies have a version checked on each new request. Keep the shorter
+    // partial-load retry and the membership, metadata and owner lifetimes independent.
+    long rolePolicyTtlMs =
+        rolePolicyExpirationSecs == null || rolePolicyExpirationSecs == 0
+            ? ttlMs
+            : TimeUnit.SECONDS.toMillis(rolePolicyExpirationSecs);
     // loadedRoles: roleId -> updated_at.
     // When evicted, we must clean up the corresponding JCasbin policies.
     loadedRoles =
-        new JcasbinLoadedRolesCache(ttlMs, roleCacheSize, this::clearRolePoliciesOnCacheRemoval);
+        new JcasbinLoadedRolesCache(
+            rolePolicyTtlMs, roleCacheSize, this::clearRolePoliciesOnCacheRemoval);
     partialRoleLoadBackoff =
         new CaffeineGravitinoCache<>(Math.min(PARTIAL_ROLE_LOAD_RETRY_MS, ttlMs), roleCacheSize);
 
