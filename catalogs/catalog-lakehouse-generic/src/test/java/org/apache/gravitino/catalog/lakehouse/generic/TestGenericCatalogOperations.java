@@ -87,6 +87,7 @@ import org.apache.gravitino.meta.SchemaVersion;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Table;
+import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.indexes.Index;
@@ -1172,5 +1173,78 @@ public class TestGenericCatalogOperations {
     Assertions.assertEquals("managed_table", provisioned.get(0).tableIdentifier().name());
     Assertions.assertFalse(
         Boolean.parseBoolean(provisioned.get(0).tableProperties().get(Table.PROPERTY_EXTERNAL)));
+  }
+
+  @Test
+  public void testAlterTableWithCachedLanceFormatRejectsStoredDeltaEntity() throws Exception {
+    NameIdentifier schemaIdent = createSchema();
+    NameIdentifier tableIdent =
+        NameIdentifier.of(METALAKE_NAME, CATALOG_NAME, schemaIdent.name(), "replaced_table");
+    String location = lanceDataDir.resolve("replaced_table").toString();
+
+    TableEntity lanceEntity =
+        TableEntity.builder()
+            .withId(idGenerator.nextId())
+            .withName(tableIdent.name())
+            .withNamespace(tableIdent.namespace())
+            .withComment("lance comment")
+            .withProperties(
+                Map.of(
+                    Table.PROPERTY_TABLE_FORMAT,
+                    "lance",
+                    Table.PROPERTY_LOCATION,
+                    location,
+                    LanceConstants.LANCE_TABLE_VERSION,
+                    "1"))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+            .build();
+    store.put(lanceEntity, false);
+
+    // Populate the catalog's table format cache with "lance".
+    Table loaded = opsWithDefaultProvider.loadTable(tableIdent);
+    Assertions.assertEquals("lance", loaded.properties().get(Table.PROPERTY_TABLE_FORMAT));
+    Assertions.assertEquals(
+        "lance", opsWithDefaultProvider.tableFormatCache().getIfPresent(tableIdent));
+
+    // Simulate another server replacing the Lance table with a Delta table under the same name
+    // without invalidating this server's format cache.
+    store.delete(tableIdent, TABLE);
+    TableEntity deltaEntity =
+        TableEntity.builder()
+            .withId(idGenerator.nextId())
+            .withName(tableIdent.name())
+            .withNamespace(tableIdent.namespace())
+            .withComment("delta comment")
+            .withProperties(
+                Map.of(
+                    Table.PROPERTY_TABLE_FORMAT,
+                    "delta",
+                    Table.PROPERTY_LOCATION,
+                    location,
+                    "existing.prop",
+                    "keep"))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+            .build();
+    store.put(deltaEntity, false);
+
+    IllegalArgumentException exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                opsWithDefaultProvider.alterTable(
+                    tableIdent,
+                    TableChange.updateComment("mutated comment"),
+                    TableChange.setProperty("custom.owner", "ml-team"),
+                    TableChange.removeProperty("existing.prop")));
+    Assertions.assertTrue(exception.getMessage().contains("Table is not a Lance table"));
+
+    // Verify no metadata was modified on the stored Delta entity.
+    TableEntity current = store.get(tableIdent, TABLE, TableEntity.class);
+    Assertions.assertEquals("delta", current.properties().get(Table.PROPERTY_TABLE_FORMAT));
+    Assertions.assertEquals("delta comment", current.comment());
+    Assertions.assertEquals("keep", current.properties().get("existing.prop"));
+    Assertions.assertFalse(current.properties().containsKey("custom.owner"));
   }
 }

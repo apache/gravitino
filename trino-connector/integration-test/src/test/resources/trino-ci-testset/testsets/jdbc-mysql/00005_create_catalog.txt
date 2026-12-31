@@ -18,6 +18,10 @@ CALL
 
 "gt_mysql_xxx1"
 
+"gt_mysql_test_all_type"
+
+"1"
+
 CALL
 
 <BLANK_LINE>

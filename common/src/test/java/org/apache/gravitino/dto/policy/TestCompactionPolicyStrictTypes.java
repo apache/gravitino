@@ -33,7 +33,9 @@ class TestCompactionPolicyStrictTypes {
     "maxPartitionNum,7.9",
     "maxPartitionNum,\"50\"",
     "maxPartitionNum,true",
-    "minDataFileMse,1.5",
+    "targetFileSizeBytes,1.5",
+    "targetFileSizeBytes,\"134217728\"",
+    "tolerance,\"0.15\"",
     "minDeleteFileNumber,\"2\"",
     "dataFileMseWeight,0.5",
     "deleteFileNumberWeight,3.0",
@@ -64,6 +66,42 @@ class TestCompactionPolicyStrictTypes {
         "{\"updaterOptions\":{\"metalake\":true}}"
       })
   void rejectNonStringMapEntryValues(String content) {
+    assertRejected(content);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "{\"jobOptions\":{\"spark.executor.memory\":null}}",
+        "{\"updaterOptions\":{\"metalake\":null}}"
+      })
+  void rejectNullMapEntryValues(String content) throws Exception {
+    String create =
+        "{\"name\":\"compact\",\"policyType\":\"system_iceberg_compaction\","
+            + "\"enabled\":true,\"content\":"
+            + content
+            + "}";
+    String update =
+        "{\"@type\":\"updateContent\",\"policyType\":\"system_iceberg_compaction\","
+            + "\"newContent\":"
+            + content
+            + "}";
+    PolicyCreateRequest createRequest =
+        JsonUtils.objectMapper().readValue(create, PolicyCreateRequest.class);
+    PolicyUpdateRequest.UpdatePolicyContentRequest updateRequest =
+        JsonUtils.objectMapper()
+            .readValue(update, PolicyUpdateRequest.UpdatePolicyContentRequest.class);
+    IllegalArgumentException createError =
+        Assertions.assertThrows(IllegalArgumentException.class, createRequest::validate);
+    IllegalArgumentException updateError =
+        Assertions.assertThrows(IllegalArgumentException.class, updateRequest::validate);
+    Assertions.assertTrue(createError.getMessage().contains("must have non-empty value"));
+    Assertions.assertTrue(updateError.getMessage().contains("must have non-empty value"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"{\"minDataFileMse\":7}"})
+  void rejectRemovedMinDataFileMse(String content) {
     assertRejected(content);
   }
 
