@@ -242,6 +242,7 @@ public final class OssieDocumentConverter {
   private static ObjectMapper createYamlMapper() {
     YAMLFactory factory =
         YAMLFactory.builder()
+            .stringQuotingChecker(new OssieFieldNameQuoting())
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER)
             .build();

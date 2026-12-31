@@ -254,6 +254,24 @@ public class TestOssieDocumentConverter {
         "Trailing token");
   }
 
+  /** Literal keys in nested context objects must survive readers that support YAML merges. */
+  @Test
+  public void testYamlPreservesLiteralContextKeys() {
+    ParsedSemanticModel model =
+        OssieDocumentConverter.importDocument(
+            OssieDocument.json(
+                """
+                {"version":"0.2.0.dev0","name":"sales",
+                 "ai_context":{"extra":{"<<":{"tax":19},"a\\u0085b":"first","a b":"second"}},
+                 "datasets":[{"name":"orders","source":"sales.mart.orders"}]}
+                """));
+    OssieDocument out =
+        OssieDocumentConverter.exportDocument(
+            semanticModel(model.definition(), model.properties()), OssieFormat.YAML);
+    assertTrue(out.content().contains("\"<<\":"));
+    assertEquals(model.definition(), OssieDocumentConverter.importDocument(out).definition());
+  }
+
   /** YAML aliases must not become column names when importing a field expression. */
   @Test
   public void testRejectsYamlAliasesInExpressions() {
