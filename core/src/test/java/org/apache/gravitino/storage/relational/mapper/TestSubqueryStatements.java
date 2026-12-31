@@ -343,6 +343,10 @@ class TestSubqueryStatements extends TestJDBCBackend {
       assertEquals(
           ids(3, 4, 5),
           column("SELECT version FROM " + table + " WHERE " + id + " = 1 ORDER BY 1"));
+      // Version 3 is the one retired last; versions 4 and 5 are still within the retention count.
+      assertEquals(
+          ids(200, 0, 0),
+          column("SELECT deleted_at FROM " + table + " WHERE " + id + " = 1 ORDER BY version"));
     }
   }
 
