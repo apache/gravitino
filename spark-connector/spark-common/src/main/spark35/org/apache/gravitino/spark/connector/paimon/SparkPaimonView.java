@@ -156,7 +156,9 @@ final class SparkPaimonView {
           AnalysisContext context = AnalysisContext.get();
           if (context.nestedViewDepth() > context.maxNestedViewDepth()) {
             throw new UnsupportedOperationException(
-                "Paimon view " + metadata.identifier() + " exceeds the maximum view resolution depth");
+                "Paimon view "
+                    + metadata.identifier()
+                    + " exceeds the maximum view resolution depth");
           }
           Analyzer analyzer = session.sessionState().analyzer();
           SQLConf conf =
@@ -168,7 +170,8 @@ final class SparkPaimonView {
                 // Spark 3.5's Java-visible entry point for keeping the view's analysis context.
                 // Analyzer.execute resets the context, so it cannot resolve relative names here.
                 LogicalPlan analyzed =
-                    analyzer.org$apache$spark$sql$catalyst$analysis$Analyzer$$executeSameContext(query);
+                    analyzer.org$apache$spark$sql$catalyst$analysis$Analyzer$$executeSameContext(
+                        query);
                 analyzer.checkAnalysis(analyzed);
                 return analyzed.schema();
               });
