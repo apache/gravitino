@@ -140,6 +140,32 @@ public final class TableMaintenanceActionTestUtils {
   }
 
   /**
+   * Inserts a {@code job_run_meta} row so callback writes can see a bound job without going through
+   * {@code JobManager}.
+   *
+   * @param jobId the {@code job_run_meta.job_run_id}
+   * @param status the {@code JobHandle.Status} name to store
+   * @throws SQLException if the fixture cannot be inserted
+   */
+  public static void insertJobRun(long jobId, String status) throws SQLException {
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        PreparedStatement statement =
+            session
+                .getConnection()
+                .prepareStatement(
+                    "INSERT INTO job_run_meta (job_run_id, job_template_id, metalake_id,"
+                        + " job_execution_id, job_run_status, job_started_at, job_finished_at,"
+                        + " audit_info, current_version, last_version, deleted_at)"
+                        + " VALUES (?, 1, 1, ?, ?, 0, 0, '{}', 1, 1, 0)")) {
+      statement.setLong(1, jobId);
+      statement.setString(2, "maint-test-" + jobId);
+      statement.setString(3, status);
+      Assertions.assertEquals(1, statement.executeUpdate());
+    }
+  }
+
+  /**
    * Moves a job to a status without going through {@code JobManager}, so a test can place a bound
    * action's job in a terminal state the way a cancel or a driver crash does.
    *

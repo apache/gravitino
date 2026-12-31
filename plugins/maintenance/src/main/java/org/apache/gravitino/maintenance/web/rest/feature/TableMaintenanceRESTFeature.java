@@ -149,6 +149,23 @@ public class TableMaintenanceRESTFeature implements Feature {
     try {
       registerLifecycleHook();
       reconcileExistingPolicies(metalakeMetaService, policyMetaService);
+<<<<<<< HEAD
+=======
+      pools.start(
+          dataSource,
+          maintenanceConfig,
+          config,
+          MaintenanceJobManager.getInstance(
+              env.jobOperationDispatcher(),
+              authorizationEnabled,
+              jobSubmitter,
+              authorizationEnabled ? env.gravitinoAuthorizer() : null),
+          MaintenanceActionManager.getInstance(),
+          TableMaintenanceActionMetaService.getInstance(),
+          tableEnumerator,
+          policyMetaService,
+          env.internalTableDispatcher());
+>>>>>>> 6e3bc2cb3 ([#16136][#16026] fix(tms): Skip empty Iceberg snapshots and release occupancy on cancelled or failed jobs (#16029))
     } catch (RuntimeException e) {
       unregisterLifecycleHook();
       SCHEDULER_POOLS.set(null);

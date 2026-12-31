@@ -178,8 +178,9 @@ public final class NearestPolicyTableEnumerator {
         policy,
         limit,
         (tableId, policyId) ->
-            actionManager.isOccupied(tableId, policyId)
-                || cronJobClient.isTableAlreadyQueued(tableId, policyId));
+            actionManager.isOccupied(tableId, policy.policyType().policyType())
+                || cronJobClient.isTableAlreadyQueued(
+                    tableId, policyId, policy.policyType().policyType()));
   }
 
   /**

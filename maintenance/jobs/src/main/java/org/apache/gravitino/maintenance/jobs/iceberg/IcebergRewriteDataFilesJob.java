@@ -400,8 +400,17 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
       String catalogName,
       String tableIdentifier,
       Map<String, String> argsByName) {
+<<<<<<< HEAD
     long snapshotId = IcebergJobUtils.requireCurrentSnapshotId(spark, catalogName, tableIdentifier);
     Map<String, Object> metrics = collectCompactionMetrics(spark, catalogName, tableIdentifier);
+=======
+    Long snapshotId = IcebergJobUtils.currentSnapshotId(spark, catalogName, tableIdentifier);
+    if (snapshotId == null) {
+      return TableSnapshotMetrics.of(null, Collections.emptyMap());
+    }
+    Map<String, Object> metrics =
+        collectCompactionMetrics(spark, catalogName, tableIdentifier, argsByName);
+>>>>>>> 6e3bc2cb3 ([#16136][#16026] fix(tms): Skip empty Iceberg snapshots and release occupancy on cancelled or failed jobs (#16029))
     return TableSnapshotMetrics.of(snapshotId, metrics);
   }
 
@@ -416,7 +425,7 @@ public class IcebergRewriteDataFilesJob implements BuiltInJob, IcebergMaintenanc
       String catalogName,
       String tableIdentifier,
       Map<String, String> argsByName,
-      @Nullable TableSnapshotMetrics before) {
+      @Nullable TableSnapshotMetrics beforeMetrics) {
     execute(
         spark,
         catalogName,
