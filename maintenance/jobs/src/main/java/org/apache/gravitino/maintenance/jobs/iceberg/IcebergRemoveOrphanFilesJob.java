@@ -255,7 +255,7 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
       String catalogName,
       String tableIdentifier,
       Map<String, String> argsByName,
-      @Nullable TableSnapshotMetrics before)
+      @Nullable TableSnapshotMetrics beforeMetrics)
       throws Exception {
     boolean dryRun =
         parseDryRun(IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("dry-run")));
@@ -282,7 +282,7 @@ public class IcebergRemoveOrphanFilesJob implements BuiltInJob, IcebergMaintenan
           IcebergOrphanFileRemovalContent.REMOVED_FILE_SIZE_METRIC, orphan.bytesReclaimed());
     }
     return TableSnapshotMetrics.of(
-        IcebergJobUtils.currentSnapshotIdOrEmpty(spark, catalogName, tableIdentifier), metrics);
+        IcebergJobUtils.currentSnapshotId(spark, catalogName, tableIdentifier), metrics);
   }
 
   static boolean parseDryRun(@Nullable String value) {

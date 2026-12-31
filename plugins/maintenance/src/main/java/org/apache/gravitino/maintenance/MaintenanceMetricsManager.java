@@ -19,6 +19,7 @@
 package org.apache.gravitino.maintenance;
 
 import java.util.Objects;
+import java.util.OptionalLong;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionFinishRequest;
 import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionMetricsRequest;
@@ -32,9 +33,10 @@ import org.slf4j.LoggerFactory;
 /**
  * Persists before/after snapshot metrics and closes soft slots for in-flight maintenance actions.
  *
- * <p>Continue / stop stays in the job. Soft-slot release happens via the {@code finish} query
- * parameter on metrics reports, or via {@link #finishAction} when no metrics are needed. There is
- * no job-terminal reclaim path.
+ * <p>Soft-slot release happens via the {@code finish} query parameter on metrics reports, or via
+ * {@link #finishAction} when no metrics are needed. Metrics and finish are refused once the bound
+ * job is {@code CANCELLING}, {@code CANCELLED}, or {@code FAILED}. {@code SUCCEEDED} still accepts
+ * writes during the occupancy grace period.
  *
  * <p>Callbacks are keyed by {@code action_id} injected at submit time. Metrics writes require the
  * row to be bound ({@code job_id IS NOT NULL}).
@@ -85,12 +87,8 @@ public class MaintenanceMetricsManager {
     long metricsId =
         action.beforeMetricsId() != null
             ? action.beforeMetricsId()
-            : METRICS_SERVICE.insertMetrics(
-                action.tableId(),
-                action.policyId(),
-                action.policyType(),
-                request.getSnapshotId(),
-                request.getMetricsJson());
+            : insertWritableMetrics(
+                action, request.getSnapshotId(), request.getMetricsJson(), actionId);
     ACTION_SERVICE.recordBeforeMetrics(actionId, metricsId);
     if (finish) {
       ACTION_SERVICE.markFinished(actionId);
@@ -128,12 +126,8 @@ public class MaintenanceMetricsManager {
     long metricsId =
         action.afterMetricsId() != null
             ? action.afterMetricsId()
-            : METRICS_SERVICE.insertMetrics(
-                action.tableId(),
-                action.policyId(),
-                action.policyType(),
-                request.getSnapshotId(),
-                request.getMetricsJson());
+            : insertWritableMetrics(
+                action, request.getSnapshotId(), request.getMetricsJson(), actionId);
     ACTION_SERVICE.recordAfterMetrics(actionId, metricsId);
     if (finish) {
       ACTION_SERVICE.markFinished(actionId);
@@ -175,7 +169,37 @@ public class MaintenanceMetricsManager {
         action.policyId());
   }
 
+  private static long insertWritableMetrics(
+      TableMaintenanceActionPO action, long snapshotId, String metricsJson, long actionId) {
+    OptionalLong metricsId =
+        METRICS_SERVICE.insertMetricsIfWritable(
+            action.tableId(),
+            action.policyId(),
+            action.policyType(),
+            snapshotId,
+            metricsJson,
+            actionId);
+    if (metricsId.isEmpty()) {
+      throw refusedWrites(actionId);
+    }
+    return metricsId.getAsLong();
+  }
+
   private static TableMaintenanceActionPO loadInFlight(
+      String metalake, long actionId, long tableId, long policyId) {
+    TableMaintenanceActionPO action = loadAction(metalake, actionId, tableId, policyId);
+    if (action.finishedAt() == null || action.finishedAt() != 0L) {
+      throw new NoSuchEntityException(
+          "no in-flight maintenance action for action_id=%s", action.actionId());
+    }
+    if (action.jobId() == null) {
+      throw new NoSuchEntityException(
+          "maintenance action action_id=%s is not bound to a job yet", actionId);
+    }
+    return action;
+  }
+
+  private static TableMaintenanceActionPO loadAction(
       String metalake, long actionId, long tableId, long policyId) {
     TableMaintenanceActionPO action = ACTION_SERVICE.getById(actionId);
     if (action == null) {
@@ -185,14 +209,6 @@ public class MaintenanceMetricsManager {
         || !Objects.equals(action.policyId(), policyId)) {
       throw new NoSuchEntityException(
           "action_id=%s does not match table_id=%s policy_id=%s", actionId, tableId, policyId);
-    }
-    if (action.finishedAt() == null || action.finishedAt() != 0L) {
-      throw new NoSuchEntityException(
-          "no in-flight maintenance action for action_id=%s", action.actionId());
-    }
-    if (action.jobId() == null) {
-      throw new NoSuchEntityException(
-          "maintenance action action_id=%s is not bound to a job yet", actionId);
     }
     String actionMetalake = TABLE_SERVICE.getMetalakeNameByTableId(action.tableId());
     if (actionMetalake == null) {
@@ -204,5 +220,12 @@ public class MaintenanceMetricsManager {
           "no maintenance action for action_id=%s under metalake %s", action.actionId(), metalake);
     }
     return action;
+  }
+
+  private static NoSuchEntityException refusedWrites(long actionId) {
+    return new NoSuchEntityException(
+        "maintenance action action_id=%s cannot accept writes while its job is CANCELLING,"
+            + " CANCELLED, or FAILED",
+        actionId);
   }
 }
