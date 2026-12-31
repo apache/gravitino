@@ -57,15 +57,17 @@ import org.apache.gravitino.spark.connector.catalog.GravitinoCatalogManager;
 import org.apache.paimon.spark.SparkCatalog;
 import org.apache.paimon.spark.extensions.PaimonSparkSessionExtensions;
 import org.apache.spark.SparkConf;
-import org.apache.spark.sql.AnalysisException;
 import org.apache.spark.sql.Dataset;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.RowFactory;
 import org.apache.spark.sql.SparkSession;
+import org.apache.spark.sql.types.DataTypes;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class TestSparkPaimonView {
 
@@ -138,6 +140,35 @@ class TestSparkPaimonView {
   }
 
   @Test
+  void testReadViewWithoutDeclaredColumns() {
+    addView("report", new Column[0], sql("query", "SELECT 1 AS id"));
+
+    Dataset<Row> query = spark.sql("SELECT id FROM gp.reporting.report WHERE id = 1");
+    assertEquals(List.of(RowFactory.create(1)), query.collectAsList());
+    assertEquals(DataTypes.IntegerType, query.schema().apply(0).dataType());
+  }
+
+  @Test
+  void testInferViewSchemaInItsOwnNamespace() {
+    addView("source_view", sql("query", "SELECT id, 'source' AS label FROM range(2)"));
+    addView("report", new Column[0], sql("query", "SELECT id, label FROM source_view"));
+
+    assertEquals(
+        List.of(RowFactory.create("source")),
+        spark.sql("SELECT label FROM gp.reporting.report WHERE id = 1").collectAsList());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {" -- report; trailing comment", " /* report; /* nested */ comment */"})
+  void testReadViewWithCommentAfterStatementDelimiter(String comment) {
+    addView("report", sql("query", "SELECT 1L AS id, '🙂; -- literal' AS label;" + comment));
+
+    assertEquals(
+        List.of(RowFactory.create(1L, "🙂; -- literal")),
+        spark.sql("SELECT * FROM gp.reporting.report").collectAsList());
+  }
+
+  @Test
   void testReadExistingViewOverARealPaimonTable() {
     spark.sql("CREATE NAMESPACE backend.reporting");
     spark.sql("CREATE TABLE backend.reporting.records (id BIGINT, label STRING)");
@@ -160,14 +191,17 @@ class TestSparkPaimonView {
     assertTrue(plan.contains("BatchScan"), plan);
   }
 
-  @Test
-  void testRejectRecursiveView() {
-    addView("report", sql("query", "SELECT id, label FROM report"));
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testRejectRecursiveView(boolean hasDeclaredColumns) {
+    addView(
+        "report",
+        hasDeclaredColumns ? columns() : new Column[0],
+        sql("query", "SELECT id, label FROM report"));
 
-    AnalysisException error =
+    Exception error =
         assertThrows(
-            AnalysisException.class,
-            () -> spark.sql("SELECT * FROM gp.reporting.report").collectAsList());
+            Exception.class, () -> spark.sql("SELECT * FROM gp.reporting.report").collectAsList());
     assertTrue(error.getMessage().contains("maximum view resolution depth"), error.getMessage());
   }
 
@@ -205,9 +239,13 @@ class TestSparkPaimonView {
     assertTrue(error.getMessage().contains("SELECT_VIEW"), error.getMessage());
   }
 
-  @Test
-  void testDeniedSourceTableOfReadableView() {
-    addView("report", sql("query", "SELECT id, label FROM records"));
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testDeniedSourceTableOfReadableView(boolean hasDeclaredColumns) {
+    addView(
+        "report",
+        hasDeclaredColumns ? columns() : new Column[0],
+        sql("query", "SELECT id, label FROM records"));
     doThrow(new ForbiddenException("Source table access denied"))
         .when(tables)
         .loadTable(eq(NameIdentifier.of("reporting", "records")), any());
@@ -219,9 +257,13 @@ class TestSparkPaimonView {
   }
 
   private void addView(String name, Representation... representations) {
+    addView(name, columns(), representations);
+  }
+
+  private void addView(String name, Column[] columns, Representation... representations) {
     View view = mock(View.class);
     when(view.name()).thenReturn(name);
-    when(view.columns()).thenReturn(columns());
+    when(view.columns()).thenReturn(columns);
     when(view.representations()).thenReturn(representations);
     when(view.sqlFor(any())).thenCallRealMethod();
     doReturn(view).when(views).loadView(NameIdentifier.of("reporting", name));
