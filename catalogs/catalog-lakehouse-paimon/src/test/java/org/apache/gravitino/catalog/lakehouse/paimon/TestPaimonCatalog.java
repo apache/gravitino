@@ -28,7 +28,9 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.apache.commons.io.FileUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.NameIdentifier;
@@ -144,6 +146,63 @@ public class TestPaimonCatalog {
               .get(0)
               .type()
               .isNullable());
+    }
+  }
+
+  @Test
+  void testResolveBaseTableAndLoadSystemTables(@TempDir Path warehouse) throws Exception {
+    try (PaimonCatalogOperations ops = new PaimonCatalogOperations()) {
+      ops.paimonCatalogOps =
+          new PaimonCatalogOps(
+              new PaimonConfig(
+                  ImmutableMap.of(
+                      PaimonCatalogPropertiesMetadata.WAREHOUSE, warehouse.toString())));
+      ops.paimonCatalogOps.createDatabase("s", ImmutableMap.of());
+      ops.paimonCatalogOps.createTable(
+          "s.g4",
+          Schema.newBuilder()
+              .column("id", DataTypes.INT())
+              .column("v", DataTypes.STRING())
+              .primaryKey("id")
+              .build());
+
+      NameIdentifier baseIdent = NameIdentifier.of("ml", "pm", "s", "g4");
+      Assertions.assertEquals(Optional.empty(), ops.resolveBaseTable(baseIdent));
+      Assertions.assertEquals(
+          Optional.empty(), ops.resolveBaseTable(NameIdentifier.of("ml", "pm", "s", "$orphan")));
+      Assertions.assertEquals(
+          Optional.empty(), ops.resolveBaseTable(NameIdentifier.of("ml", "pm", "s", "a$b$c")));
+
+      List<String> systemSuffixes =
+          List.of(
+              "files",
+              "schemas",
+              "snapshots",
+              "options",
+              "manifests",
+              "tags",
+              "branches",
+              "consumers",
+              "statistics",
+              "table_indexes",
+              "aggregation_fields",
+              "ro",
+              "audit_log",
+              "binlog");
+      for (String suffix : systemSuffixes) {
+        NameIdentifier sysIdent = NameIdentifier.of("ml", "pm", "s", "g4$" + suffix);
+        Assertions.assertEquals(Optional.of(baseIdent), ops.resolveBaseTable(sysIdent), suffix);
+        GravitinoPaimonTable loaded = ops.loadTable(sysIdent);
+        Assertions.assertNotNull(loaded, suffix);
+      }
+
+      // Branch and branch+system table syntax also resolve to the base table
+      Assertions.assertEquals(
+          Optional.of(baseIdent),
+          ops.resolveBaseTable(NameIdentifier.of("ml", "pm", "s", "g4$branch_b1")));
+      Assertions.assertEquals(
+          Optional.of(baseIdent),
+          ops.resolveBaseTable(NameIdentifier.of("ml", "pm", "s", "g4$branch_b1$files")));
     }
   }
 

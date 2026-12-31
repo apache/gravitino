@@ -39,6 +39,10 @@ public @interface AuthorizationRequest {
     RUN_JOB,
     LINEAGE,
     LOAD_TABLE,
+    /** Alters a table, resolving catalog system tables to their base table. */
+    ALTER_TABLE,
+    /** Drops a table, resolving catalog system tables to their base table. */
+    DROP_TABLE,
     /** Loads a view with authorized existence probing. */
     LOAD_VIEW,
     CREATE_SCHEMA,

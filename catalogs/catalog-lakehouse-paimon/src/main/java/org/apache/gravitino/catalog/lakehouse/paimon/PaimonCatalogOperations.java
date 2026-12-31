@@ -44,6 +44,7 @@ import org.apache.gravitino.connector.CatalogInfo;
 import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.HasPropertyMetadata;
 import org.apache.gravitino.connector.SupportsSchemas;
+import org.apache.gravitino.connector.SupportsSystemTable;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchColumnException;
@@ -73,6 +74,7 @@ import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.utils.MapUtils;
 import org.apache.gravitino.utils.PrincipalUtils;
 import org.apache.paimon.catalog.Catalog;
+import org.apache.paimon.catalog.Identifier;
 import org.apache.paimon.schema.Schema;
 import org.apache.paimon.table.Table;
 import org.slf4j.Logger;
@@ -83,7 +85,7 @@ import org.slf4j.LoggerFactory;
  * Apache Paimon catalog in Apache Gravitino.
  */
 public class PaimonCatalogOperations
-    implements CatalogOperations, SupportsSchemas, TableCatalog, ViewCatalog {
+    implements CatalogOperations, SupportsSchemas, TableCatalog, ViewCatalog, SupportsSystemTable {
 
   public static final Logger LOG = LoggerFactory.getLogger(PaimonCatalogOperations.class);
 
@@ -308,6 +310,33 @@ public class PaimonCatalogOperations
             tableIdentifier ->
                 NameIdentifier.of(ArrayUtils.add(namespace.levels(), tableIdentifier)))
         .toArray(NameIdentifier[]::new);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Optional<NameIdentifier> resolveBaseTable(NameIdentifier tableIdent) {
+    if (tableIdent == null
+        || tableIdent.namespace() == null
+        || tableIdent.namespace().isEmpty()
+        || StringUtils.isBlank(tableIdent.name())
+        || !tableIdent.name().contains(Identifier.SYSTEM_TABLE_SPLITTER)) {
+      return Optional.empty();
+    }
+    String[] levels = tableIdent.namespace().levels();
+    String databaseName = levels[levels.length - 1];
+    try {
+      Identifier paimonIdent = Identifier.create(databaseName, tableIdent.name());
+      String baseTableName = paimonIdent.getTableName();
+      if (StringUtils.isNotBlank(baseTableName)
+          && !baseTableName.equals(tableIdent.name())
+          && (paimonIdent.isSystemTable() || paimonIdent.getBranchName() != null)) {
+        return Optional.of(NameIdentifier.of(tableIdent.namespace(), baseTableName));
+      }
+    } catch (IllegalArgumentException e) {
+      // Malformed '$' syntax (for example multiple '$' segments without a branch_ prefix).
+      return Optional.empty();
+    }
+    return Optional.empty();
   }
 
   /**

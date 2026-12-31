@@ -190,6 +190,11 @@ public class SemanticModelSourceValidator {
   private static long registeredTableId(NameIdentifier ident, Table table) {
     if (table instanceof EntityCombinedTable) {
       EntityCombinedTable combined = (EntityCombinedTable) table;
+      if (combined.virtual()) {
+        throw new IllegalSemanticModelException(
+            "Semantic Model source %s is a virtual system table and cannot be used as a source",
+            ident);
+      }
       if (combined.tableFromGravitino() != null) {
         return combined.tableFromGravitino().id();
       }

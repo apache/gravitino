@@ -20,6 +20,7 @@ package org.apache.gravitino.server.web.rest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -116,6 +117,21 @@ public class TestSemanticModelSourceValidator {
     assertThrows(
         IllegalStateException.class,
         () -> validator.validate("metalake", definition(dataset("orders", null, null))));
+  }
+
+  @Test
+  void testVirtualSystemTableIsRejectedAsSemanticModelSource() {
+    Table systemTable = mock(Table.class);
+    when(systemTable.properties())
+        .thenReturn(StringIdentifier.newPropertiesWithId(StringIdentifier.fromId(303L), Map.of()));
+    EntityCombinedTable combined = EntityCombinedTable.of(systemTable).withVirtual(true);
+    when(tables.loadTable(FULL_SOURCE)).thenReturn(combined);
+
+    IllegalSemanticModelException ex =
+        assertThrows(
+            IllegalSemanticModelException.class,
+            () -> validator.validate("metalake", definition(dataset("orders", null, null))));
+    assertTrue(ex.getMessage().contains("virtual system table"));
   }
 
   @Test

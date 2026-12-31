@@ -58,6 +58,10 @@ public final class EntityCombinedTable implements Table {
   // unique id, and based on this id, we can label and control the access to the entities.
   private boolean imported;
 
+  // True when this table is a virtual derived/system table (for example, Paimon's <table>$files or
+  // <table>$ro) loaded directly from the catalog without registering a TableEntity in EntityStore.
+  private boolean virtual;
+
   private ExternalTableIdentity identity = ExternalTableIdentity.NONE;
 
   // Present only when this create request inserted the metadata object. Loading an existing table
@@ -111,6 +115,18 @@ public final class EntityCombinedTable implements Table {
 
   public EntityCombinedTable withImported(boolean imported) {
     this.imported = imported;
+    return this;
+  }
+
+  /**
+   * Marks whether this table represents a virtual derived/system table that is not registered as a
+   * separate {@link TableEntity} in Gravitino's entity store.
+   *
+   * @param virtual {@code true} if this table is a virtual system table
+   * @return this {@link EntityCombinedTable}
+   */
+  public EntityCombinedTable withVirtual(boolean virtual) {
+    this.virtual = virtual;
     return this;
   }
 
@@ -180,6 +196,16 @@ public final class EntityCombinedTable implements Table {
 
   public boolean imported() {
     return imported;
+  }
+
+  /**
+   * Returns whether this table is a virtual derived/system table that is not registered in
+   * Gravitino's entity store.
+   *
+   * @return {@code true} if this table is a virtual system table
+   */
+  public boolean virtual() {
+    return virtual;
   }
 
   public Table tableFromCatalog() {
