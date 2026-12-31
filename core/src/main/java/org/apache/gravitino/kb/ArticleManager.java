@@ -45,6 +45,7 @@ import org.apache.gravitino.Namespace;
 import org.apache.gravitino.authorization.Owner;
 import org.apache.gravitino.exceptions.ArticleRevisionConflictException;
 import org.apache.gravitino.exceptions.KnowledgeBaseArticleAlreadyExistsException;
+import org.apache.gravitino.exceptions.NoSuchDomainException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchKnowledgeBaseArticleException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
@@ -213,9 +214,15 @@ public final class ArticleManager {
                     long lake = terms.lake();
                     ArticleTerms.Plan resolved = termPlan.get();
                     articles.lockTermTargets(lake, resolved.targets());
+                    if (articles.lockArticleAndTermDomains(
+                            lake, plan.get().named().keySet(), resolved.targets())
+                        != null) {
+                      throw new NoSuchDomainException("Requested Domain does not exist");
+                    }
                     checkedTerms = terms.check(lake, resolved, bindings);
                   }
-                  Set<Long> initial = domains.check(plan.get(), Set.of(), true);
+                  Set<Long> initial =
+                      domains.check(plan.get(), Set.of(), request.terms().isEmpty());
                   return edits
                       .create(metalake, articleId, ident.name(), request, initial, body)
                       .toBuilder()

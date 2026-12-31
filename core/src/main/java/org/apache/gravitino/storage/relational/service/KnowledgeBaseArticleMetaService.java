@@ -633,6 +633,7 @@ public final class KnowledgeBaseArticleMetaService {
           KnowledgeBaseArticleEntity before;
           KnowledgeBaseArticlePO row;
           if (requestedDomains == null) {
+            requireDomainsLive(lockArticleAndTermDomains(lake, Set.of(), requestedTerms));
             row = mapper.lock(lake, KnowledgeBaseArticle.normalizeName(ident.name()));
             if (row == null) {
               throw onMissingTarget.apply(missing(ident));
@@ -646,7 +647,8 @@ public final class KnowledgeBaseArticleMetaService {
             // Revalidate the observed revision before reporting a missing Domain. A peer may
             // have removed the membership and dropped the Domain while this plan waited.
             Long missingDomain =
-                lockLiveDomains(lake, Sets.union(before.domainIds(), requestedDomains));
+                lockArticleAndTermDomains(
+                    lake, Sets.union(before.domainIds(), requestedDomains), requestedTerms);
             row = lockForChange(mapper, lake, before, before.domainIds(), null);
             if (missingDomain != null) {
               throw new NoSuchDomainException("Requested Domain does not exist");
@@ -681,6 +683,29 @@ public final class KnowledgeBaseArticleMetaService {
             }
           }
         });
+  }
+
+  /**
+   * Locks article and term member domains in one ID order, after the requested terms are locked.
+   *
+   * @return the first missing domain ID, or null when all domains are live
+   */
+  @Nullable
+  public Long lockArticleAndTermDomains(
+      long lake, Set<Long> articleDomains, Set<Binding> requestedTerms) {
+    Set<Long> ids =
+        requestedTerms.isEmpty()
+            ? articleDomains
+            : Sets.union(
+                articleDomains,
+                GlossaryTermDomainService.getInstance()
+                    .domainIdsForTerms(
+                        lake, requestedTerms.stream().map(Binding::targetId).toList()));
+    Long missing = lockLiveDomains(lake, ids);
+    if (!ids.isEmpty()) {
+      SessionUtils.clearSessionCache();
+    }
+    return missing;
   }
 
   /** Runs an owner transfer under the parent fence and the current Article's row lock. */

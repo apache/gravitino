@@ -51,11 +51,13 @@ final class ArticleTerms {
   private static final int BATCH_SIZE = 128;
   private static final String TERM = "GLOSSARY_TERM";
   private final String metalake;
+  private final boolean authorization;
   // A list and its previews share a read snapshot.
   private final Supplier<GlossaryAccess> readAccess;
 
   ArticleTerms(String metalake, boolean authorization) {
     this.metalake = metalake;
+    this.authorization = authorization;
     this.readAccess = Suppliers.memoize(() -> GlossaryAccess.forRequest(metalake, authorization));
   }
 
@@ -109,8 +111,10 @@ final class ArticleTerms {
         }
       }
     }
+    // This check runs after the write has locked the terms and their member domains.
+    GlossaryAccess writeAccess = GlossaryAccess.forRequest(metalake, authorization);
     if (!readTargets.isEmpty()) {
-      readAccess.get().preloadTermDomains(lake, readTargets);
+      writeAccess.preloadTermDomains(lake, readTargets);
     }
 
     Map<Long, CheckedEdit> checked = new LinkedHashMap<>();
@@ -120,7 +124,7 @@ final class ArticleTerms {
         GlossaryTermPO row = live.get(plan.ids().get(key));
         if (row == null
             || !key.equals(row.getNameKey())
-            || (requiresRead(edit, row, bindings) && !readable(readAccess.get(), row))) {
+            || (requiresRead(edit, row, bindings) && !readable(writeAccess, row))) {
           throw missing(name);
         }
         checked.put(row.getTermId(), new CheckedEdit(edit.add(), row));

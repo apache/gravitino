@@ -45,6 +45,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongUnaryOperator;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Entity.EntityType;
@@ -415,12 +416,13 @@ public final class GlossaryManager {
               lake,
               term,
               edits,
+              domainEdits,
               access,
               true,
+              false,
               null,
               ignored -> {},
-              (fresh, plan) -> {
-                LockedDomains lockedDomains = planDomains(lake, term, domainEdits, access, false);
+              (fresh, plan, lockedDomains) -> {
                 TermDomains domains = lockedDomains.plan();
                 GlossaryAccess lockedAccess = lockedDomains.access();
                 GlossaryTermEntity created =
@@ -797,9 +799,10 @@ public final class GlossaryManager {
     affected.addAll(current.keySet());
     Set<Long> all = new HashSet<>(affected);
     all.addAll(retiringTerms);
-    Map<Long, GlossaryTermEntity> locked =
-        terms.lockByIds(NamespaceUtil.ofGlossaryTerm(lake), lakeId, all);
+    Namespace ns = NamespaceUtil.ofGlossaryTerm(lake);
     GlossaryAccess access = accessForMetalake(lake);
+    Map<Long, GlossaryTermEntity> locked =
+        lockBindingTermDomains(ns, lakeId, terms.lockByIds(ns, lakeId, all), access);
     Map<Long, Set<Long>> desired = new HashMap<>();
     requested.forEach(
         (key, metricIds) -> {
@@ -855,6 +858,21 @@ public final class GlossaryManager {
         terms.advanceBindingRevision(lakeId, termId, term.version(), updated.auditInfo());
       }
     }
+  }
+
+  private Map<Long, GlossaryTermEntity> lockBindingTermDomains(
+      Namespace ns, long lake, Map<Long, GlossaryTermEntity> locked, GlossaryAccess access) {
+    if (locked.isEmpty() || !access.needsDomainScopes()) return locked;
+    Set<Long> domainIds = DOMAINS.domainIdsForTerms(lake, locked.keySet());
+    if (domainIds.isEmpty()) return locked;
+    DOMAINS.lockDomains(lake, domainIds, Set.of(), ignored -> {});
+    return reloadLockedTerms(ns, lake, locked.keySet());
+  }
+
+  private Map<Long, GlossaryTermEntity> reloadLockedTerms(Namespace ns, long lake, Set<Long> ids) {
+    // A rename can change a member domain's name while the write waits for its row lock.
+    return terms.listTermsByIds(ns, lake, ids).stream()
+        .collect(Collectors.toMap(GlossaryTermEntity::id, Function.identity()));
   }
 
   private static void authorizeBinding(
@@ -939,7 +957,11 @@ public final class GlossaryManager {
           if (!requestedOrder.isEmpty()) {
             Map<String, Long> idsByKey = terms.getIdsByKeys(metalakeId, requestedOrder.keySet());
             Map<Long, GlossaryTermEntity> lockedById =
-                terms.lockByIds(ns, metalakeId, Set.copyOf(idsByKey.values()));
+                lockBindingTermDomains(
+                    ns,
+                    metalakeId,
+                    terms.lockByIds(ns, metalakeId, Set.copyOf(idsByKey.values())),
+                    termAccess);
             Map<String, GlossaryTermEntity> lockedByKey = new HashMap<>(lockedById.size());
             for (GlossaryTermEntity entity : lockedById.values()) {
               lockedByKey.put(GlossaryTermNames.key(entity.name()), entity);
@@ -1779,28 +1801,21 @@ public final class GlossaryManager {
       long lake,
       @Nullable String token,
       TermChange[] changes) {
-    return terms.withLockedTerm(
-        ident,
-        false,
-        locked -> {
-          GlossaryTermEntity live = locked.orElseThrow(() -> missingRelationRoot(ident));
-          GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorizationEnabled);
-          requireEdit(access, ident, live);
-          validateRevisionToken(token);
-          if (live.revisionToken().equals(token)) {
-            return editPublishedTerm(metalake, ident, true, token, changes, true);
-          }
-          return withRevisionMapper(
-              mapper -> {
-                Head head = mapper.getRevisionHeadByMetalakeAndTermId(lake, live.id());
-                if (head == null || head.getCandidateRevision() == null)
-                  throw staleCandidateConflict();
-                Revision row =
-                    mapper.getRevisionByTermIdAndRevisionId(live.id(), head.getCandidateRevision());
-                if (!canReadTermRevision(metalake, head, row, access))
-                  throw missingRelationRoot(ident);
-                return editTermCandidate(ident, lake, head, row, live, true, token, changes);
-              });
+    GlossaryTermEntity live = relationRoot(ident).term();
+    GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorizationEnabled);
+    requireEdit(access, ident, live);
+    validateRevisionToken(token);
+    if (live.revisionToken().equals(token)) {
+      return editPublishedTerm(metalake, ident, true, token, changes, true);
+    }
+    return withRevisionMapper(
+        mapper -> {
+          Head head = mapper.getRevisionHeadByMetalakeAndTermId(lake, live.id());
+          if (head == null || head.getCandidateRevision() == null) throw staleCandidateConflict();
+          Revision row =
+              mapper.getRevisionByTermIdAndRevisionId(live.id(), head.getCandidateRevision());
+          if (!canReadTermRevision(metalake, head, row, access)) throw missingRelationRoot(ident);
+          return editTermCandidate(ident, lake, head, row, live, true, token, changes);
         });
   }
 
@@ -1823,7 +1838,6 @@ public final class GlossaryManager {
       throw new TermVersionConflictException(
           "Return the submitted candidate to draft before editing");
     }
-    if (live != null) requireFreshCandidate(lake, head, row, previous);
     GlossaryAccess access = GlossaryAccess.forRequest(metalake, authorizationEnabled);
     List<TermChange> content = new ArrayList<>();
     TermRelations relations =
@@ -1831,6 +1845,45 @@ public final class GlossaryManager {
     relations.replace(previous);
     Long uncheckedReplacement = previous.effectiveReplacement();
     List<TermDomains.Edit> domainEdits = new ArrayList<>();
+    Set<String> targetKeys = new HashSet<>();
+    for (TermChange change : changes) {
+      TermRelations.Edit edge = TermRelations.Edit.from(change);
+      TermDomains.Edit domain = TermDomains.Edit.from(change);
+      if (edge != null) targetKeys.add(GlossaryTermNames.key(edge.target()));
+      if (domain != null) domainEdits.add(domain);
+    }
+    Map<String, Long> targets = terms.getIdsByKeys(lake, targetKeys);
+    Set<Long> termLocks = new HashSet<>(targets.values());
+    if (!targetKeys.isEmpty()) {
+      termLocks.addAll(previous.broader());
+      termLocks.addAll(previous.related());
+      termLocks.addAll(previous.contains());
+      if (uncheckedReplacement != null) termLocks.add(uncheckedReplacement);
+    }
+    if (live != null) termLocks.add(live.id());
+    Map<Long, GlossaryTermEntity> lockedTerms = terms.lockByIds(ident.namespace(), lake, termLocks);
+    if (live != null) {
+      live = lockedTerms.get(live.id());
+      if (live == null
+          || !GlossaryTermNames.key(live.name()).equals(GlossaryTermNames.key(ident.name()))) {
+        throw missingRelationRoot(ident);
+      }
+      requireFreshCandidate(lake, head, row, previous);
+    }
+    Set<Long> liveMembers = live == null ? Set.of() : DOMAINS.domainIds(lake, term.id());
+    Set<Long> endpointDomains =
+        access.needsDomainScopes()
+            ? DOMAINS.domainIdsForTerms(lake, lockedTerms.keySet())
+            : Set.of();
+    LockedDomains lockedDomains =
+        planCandidateDomains(
+            lake, term.id(), liveMembers, previous.domains(), domainEdits, access, endpointDomains);
+    TermDomains domains = lockedDomains.plan();
+    GlossaryAccess lockedAccess = lockedDomains.access();
+    Map<Long, GlossaryTermEntity> referenceTerms =
+        endpointDomains.isEmpty()
+            ? lockedTerms
+            : reloadLockedTerms(ident.namespace(), lake, lockedTerms.keySet());
     Map<RelationType, Map<String, Long>> resolvedReferences = new EnumMap<>(RelationType.class);
     State state = State.SUBMITTED;
     for (TermChange change : changes) {
@@ -1840,7 +1893,7 @@ public final class GlossaryManager {
         // Later assignments in this request displace an endpoint already checked by name.
         if (edge.setsReplacement() && uncheckedReplacement != null) {
           if (uncheckedReplacement.equals(relations.replacement())) {
-            checkRetainedReference(lake, term, uncheckedReplacement, access);
+            checkRetainedReference(lake, term, uncheckedReplacement, lockedAccess);
           }
           uncheckedReplacement = null;
         }
@@ -1854,35 +1907,29 @@ public final class GlossaryManager {
                   previous.referenceNames(), relations.targets(edge.type()), edge.target());
         }
         if (!edge.add() && removedId != null) {
-          checkRetainedReference(lake, term, removedId, access);
+          checkRetainedReference(lake, term, removedId, lockedAccess);
           resolved.put(targetKey, removedId);
           relations.edit(edge, removedId);
         } else if (head.getPublishedRevision() == null
             && GlossaryTermNames.key(term.name()).equals(targetKey)) {
           relations.edit(edge, term.id());
         } else {
-          GlossaryTermEntity endpoint =
-              relationRoot(NameIdentifierUtil.ofGlossaryTerm(metalake, edge.target())).term();
-          if (!access.canRead(endpoint) || !readable.test(endpoint))
+          GlossaryTermEntity endpoint = referenceTerms.get(targets.get(targetKey));
+          if (endpoint == null
+              || !targetKey.equals(GlossaryTermNames.key(endpoint.name()))
+              || !lockedAccess.canRead(endpoint)
+              || !readable.test(endpoint))
             throw new NoSuchTermException("Referenced term does not exist");
           relations.edit(edge, endpoint.id());
           resolved.put(targetKey, endpoint.id());
         }
-      } else if (domain != null) {
-        domainEdits.add(domain);
-      } else {
+      } else if (domain == null) {
         if (change instanceof TermChange.SetStatus status)
           state = resolvePublicationState(true, status.getNewStatus());
         content.add(change);
       }
     }
     relations.validate(depthLimit);
-    Set<Long> liveMembers =
-        live == null || live.domains().length == 0 ? Set.of() : DOMAINS.domainIds(lake, term.id());
-    LockedDomains lockedDomains =
-        planCandidateDomains(lake, term.id(), liveMembers, previous.domains(), domainEdits, access);
-    TermDomains domains = lockedDomains.plan();
-    GlossaryAccess lockedAccess = lockedDomains.access();
     if (live != null) {
       // A destination steward may read the proposal. Editing still requires source authority.
       requireEdit(
@@ -1999,25 +2046,24 @@ public final class GlossaryManager {
                 lake,
                 root,
                 edits,
+                domainEdits,
                 access,
                 false,
+                approval,
                 finalStatus,
                 locked -> {
                   requireEdit(access, ident, locked);
                   checkRevision(ident, locked, conditional, token);
                 },
-                (locked, plan) -> {
-                  LockedDomains lockedDomains =
-                      planDomains(lake, locked, domainEdits, access, approval);
-                  return applyChanges(
-                      approval,
-                      ident,
-                      locked,
-                      content.toArray(new TermChange[0]),
-                      plan,
-                      lockedDomains.plan(),
-                      lockedDomains.access());
-                });
+                (locked, plan, lockedDomains) ->
+                    applyChanges(
+                        approval,
+                        ident,
+                        locked,
+                        content.toArray(new TermChange[0]),
+                        plan,
+                        lockedDomains.plan(),
+                        lockedDomains.access()));
           },
           missing -> {
             throw missingRelationRoot(ident);
@@ -2035,7 +2081,7 @@ public final class GlossaryManager {
           LockedDomains lockedDomains =
               domainEdits.isEmpty() && before.domains().length == 0
                   ? new LockedDomains(null, access)
-                  : planDomains(lakeOf(ident), before, domainEdits, access, approval);
+                  : planDomains(lakeOf(ident), before, domainEdits, access, approval, Set.of());
           return applyChanges(
               approval,
               ident,
@@ -2646,7 +2692,20 @@ public final class GlossaryManager {
                             throw new NoSuchTermException("Glossary term does not exist");
                           GlossaryAccess access =
                               GlossaryAccess.forRequest(metalake, authorizationEnabled);
-                          if (outcome != State.PUBLISHED) {
+                          Map<Long, DomainPO> publicationDomains = Map.of();
+                          if (outcome == State.PUBLISHED) {
+                            Set<Long> authorityDomains = DOMAINS.domainIds(lake, termId);
+                            if (access.needsDomainScopes()) {
+                              authorityDomains.addAll(DOMAINS.domainIdsForTerms(lake, locks));
+                            }
+                            publicationDomains =
+                                DOMAINS.lockDomains(
+                                    lake,
+                                    authorityDomains,
+                                    snapshot.domainIds(),
+                                    Set.of(),
+                                    ignored -> {});
+                          } else {
                             lockAuthorityDomains(lake, termId, snapshot, access);
                           }
                           GlossaryTermEntity before = null;
@@ -2701,7 +2760,14 @@ public final class GlossaryManager {
                           }
                           if (outcome == State.PUBLISHED) {
                             persistCandidateAsLiveTerm(
-                                metalake, lake, before, snapshot, after, decision, access);
+                                metalake,
+                                lake,
+                                before,
+                                snapshot,
+                                after,
+                                decision,
+                                access,
+                                publicationDomains);
                           }
                           locked.setPublishedRevision(decision.publishedRevisionId());
                           locked.setCandidateRevision(null);
@@ -2728,7 +2794,8 @@ public final class GlossaryManager {
       Snapshot snapshot,
       GlossaryTermEntity after,
       TermPublication decision,
-      GlossaryAccess access) {
+      GlossaryAccess access,
+      Map<Long, DomainPO> domainRows) {
     long id = after.id();
     TermRelations relations = new TermRelations(lake, id, before == null);
     Long successor = snapshot.effectiveReplacement();
@@ -2746,8 +2813,6 @@ public final class GlossaryManager {
       throw new NoSuchTermException("Referenced term is no longer visible");
     relations.validate(depthLimit);
     Set<Long> current = before == null ? Set.of() : DOMAINS.domainIds(lake, id);
-    Map<Long, DomainPO> domainRows =
-        DOMAINS.lockDomains(lake, current, snapshot.domainIds(), Set.of(), ignored -> {});
     GlossaryAccess lockedAccess = access.forLockedTerm(id);
     Map<Long, String> oldNames = new HashMap<>(), newNames = new HashMap<>();
     for (long domain : current) {
@@ -2959,7 +3024,8 @@ public final class GlossaryManager {
       GlossaryTermEntity term,
       List<TermDomains.Edit> edits,
       GlossaryAccess termAccess,
-      boolean approval) {
+      boolean approval,
+      Set<Long> endpoints) {
     long termId = term.id();
     Set<Long> members = term.domains().length == 0 ? Set.of() : DOMAINS.domainIds(lake, termId);
     Set<String> requested = new HashSet<>();
@@ -2969,7 +3035,11 @@ public final class GlossaryManager {
       if (edit.add()) additions.add(edit.domain());
     }
     if (edits.stream().anyMatch(edit -> !edit.add())) requested.add(Domain.GENERAL);
-    if (members.isEmpty() && requested.isEmpty()) {
+    Set<Long> authorityDomains = new HashSet<>(members);
+    if (termAccess.needsDomainScopes()) {
+      authorityDomains.addAll(DOMAINS.domainIdsForTerms(lake, endpoints));
+    }
+    if (authorityDomains.isEmpty() && requested.isEmpty()) {
       return new LockedDomains(new TermDomains(lake, termId, Map.of()), termAccess);
     }
     // Parent changes take the domain row lock. Recheck against the parents observed after locking.
@@ -2978,7 +3048,7 @@ public final class GlossaryManager {
     Map<Long, DomainPO> locked =
         DOMAINS.lockDomains(
             lake,
-            members,
+            authorityDomains,
             requested,
             domain -> {
               String name = domain.domainName();
@@ -3016,7 +3086,8 @@ public final class GlossaryManager {
       Set<Long> liveMembers,
       Map<Long, String> previousDomains,
       List<TermDomains.Edit> edits,
-      GlossaryAccess termAccess) {
+      GlossaryAccess termAccess,
+      Set<Long> endpointDomains) {
     Set<String> requested = new HashSet<>();
     Map<String, Long> snapshotIdsByName = new HashMap<>();
     previousDomains.forEach((id, name) -> snapshotIdsByName.put(name, id));
@@ -3024,7 +3095,9 @@ public final class GlossaryManager {
       if (edit.add() || !snapshotIdsByName.containsKey(edit.domain())) requested.add(edit.domain());
     }
     if (edits.stream().anyMatch(edit -> !edit.add())) requested.add(Domain.GENERAL);
-    if (liveMembers.isEmpty() && previousDomains.isEmpty() && requested.isEmpty()) {
+    Set<Long> authorityDomains = new HashSet<>(liveMembers);
+    authorityDomains.addAll(endpointDomains);
+    if (authorityDomains.isEmpty() && previousDomains.isEmpty() && requested.isEmpty()) {
       return new LockedDomains(new TermDomains(lake, termId, Map.of()), termAccess);
     }
     // Parent changes take the domain row lock. Recheck against the parents observed after locking.
@@ -3033,7 +3106,7 @@ public final class GlossaryManager {
     Map<Long, DomainPO> locked =
         DOMAINS.lockDomains(
             lake,
-            liveMembers,
+            authorityDomains,
             previousDomains.keySet(),
             requested,
             domain -> {
@@ -3164,17 +3237,25 @@ public final class GlossaryManager {
     }
   }
 
+  @FunctionalInterface
+  private interface RelationWrite<T> {
+    T apply(GlossaryTermEntity root, @Nullable TermRelations relations, LockedDomains domains);
+  }
+
   private <T> T withRelationPlan(
       long lake,
       GlossaryTermEntity root,
       List<TermRelations.Edit> edits,
+      List<TermDomains.Edit> domainEdits,
       GlossaryAccess access,
       boolean creating,
+      boolean approval,
       @Nullable GlossaryTerm.Status finalStatus,
       Consumer<GlossaryTermEntity> checkRoot,
-      BiFunction<GlossaryTermEntity, TermRelations, T> work) {
+      RelationWrite<T> work) {
     if (creating && edits.isEmpty()) {
-      return work.apply(root, null);
+      return work.apply(
+          root, null, planDomains(lake, root, domainEdits, access, approval, Set.of()));
     }
     String rootKey = GlossaryTermNames.key(root.name());
     Set<String> keys = new LinkedHashSet<>();
@@ -3204,7 +3285,9 @@ public final class GlossaryManager {
         () -> {
           GlossaryTermEntity locked = creating ? root : terms.get(root.nameIdentifier());
           checkRoot.accept(locked);
-          Set<Long> visibleIds = visibleEndpoints(lake, locked, endpoints, access);
+          LockedDomains domains =
+              planDomains(lake, locked, domainEdits, access, approval, endpoints);
+          Set<Long> visibleIds = visibleEndpoints(lake, locked, endpoints, domains.access());
           TermRelations plan = new TermRelations(lake, root.id(), creating);
           if (discardLegacyReplacement) plan.clearReplacement();
           for (TermRelations.Edit edit : edits) {
@@ -3224,7 +3307,7 @@ public final class GlossaryManager {
             plan.endDeprecation();
           }
           plan.validate(depthLimit);
-          return work.apply(locked, plan);
+          return work.apply(locked, plan, domains);
         });
   }
 }
