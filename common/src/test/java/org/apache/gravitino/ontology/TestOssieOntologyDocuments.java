@@ -171,14 +171,18 @@ class TestOssieOntologyDocuments {
       List<Map<String, String>> identifier =
           List.of(Map.of("relationship", "id", "expression", "orders.id"));
       Map<String, Object> nested = Map.of("relationship", "code", "referentMappings", identifier);
-      for (OntologyMappingDefinition invalid :
-          List.of(
-              mappingFor("Code", Map.of("referentMappings", identifier)),
-              mappingFor("Order", Map.of("referentMappings", List.of(nested))))) {
-        Assertions.assertThrows(
-            IllegalOntologyMappingException.class,
-            () -> OntologyReferences.validateMappingReplacement(legacy, invalid));
-      }
+      assertInvalidCodeReferents(
+          legacy,
+          mappingFor("Code", Map.of("referentMappings", identifier)),
+          "$.conceptMappings[0].objectMappings[0].referentMappings");
+      assertInvalidCodeReferents(
+          legacy,
+          mappingFor("Order", Map.of("referentMappings", List.of(nested))),
+          "$.conceptMappings[0].objectMappings[0].referentMappings[0].referentMappings");
+
+      Map<String, String> repaired = Map.of("relationship", "code", "expression", "orders.code");
+      OntologyReferences.validateMappingReplacement(
+          legacy, mappingFor("Order", Map.of("referentMappings", List.of(repaired))));
     }
   }
 
@@ -525,6 +529,16 @@ class TestOssieOntologyDocuments {
     Assertions.assertThrows(
         IllegalOntologyMappingException.class,
         () -> simpleOrder.validateMapping(mappingFor("Invoice", orderNumber)));
+  }
+
+  private static void assertInvalidCodeReferents(
+      OntologyDefinition legacy, OntologyMappingDefinition mapping, String path) {
+    IllegalOntologyMappingException error =
+        Assertions.assertThrows(
+            IllegalOntologyMappingException.class,
+            () -> OntologyReferences.validateMappingReplacement(legacy, mapping));
+    Assertions.assertTrue(
+        error.getMessage().contains(path + ": value type 'Code'"), error::getMessage);
   }
 
   private static OntologyMappingDefinition mappingFor(
