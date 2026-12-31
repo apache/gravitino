@@ -20,9 +20,14 @@
 package org.apache.gravitino.maintenance.storage.service;
 
 import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.expireClaim;
+import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.insertJobRun;
+import static org.apache.gravitino.maintenance.storage.TableMaintenanceActionTestUtils.setJobRunStatus;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.maintenance.TableMaintenanceConfig;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
@@ -43,6 +48,7 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
             .tryAcquireInFlight(
                 10L,
                 20L,
+                "system_iceberg_compaction",
                 TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10).claimTimeoutMs())
             .orElseThrow();
     long after = System.currentTimeMillis();
@@ -52,15 +58,20 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     Assertions.assertTrue(claim.createdAt() >= before - 5_000L);
     Assertions.assertTrue(claim.createdAt() <= after + 5_000L);
     Assertions.assertEquals(claim.createdAt(), actionService.getById(claim.actionId()).createdAt());
+    Assertions.assertEquals(
+        "system_iceberg_compaction", actionService.getById(claim.actionId()).policyType());
 
     long jobId = 999L;
     long tableId = 10L;
     long policyId = 20L;
+    insertStartedJob(jobId);
     actionService.bindJobId(claim, jobId);
     Assertions.assertEquals(jobId, actionService.getByJobIdAndTableId(jobId, tableId).jobId());
     Assertions.assertEquals(0L, actionService.getByJobIdAndTableId(jobId, tableId).finishedAt());
 
-    long beforeMetricsId = metricsService.insertMetrics(tableId, policyId, 100L, "{\"mse\":1}");
+    long beforeMetricsId =
+        metricsService.insertMetrics(
+            tableId, policyId, "system_iceberg_compaction", 100L, "{\"mse\":1}");
     long actionId = claim.actionId();
     actionService.recordBeforeMetrics(actionId, beforeMetricsId);
     Assertions.assertEquals(
@@ -72,7 +83,9 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
         IllegalStateException.class,
         () -> actionService.recordBeforeMetrics(actionId, beforeMetricsId + 1));
 
-    long afterMetricsId = metricsService.insertMetrics(tableId, policyId, 200L, "{\"mse\":2}");
+    long afterMetricsId =
+        metricsService.insertMetrics(
+            tableId, policyId, "system_iceberg_compaction", 200L, "{\"mse\":2}");
     actionService.recordAfterMetrics(actionId, afterMetricsId);
     actionService.markFinished(actionId);
     // Idempotent finish when already closed.
@@ -92,10 +105,15 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
     TableMaintenanceConfig config = TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10);
     long jobId = 777L;
+    insertStartedJob(jobId);
     OccupancyClaim claimA =
-        actions.tryAcquireInFlight(101L, 201L, config.claimTimeoutMs()).orElseThrow();
+        actions
+            .tryAcquireInFlight(101L, 201L, "system_iceberg_compaction", config.claimTimeoutMs())
+            .orElseThrow();
     OccupancyClaim claimB =
-        actions.tryAcquireInFlight(102L, 202L, config.claimTimeoutMs()).orElseThrow();
+        actions
+            .tryAcquireInFlight(102L, 202L, "system_iceberg_compaction", config.claimTimeoutMs())
+            .orElseThrow();
     actions.bindJobId(claimA, jobId);
     actions.bindJobId(claimB, jobId);
 
@@ -126,7 +144,10 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     long policyId = 41L;
     long jobId = 5100L;
     OccupancyClaim claim =
-        actions.tryAcquireInFlight(tableId, policyId, config.claimTimeoutMs()).orElseThrow();
+        actions
+            .tryAcquireInFlight(
+                tableId, policyId, "system_iceberg_compaction", config.claimTimeoutMs())
+            .orElseThrow();
     actions.bindJobId(claim, jobId);
     // Spark lazy-bound first; submit-side bind must not fail.
     actions.bindJobId(claim, jobId);
@@ -142,9 +163,15 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     long policyB = 49L;
     long jobId = 5700L;
     OccupancyClaim claimA =
-        actions.tryAcquireInFlight(tableId, policyA, config.claimTimeoutMs()).orElseThrow();
+        actions
+            .tryAcquireInFlight(
+                tableId, policyA, "system_iceberg_compaction", config.claimTimeoutMs())
+            .orElseThrow();
     OccupancyClaim claimB =
-        actions.tryAcquireInFlight(tableId, policyB, config.claimTimeoutMs()).orElseThrow();
+        actions
+            .tryAcquireInFlight(
+                tableId, policyB, "system_iceberg_snapshot_expiration", config.claimTimeoutMs())
+            .orElseThrow();
     actions.bindJobId(claimA, jobId);
     actions.bindJobId(claimB, jobId);
     // Spark may lazy-bind before commit-chain submit-side bindJobIds.
@@ -158,7 +185,9 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
     TableMaintenanceConfig config = TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10);
     OccupancyClaim claim =
-        actions.tryAcquireInFlight(32L, 42L, config.claimTimeoutMs()).orElseThrow();
+        actions
+            .tryAcquireInFlight(32L, 42L, "system_iceberg_compaction", config.claimTimeoutMs())
+            .orElseThrow();
     actions.bindJobId(claim, 5200L);
     Assertions.assertThrows(IllegalStateException.class, () -> actions.bindJobId(claim, 5201L));
   }
@@ -171,10 +200,17 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     long policyA = 46L;
     long policyB = 47L;
     long jobId = 5600L;
+    insertStartedJob(jobId);
     OccupancyClaim claimA =
-        actions.tryAcquireInFlight(tableId, policyA, config.claimTimeoutMs()).orElseThrow();
+        actions
+            .tryAcquireInFlight(
+                tableId, policyA, "system_iceberg_compaction", config.claimTimeoutMs())
+            .orElseThrow();
     OccupancyClaim claimB =
-        actions.tryAcquireInFlight(tableId, policyB, config.claimTimeoutMs()).orElseThrow();
+        actions
+            .tryAcquireInFlight(
+                tableId, policyB, "system_iceberg_snapshot_expiration", config.claimTimeoutMs())
+            .orElseThrow();
     actions.bindJobId(claimA, jobId);
     actions.bindJobId(claimB, jobId);
 
@@ -199,16 +235,21 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     long policyId = 21L;
     long timeoutMs = TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS;
 
-    Optional<OccupancyClaim> first = actions.tryAcquireInFlight(tableId, policyId, timeoutMs);
+    Optional<OccupancyClaim> first =
+        actions.tryAcquireInFlight(tableId, policyId, "system_iceberg_compaction", timeoutMs);
     Assertions.assertTrue(first.isPresent());
     Assertions.assertEquals(0L, actions.getById(first.get().actionId()).finishedAt());
-    Assertions.assertTrue(actions.tryAcquireInFlight(tableId, policyId, timeoutMs).isEmpty());
+    Assertions.assertTrue(
+        actions
+            .tryAcquireInFlight(tableId, policyId, "system_iceberg_compaction", timeoutMs)
+            .isEmpty());
 
     OccupancyClaim expired = expireClaim(first.get(), timeoutMs);
     // Let the DB clock advance so reclaim cannot reuse the original fencing token.
     Thread.sleep(2L);
 
-    Optional<OccupancyClaim> reclaimed = actions.tryAcquireInFlight(tableId, policyId, timeoutMs);
+    Optional<OccupancyClaim> reclaimed =
+        actions.tryAcquireInFlight(tableId, policyId, "system_iceberg_compaction", timeoutMs);
     Assertions.assertTrue(reclaimed.isPresent());
     Assertions.assertNotEquals(first.get().actionId(), reclaimed.get().actionId());
     Assertions.assertTrue(actions.getById(first.get().actionId()).finishedAt() > 0);
@@ -227,17 +268,20 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     long policyId = 22L;
     long timeoutMs = TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS;
 
-    Optional<OccupancyClaim> first = actions.tryAcquireInFlight(tableId, policyId, timeoutMs);
+    Optional<OccupancyClaim> first =
+        actions.tryAcquireInFlight(tableId, policyId, "system_iceberg_compaction", timeoutMs);
     Assertions.assertTrue(first.isPresent());
     Assertions.assertTrue(actions.deleteUnboundClaim(first.get()));
     Assertions.assertNull(actions.getById(first.get().actionId()));
 
-    Optional<OccupancyClaim> second = actions.tryAcquireInFlight(tableId, policyId, timeoutMs);
+    Optional<OccupancyClaim> second =
+        actions.tryAcquireInFlight(tableId, policyId, "system_iceberg_compaction", timeoutMs);
     Assertions.assertTrue(second.isPresent());
     OccupancyClaim expired = expireClaim(second.get(), timeoutMs);
     // Let the DB clock advance so reclaim cannot reuse the original fencing token.
     Thread.sleep(2L);
-    Optional<OccupancyClaim> reclaimed = actions.tryAcquireInFlight(tableId, policyId, timeoutMs);
+    Optional<OccupancyClaim> reclaimed =
+        actions.tryAcquireInFlight(tableId, policyId, "system_iceberg_compaction", timeoutMs);
     Assertions.assertTrue(reclaimed.isPresent());
     Assertions.assertNotEquals(second.get().actionId(), reclaimed.get().actionId());
     Assertions.assertTrue(actions.getById(second.get().actionId()).finishedAt() > 0);
@@ -261,12 +305,14 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     long policyId = 50L;
     long timeoutMs = TableMaintenanceConfig.DEFAULT_CLAIM_TIMEOUT_MS;
 
-    Optional<OccupancyClaim> first = actions.tryAcquireInFlight(tableId, policyId, timeoutMs);
+    Optional<OccupancyClaim> first =
+        actions.tryAcquireInFlight(tableId, policyId, "system_iceberg_compaction", timeoutMs);
     Assertions.assertTrue(first.isPresent());
     OccupancyClaim expired = expireClaim(first.get(), timeoutMs);
     // Let the DB clock advance so reclaim cannot reuse the original fencing token.
     Thread.sleep(2L);
-    Optional<OccupancyClaim> reclaimed = actions.tryAcquireInFlight(tableId, policyId, timeoutMs);
+    Optional<OccupancyClaim> reclaimed =
+        actions.tryAcquireInFlight(tableId, policyId, "system_iceberg_compaction", timeoutMs);
     Assertions.assertTrue(reclaimed.isPresent());
     Assertions.assertNotEquals(first.get().actionId(), reclaimed.get().actionId());
     Assertions.assertTrue(actions.getById(first.get().actionId()).finishedAt() > 0);
@@ -290,19 +336,31 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     long policyB = 42L;
     long timeoutMs = 60_000L;
 
+    Map<Long, String> policyTypes = new LinkedHashMap<>();
+    policyTypes.put(policyA, "system_iceberg_compaction");
+    policyTypes.put(policyB, "system_iceberg_snapshot_expiration");
     Optional<List<OccupancyClaim>> batch =
-        actions.tryAcquireInFlightBatch(tableId, List.of(policyA, policyB), timeoutMs);
+        actions.tryAcquireInFlightBatch(tableId, policyTypes, timeoutMs);
     Assertions.assertTrue(batch.isPresent());
     Assertions.assertEquals(2, batch.get().size());
     Assertions.assertEquals(0L, actions.getById(batch.get().get(0).actionId()).finishedAt());
     Assertions.assertEquals(0L, actions.getById(batch.get().get(1).actionId()).finishedAt());
+    Assertions.assertEquals(
+        "system_iceberg_compaction", actions.getById(batch.get().get(0).actionId()).policyType());
+    Assertions.assertEquals(
+        "system_iceberg_snapshot_expiration",
+        actions.getById(batch.get().get(1).actionId()).policyType());
 
     // Partial hold blocks the whole chain.
     Assertions.assertTrue(
-        actions.tryAcquireInFlightBatch(tableId, List.of(policyA, policyB), timeoutMs).isEmpty());
-    Assertions.assertTrue(actions.tryAcquireInFlight(tableId, policyA, timeoutMs).isEmpty());
+        actions.tryAcquireInFlightBatch(tableId, policyTypes, timeoutMs).isEmpty());
+    Assertions.assertTrue(
+        actions
+            .tryAcquireInFlight(tableId, policyA, "system_iceberg_compaction", timeoutMs)
+            .isEmpty());
 
     long jobId = 3100L;
+    insertStartedJob(jobId);
     actions.bindJobIds(batch.get(), jobId);
     Assertions.assertEquals(jobId, actions.getById(batch.get().get(0).actionId()).jobId());
     Assertions.assertEquals(jobId, actions.getById(batch.get().get(1).actionId()).jobId());
@@ -311,5 +369,98 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     actions.markFinished(batch.get().get(1).actionId());
     Assertions.assertTrue(actions.getById(batch.get().get(0).actionId()).finishedAt() > 0);
     Assertions.assertTrue(actions.getById(batch.get().get(1).actionId()).finishedAt() > 0);
+  }
+
+  @TestTemplate
+  void testTryAcquireRejectsSecondPolicyOfSameType() {
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    long tableId = 39L;
+    long timeoutMs = 60_000L;
+    Assertions.assertTrue(
+        actions
+            .tryAcquireInFlight(tableId, 51L, "system_iceberg_compaction", timeoutMs)
+            .isPresent());
+    Assertions.assertTrue(
+        actions.tryAcquireInFlight(tableId, 52L, "system_iceberg_compaction", timeoutMs).isEmpty());
+    Assertions.assertTrue(
+        actions
+            .tryAcquireInFlight(tableId, 53L, "system_iceberg_snapshot_expiration", timeoutMs)
+            .isPresent());
+  }
+
+  @TestTemplate
+  void testSucceededJobStillAcceptsCallbackWrites() throws Exception {
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    TableMaintenanceConfig config = TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10);
+    long jobId = 6100L;
+    insertJobRun(jobId, "STARTED");
+    OccupancyClaim claim =
+        actions
+            .tryAcquireInFlight(41L, 51L, "system_iceberg_compaction", config.claimTimeoutMs())
+            .orElseThrow();
+    actions.bindJobId(claim, jobId);
+    setJobRunStatus(jobId, "SUCCEEDED");
+
+    Assertions.assertNotNull(actions.getWritableBoundAction(claim.actionId()));
+    actions.recordBeforeMetrics(claim.actionId(), 71L);
+    actions.markFinished(claim.actionId());
+    Assertions.assertEquals(71L, actions.getById(claim.actionId()).beforeMetricsId());
+    Assertions.assertTrue(actions.getById(claim.actionId()).finishedAt() > 0L);
+  }
+
+  @TestTemplate
+  void testCancellingFailedAndCancelledJobsRefuseCallbackWrites() throws Exception {
+    assertRefusedWrites(6201L, "CANCELLING", 42L, 52L);
+    assertRefusedWrites(6202L, "FAILED", 43L, 53L);
+    assertRefusedWrites(6203L, "CANCELLED", 44L, 54L);
+  }
+
+  @TestTemplate
+  void testIdempotentMetricsRetrySucceedsAfterJobRefusesWrites() throws Exception {
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    TableMaintenanceConfig config = TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10);
+    long jobId = 6300L;
+    insertJobRun(jobId, "STARTED");
+    OccupancyClaim claim =
+        actions
+            .tryAcquireInFlight(45L, 55L, "system_iceberg_compaction", config.claimTimeoutMs())
+            .orElseThrow();
+    actions.bindJobId(claim, jobId);
+    actions.recordBeforeMetrics(claim.actionId(), 81L);
+    setJobRunStatus(jobId, "CANCELLING");
+
+    actions.recordBeforeMetrics(claim.actionId(), 81L);
+    Assertions.assertEquals(81L, actions.getById(claim.actionId()).beforeMetricsId());
+    Assertions.assertEquals(0L, actions.getById(claim.actionId()).finishedAt());
+  }
+
+  private static void assertRefusedWrites(long jobId, String status, long tableId, long policyId)
+      throws Exception {
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    TableMaintenanceConfig config = TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10);
+    insertJobRun(jobId, "STARTED");
+    OccupancyClaim claim =
+        actions
+            .tryAcquireInFlight(
+                tableId, policyId, "system_iceberg_compaction", config.claimTimeoutMs())
+            .orElseThrow();
+    actions.bindJobId(claim, jobId);
+    setJobRunStatus(jobId, status);
+
+    Assertions.assertNull(actions.getWritableBoundAction(claim.actionId()));
+    Assertions.assertThrows(
+        NoSuchEntityException.class, () -> actions.recordBeforeMetrics(claim.actionId(), 91L));
+    Assertions.assertNull(actions.getById(claim.actionId()).beforeMetricsId());
+    Assertions.assertThrows(
+        NoSuchEntityException.class, () -> actions.markFinished(claim.actionId()));
+    Assertions.assertEquals(0L, actions.getById(claim.actionId()).finishedAt());
+  }
+
+  private static void insertStartedJob(long jobId) {
+    try {
+      insertJobRun(jobId, "STARTED");
+    } catch (Exception e) {
+      throw new RuntimeException(e);
+    }
   }
 }

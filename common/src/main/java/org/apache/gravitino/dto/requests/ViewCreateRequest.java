@@ -101,7 +101,7 @@ public class ViewCreateRequest implements RESTRequest {
     this.name = name;
     this.comment = comment;
     this.columns = columns;
-    this.representations = representations;
+    this.representations = writableRepresentations(representations);
     this.defaultCatalog = defaultCatalog;
     this.defaultSchema = defaultSchema;
     this.properties = properties;
@@ -132,6 +132,21 @@ public class ViewCreateRequest implements RESTRequest {
     }
 
     validateNoDuplicateDialects(representations);
+  }
+
+  @Nullable
+  static RepresentationDTO[] writableRepresentations(
+      @Nullable RepresentationDTO[] representations) {
+    if (representations == null) {
+      return null;
+    }
+    RepresentationDTO[] writable = representations.clone();
+    for (int i = 0; i < writable.length; i++) {
+      if (writable[i] instanceof SQLRepresentationDTO) {
+        writable[i] = ((SQLRepresentationDTO) writable[i]).withoutExpandedSql();
+      }
+    }
+    return writable;
   }
 
   static void validateNoDuplicateDialects(RepresentationDTO[] representations) {

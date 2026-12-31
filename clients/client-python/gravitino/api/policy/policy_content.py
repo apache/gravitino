@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 from abc import ABC, abstractmethod
 from typing import ClassVar
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from gravitino.api.authorization.privileges import Privilege
 from gravitino.api.metadata_object import MetadataObject
@@ -39,6 +40,7 @@ class PolicyExecutionSpec:
     def __init__(
         self,
         time_trigger: str | None = None,
+        time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
         job_options: dict[str, str] | None = None,
@@ -49,6 +51,9 @@ class PolicyExecutionSpec:
             if time_trigger is not None and time_trigger.strip() != ""
             else None
         )
+        normalized_time_zone = (
+            time_zone if time_zone is not None and time_zone.strip() != "" else None
+        )
         normalized_job_options = dict(job_options) if job_options else {}
         normalized_updater_options = dict(updater_options) if updater_options else {}
         commit_triggered = commit_trigger is True
@@ -56,6 +61,25 @@ class PolicyExecutionSpec:
             raise IllegalArgumentException(
                 "timeTrigger and commitTrigger=true are mutually exclusive; "
                 "set exactly one trigger mode"
+            )
+        if normalized_time_trigger is not None:
+            if normalized_time_zone is None:
+                raise IllegalArgumentException(
+                    "timeZone is required when timeTrigger is set"
+                )
+            if normalized_time_zone.startswith("SystemV/"):
+                raise IllegalArgumentException(
+                    f"timeZone is invalid: {normalized_time_zone}"
+                )
+            try:
+                ZoneInfo(normalized_time_zone)
+            except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
+                raise IllegalArgumentException(
+                    f"timeZone is invalid: {normalized_time_zone}"
+                ) from exc
+        elif normalized_time_zone is not None:
+            raise IllegalArgumentException(
+                "timeZone is only allowed when timeTrigger is set"
             )
         if min_interval_ms is not None:
             if min_interval_ms < 0:
@@ -67,6 +91,7 @@ class PolicyExecutionSpec:
         self._validate_option_map(normalized_job_options, "jobOptions")
         self._validate_option_map(normalized_updater_options, "updaterOptions")
         self._time_trigger = normalized_time_trigger
+        self._time_zone = normalized_time_zone
         self._commit_trigger = commit_trigger
         self._min_interval_ms = min_interval_ms
         self._job_options = normalized_job_options
@@ -75,6 +100,7 @@ class PolicyExecutionSpec:
     @staticmethod
     def of(
         time_trigger: str | None = None,
+        time_zone: str | None = None,
         commit_trigger: bool | None = None,
         min_interval_ms: int | None = None,
         job_options: dict[str, str] | None = None,
@@ -84,6 +110,8 @@ class PolicyExecutionSpec:
 
         Args:
             time_trigger: Optional cron expression.
+            time_zone: Optional IANA time zone; required when time_trigger is
+                set.
             commit_trigger: Optional commit-trigger flag; any non-None value
                 (including False) is retained.
             min_interval_ms: Optional cooldown in milliseconds; only valid with
@@ -97,12 +125,15 @@ class PolicyExecutionSpec:
 
         Raises:
             IllegalArgumentException: If time_trigger and commit_trigger=True
-                are both set, if min_interval_ms is set without
-                commit_trigger=True, if min_interval_ms is negative, or if an
-                option map has a blank key or value.
+                are both set, if time_trigger omits time_zone, if time_zone is
+                set without time_trigger, if time_zone is invalid, if
+                min_interval_ms is set without commit_trigger=True, if
+                min_interval_ms is negative, or if an option map has a blank
+                key or value.
         """
         spec = PolicyExecutionSpec(
             time_trigger,
+            time_zone,
             commit_trigger,
             min_interval_ms,
             job_options,
@@ -118,6 +149,10 @@ class PolicyExecutionSpec:
     def time_trigger(self) -> str | None:
         """Returns the cron expression, or None when unset."""
         return self._time_trigger
+
+    def time_zone(self) -> str | None:
+        """Returns the IANA time zone, or None when unset."""
+        return self._time_zone
 
     def commit_trigger(self) -> bool | None:
         """Returns the commit-trigger flag when explicitly supplied (including
@@ -140,6 +175,7 @@ class PolicyExecutionSpec:
         """Returns True when any peer is set."""
         return (
             (self._time_trigger is not None and self._time_trigger.strip() != "")
+            or (self._time_zone is not None and self._time_zone.strip() != "")
             or self._commit_trigger is not None
             or self._min_interval_ms is not None
             or len(self._job_options) > 0
@@ -161,6 +197,7 @@ class PolicyExecutionSpec:
             return False
         return (
             self._time_trigger == other._time_trigger
+            and self._time_zone == other._time_zone
             and self._commit_trigger == other._commit_trigger
             and self._min_interval_ms == other._min_interval_ms
             and self._job_options == other._job_options
@@ -171,6 +208,7 @@ class PolicyExecutionSpec:
         return hash(
             (
                 self._time_trigger,
+                self._time_zone,
                 self._commit_trigger,
                 self._min_interval_ms,
                 frozenset(self._job_options.items()),
@@ -182,6 +220,7 @@ class PolicyExecutionSpec:
         # Never render option map values; credentials may appear in them.
         return (
             f"PolicyExecutionSpec{{timeTrigger='{self._time_trigger}', "
+            f"timeZone='{self._time_zone}', "
             f"commitTrigger={self._commit_trigger}, "
             f"minIntervalMs={self._min_interval_ms}, "
             f"jobOptionsKeys={sorted(self._job_options.keys())}, "
@@ -393,8 +432,18 @@ class AccessControlContent(PolicyContent):
         privileges: list[Privilege.Name] | None,
         applicable_roles: list[str] | None,
     ):
-        # Copied without rejecting nulls so that validate() is the single
-        # place that reports a bad entry, with the offending value named.
+        # A single string would split into one-character entries, so reject
+        # that shape eagerly. Entries are otherwise copied without rejecting
+        # nulls so that validate() is the single place that reports a bad
+        # entry, with the offending value named.
+        if isinstance(privileges, (str, bytes, bytearray)):
+            raise IllegalArgumentException(
+                "privileges must be a list of Privilege.Name"
+            )
+        if isinstance(applicable_roles, (str, bytes, bytearray)):
+            raise IllegalArgumentException(
+                "applicableRoles must be a list of role names"
+            )
         self._privileges = list(privileges) if privileges is not None else []
         self._applicable_roles = (
             list(applicable_roles) if applicable_roles is not None else []
@@ -470,7 +519,10 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     TRIGGER_EXPR_KEY: ClassVar[str] = "trigger-expr"
     SCORE_EXPR_KEY: ClassVar[str] = "score-expr"
     MIN_DATA_FILE_MSE_KEY: ClassVar[str] = "minDataFileMse"
+    TARGET_FILE_SIZE_BYTES_KEY: ClassVar[str] = "targetFileSizeBytes"
+    TOLERANCE_KEY: ClassVar[str] = "tolerance"
     MIN_DELETE_FILE_NUMBER_KEY: ClassVar[str] = "minDeleteFileNumber"
+    MIN_INPUT_FILES_KEY: ClassVar[str] = "minInputFiles"
     DATA_FILE_MSE_WEIGHT_KEY: ClassVar[str] = "dataFileMseWeight"
     DELETE_FILE_NUMBER_WEIGHT_KEY: ClassVar[str] = "deleteFileNumberWeight"
     MAX_PARTITION_NUM_KEY: ClassVar[str] = "max-partition-num"
@@ -478,20 +530,37 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     REWRITE_STRATEGY_SORT: ClassVar[str] = "sort"
     DATA_FILE_MSE_METRIC: ClassVar[str] = "custom-data-file-mse"
     DELETE_FILE_NUMBER_METRIC: ClassVar[str] = "custom-delete-file-number"
+    DATA_FILE_NUMBER_METRIC: ClassVar[str] = "custom-data-file-number"
+    DATA_TOTAL_SIZE_METRIC: ClassVar[str] = "custom-data-total-size"
+    DATA_SMALL_NUMBER_METRIC: ClassVar[str] = "custom-data-small-number"
+    DATA_AVG_SIZE_METRIC: ClassVar[str] = "custom-data-avg-size"
+    REWRITE_FILE_NUMBER_METRIC: ClassVar[str] = "custom-rewrite-file-number"
+    REWRITE_TOTAL_SIZE_METRIC: ClassVar[str] = "custom-rewrite-total-size"
+    FILE_NUMBER_METRIC: ClassVar[str] = "custom-file-number"
 
+    DEFAULT_TARGET_FILE_SIZE_BYTES: ClassVar[int] = 134217728
+    DEFAULT_TOLERANCE: ClassVar[float] = 0.15
     DEFAULT_MIN_DATA_FILE_MSE: ClassVar[int] = 405323966463344
     DEFAULT_MIN_DELETE_FILE_NUMBER: ClassVar[int] = 1
+    DEFAULT_MIN_INPUT_FILES: ClassVar[int] = 5
+    MIN_ALLOWED_MIN_INPUT_FILES: ClassVar[int] = 2
     DEFAULT_DATA_FILE_MSE_WEIGHT: ClassVar[int] = 1
     DEFAULT_DELETE_FILE_NUMBER_WEIGHT: ClassVar[int] = 100
     DEFAULT_MAX_PARTITION_NUM: ClassVar[int] = 50
     DEFAULT_REWRITE_STRATEGY: ClassVar[str] = REWRITE_STRATEGY_BINPACK
     DEFAULT_SORT_ORDER: ClassVar[str] = ""
     DELETE_FILE_THRESHOLD_OPTION: ClassVar[str] = "delete-file-threshold"
+    TARGET_FILE_SIZE_OPTION: ClassVar[str] = "target-file-size-bytes"
+    MIN_INPUT_FILES_OPTION: ClassVar[str] = "min-input-files"
+    REWRITE_ALL_OPTION: ClassVar[str] = "rewrite-all"
+    REMOVE_DANGLING_DELETES_OPTION: ClassVar[str] = "remove-dangling-deletes"
     DEFAULT_DELETE_FILE_THRESHOLD: ClassVar[str] = "1"
-    # Align with Java: rewrite deletes that triggered the policy instead of
-    # falling through to Iceberg's procedure default.
+    DEFAULT_REMOVE_DANGLING_DELETES: ClassVar[str] = "true"
+    # Align with Java: rewrite deletes that triggered the policy and remove the
+    # position-delete files that the rewrite leaves dangling.
     DEFAULT_REWRITE_OPTIONS: ClassVar[dict] = {
-        DELETE_FILE_THRESHOLD_OPTION: DEFAULT_DELETE_FILE_THRESHOLD
+        DELETE_FILE_THRESHOLD_OPTION: DEFAULT_DELETE_FILE_THRESHOLD,
+        REMOVE_DANGLING_DELETES_OPTION: DEFAULT_REMOVE_DANGLING_DELETES,
     }
 
     STRATEGY_TYPE_VALUE: ClassVar[str] = "iceberg-data-compaction"
@@ -537,10 +606,19 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     }
 
     TRIGGER_EXPR: ClassVar[str] = (
-        DATA_FILE_MSE_METRIC
+        "("
+        + DATA_FILE_MSE_METRIC
         + " >= "
         + MIN_DATA_FILE_MSE_KEY
+        + " && ("
+        + REWRITE_FILE_NUMBER_METRIC
+        + " >= "
+        + MIN_INPUT_FILES_KEY
         + " || "
+        + REWRITE_TOTAL_SIZE_METRIC
+        + " > "
+        + TARGET_FILE_SIZE_BYTES_KEY
+        + ")) || "
         + DELETE_FILE_NUMBER_METRIC
         + " >= "
         + MIN_DELETE_FILE_NUMBER_KEY
@@ -555,9 +633,8 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
         + DELETE_FILE_NUMBER_WEIGHT_KEY
     )
 
-    def __init__(
+    def __init__(  # pylint: disable=too-many-arguments,too-many-positional-arguments
         self,
-        min_data_file_mse: int | None = None,
         min_delete_file_number: int | None = None,
         data_file_mse_weight: int | None = None,
         delete_file_number_weight: int | None = None,
@@ -566,18 +643,29 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
         sort_order: str | None = None,
         rewrite_options: dict[str, str] | None = None,
         execution_spec: PolicyExecutionSpec | None = None,
+        target_file_size_bytes: int | None = None,
+        tolerance: float | None = None,
     ):
         super().__init__(execution_spec)
-        self._min_data_file_mse = (
-            min_data_file_mse
-            if min_data_file_mse is not None
-            else self.DEFAULT_MIN_DATA_FILE_MSE
+        self._tolerance = tolerance if tolerance is not None else self.DEFAULT_TOLERANCE
+        options = self._normalize_rewrite_options(rewrite_options)
+        self._target_file_size_bytes = (
+            target_file_size_bytes
+            if target_file_size_bytes is not None
+            else self.DEFAULT_TARGET_FILE_SIZE_BYTES
         )
+        self._min_data_file_mse = self.compute_min_data_file_mse(
+            self._target_file_size_bytes, self._tolerance
+        )
+        if self.TARGET_FILE_SIZE_OPTION not in options:
+            options[self.TARGET_FILE_SIZE_OPTION] = str(self._target_file_size_bytes)
+        self._rewrite_options = options
         self._min_delete_file_number = (
             min_delete_file_number
             if min_delete_file_number is not None
             else self.DEFAULT_MIN_DELETE_FILE_NUMBER
         )
+        self._min_input_files = self._resolve_min_input_files(self._rewrite_options)
         self._data_file_mse_weight = (
             data_file_mse_weight
             if data_file_mse_weight is not None
@@ -601,7 +689,6 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
         self._sort_order = (
             sort_order.strip() if sort_order is not None else self.DEFAULT_SORT_ORDER
         )
-        self._rewrite_options = self._normalize_rewrite_options(rewrite_options)
 
     @classmethod
     def _normalize_rewrite_options(
@@ -609,24 +696,47 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
     ) -> dict[str, str]:
         """Merge caller options with built-in defaults.
 
-        Caller entries win. ``delete-file-threshold`` defaults to ``1`` when
-        absent (including empty maps) so rewrite jobs clear sparse deletes.
+        Caller entries win. ``delete-file-threshold`` defaults to ``1`` and
+        ``remove-dangling-deletes`` defaults to ``true`` when absent (including
+        empty maps) so rewrite jobs clear sparse deletes and drop the
+        position-delete files that the rewrite leaves dangling.
         """
-        options = (
-            dict(cls.DEFAULT_REWRITE_OPTIONS)
-            if rewrite_options is None
-            else dict(rewrite_options)
-        )
-        options.setdefault(
-            cls.DELETE_FILE_THRESHOLD_OPTION, cls.DEFAULT_DELETE_FILE_THRESHOLD
-        )
+        options = {} if rewrite_options is None else dict(rewrite_options)
+        for key, value in cls.DEFAULT_REWRITE_OPTIONS.items():
+            options.setdefault(key, value)
         return options
+
+    @classmethod
+    def _resolve_min_input_files(cls, rewrite_options: dict[str, str]) -> int:
+        raw = rewrite_options.get(cls.MIN_INPUT_FILES_OPTION)
+        if raw is None or raw.strip() == "":
+            return cls.DEFAULT_MIN_INPUT_FILES
+        try:
+            return int(raw.strip())
+        except ValueError:
+            # Invalid values are rejected later by validate().
+            return cls.DEFAULT_MIN_INPUT_FILES
+
+    @staticmethod
+    def compute_min_data_file_mse(target_file_size_bytes: int, tolerance: float) -> int:
+        """Derives minDataFileMse as ``int((target * tolerance) ** 2)``."""
+        delta = target_file_size_bytes * tolerance
+        return int(delta * delta)
+
+    def target_file_size_bytes(self) -> int:
+        return self._target_file_size_bytes
+
+    def tolerance(self) -> float:
+        return self._tolerance
 
     def min_data_file_mse(self) -> int:
         return self._min_data_file_mse
 
     def min_delete_file_number(self) -> int:
         return self._min_delete_file_number
+
+    def min_input_files(self) -> int:
+        return self._min_input_files
 
     def data_file_mse_weight(self) -> int:
         return self._data_file_mse_weight
@@ -659,12 +769,15 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
 
     def rules(self) -> dict[str, object]:
         rules: dict[str, object] = {
+            self.TARGET_FILE_SIZE_BYTES_KEY: self._target_file_size_bytes,
+            self.TOLERANCE_KEY: self._tolerance,
             self.MIN_DATA_FILE_MSE_KEY: self._min_data_file_mse,
             self.MIN_DELETE_FILE_NUMBER_KEY: self._min_delete_file_number,
+            self.MIN_INPUT_FILES_KEY: self._min_input_files,
             self.DATA_FILE_MSE_WEIGHT_KEY: self._data_file_mse_weight,
             self.DELETE_FILE_NUMBER_WEIGHT_KEY: self._delete_file_number_weight,
             self.MAX_PARTITION_NUM_KEY: self._max_partition_num,
-            self.TRIGGER_EXPR_KEY: self.TRIGGER_EXPR,
+            self.TRIGGER_EXPR_KEY: "true" if self._rewrite_all() else self.TRIGGER_EXPR,
             self.SCORE_EXPR_KEY: self.SCORE_EXPR,
             self.REWRITE_STRATEGY_KEY: self._rewrite_strategy,
             self.SORT_ORDER_KEY: self._sort_order,
@@ -673,14 +786,22 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
             rules[self.JOB_OPTIONS_PREFIX + key] = value
         return rules
 
-    def validate(self) -> None:
+    def validate(self) -> None:  # pylint: disable=too-many-branches
         super().validate()
         # All fields are defaulted in the constructor, so only range checks
         # are needed here.
+        if self._target_file_size_bytes <= 0:
+            raise IllegalArgumentException("targetFileSizeBytes must be > 0")
+        if not 0.0 <= self._tolerance <= 1.0:
+            raise IllegalArgumentException("tolerance must be between 0 and 1")
         if self._min_data_file_mse < 0:
             raise IllegalArgumentException("minDataFileMse must be >= 0")
         if self._min_delete_file_number < 0:
             raise IllegalArgumentException("minDeleteFileNumber must be >= 0")
+        if self._min_input_files < self.MIN_ALLOWED_MIN_INPUT_FILES:
+            raise IllegalArgumentException(
+                "minInputFiles must be >= " f"{self.MIN_ALLOWED_MIN_INPUT_FILES}"
+            )
         if self._data_file_mse_weight < 0:
             raise IllegalArgumentException("dataFileMseWeight must be >= 0")
         if self._delete_file_number_weight < 0:
@@ -706,6 +827,19 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
             )
         for key, value in self._rewrite_options.items():
             self._validate_rewrite_option(key, value)
+        rewrite_target = self._rewrite_options.get(self.TARGET_FILE_SIZE_OPTION)
+        if (
+            rewrite_target is None
+            or int(rewrite_target) != self._target_file_size_bytes
+        ):
+            raise IllegalArgumentException(
+                "rewriteOptions.target-file-size-bytes must equal "
+                f"targetFileSizeBytes ({self._target_file_size_bytes})"
+            )
+
+    def _rewrite_all(self) -> bool:
+        value = self._rewrite_options.get(self.REWRITE_ALL_OPTION)
+        return value is not None and value.strip().lower() == "true"
 
     @staticmethod
     def _validate_rewrite_option(key: str, value: str) -> None:
@@ -775,6 +909,14 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
         elif parsed <= 0:
             label = "a positive long" if kind == "positive_long" else "a positive int"
             raise IllegalArgumentException(f"rewrite option '{key}' must be {label}")
+        if (
+            key == IcebergDataCompactionContent.MIN_INPUT_FILES_OPTION
+            and parsed < IcebergDataCompactionContent.MIN_ALLOWED_MIN_INPUT_FILES
+        ):
+            raise IllegalArgumentException(
+                f"rewrite option '{key}' must be an int >= "
+                f"{IcebergDataCompactionContent.MIN_ALLOWED_MIN_INPUT_FILES}"
+            )
 
     @staticmethod
     def _check_ratio_option(key: str, value: str) -> None:
@@ -794,6 +936,8 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
             return False
         return (
             self._execution_fields_equal(other)
+            and self._target_file_size_bytes == other._target_file_size_bytes
+            and self._tolerance == other._tolerance
             and self._min_data_file_mse == other._min_data_file_mse
             and self._min_delete_file_number == other._min_delete_file_number
             and self._data_file_mse_weight == other._data_file_mse_weight
@@ -808,6 +952,8 @@ class IcebergDataCompactionContent(  # pylint: disable=too-many-instance-attribu
         return hash(
             (
                 self._execution_fields_hash_code(),
+                self._target_file_size_bytes,
+                self._tolerance,
                 self._min_data_file_mse,
                 self._min_delete_file_number,
                 self._data_file_mse_weight,
@@ -895,7 +1041,9 @@ class IcebergOrphanFileRemovalContent(AbstractExecutablePolicyContent):
         if self._location is not None:
             rules[self.JOB_OPTIONS_PREFIX + self.LOCATION_KEY] = self._location
         if self._prefix_listing is not None:
-            rules[self.JOB_OPTIONS_PREFIX + self.PREFIX_LISTING_KEY] = self._prefix_listing
+            rules[self.JOB_OPTIONS_PREFIX + self.PREFIX_LISTING_KEY] = (
+                self._prefix_listing
+            )
         return rules
 
     @staticmethod

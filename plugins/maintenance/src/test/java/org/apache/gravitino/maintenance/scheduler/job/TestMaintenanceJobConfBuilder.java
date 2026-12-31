@@ -60,7 +60,8 @@ class TestMaintenanceJobConfBuilder {
             .withEnabled(true)
             .withContent(
                 PolicyContents.icebergDataCompaction(
-                    IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                    IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                    IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                     IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                     IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                     IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -68,6 +69,7 @@ class TestMaintenanceJobConfBuilder {
                     IcebergDataCompactionContent.REWRITE_STRATEGY_SORT,
                     "id ASC NULLS LAST",
                     Map.of("min-input-files", "4"),
+                    null,
                     null,
                     null,
                     null,
@@ -97,6 +99,14 @@ class TestMaintenanceJobConfBuilder {
                     + IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
                     + "\":\""
                     + IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD
+                    + "\""));
+    Assertions.assertTrue(
+        conf.get("options")
+            .contains(
+                "\""
+                    + IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION
+                    + "\":\""
+                    + IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES
                     + "\""));
     Assertions.assertNull(conf.get("where_clause"));
     Assertions.assertFalse(conf.containsKey("catalog_type"));
@@ -138,13 +148,15 @@ class TestMaintenanceJobConfBuilder {
             .withEnabled(true)
             .withContent(
                 PolicyContents.icebergDataCompaction(
-                    IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                    IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                    IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                     IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                     IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                     IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
                     IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM,
                     IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
                     IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
+                    null,
                     null,
                     null,
                     null,
@@ -183,6 +195,14 @@ class TestMaintenanceJobConfBuilder {
                     + "\":\""
                     + IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD
                     + "\""));
+    Assertions.assertTrue(
+        conf.get("options")
+            .contains(
+                "\""
+                    + IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION
+                    + "\":\""
+                    + IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES
+                    + "\""));
   }
 
   @Test
@@ -196,7 +216,7 @@ class TestMaintenanceJobConfBuilder {
             .withEnabled(true)
             .withContent(
                 PolicyContents.icebergRewriteManifests(
-                    100L, 0, false, null, null, null, catalogJobOptions(), Map.of()))
+                    100L, 0, false, null, null, null, null, catalogJobOptions(), Map.of()))
             .withAuditInfo(
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
             .build();
@@ -224,7 +244,7 @@ class TestMaintenanceJobConfBuilder {
             .withEnabled(true)
             .withContent(
                 PolicyContents.icebergRewriteManifests(
-                    null, null, null, null, null, null, catalogJobOptions(), Map.of()))
+                    null, null, null, null, null, null, null, catalogJobOptions(), Map.of()))
             .withAuditInfo(
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
             .build();
@@ -247,7 +267,7 @@ class TestMaintenanceJobConfBuilder {
             .withEnabled(true)
             .withContent(
                 PolicyContents.icebergOrphanFileRemoval(
-                    7L, null, false, null, null, null, catalogJobOptions(), Map.of()))
+                    7L, null, false, null, null, null, null, null, catalogJobOptions(), Map.of()))
             .withAuditInfo(
                 AuditInfo.builder().withCreator("t").withCreateTime(Instant.now()).build())
             .build();
@@ -292,13 +312,15 @@ class TestMaintenanceJobConfBuilder {
             .withEnabled(true)
             .withContent(
                 PolicyContents.icebergDataCompaction(
-                    IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                    IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                    IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                     IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                     IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                     IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
                     IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM,
                     IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
                     IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
+                    null,
                     null,
                     null,
                     null,
@@ -335,13 +357,15 @@ class TestMaintenanceJobConfBuilder {
             .withEnabled(true)
             .withContent(
                 PolicyContents.icebergDataCompaction(
-                    IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                    IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                    IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                     IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                     IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                     IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
                     IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM,
                     IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
                     IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
+                    null,
                     null,
                     null,
                     null,
@@ -405,13 +429,15 @@ class TestMaintenanceJobConfBuilder {
             .withEnabled(true)
             .withContent(
                 PolicyContents.icebergDataCompaction(
-                    IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                    IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                    IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                     IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                     IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                     IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
                     IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM,
                     IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
                     IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
+                    null,
                     null,
                     null,
                     null,

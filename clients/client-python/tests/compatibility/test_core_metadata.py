@@ -53,13 +53,21 @@ class TestInstalledCoreMetadata(unittest.TestCase):
             raise ValueError("Server version checking must remain enabled")
         uri = os.environ["GRAVITINO_CORE_COMPATIBILITY_URI"]
         cls.metalake = f"core_compat_{uuid4().hex}"
-        cls.admin = GravitinoAdminClient(uri=uri)
+        size = os.environ.get("GRAVITINO_CORE_COMPATIBILITY_HTTP_POOL_SIZE")
+        config = (
+            {"gravitino_client_connection_pool_size": size}
+            if size is not None
+            else None
+        )
+        cls.admin = GravitinoAdminClient(uri=uri, client_config=config)
         cls.addClassCleanup(cls.admin.close)
         cls.admin.create_metalake(
             cls.metalake, comment="Core SDK acceptance", properties={}
         )
         cls.addClassCleanup(cls.admin.drop_metalake, cls.metalake, True)
-        cls.client = GravitinoClient(uri=uri, metalake_name=cls.metalake)
+        cls.client = GravitinoClient(
+            uri=uri, metalake_name=cls.metalake, client_config=config
+        )
         cls.addClassCleanup(cls.client.close)
         cls.catalog = cls.client.create_catalog(
             name="metadata",
@@ -85,11 +93,13 @@ class TestInstalledCoreMetadata(unittest.TestCase):
         """The installed distribution retains only the declared core dependencies."""
         distribution = importlib.metadata.distribution("apache-gravitino")
         core = [value for value in distribution.requires or [] if ";" not in value]
-        self.assertEqual(len(core), 2)
+        self.assertEqual(len(core), 3)
         self.assertTrue(any(value.startswith("dataclasses-json") for value in core))
         simplejson = next(value for value in core if value.startswith("simplejson"))
         self.assertIn(">=3.20.1", simplejson)
         self.assertIn("<5", simplejson)
+        tzdata = next(value for value in core if value.startswith("tzdata"))
+        self.assertIn(">=2024.1", tzdata)
 
     def test_catalog_schema_table_round_trip(self):
         """Real metadata retains names, columns, properties and logical identifiers."""

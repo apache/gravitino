@@ -17,6 +17,7 @@
 
 
 include requirements.txt
+include requirements-http.txt
 include requirements-dev.txt
 include requirements-gvfs.txt
 include requirements-hdfs.txt

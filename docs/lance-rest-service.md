@@ -80,7 +80,7 @@ The Lance REST service provides comprehensive support for namespace management a
 | TableExists       | Check whether a table exists                                              | POST        | `/lance/v1/table/{id}/exists`         |
 | RegisterTable     | Register an existing Lance table to a namespace                           | POST        | `/lance/v1/table/{id}/register`       |
 | DeregisterTable   | Unregister a table from a namespace (metadata only, data remains)         | POST        | `/lance/v1/table/{id}/deregister`     |
-| DeclareTable      | Declare a table and store the metadata without touching lance table data. | POST        | `/lance/v1/table/{id}/declare`        |
+| DeclareTable      | Check the location and declare a table without writing a Lance dataset    | POST        | `/lance/v1/table/{id}/declare`        |
 
 More details, refer to the [Lance REST API specification](https://lance.org/format/catalog/rest/)
 
@@ -106,6 +106,15 @@ canonical form.
 - Use `DropTable` explicitly to delete a table's data; namespace deletion is not a storage purge
 
 #### Table Operations
+
+Before `DeclareTable` stores catalog metadata, the server's Lance session performs a read-only
+check for a dataset at the target location. The server needs read access through the configured
+storage options even if the client can access the location with its own credentials. If the
+server cannot verify that the dataset is absent, the declaration fails.
+
+If a Lance dataset already exists, `DeclareTable` returns HTTP 409 (Conflict). Use `RegisterTable`
+to register that dataset, or choose a new location. A successful declaration creates only
+catalog metadata. It does not create the directory or write a dataset.
 
 **RegisterTable vs CreateTable**:
 - **RegisterTable**: Links existing Lance datasets into Gravitino catalog without data movement

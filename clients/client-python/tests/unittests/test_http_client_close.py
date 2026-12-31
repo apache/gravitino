@@ -22,6 +22,33 @@ from gravitino.utils.http_client import HTTPClient
 
 
 class TestHTTPClientClose(unittest.TestCase):
+    @patch("gravitino.utils._http_pool.HTTPPool.close")
+    def test_partial_cleanup_only_retries_failed_resource(self, pool_close):
+        for failed in ("pool", "provider"):
+            with self.subTest(failed=failed):
+                pool_close.reset_mock(side_effect=True)
+                provider = Mock()
+                client = HTTPClient(
+                    "http://localhost",
+                    auth_data_provider=provider,
+                    client_config={"gravitino_client_connection_pool_size": 1},
+                )
+                resource = pool_close if failed == "pool" else provider.close
+                resource.side_effect = [RuntimeError("cleanup failed"), None]
+                with self.assertRaisesRegex(RuntimeError, "cleanup failed"):
+                    client.close()
+                with self.assertRaisesRegex(RuntimeError, "closed"):
+                    client.get("metadata")
+                provider.get_token_data.assert_not_called()
+                pool_close.assert_called_once()
+                provider.close.assert_called_once()
+                client.close()
+                client.close()
+                self.assertEqual(2 if failed == "pool" else 1, pool_close.call_count)
+                self.assertEqual(
+                    2 if failed == "provider" else 1, provider.close.call_count
+                )
+
     @patch("gravitino.utils.http_client.build_opener")
     def test_close_without_auth_provider_is_idempotent(self, build_opener):
         client = HTTPClient("http://localhost")

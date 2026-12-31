@@ -769,14 +769,16 @@ CREATE TABLE IF NOT EXISTS `table_maintenance_action` (
     `job_id` BIGINT(20) UNSIGNED NULL COMMENT 'job run id, maps to job_run_meta.job_run_id',
     `table_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'table id from table_meta',
     `policy_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'policy id from policy_meta',
+    `policy_type` VARCHAR(64) NOT NULL COMMENT 'policy type snapshot, kept after the policy is deleted',
     `before_metrics_id` BIGINT(20) UNSIGNED NULL COMMENT 'table_snapshot_metrics.metrics_id for S0 sample',
     `after_metrics_id` BIGINT(20) UNSIGNED NULL COMMENT 'table_snapshot_metrics.metrics_id for S1 sample',
     `created_at` BIGINT(20) UNSIGNED NOT NULL COMMENT 'creation timestamp in milliseconds',
-    `finished_at` BIGINT(20) UNSIGNED NOT NULL DEFAULT 0 COMMENT 'finish millis, 0 = soft in-flight slot (one per table/policy)',
+    `finished_at` BIGINT(20) UNSIGNED NOT NULL DEFAULT 0 COMMENT 'finish millis, 0 = soft in-flight slot (one per table/policy type)',
     PRIMARY KEY (`action_id`),
     KEY `idx_tma_job_id` (`job_id`),
-    -- Soft slot: finished_at=0 is exclusive per table/policy (one in-flight finish).
+    -- Soft slot: finished_at=0 is exclusive per table/policy type (one in-flight finish).
     UNIQUE KEY `uk_tma_table_policy_finished` (`table_id`, `policy_id`, `finished_at`),
+    UNIQUE KEY `uk_tma_table_type_finished` (`table_id`, `policy_type`, `finished_at`),
     KEY `idx_tma_before_metrics` (`before_metrics_id`),
     KEY `idx_tma_after_metrics` (`after_metrics_id`),
     KEY `idx_tma_created_at` (`created_at`)
@@ -786,6 +788,7 @@ CREATE TABLE IF NOT EXISTS `table_snapshot_metrics` (
     `metrics_id` BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'metrics row id',
     `table_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'table id from table_meta',
     `policy_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'policy id from policy_meta',
+    `policy_type` VARCHAR(64) NOT NULL COMMENT 'policy type snapshot, kept after the policy is deleted',
     `snapshot_id` BIGINT(20) NOT NULL COMMENT 'Iceberg snapshot id',
     `metrics_value` MEDIUMTEXT NOT NULL COMMENT 'metrics value as JSON',
     `created_at` BIGINT(20) UNSIGNED NOT NULL COMMENT 'creation timestamp in milliseconds',

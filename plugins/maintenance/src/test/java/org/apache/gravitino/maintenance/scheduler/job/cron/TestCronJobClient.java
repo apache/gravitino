@@ -301,8 +301,26 @@ class TestCronJobClient extends TestJDBCBackend {
         1,
         scheduler.scheduleNow(policy, List.of(candidate(10L, policy), candidate(11L, policy)), 10));
 
-    Assertions.assertTrue(scheduler.isTableAlreadyQueued(10L, 9L));
-    Assertions.assertFalse(scheduler.isTableAlreadyQueued(12L, 9L));
+    Assertions.assertTrue(
+        scheduler.isTableAlreadyQueued(
+            10L, 9L, Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION.policyType()));
+    Assertions.assertFalse(
+        scheduler.isTableAlreadyQueued(
+            12L, 9L, Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION.policyType()));
+  }
+
+  @TestTemplate
+  void testIsTableAlreadyQueuedSeesSameTypeUnderNewPolicyId() {
+    DataSource dataSource = dataSource();
+    CronJobClient scheduler = scheduler(dataSource);
+    PolicyEntity first = compactionPolicy(9L);
+    PolicyEntity second = compactionPolicy(10L);
+    Assertions.assertEquals(1, scheduler.scheduleNow(first, List.of(candidate(99L, first)), 1));
+
+    Assertions.assertTrue(
+        scheduler.isTableAlreadyQueued(
+            99L, 10L, Policy.BuiltInType.ICEBERG_COMPACTION.policyType()));
+    Assertions.assertEquals(0, scheduler.scheduleNow(second, List.of(candidate(99L, second)), 1));
   }
 
   @TestTemplate
@@ -390,7 +408,8 @@ class TestCronJobClient extends TestJDBCBackend {
         .withEnabled(true)
         .withContent(
             PolicyContents.icebergDataCompaction(
-                IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                 IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                 IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                 IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -398,6 +417,7 @@ class TestCronJobClient extends TestJDBCBackend {
                 "binpack",
                 "",
                 Map.of(),
+                null,
                 null,
                 true,
                 null,
@@ -431,6 +451,7 @@ class TestCronJobClient extends TestJDBCBackend {
                 null,
                 null,
                 null,
+                null,
                 Map.of(
                     "catalog_type",
                     "rest",
@@ -453,6 +474,7 @@ class TestCronJobClient extends TestJDBCBackend {
         .withEnabled(true)
         .withContent(
             PolicyContents.icebergSnapshotExpiration(
+                null,
                 null,
                 null,
                 null,

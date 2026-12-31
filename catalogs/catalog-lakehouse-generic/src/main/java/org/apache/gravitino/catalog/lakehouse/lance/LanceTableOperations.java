@@ -138,24 +138,21 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
    *       the register-table path before schema was captured).
    * </ul>
    *
-   * <p><b>Zero-column Lance dataset:</b> when the dataset has no columns, Gravitino records the
-   * checked dataset version ({@code lance.version}) without modifying stored columns. Subsequent
-   * {@code loadTable} calls skip the dataset open because the stored version acts as a "confirmed
-   * empty" marker. The dataset is re-examined only after the stored version changes (for example
-   * via an explicit {@code alterTable}) or when the mode is switched to {@link #VERSION_CHECK}.
+   * <p>In {@link #DECLARED_AND_EMPTY} mode, each load reads the dataset schema while stored columns
+   * are empty. For a non-declared table whose dataset still has no columns, the load skips the
+   * metadata update if the recorded {@code lance.version} matches.
    */
   public enum SchemaRefreshMode {
     /**
      * Default mode. Refreshes stored columns from the Lance dataset for declared tables ({@code
-     * lance.declared=true}) and for tables whose Gravitino column list is empty. Also repairs
-     * empty-column tables that were registered before their schema was captured.
+     * lance.declared=true}) and for tables whose Gravitino column list is empty, regardless of
+     * whether {@code lance.version} is already set.
      */
     DECLARED_AND_EMPTY,
     /**
-     * Opens the Lance dataset on every {@code loadTable}, compares the dataset version with the
-     * stored {@code lance.version}, and refreshes columns when the version has changed. The version
-     * is the sole gating factor: if the version is unchanged the schema read is skipped even when
-     * stored columns are empty.
+     * Opens the Lance dataset on every {@code loadTable}. For non-declared tables, a matching
+     * {@code lance.version} skips the schema read even when stored columns are empty. Declared
+     * tables always check for a materialized schema.
      */
     VERSION_CHECK
   }
@@ -474,6 +471,9 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
           location);
     }
     if (register || isDeclaredOnly(properties)) {
+      if (!register) {
+        validateDeclarationLocation(location, properties);
+      }
       return super.createTable(
           ident, columns, comment, properties, partitions, distribution, sortOrders, indexes);
     }
@@ -599,16 +599,6 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
     if (!declaredOnly && !emptySchema && refreshMode == SchemaRefreshMode.DECLARED_AND_EMPTY) {
       return table;
     }
-    // Empty-schema table that was already confirmed against a stored version: skip the dataset
-    // open during ordinary loads. An alter must recheck it so an externally initialized schema is
-    // hydrated before the latest dataset version is persisted.
-    if (!forAlter
-        && !declaredOnly
-        && emptySchema
-        && StringUtils.isNotBlank(table.properties().get(LanceConstants.LANCE_TABLE_VERSION))
-        && refreshMode == SchemaRefreshMode.DECLARED_AND_EMPTY) {
-      return table;
-    }
 
     String location = table.properties().get(Table.PROPERTY_LOCATION);
     if (StringUtils.isBlank(location)) {
@@ -644,10 +634,9 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
     }
 
     if (columns.length == 0) {
-      // Dataset is genuinely empty: record the checked version so future DECLARED_AND_EMPTY loads
-      // can skip the dataset open (see the early-return above). Declared tables are excluded
-      // because their lance.declared flag is the authoritative "not yet written" signal.
-      if (!declaredOnly) {
+      // An overwrite can replace the location while we inspect the dataset. Even at the same
+      // version, alter needs the store's current table before choosing which dataset to modify.
+      if (!declaredOnly && (forAlter || isDatasetVersionChanged(table, datasetVersion))) {
         return recordCheckedEmptyVersion(observed, storageOptions, datasetVersion);
       }
       return table;
@@ -1283,7 +1272,9 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
           "A declaration cannot convert external Lance table %s to a managed table",
           ident);
     }
-    if (!register && !isDeclaredOnly(properties)) {
+    if (!register && isDeclaredOnly(properties)) {
+      validateDeclarationLocation(location, properties);
+    } else if (!register) {
       if (columns != null) {
         for (Column column : columns) {
           ColumnEntity.validateCommentForWrite(column.name(), column.comment());
@@ -1331,6 +1322,26 @@ public class LanceTableOperations extends ManagedTableOperations implements Clos
       throw ExceptionMessages.wrap(
           "Failed to replace Lance table " + ident + ". Check the current location before retrying",
           e);
+    }
+  }
+
+  private void validateDeclarationLocation(String location, Map<String, String> properties) {
+    Map<String, String> storageOptions =
+        LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, properties);
+    // A declaration publishes metadata before the client writes. A later load would otherwise
+    // hydrate the new table from a dataset left behind by deregistration.
+    try (Dataset ignored = openDataset(location, storageOptions)) {
+      throw new TableAlreadyExistsException(
+          "Lance dataset already exists at location %s", location);
+    } catch (IllegalArgumentException e) {
+      // Lance JNI also uses IllegalArgumentException for invalid input. Only DatasetNotFound
+      // establishes that the location is available.
+      String message = e.getMessage();
+      if (message == null
+          || !message.startsWith("Dataset at path ")
+          || !message.contains(" was not found:")) {
+        throw e;
+      }
     }
   }
 

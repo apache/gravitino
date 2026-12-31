@@ -69,7 +69,22 @@ def _encode_privilege_names(names: list) -> list:
 
 
 def _decode_privilege_names(values: list) -> list:
+    Precondition.check_argument(
+        isinstance(values, list),
+        "privileges must be a JSON array of strings",
+    )
     return [Privilege.Name[str(value).upper()] for value in values]
+
+
+def _decode_applicable_roles(values):
+    if values is None:
+        return None
+    Precondition.check_argument(
+        isinstance(values, list)
+        and all(value is None or isinstance(value, str) for value in values),
+        "applicableRoles must be a JSON array of strings",
+    )
+    return values
 
 
 _POLICY_CONTENT_DTO_TYPES: dict = {}
@@ -150,6 +165,7 @@ class ExecutionPeersDTO:
         """Assembles the execution peers into a PolicyExecutionSpec."""
         return PolicyExecutionSpec.of(
             self._time_trigger,
+            self._time_zone,
             self._commit_trigger,
             self._min_interval_ms,
             self._job_options,
@@ -158,6 +174,9 @@ class ExecutionPeersDTO:
 
     def time_trigger(self) -> str | None:
         return self._time_trigger
+
+    def time_zone(self) -> str | None:
+        return self._time_zone
 
     def commit_trigger(self) -> bool | None:
         return self._commit_trigger
@@ -224,8 +243,11 @@ class IcebergCompactionContentDTO(
     """Data transfer object for the content of an Iceberg data-compaction
     policy."""
 
-    _min_data_file_mse: int | None = field(
-        default=None, metadata=config(field_name="minDataFileMse")
+    _target_file_size_bytes: int | None = field(
+        default=None, metadata=config(field_name="targetFileSizeBytes")
+    )
+    _tolerance: float | None = field(
+        default=None, metadata=config(field_name="tolerance")
     )
     _min_delete_file_number: int | None = field(
         default=None, metadata=config(field_name="minDeleteFileNumber")
@@ -251,6 +273,7 @@ class IcebergCompactionContentDTO(
     _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
+    _time_zone: str | None = field(default=None, metadata=config(field_name="timeZone"))
     _commit_trigger: bool | None = field(
         default=None, metadata=config(field_name="commitTrigger")
     )
@@ -264,11 +287,18 @@ class IcebergCompactionContentDTO(
         default=None, metadata=config(field_name="updaterOptions")
     )
 
-    def min_data_file_mse(self) -> int:
+    def target_file_size_bytes(self) -> int:
         return (
-            self._min_data_file_mse
-            if self._min_data_file_mse is not None
-            else IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE
+            self._target_file_size_bytes
+            if self._target_file_size_bytes is not None
+            else IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES
+        )
+
+    def tolerance(self) -> float:
+        return (
+            self._tolerance
+            if self._tolerance is not None
+            else IcebergDataCompactionContent.DEFAULT_TOLERANCE
         )
 
     def min_delete_file_number(self) -> int:
@@ -341,7 +371,6 @@ class IcebergCompactionContentDTO(
 
     def to_domain_content(self) -> IcebergDataCompactionContent:
         return IcebergDataCompactionContent(
-            self.min_data_file_mse(),
             self.min_delete_file_number(),
             self.data_file_mse_weight(),
             self.delete_file_number_weight(),
@@ -350,6 +379,8 @@ class IcebergCompactionContentDTO(
             self.sort_order(),
             self.rewrite_options(),
             self.execution_spec(),
+            self._target_file_size_bytes,
+            self._tolerance,
         )
 
 
@@ -373,6 +404,7 @@ class IcebergOrphanFileRemovalContentDTO(
     _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
+    _time_zone: str | None = field(default=None, metadata=config(field_name="timeZone"))
     _commit_trigger: bool | None = field(
         default=None, metadata=config(field_name="commitTrigger")
     )
@@ -459,6 +491,7 @@ class IcebergRewriteManifestsContentDTO(
     _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
+    _time_zone: str | None = field(default=None, metadata=config(field_name="timeZone"))
     _commit_trigger: bool | None = field(
         default=None, metadata=config(field_name="commitTrigger")
     )
@@ -538,6 +571,7 @@ class IcebergSnapshotExpirationContentDTO(
     _time_trigger: str | None = field(
         default=None, metadata=config(field_name="timeTrigger")
     )
+    _time_zone: str | None = field(default=None, metadata=config(field_name="timeZone"))
     _commit_trigger: bool | None = field(
         default=None, metadata=config(field_name="commitTrigger")
     )
@@ -679,7 +713,8 @@ class AccessControlContentDTO(PolicyContentDTO):
         ),
     )
     _applicable_roles: list | None = field(
-        default=None, metadata=config(field_name="applicableRoles")
+        default=None,
+        metadata=config(field_name="applicableRoles", decoder=_decode_applicable_roles),
     )
 
     def privileges(self) -> list:

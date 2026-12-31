@@ -126,19 +126,35 @@ class TestPolicyDTO(unittest.TestCase):
         with self.assertRaises(IllegalArgumentException):
             AccessControlContentDTO.from_dict({}, infer_missing=True).validate()
 
+    def test_access_control_string_roles_rejected(self) -> None:
+        with self.assertRaisesRegex(
+            IllegalArgumentException, "applicableRoles must be a JSON array"
+        ):
+            AccessControlContentDTO.from_dict(
+                {"privileges": ["select_table"], "applicableRoles": "analyst"},
+                infer_missing=True,
+            )
+        with self.assertRaisesRegex(
+            IllegalArgumentException, "privileges must be a JSON array"
+        ):
+            AccessControlContentDTO.from_dict(
+                {"privileges": "select_table", "applicableRoles": ["analyst"]},
+                infer_missing=True,
+            )
+
     def test_compaction_round_trip_and_defaults(self) -> None:
         policy = PolicyDTO.from_json(
-            _policy_json("system_iceberg_compaction", {"minDataFileMse": 7})
+            _policy_json("system_iceberg_compaction", {"targetFileSizeBytes": 1048576})
         )
         content = policy.content()
         self.assertIsInstance(content, IcebergCompactionContentDTO)
-        self.assertEqual(7, content.min_data_file_mse())
+        self.assertEqual(1048576, content.target_file_size_bytes())
         self.assertEqual(1, content.min_delete_file_number())
         self.assertEqual(100, content.delete_file_number_weight())
         self.assertEqual("binpack", content.rewrite_strategy())
         self.assertEqual(PolicyExecutionSpec.empty(), content.execution_spec())
         # Unset fields are omitted from the wire form.
-        self.assertEqual({"minDataFileMse": 7}, policy.to_dict()["content"])
+        self.assertEqual({"targetFileSizeBytes": 1048576}, policy.to_dict()["content"])
         self.assertEqual(policy, PolicyDTO.from_json(policy.to_json()))
 
     def test_compaction_execution_peers_round_trip(self) -> None:
@@ -173,6 +189,34 @@ class TestPolicyDTO(unittest.TestCase):
             domain,
         )
         self.assertEqual(policy, PolicyDTO.from_json(policy.to_json()))
+
+    def test_scheduled_execution_peers_round_trip(self) -> None:
+        policy = PolicyDTO.from_json(
+            _policy_json(
+                "system_iceberg_compaction",
+                {
+                    "timeTrigger": "0 0 2 * * ?",
+                    "timeZone": "UTC",
+                },
+            )
+        )
+        content = policy.content()
+        self.assertIsInstance(content, IcebergCompactionContentDTO)
+        spec = content.execution_spec()
+        self.assertEqual("0 0 2 * * ?", spec.time_trigger())
+        self.assertEqual("UTC", spec.time_zone())
+        self.assertIsNone(spec.commit_trigger())
+        domain = content.to_domain_content()
+        self.assertEqual(
+            PolicyContents.iceberg_data_compaction(
+                time_trigger="0 0 2 * * ?",
+                time_zone="UTC",
+            ),
+            domain,
+        )
+        restored = PolicyDTO.from_json(policy.to_json())
+        self.assertEqual(policy, restored)
+        self.assertIn('"timeZone": "UTC"', policy.to_json())
 
     def test_orphan_file_removal_round_trip(self) -> None:
         policy = PolicyDTO.from_json(

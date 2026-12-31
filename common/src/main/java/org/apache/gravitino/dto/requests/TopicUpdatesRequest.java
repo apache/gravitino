@@ -57,6 +57,7 @@ public class TopicUpdatesRequest implements RESTRequest {
   @Override
   public void validate() throws IllegalArgumentException {
     Preconditions.checkArgument(updates != null, "Updates list cannot be null");
+    RequestValidation.elements(updates.toArray(), "updates");
     updates.forEach(RESTRequest::validate);
   }
 }

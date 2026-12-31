@@ -104,6 +104,7 @@ setup(
     ],
     install_requires=read_requirements("requirements.txt"),
     extras_require={
+        "http": read_requirements("requirements-http.txt"),
         "dev": read_requirements("requirements-dev.txt"),
         "lance": read_requirements("requirements-lance.txt"),
         "gvfs": gvfs_requirements,

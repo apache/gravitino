@@ -205,16 +205,42 @@ final class SqlAstBuilder extends RestrictedSqlBaseVisitor<SqlExpression> {
     } else if (context.BETWEEN() != null) {
       result = node(new Between(left, visit(context.scalar(1)), visit(context.scalar(2))), context);
     } else if (context.LIKE() != null) {
-      String pattern = quoted(context.STRING().getText());
+      String pattern = quoted(context.STRING(0).getText());
+      String escape = context.ESCAPE() == null ? null : quoted(context.STRING(1).getText());
       require(
-          pattern.length() > 1
-              && pattern.endsWith("%")
-              && pattern.indexOf('%') == pattern.length() - 1
-              && pattern.indexOf('_') < 0,
+          escape == null || escape.codePointCount(0, escape.length()) == 1,
           context,
-          "LIKE requires a non-empty fixed prefix followed by one %");
+          "LIKE ESCAPE must be exactly one character");
+      int escapePoint = escape == null ? -1 : escape.codePointAt(0);
+      StringBuilder prefix = new StringBuilder();
+      boolean wildcard = false;
+      for (int offset = 0; offset < pattern.length(); ) {
+        int point = pattern.codePointAt(offset);
+        offset += Character.charCount(point);
+        if (point == escapePoint) {
+          require(offset < pattern.length(), context, "LIKE pattern ends with an escape character");
+          int escaped = pattern.codePointAt(offset);
+          offset += Character.charCount(escaped);
+          require(
+              escaped == escapePoint || escaped == '%' || escaped == '_',
+              context,
+              "LIKE ESCAPE may only escape itself, % or _");
+          prefix.appendCodePoint(escaped);
+        } else if (point == '%') {
+          require(
+              offset == pattern.length() && prefix.length() > 0,
+              context,
+              "LIKE requires a non-empty fixed prefix followed by one %");
+          wildcard = true;
+        } else {
+          require(
+              point != '_', context, "LIKE requires a non-empty fixed prefix followed by one %");
+          prefix.appendCodePoint(point);
+        }
+      }
+      require(wildcard, context, "LIKE requires a non-empty fixed prefix followed by one %");
       Literal literal = node(new Literal(LiteralType.STRING, pattern, SqlType.STRING), context);
-      result = node(new Like(left, literal), context);
+      result = node(new Like(left, literal, escape, prefix.toString()), context);
     } else {
       return left;
     }

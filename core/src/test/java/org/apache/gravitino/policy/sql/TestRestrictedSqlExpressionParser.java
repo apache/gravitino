@@ -30,6 +30,42 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /** Conformance tests for typed SQL read-restriction definitions. */
 class TestRestrictedSqlExpressionParser {
+  @Test
+  void testEscapedLikePrefix() {
+    Like like =
+        (Like)
+            RestrictedSqlExpressionParserFacade.parseRowFilter(
+                    "(x STRING) RETURNS BOOLEAN -> x LIKE 'US!_EAST!%%' ESCAPE '!'")
+                .body();
+    Assertions.assertEquals("US_EAST%", like.prefix());
+    Assertions.assertEquals("!", like.escape());
+    Like first =
+        (Like)
+            RestrictedSqlExpressionParserFacade.parseRowFilter(
+                    "(x STRING) RETURNS BOOLEAN -> x LIKE 'A!!%' ESCAPE '!'")
+                .body();
+    Like second =
+        (Like)
+            RestrictedSqlExpressionParserFacade.parseRowFilter(
+                    "(x STRING) RETURNS BOOLEAN -> x LIKE 'A!!%' ESCAPE '#'")
+                .body();
+    Assertions.assertNotEquals(first, second);
+    Assertions.assertEquals("A!", first.prefix());
+    Assertions.assertEquals("A!!", second.prefix());
+  }
+
+  @Test
+  void testNotLikeWithUnderscoreEscape() {
+    Not not =
+        (Not)
+            RestrictedSqlExpressionParserFacade.parseRowFilter(
+                    "(x STRING) RETURNS BOOLEAN -> x NOT LIKE 'A__%' ESCAPE '_'")
+                .body();
+    Like like = (Like) not.operand();
+    Assertions.assertEquals("A_", like.prefix());
+    Assertions.assertEquals("_", like.escape());
+  }
+
   @ParameterizedTest
   @MethodSource("validFilters")
   void testValidFilters(String source) {
@@ -53,6 +89,10 @@ class TestRestrictedSqlExpressionParser {
         "(x STRING) RETURNS BOOLEAN -> NOT (x = 'US')",
         "(x STRING) RETURNS BOOLEAN -> x IS NULL OR x != 'US'",
         "(x STRING) RETURNS BOOLEAN -> x LIKE 'Acme%'",
+        "(x STRING) RETURNS BOOLEAN -> x LIKE 'US!_EAST%' ESCAPE '!'",
+        "(x STRING) RETURNS BOOLEAN -> x LIKE 'A!%%' ESCAPE '!'",
+        "(x STRING) RETURNS BOOLEAN -> x LIKE 'US\\_EAST%' ESCAPE '\\'",
+        "(escape STRING) RETURNS BOOLEAN -> escape LIKE 'A%'",
         "(x STRING) RETURNS BOOLEAN -> x NOT LIKE 'Acme%'",
         "(x STRING) RETURNS BOOLEAN -> x IN ('US', 'CA', NULL)",
         "(x STRING) RETURNS BOOLEAN -> x NOT IN (NULL)",
@@ -186,7 +226,12 @@ class TestRestrictedSqlExpressionParser {
             "'x' LIKE '%'",
             "'x' LIKE 'A_me%'",
             "'x' LIKE 'A%%'",
-            "'x' LIKE 'Acme%' ESCAPE '!'",
+            "'x' LIKE 'A%%%' ESCAPE '%'",
+            "'x' LIKE 'Acme!x%' ESCAPE '!'",
+            "'x' LIKE 'Acme!%' ESCAPE '!'",
+            "'x' LIKE 'Acme!%' ESCAPE ''",
+            "'x' LIKE 'Acme%' ESCAPE '!!'",
+            "'x' LIKE 'Acme!' ESCAPE '!'",
             "TRUE NOT NULL",
             "DATE '2025-02-29' IS NULL",
             "TIME '24:00:00' IS NULL",

@@ -458,7 +458,7 @@ class GravitinoVirtualFileSystem(fsspec.AbstractFileSystem):
             # Hook will either provide fallback value or re-raise the exception
             return self._hook.on_cat_file_failure(path, start, end, e, **kwargs)
 
-    def get_file(self, rpath, lpath, callback=None, outfile=None, **kwargs):
+    def get_file(self, rpath, lpath=None, callback=None, outfile=None, **kwargs):
         """Copy single remote file to local.
         :param rpath: Remote file path
         :param lpath: Local file path

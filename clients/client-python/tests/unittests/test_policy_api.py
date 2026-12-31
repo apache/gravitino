@@ -41,6 +41,7 @@ class TestPolicyExecutionSpec(unittest.TestCase):
         self.assertFalse(spec.has_any())
         self.assertEqual(PolicyExecutionSpec.empty(), spec)
         self.assertIsNone(spec.time_trigger())
+        self.assertIsNone(spec.time_zone())
         self.assertIsNone(spec.commit_trigger())
         self.assertIsNone(spec.min_interval_ms())
         self.assertEqual({}, spec.job_options())
@@ -62,12 +63,16 @@ class TestPolicyExecutionSpec(unittest.TestCase):
 
     def test_rejects_time_trigger_with_commit_trigger_true(self) -> None:
         with self.assertRaises(IllegalArgumentException) as ctx:
-            PolicyExecutionSpec.of(time_trigger="0 0 * * *", commit_trigger=True)
+            PolicyExecutionSpec.of(
+                time_trigger="0 0 * * *", time_zone="UTC", commit_trigger=True
+            )
         self.assertIn("mutually exclusive", str(ctx.exception))
 
     def test_rejects_min_interval_without_commit_trigger(self) -> None:
         with self.assertRaises(IllegalArgumentException) as ctx:
-            PolicyExecutionSpec.of(time_trigger="0 0 * * *", min_interval_ms=1000)
+            PolicyExecutionSpec.of(
+                time_trigger="0 0 * * *", time_zone="UTC", min_interval_ms=1000
+            )
         self.assertIn("minIntervalMs", str(ctx.exception))
         with self.assertRaises(IllegalArgumentException):
             PolicyExecutionSpec.of(commit_trigger=False, min_interval_ms=1000)
@@ -85,11 +90,43 @@ class TestPolicyExecutionSpec(unittest.TestCase):
             PolicyExecutionSpec.of(updater_options={"k": ""})
 
     def test_equality_and_hash(self) -> None:
-        left = PolicyExecutionSpec.of(time_trigger="0 0 * * *", job_options={"k": "v"})
-        right = PolicyExecutionSpec.of(time_trigger="0 0 * * *", job_options={"k": "v"})
+        left = PolicyExecutionSpec.of(
+            time_trigger="0 0 * * *", time_zone="UTC", job_options={"k": "v"}
+        )
+        right = PolicyExecutionSpec.of(
+            time_trigger="0 0 * * *", time_zone="UTC", job_options={"k": "v"}
+        )
         self.assertEqual(left, right)
         self.assertEqual(hash(left), hash(right))
         self.assertNotEqual(left, PolicyExecutionSpec.empty())
+
+    def test_accepts_time_trigger_with_zone(self) -> None:
+        spec = PolicyExecutionSpec.of(time_trigger="0 0 * * * ?", time_zone="UTC")
+        self.assertEqual("0 0 * * * ?", spec.time_trigger())
+        self.assertEqual("UTC", spec.time_zone())
+
+    def test_rejects_time_trigger_without_zone(self) -> None:
+        with self.assertRaises(IllegalArgumentException) as ctx:
+            PolicyExecutionSpec.of(time_trigger="0 0 * * * ?")
+        self.assertIn("timeZone", str(ctx.exception))
+
+    def test_rejects_zone_without_time_trigger(self) -> None:
+        with self.assertRaises(IllegalArgumentException) as ctx:
+            PolicyExecutionSpec.of(time_zone="UTC")
+        self.assertIn("timeZone", str(ctx.exception))
+
+    def test_rejects_invalid_time_zone(self) -> None:
+        with self.assertRaises(IllegalArgumentException) as ctx:
+            PolicyExecutionSpec.of(time_trigger="0 0 * * * ?", time_zone="Not/AZone")
+        self.assertIn("timeZone", str(ctx.exception))
+        with self.assertRaises(IllegalArgumentException) as offset_ctx:
+            PolicyExecutionSpec.of(time_trigger="0 0 * * * ?", time_zone="+08:00")
+        self.assertIn("timeZone", str(offset_ctx.exception))
+        with self.assertRaises(IllegalArgumentException) as system_v_ctx:
+            PolicyExecutionSpec.of(
+                time_trigger="0 0 * * * ?", time_zone="SystemV/EST5EDT"
+            )
+        self.assertIn("timeZone", str(system_v_ctx.exception))
 
 
 class TestReadRestrictionContents(unittest.TestCase):
@@ -162,27 +199,56 @@ class TestAccessControlContent(unittest.TestCase):
         self.assertEqual([], content.privileges())
         self.assertEqual([], content.applicable_roles())
 
+    def test_single_string_rejected(self) -> None:
+        for roles in ("analyst", "", b"analyst", bytearray(b"analyst")):
+            with self.assertRaisesRegex(
+                IllegalArgumentException, "applicableRoles must be a list"
+            ):
+                AccessControlContent([Privilege.Name.SELECT_TABLE], roles)
+        for privileges in ("SELECT_TABLE", b"SELECT_TABLE"):
+            with self.assertRaisesRegex(
+                IllegalArgumentException, "privileges must be a list"
+            ):
+                AccessControlContent(privileges, ["analyst"])
+
+    def test_tuple_inputs_accepted(self) -> None:
+        content = AccessControlContent((Privilege.Name.SELECT_TABLE,), ("analyst",))
+        self.assertEqual([Privilege.Name.SELECT_TABLE], content.privileges())
+        self.assertEqual(["analyst"], content.applicable_roles())
+        content.validate()
+
 
 class TestIcebergDataCompactionContent(unittest.TestCase):
     def test_defaults(self) -> None:
         content = PolicyContents.iceberg_data_compaction()
+        self.assertEqual(134217728, content.target_file_size_bytes())
+        self.assertEqual(0.15, content.tolerance())
         self.assertEqual(405323966463344, content.min_data_file_mse())
         self.assertEqual(1, content.min_delete_file_number())
+        self.assertEqual(5, content.min_input_files())
         self.assertEqual(1, content.data_file_mse_weight())
         self.assertEqual(100, content.delete_file_number_weight())
         self.assertEqual(50, content.max_partition_num())
         self.assertEqual("binpack", content.rewrite_strategy())
         self.assertEqual("", content.sort_order())
         self.assertEqual(
-            IcebergDataCompactionContent.DEFAULT_REWRITE_OPTIONS,
-            content.rewrite_options(),
+            "1",
+            content.rewrite_options()["delete-file-threshold"],
+        )
+        self.assertEqual(
+            "true",
+            content.rewrite_options()["remove-dangling-deletes"],
+        )
+        self.assertEqual(
+            "134217728", content.rewrite_options()["target-file-size-bytes"]
         )
         self.assertEqual(PolicyExecutionSpec.empty(), content.execution_spec())
         content.validate()
 
     def test_properties_and_rules(self) -> None:
         content = PolicyContents.iceberg_data_compaction(
-            rewrite_options={"target-file-size-bytes": "123"}
+            target_file_size_bytes=123,
+            rewrite_options={"target-file-size-bytes": "123"},
         )
         self.assertEqual(
             {
@@ -195,12 +261,20 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
         self.assertEqual(
             IcebergDataCompactionContent.TRIGGER_EXPR, rules["trigger-expr"]
         )
+        self.assertEqual(
+            IcebergDataCompactionContent.DEFAULT_MIN_INPUT_FILES,
+            rules["minInputFiles"],
+        )
         self.assertEqual(IcebergDataCompactionContent.SCORE_EXPR, rules["score-expr"])
         self.assertEqual("binpack", rules["rewriteStrategy"])
         self.assertEqual("123", rules["job.options.target-file-size-bytes"])
         self.assertEqual(
             IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
             rules["job.options.delete-file-threshold"],
+        )
+        self.assertEqual(
+            IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES,
+            rules["job.options.remove-dangling-deletes"],
         )
         self.assertEqual(
             {
@@ -210,6 +284,13 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
             },
             content.supported_object_types(),
         )
+
+    def test_min_input_files_follows_rewrite_option(self) -> None:
+        content = PolicyContents.iceberg_data_compaction(
+            rewrite_options={"min-input-files": "4"}
+        )
+        self.assertEqual(4, content.min_input_files())
+        self.assertEqual(4, content.rules()["minInputFiles"])
 
     def test_preserves_explicit_delete_file_threshold(self) -> None:
         content = PolicyContents.iceberg_data_compaction(
@@ -223,10 +304,38 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
                 IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
             ],
         )
+        self.assertEqual(
+            IcebergDataCompactionContent.DEFAULT_REMOVE_DANGLING_DELETES,
+            content.rewrite_options()[
+                IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION
+            ],
+        )
+
+    def test_preserves_explicit_remove_dangling_deletes(self) -> None:
+        content = PolicyContents.iceberg_data_compaction(
+            rewrite_options={
+                IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION: "false"
+            }
+        )
+        self.assertEqual(
+            "false",
+            content.rewrite_options()[
+                IcebergDataCompactionContent.REMOVE_DANGLING_DELETES_OPTION
+            ],
+        )
+        self.assertEqual(
+            IcebergDataCompactionContent.DEFAULT_DELETE_FILE_THRESHOLD,
+            content.rewrite_options()[
+                IcebergDataCompactionContent.DELETE_FILE_THRESHOLD_OPTION
+            ],
+        )
 
     def test_execution_peers_passed_through(self) -> None:
-        scheduled = PolicyContents.iceberg_data_compaction(time_trigger="0 0 * * *")
+        scheduled = PolicyContents.iceberg_data_compaction(
+            time_trigger="0 0 * * *", time_zone="UTC"
+        )
         self.assertEqual("0 0 * * *", scheduled.execution_spec().time_trigger())
+        self.assertEqual("UTC", scheduled.execution_spec().time_zone())
         self.assertIsNone(scheduled.execution_spec().min_interval_ms())
         on_commit = PolicyContents.iceberg_data_compaction(
             commit_trigger=True, min_interval_ms=1000
@@ -245,7 +354,7 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
         with self.assertRaises(IllegalArgumentException):
             PolicyContents.iceberg_data_compaction(rewrite_strategy="zipper").validate()
         with self.assertRaises(IllegalArgumentException):
-            PolicyContents.iceberg_data_compaction(min_data_file_mse=-1).validate()
+            PolicyContents.iceberg_data_compaction(target_file_size_bytes=0).validate()
         with self.assertRaises(IllegalArgumentException):
             PolicyContents.iceberg_data_compaction(max_partition_num=0).validate()
 
@@ -262,6 +371,7 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
 
     def test_valid_rewrite_options(self) -> None:
         PolicyContents.iceberg_data_compaction(
+            target_file_size_bytes=1048576,
             rewrite_options={
                 "target-file-size-bytes": "1048576",
                 "min-input-files": "5",
@@ -270,8 +380,16 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
                 "partial-progress.enabled": "FALSE",
                 "rewrite-job-order": "Bytes-Asc",
                 "delete-ratio-threshold": "0.5",
-            }
+            },
         ).validate()
+
+    def test_rewrite_all_forces_trigger(self) -> None:
+        content = PolicyContents.iceberg_data_compaction(
+            rewrite_options={"rewrite-all": "true"}
+        )
+        self.assertEqual("true", content.rules()["trigger-expr"])
+        self.assertEqual("true", content.rules()["job.options.rewrite-all"])
+        content.validate()
 
     def test_invalid_rewrite_options(self) -> None:
         invalid_options = [
@@ -279,6 +397,7 @@ class TestIcebergDataCompactionContent(unittest.TestCase):
             {"target-file-size-bytes": "0"},
             {"target-file-size-bytes": "1.5"},
             {"min-input-files": "0"},
+            {"min-input-files": "1"},
             {"partial-progress.max-failed-commits": "-1"},
             {"rewrite-all": "yes"},
             {"rewrite-job-order": "random"},

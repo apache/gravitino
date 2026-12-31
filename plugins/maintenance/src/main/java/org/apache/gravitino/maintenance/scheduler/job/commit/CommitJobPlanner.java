@@ -163,7 +163,8 @@ public class CommitJobPlanner {
       List<PolicyEntity> readyPolicies = new ArrayList<>();
       for (PolicyEntity policy : chain) {
         long minIntervalMs = MaintenanceMinIntervalConfigs.minIntervalMs(gravitinoConfig, policy);
-        if (!actionManager.canStart(tableId, policy.id(), minIntervalMs)) {
+        if (!actionManager.canStart(
+            tableId, policy.id(), policy.policyType().policyType(), minIntervalMs)) {
           LOG.debug(
               "Dropping type {} policy {} from commit-job schedule for table {} (in-flight or within minIntervalMs={})",
               policy.policyType(),

@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.dto.requests;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
@@ -216,14 +217,15 @@ public interface ViewUpdateRequest extends RESTRequest {
      * @param defaultSchema The new default schema, or {@code null} to unset it.
      * @param comment The new comment, or {@code null} to unset it.
      */
+    @JsonCreator
     public ReplaceViewRequest(
-        ColumnDTO[] columns,
-        RepresentationDTO[] representations,
-        @Nullable String defaultCatalog,
-        @Nullable String defaultSchema,
-        @Nullable String comment) {
+        @JsonProperty("columns") ColumnDTO[] columns,
+        @JsonProperty("representations") RepresentationDTO[] representations,
+        @JsonProperty("defaultCatalog") @Nullable String defaultCatalog,
+        @JsonProperty("defaultSchema") @Nullable String defaultSchema,
+        @JsonProperty("comment") @Nullable String comment) {
       this.columns = columns;
-      this.representations = representations;
+      this.representations = ViewCreateRequest.writableRepresentations(representations);
       this.defaultCatalog = defaultCatalog;
       this.defaultSchema = defaultSchema;
       this.comment = comment;

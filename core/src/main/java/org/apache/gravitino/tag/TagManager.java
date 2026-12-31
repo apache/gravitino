@@ -342,6 +342,7 @@ public class TagManager implements TagDispatcher {
 
   public Tag[] listTagsInfoForMetadataObject(String metalake, MetadataObject metadataObject)
       throws NoSuchMetadataObjectException {
+    MetadataObjectUtil.checkTagLookupTarget(metadataObject);
     NameIdentifier entityIdent = checkAndNormalizeMetadataObject(metalake, metadataObject);
     Entity.EntityType entityType = MetadataObjectUtil.toEntityType(metadataObject);
 
@@ -364,6 +365,7 @@ public class TagManager implements TagDispatcher {
 
   public Tag getTagForMetadataObject(String metalake, MetadataObject metadataObject, String name)
       throws NoSuchMetadataObjectException {
+    MetadataObjectUtil.checkTagLookupTarget(metadataObject);
     NameIdentifier entityIdent = checkAndNormalizeMetadataObject(metalake, metadataObject);
     Entity.EntityType entityType = MetadataObjectUtil.toEntityType(metadataObject);
     NameIdentifier tagIdent = NameIdentifierUtil.ofTag(metalake, name);
@@ -395,7 +397,7 @@ public class TagManager implements TagDispatcher {
 
   public String[] associateTagsForMetadataObject(
       String metalake, MetadataObject metadataObject, String[] tagsToAdd, String[] tagsToRemove)
-      throws NoSuchMetadataObjectException, TagAlreadyAssociatedException {
+      throws NoSuchMetadataObjectException, NoSuchTagException, TagAlreadyAssociatedException {
     return associateTagValuesForMetadataObject(
             metalake,
             metadataObject,
@@ -408,7 +410,7 @@ public class TagManager implements TagDispatcher {
   @Override
   public String[] associateTagValuesForMetadataObject(
       String metalake, MetadataObject metadataObject, TagValue[] tagsToAdd, TagValue[] tagsToRemove)
-      throws NoSuchMetadataObjectException, TagAlreadyAssociatedException {
+      throws NoSuchMetadataObjectException, NoSuchTagException, TagAlreadyAssociatedException {
     return associateTagValuesForMetadataObject(
             metalake, metadataObject, tagsToAdd, tagsToRemove, TagAssociationMode.TAG_VALUES)
         .tagNames();
@@ -435,7 +437,7 @@ public class TagManager implements TagDispatcher {
       TagValue[] tagsToAdd,
       TagValue[] tagsToRemove,
       TagAssociationMode mode)
-      throws NoSuchMetadataObjectException, TagAlreadyAssociatedException {
+      throws NoSuchMetadataObjectException, NoSuchTagException, TagAlreadyAssociatedException {
     Preconditions.checkArgument(
         SUPPORTED_METADATA_OBJECT_TYPES_FOR_TAGS.contains(metadataObject.type()),
         "Cannot associate tags for unsupported metadata object type %s",
@@ -494,8 +496,8 @@ public class TagManager implements TagDispatcher {
       }
       return TagAssociationResult.withoutActualDeltas(names);
     } catch (NoSuchEntityException e) {
-      // Tags that do not exist, including ones dropped or renamed while this change ran, are
-      // ignored by the store, so a missing entity here is the metadata object itself.
+      // The store reports missing tags to add as NoSuchTagException and ignores missing tags to
+      // remove, so a missing entity here is the metadata object itself.
       throw new NoSuchMetadataObjectException(
           e, "Failed to associate tags for metadata object %s due to not found", metadataObject);
     } catch (EntityAlreadyExistsException e) {

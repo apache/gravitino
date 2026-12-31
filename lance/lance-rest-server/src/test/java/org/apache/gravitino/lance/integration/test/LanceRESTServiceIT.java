@@ -981,6 +981,36 @@ public class LanceRESTServiceIT extends BaseIT {
   }
 
   @Test
+  void testDeclareAfterDeregistration() throws Exception {
+    catalog =
+        metalake.createCatalog(
+            CATALOG_NAME,
+            Catalog.Type.RELATIONAL,
+            "lakehouse-generic",
+            "catalog for lance rest service tests",
+            Map.of("location", tempDir.toUri().toString()));
+    createSchema();
+    List<String> ids = List.of(CATALOG_NAME, SCHEMA_NAME, "orders");
+    DeclareTableRequest declare = new DeclareTableRequest();
+    declare.setId(ids);
+    String location = ns.declareTable(declare).getLocation();
+    LanceDatasetTestUtils.createDataset(location);
+
+    DeregisterTableRequest deregister = new DeregisterTableRequest();
+    deregister.setId(ids);
+    ns.deregisterTable(deregister);
+
+    RuntimeException conflict =
+        Assertions.assertThrows(RuntimeException.class, () -> ns.declareTable(declare));
+    assertLanceErrorCode(conflict, ErrorCode.TABLE_ALREADY_EXISTS);
+    DescribeTableRequest describe = new DescribeTableRequest();
+    describe.setId(ids);
+    RuntimeException missing =
+        Assertions.assertThrows(RuntimeException.class, () -> ns.describeTable(describe));
+    assertLanceErrorCode(missing, ErrorCode.TABLE_NOT_FOUND);
+  }
+
+  @Test
   void testDeregisterNonExistingTable() {
     catalog = createCatalog(CATALOG_NAME);
     createSchema();
@@ -1121,8 +1151,7 @@ public class LanceRESTServiceIT extends BaseIT {
             });
     assertLanceErrorCode(declareException, ErrorCode.TABLE_ALREADY_EXISTS);
 
-    // Declare a table with non-existent location should succeed
-    // since storage is not touched
+    // The read-only existence check accepts a location with no Lance dataset.
     DeclareTableRequest anotherRequest = new DeclareTableRequest();
     anotherRequest.setId(List.of(CATALOG_NAME, SCHEMA_NAME, "another_declared_table"));
     String anotherLocation = tempDir + "/" + "another_declared_location/";
@@ -1131,7 +1160,7 @@ public class LanceRESTServiceIT extends BaseIT {
     DeclareTableResponse anotherResponse = ns.declareTable(anotherRequest);
     Assertions.assertNotNull(anotherResponse);
     Assertions.assertEquals(anotherLocation, anotherResponse.getLocation());
-    // Will not touch storage, so the path should not be created.
+    // Declaring the table must leave the directory absent.
     Assertions.assertFalse(new File(anotherLocation).exists());
   }
 

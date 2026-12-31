@@ -37,7 +37,7 @@ predicate
         | IS NOT? NULL
         | NOT? IN LPAREN literal (COMMA literal)* RPAREN
         | NOT? BETWEEN scalar AND scalar
-        | NOT? LIKE STRING)?
+        | NOT? LIKE STRING (ESCAPE STRING)?)?
     ;
 comparisonOperator: EQ | NEQ | LT | LTE | GT | GTE;
 scalar
@@ -56,7 +56,7 @@ literal
     | TIME STRING
     | TIMESTAMP (WITH TIME ZONE)? STRING
     ;
-identifier: IDENTIFIER | QUOTED_IDENTIFIER;
+identifier: IDENTIFIER | QUOTED_IDENTIFIER | ESCAPE;
 
 RETURNS: 'RETURNS';
 BOOLEAN: 'BOOLEAN';
@@ -81,6 +81,7 @@ NULL: 'NULL';
 IN: 'IN';
 BETWEEN: 'BETWEEN';
 LIKE: 'LIKE';
+ESCAPE: 'ESCAPE';
 CASE: 'CASE';
 WHEN: 'WHEN';
 THEN: 'THEN';

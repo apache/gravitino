@@ -31,6 +31,31 @@ import org.junit.jupiter.params.provider.ValueSource;
 public class TestRepresentationDTO {
 
   @Test
+  void testOptionalExpandedSqlRoundTrip() throws JsonProcessingException {
+    String legacy = "{\"type\":\"sql\",\"dialect\":\"hive\",\"sql\":\"SELECT id FROM src\"}";
+    RepresentationDTO dto = JsonUtils.objectMapper().readValue(legacy, RepresentationDTO.class);
+    SQLRepresentation original = (SQLRepresentation) DTOConverters.fromDTO(dto);
+    Assertions.assertNull(original.expandedSql());
+    Assertions.assertFalse(
+        JsonUtils.objectMapper().writeValueAsString(dto).contains("expandedSql"));
+
+    SQLRepresentation expanded =
+        SQLRepresentation.builder()
+            .withDialect(original.dialect())
+            .withSql(original.sql())
+            .withExpandedSql("SELECT id FROM db.src")
+            .build();
+    String json =
+        JsonUtils.objectMapper().writeValueAsString(RepresentationDTO.fromRepresentation(expanded));
+    Assertions.assertEquals(
+        "SELECT id FROM db.src",
+        JsonUtils.objectMapper().readTree(json).get("expandedSql").asText());
+    RepresentationDTO response = JsonUtils.objectMapper().readValue(json, RepresentationDTO.class);
+    Assertions.assertEquals(expanded, DTOConverters.fromDTO(response));
+    Assertions.assertNotEquals(dto, response);
+  }
+
+  @Test
   public void testRepresentationDTOSerDe() throws JsonProcessingException {
     SQLRepresentationDTO sqlRepresentationDTO =
         (SQLRepresentationDTO)

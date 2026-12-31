@@ -44,6 +44,7 @@ public class FilesetUpdatesRequest implements RESTRequest {
     if (updates == null) {
       throw new IllegalArgumentException("Updates list cannot be null");
     }
+    RequestValidation.elements(updates.toArray(), "updates");
     updates.forEach(RESTMessage::validate);
   }
 }
