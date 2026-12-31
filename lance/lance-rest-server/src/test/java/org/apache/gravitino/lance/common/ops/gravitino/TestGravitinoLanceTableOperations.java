@@ -405,6 +405,7 @@ class TestGravitinoLanceTableOperations {
                     "catalog.schema.table", ".", java.util.Optional.empty(), false, false));
 
     Assertions.assertTrue(exception.getMessage().contains("not a Lance table"));
+    Assertions.assertEquals("", exception.getDetail());
   }
 
   @Test

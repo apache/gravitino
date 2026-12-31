@@ -16,10 +16,13 @@
 # under the License.
 
 import json
+import os
 import pickle
+import threading
 import traceback
 import unittest
 from http.client import IncompleteRead
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
@@ -33,7 +36,52 @@ from gravitino.exceptions.base import (
 from gravitino.exceptions.handlers.error_handler import ErrorHandler
 from gravitino.exceptions.handlers.oauth_error_handler import OAUTH_ERROR_HANDLER
 from gravitino.exceptions.handlers.rest_error_handler import REST_ERROR_HANDLER
+from gravitino.utils import http_client
 from gravitino.utils.http_client import HTTPClient
+
+
+class _RedirectHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):  # pylint: disable=redefined-builtin
+        pass
+
+    def _handle(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", self.server.redirect_to)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/redirect-file":
+            self.send_response(302)
+            self.send_header("Location", "file:///private-location")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/redirect-malformed":
+            self.send_response(302)
+            self.send_header("Location", "http://[private-location]/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/not-modified":
+            self.send_response(304)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/landing":
+            self.server.target_requests.append(
+                (self.command, self.headers.get("Authorization"), body)
+            )
+        payload = b'{"ok":true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    do_GET = _handle
+    do_POST = _handle
 
 
 class TestHTTPClientErrors(unittest.TestCase):
@@ -268,3 +316,122 @@ class TestHTTPClientErrors(unittest.TestCase):
                 with self.assertRaises(HTTPResponseException) as raised:
                     self._request(self._error(b""), host=host)
                 self.assertEqual(origin, raised.exception.endpoint)
+
+    def test_redirect_is_not_followed(self):
+        target_requests = []
+        target = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        source = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        for server in (target, source):
+            server.target_requests = target_requests
+            server.redirect_to = f"http://127.0.0.1:{target.server_port}/landing"
+        threads = [
+            threading.Thread(target=server.serve_forever, daemon=True)
+            for server in (target, source)
+        ]
+        for thread in threads:
+            thread.start()
+        try:
+            env = {
+                key: value
+                for key, value in os.environ.items()
+                if key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
+            }
+            env["no_proxy"] = "127.0.0.1"
+            with patch.dict(os.environ, env, clear=True):
+                client = HTTPClient(f"http://127.0.0.1:{source.server_port}")
+                for method in ("post", "get"):
+                    with self.subTest(method=method):
+                        with self.assertRaises(HTTPResponseException) as raised:
+                            getattr(client, method)(
+                                "redirect",
+                                headers={"Authorization": "Bearer private-token"},
+                                **(
+                                    {"data": b"private-body"}
+                                    if method == "post"
+                                    else {}
+                                ),
+                            )
+                        self.assertEqual(302, raised.exception.status_code)
+                        self.assertEqual(
+                            method.upper(), raised.exception.request_method
+                        )
+                        self.assertEqual(
+                            f"http://127.0.0.1:{source.server_port}",
+                            raised.exception.endpoint,
+                        )
+                        self.assertIn("Redirects are disabled", str(raised.exception))
+                        diagnostic = "".join(
+                            traceback.format_exception(raised.exception)
+                        )
+                        self.assertNotIn("private-", diagnostic)
+                        self.assertNotIn("HTTPError:", diagnostic)
+                self.assertEqual([], target_requests)
+                with self.assertRaises(HTTPResponseException) as raised:
+                    client.get("not-modified")
+                self.assertEqual(304, raised.exception.status_code)
+                self.assertIn("Redirects are disabled", str(raised.exception))
+                with self.assertRaises(HTTPResponseException) as raised:
+                    client.get("redirect-file")
+                self.assertEqual(302, raised.exception.status_code)
+                diagnostic = "".join(traceback.format_exception(raised.exception))
+                self.assertNotIn("private-location", diagnostic)
+                self.assertNotIn("HTTPError:", diagnostic)
+                self.assertTrue(client.get("read").json()["ok"])
+        finally:
+            for server in (source, target):
+                server.shutdown()
+                server.server_close()
+            for thread in threads:
+                thread.join(timeout=2)
+
+    @staticmethod
+    def _capturing_build_opener(captured_errors):
+        real_build_opener = http_client.build_opener
+
+        def build_opener(*handlers):
+            opener = real_build_opener(*handlers)
+            real_open = opener.open
+
+            def capturing_open(*args, **kwargs):
+                try:
+                    return real_open(*args, **kwargs)
+                except HTTPError as err:
+                    captured_errors.append(err)
+                    raise
+
+            opener.open = capturing_open
+            return opener
+
+        return build_opener
+
+    def test_malformed_redirect_location_is_sanitized_and_closed(self):
+        source = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectHandler)
+        source.target_requests = []
+        thread = threading.Thread(target=source.serve_forever, daemon=True)
+        thread.start()
+        try:
+            env = {
+                key: value
+                for key, value in os.environ.items()
+                if key.lower() not in {"http_proxy", "https_proxy", "all_proxy"}
+            }
+            env["no_proxy"] = "127.0.0.1"
+            captured_errors = []
+            capturing_build_opener = self._capturing_build_opener(captured_errors)
+            with patch.dict(os.environ, env, clear=True):
+                client = HTTPClient(f"http://127.0.0.1:{source.server_port}")
+                with patch.object(http_client, "build_opener", capturing_build_opener):
+                    with self.assertRaises(HTTPResponseException) as raised:
+                        client.get("redirect-malformed")
+            self.assertEqual(302, raised.exception.status_code)
+            self.assertIn("Redirects are disabled", str(raised.exception))
+            diagnostic = "".join(traceback.format_exception(raised.exception))
+            self.assertNotIn("private-location", diagnostic)
+            self.assertNotIn("HTTPError:", diagnostic)
+            self.assertNotIn("ValueError", diagnostic)
+            self.assertEqual(1, len(captured_errors))
+            self.assertTrue(captured_errors[0].fp.closed)
+        finally:
+            source.shutdown()
+            source.server_close()
+            thread.join(timeout=2)
