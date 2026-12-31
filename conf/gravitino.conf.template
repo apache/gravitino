@@ -157,9 +157,8 @@ gravitino.lance-rest.namespace-backend = gravitino
 # Required for cron and commit Spark submit when the policy does not set updaterOptions.gravitino_uri.
 # gravitino.maintenance.gravitinoAuth.uri = http://localhost:8090
 
-# Spark Iceberg catalog connection for TMS jobs. Required unless the policy jobOptions
-# already set type, uri, and warehouse. TMS does not derive these from catalog metadata.
-# For Gravitino IRC, warehouse is the catalog name, not a storage path.
+# Iceberg catalog connection for TMS Spark jobs. type and uri required unless already set in policy jobOptions.
+# type=rest: warehouse defaults to the catalog name; spark.sql.catalog.<catalog>.warehouse overrides it. Other types require warehouse.
 # gravitino.maintenance.ircAuth.type = rest
 # gravitino.maintenance.ircAuth.uri = http://localhost:9001/iceberg
 # gravitino.maintenance.ircAuth.warehouse = rest_catalog
