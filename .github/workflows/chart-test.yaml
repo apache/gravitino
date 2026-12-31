@@ -85,7 +85,7 @@ jobs:
           check-latest: true
 
       - name: Set up Cosign
-        uses: sigstore/cosign-installer@faadad0cce49287aee09b3a48701e75088a2c6ad # v4.0.0
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Set up chart-testing
         run: |
@@ -219,7 +219,7 @@ jobs:
           done
 
       - name: Set up kubectl
-        uses: azure/setup-kubectl@829323503d1be3d00ca8346e5391ca0b07a9ab0d
+        uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
 
       # Schema-migrate scenarios first so chart bugs fail before the slower ct matrix.
       - name: Schema migrate fresh install and same-revision upgrade (mysql)
