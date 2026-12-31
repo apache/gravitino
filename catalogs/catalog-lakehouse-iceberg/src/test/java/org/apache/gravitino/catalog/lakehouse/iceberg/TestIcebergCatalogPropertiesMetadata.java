@@ -22,6 +22,7 @@ import com.google.common.collect.ImmutableMap;
 import java.util.Map;
 import org.apache.gravitino.iceberg.common.IcebergConfig;
 import org.apache.gravitino.iceberg.common.cache.LocalTableMetadataCache;
+import org.apache.gravitino.maintenance.policy.IcebergCatalogOptionPropertiesMetadata;
 import org.apache.gravitino.storage.COSProperties;
 import org.apache.gravitino.storage.S3Properties;
 import org.junit.jupiter.api.Assertions;
@@ -35,6 +36,26 @@ public class TestIcebergCatalogPropertiesMetadata {
   @BeforeEach
   void setUp() {
     metadata = new IcebergCatalogPropertiesMetadata();
+  }
+
+  @Test
+  void testSharedOptionMetadataKeepsTheSameHiddenFlags() {
+    IcebergCatalogOptionPropertiesMetadata optionMetadata =
+        IcebergCatalogOptionPropertiesMetadata.INSTANCE;
+    metadata
+        .propertyEntries()
+        .keySet()
+        .forEach(
+            key -> {
+              if (optionMetadata.containsProperty(key)) {
+                Assertions.assertEquals(
+                    optionMetadata.isHiddenProperty(key),
+                    metadata.isHiddenProperty(key),
+                    "Hidden flag drifted for catalog property " + key);
+              }
+            });
+    Assertions.assertTrue(optionMetadata.containsProperty(IcebergConstants.DATA_ACCESS));
+    Assertions.assertFalse(optionMetadata.isHiddenProperty(IcebergConstants.DATA_ACCESS));
   }
 
   @Test

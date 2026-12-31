@@ -24,6 +24,7 @@ import com.google.common.collect.ImmutableSet;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -432,6 +433,48 @@ public class TestPolicyContents {
   }
 
   @Test
+  void testIcebergCompactionContentRejectsRewriteOptionsThatFailEveryRun() {
+    long defaultTarget = IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES;
+    assertRewriteOptionsRejected(
+        defaultTarget, mapOf("delete-ratio-threshold", "0"), "delete-ratio-threshold");
+    // The default max is (long) (1.8 * 1), which leaves no room above the target.
+    assertRewriteOptionsRejected(1L, ImmutableMap.of(), "max-file-size-bytes");
+    assertRewriteOptionsRejected(
+        defaultTarget, mapOf("min-file-size-bytes", "9223372036854775807"), "min-file-size-bytes");
+    assertRewriteOptionsRejected(
+        defaultTarget, mapOf("max-file-size-bytes", "1"), "max-file-size-bytes");
+    assertRewriteOptionsRejected(
+        100L,
+        mapOf("min-file-size-bytes", "100", "max-file-size-bytes", "101"),
+        "min-file-size-bytes");
+    // Omitted targetFileSizeBytes means 128 MiB, which these sizes don't surround.
+    assertRewriteOptionsRejected(
+        defaultTarget,
+        mapOf("min-file-size-bytes", "100", "max-file-size-bytes", "102"),
+        "max-file-size-bytes");
+
+    Assertions.assertDoesNotThrow(
+        () ->
+            compactionWithRewriteOptions(
+                    101L, mapOf("min-file-size-bytes", "100", "max-file-size-bytes", "102"))
+                .validate());
+    Assertions.assertDoesNotThrow(
+        () ->
+            compactionWithRewriteOptions(
+                    1048576L,
+                    ImmutableMap.of(
+                        "delete-ratio-threshold",
+                        "0.3",
+                        "target-file-size-bytes",
+                        "1048576",
+                        "min-file-size-bytes",
+                        "786432",
+                        "max-file-size-bytes",
+                        "1887436"))
+                .validate());
+  }
+
+  @Test
   void testOfRejectsNegativeMinIntervalMsOnExecutableContent() {
     IllegalArgumentException exception =
         Assertions.assertThrows(
@@ -466,6 +509,19 @@ public class TestPolicyContents {
         PolicyContents.custom(
                 ImmutableMap.of("rule", "v"), ImmutableSet.of(MetadataObject.Type.TABLE), null)
             instanceof ExecutablePolicyContent);
+  }
+
+  @Test
+  void testCustomContentRejectsNullSupportedObjectTypes() {
+    Set<MetadataObject.Type> types = new HashSet<>();
+    types.add(MetadataObject.Type.TABLE);
+    types.add(null);
+
+    IllegalArgumentException exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> PolicyContents.custom(ImmutableMap.of("rule", "v"), types, null));
+    Assertions.assertEquals("supportedObjectTypes cannot contain null", exception.getMessage());
   }
 
   @Test
@@ -654,6 +710,142 @@ public class TestPolicyContents {
         PolicyContents.accessControl(privileges, Collections.singletonList("data_engineer")));
   }
 
+  @Test
+  void testExecutableContentAcceptsSparkCatalogJobOptions() {
+    Map<String, String> jobOptions =
+        ImmutableMap.of(
+            "spark.executor.memory",
+            "4g",
+            "type",
+            "rest",
+            "uri",
+            "http://irc",
+            "warehouse",
+            "s3://wh",
+            "spark.sql.catalog.iceberg.type",
+            "rest");
+    PolicyContents.icebergSnapshotExpiration(
+            7L, 3L, false, null, null, null, null, jobOptions, Map.of())
+        .validate();
+    PolicyContents.icebergSnapshotExpiration(
+            7L,
+            3L,
+            false,
+            null,
+            null,
+            null,
+            null,
+            ImmutableMap.of("spark.sql.catalog.iceberg.uri", "http://irc"),
+            Map.of())
+        .validate();
+  }
+
+  @Test
+  void testExecutableContentRejectsReservedOptionBagKeys() {
+    IllegalArgumentException jobEx =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergSnapshotExpiration(
+                        7L,
+                        3L,
+                        false,
+                        null,
+                        null,
+                        null,
+                        null,
+                        ImmutableMap.of("older_than", "1"),
+                        Map.of())
+                    .validate());
+    Assertions.assertTrue(jobEx.getMessage().contains("older_than"));
+
+    IllegalArgumentException sparkConfEx =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                        IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                        IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
+                        IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
+                        IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
+                        IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM,
+                        IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
+                        IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        ImmutableMap.of("spark_conf", "{\"spark.executor.memory\":\"1g\"}"),
+                        Map.of())
+                    .validate());
+    Assertions.assertTrue(sparkConfEx.getMessage().contains("spark_conf"));
+
+    IllegalArgumentException actionIdsEx =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                        IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                        IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
+                        IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
+                        IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
+                        IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM,
+                        IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
+                        IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        ImmutableMap.of("action_ids", "1"),
+                        Map.of())
+                    .validate());
+    Assertions.assertTrue(actionIdsEx.getMessage().contains("action_ids"));
+
+    IllegalArgumentException whereEx =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergDataCompaction(
+                        IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                        IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                        IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
+                        IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
+                        IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
+                        IcebergDataCompactionContent.DEFAULT_MAX_PARTITION_NUM,
+                        IcebergDataCompactionContent.DEFAULT_REWRITE_STRATEGY,
+                        IcebergDataCompactionContent.DEFAULT_SORT_ORDER,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        ImmutableMap.of("where_clause", "id > 1"),
+                        Map.of())
+                    .validate());
+    Assertions.assertTrue(whereEx.getMessage().contains("where_clause"));
+
+    IllegalArgumentException updaterEx =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                PolicyContents.icebergSnapshotExpiration(
+                        7L,
+                        3L,
+                        false,
+                        null,
+                        null,
+                        null,
+                        null,
+                        Map.of(),
+                        ImmutableMap.of("olderThanDays", "7"))
+                    .validate());
+    Assertions.assertTrue(updaterEx.getMessage().contains("olderThanDays"));
+  }
+
   private static Map<String, String> mapOf(String key, String value) {
     Map<String, String> map = new HashMap<>();
     map.put(key, value);
@@ -665,5 +857,20 @@ public class TestPolicyContents {
     map.put(key1, value1);
     map.put(key2, value2);
     return map;
+  }
+
+  private static PolicyContent compactionWithRewriteOptions(
+      long targetFileSizeBytes, Map<String, String> rewriteOptions) {
+    return PolicyContents.icebergDataCompaction(
+        targetFileSizeBytes, IcebergDataCompactionContent.DEFAULT_TOLERANCE, 1L, rewriteOptions);
+  }
+
+  private static void assertRewriteOptionsRejected(
+      long targetFileSizeBytes, Map<String, String> rewriteOptions, String expectedOption) {
+    IllegalArgumentException exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> compactionWithRewriteOptions(targetFileSizeBytes, rewriteOptions).validate());
+    Assertions.assertTrue(exception.getMessage().contains(expectedOption), exception.getMessage());
   }
 }

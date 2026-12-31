@@ -69,6 +69,18 @@ public class TestExecutablePolicyContentSerde {
   }
 
   @Test
+  public void testReadExecutionSpecRejectsNullOptionValues() throws Exception {
+    JsonNode node = MAPPER.readTree("{\"jobOptions\":{\"spark.executor.memory\":null}}");
+
+    IllegalArgumentException exception =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () -> ExecutablePolicyContentSerde.readExecutionSpec(node));
+    Assertions.assertTrue(
+        exception.getMessage().contains("spark.executor.memory"), exception.getMessage());
+  }
+
+  @Test
   public void testReadExecutionSpecRejectsNonObjectOptions() throws Exception {
     JsonNode node = MAPPER.readTree("{\"jobOptions\":[\"spark.executor.memory\"]}");
 
