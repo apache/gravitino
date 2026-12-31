@@ -24,7 +24,7 @@ SOFTWARE.
 
 from typing import Tuple
 from http.client import IncompleteRead
-from urllib.request import Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from urllib.parse import urlencode, urlsplit
 
 from urllib.error import HTTPError
@@ -43,6 +43,19 @@ from gravitino.exceptions.base import (
     UnknownError,
 )
 from gravitino.exceptions.handlers.error_handler import ErrorHandler
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    """Refuse redirects so credentials are never forwarded to another origin."""
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        # Returning None lets the default HTTP error handler raise HTTPError
+        # for the original request, without parsing the Location header
+        # first. Parsing it here could raise ValueError for a malformed
+        # target, leaking it and bypassing the HTTPError cleanup.
+        return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
 class Response:
@@ -140,6 +153,10 @@ class HTTPClient:
             return (True, Response(opener.open(request, timeout=timeout)))
         except HTTPError as err:
             try:
+                if 300 <= err.code < 400:
+                    raise self._http_response_exception(
+                        err, request, "Redirects are disabled"
+                    ) from None
                 return (False, self._read_error_response(err, request))
             finally:
                 try:
@@ -252,7 +269,7 @@ class HTTPClient:
         if headers:
             request_headers.update(headers)
 
-        opener = build_opener()
+        opener = build_opener(_NoRedirectHandler())
         request = Request(self._build_url(endpoint, params), data=request_data)
         if request_headers:
             for key, value in request_headers.items():
