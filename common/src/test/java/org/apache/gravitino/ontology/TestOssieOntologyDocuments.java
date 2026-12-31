@@ -104,6 +104,10 @@ class TestOssieOntologyDocuments {
               IllegalOntologyException.class, () -> OntologyReferences.of(invalid));
       Assertions.assertTrue(
           error.getMessage().contains("$.ontology[0].relationships[0].multiplicity"));
+      if (relationship.equals("multiplicity: ManyToOne")) {
+        Assertions.assertTrue(
+            error.getMessage().contains("ManyToOne requires at least one entry in 'roles'"));
+      }
       OntologyReferences.validateMappingReplacement(
           invalid, mappingFor("String", Map.of("expression", "orders.code")));
     }

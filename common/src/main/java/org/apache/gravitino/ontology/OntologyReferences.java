@@ -171,7 +171,7 @@ public final class OntologyReferences {
             }
             if ("ManyToOne".equals(multiplicity) && arity < 2) {
               throw new IllegalOntologyException(
-                  "%s.multiplicity: ManyToOne requires at least two roles", path);
+                  "%s.multiplicity: ManyToOne requires at least one entry in 'roles'", path);
             }
           }
           Set<String> roleNames = new HashSet<>();
