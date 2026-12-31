@@ -96,34 +96,37 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
   public Map<String, String> getSecrets(
       NameIdentifier identifier, Entity.EntityType entityType, boolean includeStaticCredentials) {
     if (entityType == Entity.EntityType.CATALOG) {
-      return catalogManager.doWithCatalogMetadata(
-          identifier,
-          catalog -> {
-            PropertiesMetadata metadata;
-            try {
-              metadata = catalog.catalogPropertiesMetadata();
-            } catch (UnsupportedOperationException e) {
-              metadata = FallbackPropertiesMetadata.INSTANCE;
-            }
-            return recoverSecrets(
-                catalog.entity().getProperties(), metadata, includeStaticCredentials);
-          });
+      Map<String, String> selected =
+          catalogManager.doWithCatalogMetadata(
+              identifier,
+              catalog -> {
+                PropertiesMetadata metadata;
+                try {
+                  metadata = catalog.catalogPropertiesMetadata();
+                } catch (UnsupportedOperationException e) {
+                  metadata = FallbackPropertiesMetadata.INSTANCE;
+                }
+                return SecretPropertyUtils.secretsForRecovery(
+                    allowedProperties(catalog.entity().getProperties(), includeStaticCredentials),
+                    metadata);
+              });
+      // Use the server classloader for provider reads, after leaving the connector's context.
+      return SecretPropertyUtils.resolveSecretProperties(secretManager, selected);
     }
     RawPropertiesAndMetadata loaded = loadRawPropertiesAndMetadata(identifier, entityType);
-    return recoverSecrets(loaded.rawProperties, loaded.metadata, includeStaticCredentials);
+    return SecretPropertyUtils.buildSecrets(
+        secretManager,
+        allowedProperties(loaded.rawProperties, includeStaticCredentials),
+        loaded.metadata);
   }
 
-  private Map<String, String> recoverSecrets(
-      Map<String, String> rawProperties,
-      PropertiesMetadata metadata,
-      boolean includeStaticCredentials) {
+  private static Map<String, String> allowedProperties(
+      Map<String, String> rawProperties, boolean includeStaticCredentials) {
     // Filter raw keys before contacting providers. An omitted credential may be unavailable
     // and must not prevent the caller from reading other secrets.
-    Map<String, String> allowed =
-        includeStaticCredentials
-            ? rawProperties
-            : StaticCredentialSecretKeys.omit(rawProperties, StaticCredentialSecretKeys.allKeys());
-    return SecretPropertyUtils.buildSecrets(secretManager, allowed, metadata);
+    return includeStaticCredentials
+        ? rawProperties
+        : StaticCredentialSecretKeys.omit(rawProperties, StaticCredentialSecretKeys.allKeys());
   }
 
   /**

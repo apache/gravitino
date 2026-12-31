@@ -813,11 +813,14 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
     }
 
     String provider = entity.getProvider();
-    try (IsolatedClassLoader classLoader = createClassLoader(provider, entity.getProperties())) {
+    IsolatedClassLoader classLoader = createClassLoader(provider, entity.getProperties());
+    try {
       return classLoader.withClassLoader(
           cl -> {
             try (BaseCatalog<?> catalog = createCatalogInstance(classLoader, provider)) {
-              catalog.withCatalogConf(entity.getProperties()).withCatalogEntity(entity);
+              // Connector configuration may parse secret-backed JDBC URLs, even without opening
+              // a connection. Property declarations are available before configuration.
+              catalog.withCatalogEntity(entity);
               catalog.checkMetalakeInUse();
               return operation.apply(catalog);
             }
@@ -827,6 +830,8 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
       throw e;
     } catch (Exception e) {
       throw new RuntimeException("Failed to read catalog metadata: " + ident, e);
+    } finally {
+      ClassLoaderPool.cleanupClassLoader(classLoader);
     }
   }
 

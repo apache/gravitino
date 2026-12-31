@@ -18,14 +18,27 @@
  */
 package org.apache.gravitino.catalog.postgresql;
 
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import org.apache.gravitino.Catalog;
+import org.apache.gravitino.Config;
+import org.apache.gravitino.Configs;
+import org.apache.gravitino.Entity;
+import org.apache.gravitino.EntityStore;
+import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.catalog.CatalogManager;
 import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.secret.SecretManager;
+import org.apache.gravitino.secret.SecretPropertyOperationDispatcher;
+import org.apache.gravitino.secret.SecretUrn;
+import org.apache.gravitino.storage.RandomIdGenerator;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -35,6 +48,41 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /** Tests database resolution before catalog operations are initialized. */
 class TestPostgreSqlCatalogConfiguration {
+
+  @Test
+  void testGetCatalogSecretsWithSecretBackedJdbcUrl() throws Exception {
+    NameIdentifier id = NameIdentifier.of("metalake", "postgres_catalog");
+    String jdbcUrl = "jdbc:postgresql://localhost/demo";
+    String urn = "urn:gravitino-secret:memory:catalog:10:jdbc-url";
+    CatalogEntity entity =
+        CatalogEntity.builder()
+            .withId(10L)
+            .withName(id.name())
+            .withNamespace(id.namespace())
+            .withType(Catalog.Type.RELATIONAL)
+            .withProvider("jdbc-postgresql")
+            .withProperties(Map.of("jdbc-url", urn))
+            .withAuditInfo(AuditInfo.EMPTY)
+            .build();
+    var store = mock(EntityStore.class);
+    when(store.get(id, Entity.EntityType.CATALOG, CatalogEntity.class)).thenReturn(entity);
+    var secrets = mock(SecretManager.class);
+    ClassLoader serverLoader = Thread.currentThread().getContextClassLoader();
+    when(secrets.readSecret(SecretUrn.parse(urn)))
+        .thenAnswer(
+            call -> {
+              Assertions.assertSame(serverLoader, Thread.currentThread().getContextClassLoader());
+              return jdbcUrl;
+            });
+    Config config = new Config(false) {};
+    config.set(Configs.CATALOG_LOAD_ISOLATED, false);
+    var ids = new RandomIdGenerator();
+    try (var catalogManager = new CatalogManager(config, store, ids, secrets)) {
+      var dispatcher = new SecretPropertyOperationDispatcher(catalogManager, store, ids, secrets);
+      Assertions.assertEquals(
+          Map.of("jdbc-url", jdbcUrl), dispatcher.getSecrets(id, Entity.EntityType.CATALOG, false));
+    }
+  }
 
   @Test
   void testProposedConfigurationRejectsDatabaseMismatchBeforeInitialization() {

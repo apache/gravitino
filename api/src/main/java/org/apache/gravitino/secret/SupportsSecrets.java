@@ -30,8 +30,9 @@ import java.util.Map;
  * <p>Subject to these checks, returns:
  *
  * <ul>
- *   <li>Every secret-URN property value, resolved via the secret manager (including keys that may
- *       also be delivered via {@link org.apache.gravitino.credential.SupportsCredentials}).
+ *   <li>Authorized secret-URN properties, resolved via the secret manager (including keys that may
+ *       also be delivered via {@link org.apache.gravitino.credential.SupportsCredentials}). Table
+ *       properties support only inline recovery.
  *   <li>Stored plaintext for every property declared {@code hidden} but not {@code reserved} in
  *       entity metadata (no sensitive-name keyword gate), so shortening the server sensitive-key
  *       keyword list cannot leave a masked property without a recovery path. Reserved+hidden

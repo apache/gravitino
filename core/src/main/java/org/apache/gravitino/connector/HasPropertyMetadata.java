@@ -33,7 +33,8 @@ public interface HasPropertyMetadata {
   PropertiesMetadata tablePropertiesMetadata() throws UnsupportedOperationException;
 
   /**
-   * Returns the catalog property metadata.
+   * Returns the catalog property metadata. Implementations must expose these declarations before
+   * connector configuration or backend initialization so metadata-only requests can use them.
    *
    * @return The catalog property metadata.
    * @throws UnsupportedOperationException if the entity does not support catalog properties.

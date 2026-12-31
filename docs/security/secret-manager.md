@@ -41,7 +41,7 @@ Two maps mark a property as a secret. The same property key must not appear in b
 
 Send locator attributes, not a raw `urn:gravitino-secret:...` string. A binding plaintext must be non-blank and must not be the masked placeholder `******`. `credential-providers` cannot be a secret.
 
-Catalog, schema, and fileset create requests accept these maps. An alter request rotates a secret with `setSecretBinding` or `setSecretReference` inside `updates`. `getSecrets` can also return secrets for a metalake, table, topic, view, or model when those objects already store secret URNs or sensitive plaintext.
+Catalog, schema, and fileset create requests accept these maps. An alter request rotates a secret with `setSecretBinding` or `setSecretReference` inside `updates`. `getSecrets` can also return secrets for a metalake, topic, view, or model when those objects already store secret URNs or sensitive plaintext. Table writes accept inline properties and reject raw secret URNs. Table secret reads recover only eligible inline values.
 
 ## Create and Alter Requests
 
@@ -192,7 +192,7 @@ curl -X GET "http://localhost:8090/api/metalakes/example/objects/catalog/jdbc_ca
 
 Supported types are `metalake`, `catalog`, `schema`, `fileset`, `table`, `topic`, `view`, and `model`. The full name uses `.` between name parts, for example `jdbc_catalog.sales.orders` for a table.
 
-The map includes each authorized secret URN, resolved through its provider. The server filters out static credentials the caller cannot access before resolving their URNs. Inline plaintext uses two separate rules. A declared hidden property that is not reserved is included even when its name matches none of the sensitive keywords. Undeclared properties and properties declared only by the Lance storage prefix are included when their names match that keyword list. Reserved hidden properties and other declared non-hidden properties stay out of the map.
+For supported objects other than tables, the map includes each authorized secret URN, resolved through its provider. The server filters out static credentials the caller cannot access before resolving their URNs. Inline plaintext uses two separate rules. A declared hidden property that is not reserved is included even when its name matches none of the sensitive keywords. Undeclared properties and properties declared only by the Lance storage prefix are included when their names match that keyword list. Reserved hidden properties and other declared non-hidden properties stay out of the map.
 
 With authorization enabled, a caller who can load the object but lacks `USE_SECRETS` receives HTTP 200 and an empty map. Canonical static credential keys and sensitive-named `lance.storage.*` options stored in metadata also require `INCLUDE_CREDENTIAL_SECRETS`, or metalake ownership. Missing that privilege omits those keys. It does not return HTTP 403. The privilege table is in [Access Control](access-control.md#governance-and-administrative-privileges).
 

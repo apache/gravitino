@@ -195,23 +195,34 @@ public final class SecretPropertyUtils {
       @Nullable Map<String, String> rawProperties,
       @Nullable PropertiesMetadata metadata) {
     Preconditions.checkArgument(secretManager != null, "secretManager must not be null");
-    if (rawProperties == null || rawProperties.isEmpty()) {
-      return Map.of();
-    }
+    return resolveSecretProperties(secretManager, secretsForRecovery(rawProperties, metadata));
+  }
+
+  static Map<String, String> secretsForRecovery(
+      @Nullable Map<String, String> rawProperties, @Nullable PropertiesMetadata metadata) {
     Map<String, String> secrets = new HashMap<>();
-    for (Map.Entry<String, String> entry : rawProperties.entrySet()) {
-      String key = entry.getKey();
-      String value = entry.getValue();
-      if (key == null || value == null) {
-        continue;
-      }
-      if (isSecretProperty(key, value)) {
-        secrets.put(key, secretManager.readSecret(SecretUrn.parse(value)));
-      } else if (shouldRecoverSensitiveNamedSecret(key, metadata)) {
-        secrets.put(key, value);
+    if (rawProperties != null) {
+      for (Map.Entry<String, String> entry : rawProperties.entrySet()) {
+        String key = entry.getKey();
+        String value = entry.getValue();
+        if (key != null
+            && value != null
+            && (isSecretProperty(key, value) || shouldRecoverSensitiveNamedSecret(key, metadata))) {
+          secrets.put(key, value);
+        }
       }
     }
     return secrets;
+  }
+
+  static Map<String, String> resolveSecretProperties(
+      SecretManager secretManager, Map<String, String> selectedProperties) {
+    selectedProperties.replaceAll(
+        (key, value) ->
+            isSecretProperty(key, value)
+                ? secretManager.readSecret(SecretUrn.parse(value))
+                : value);
+    return selectedProperties;
   }
 
   /**
