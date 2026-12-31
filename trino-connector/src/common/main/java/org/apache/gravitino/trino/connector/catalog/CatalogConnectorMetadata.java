@@ -113,7 +113,10 @@ public class CatalogConnectorMetadata {
       // The client exposes a view catalog for every relational catalog, so it cannot tell whether
       // the server supports views. Trino asks for a view on every table lookup; skip providers
       // known to have none, or each lookup sends a request that the server can only reject.
-      if (!jdbcCatalog && !GLUE_PROVIDER.equals(provider)) {
+      if (jdbcCatalog || GLUE_PROVIDER.equals(provider)) {
+        LOG.debug(
+            "Skip view operations for catalog %s: provider %s has no views", catalogName, provider);
+      } else {
         try {
           vc = catalog.asViewCatalog();
         } catch (UnsupportedOperationException e) {
