@@ -25,6 +25,7 @@ import com.github.kagkarlsson.scheduler.task.TaskInstanceId;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -230,6 +231,44 @@ class TestCronJobClient extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testSnapshotExpiryAttachesToLaterCompatibleSparkConfBatch() {
+    DataSource dataSource = dataSource();
+    CronJobClient scheduler = scheduler(dataSource);
+    PolicyEntity shuffle11 =
+        expirePolicyWithSpark(9L, Map.of("spark.sql.shuffle.partitions", "11"));
+    PolicyEntity shuffle7 = expirePolicyWithSpark(10L, Map.of("spark.sql.shuffle.partitions", "7"));
+
+    Assertions.assertEquals(
+        1, scheduler.scheduleNow(shuffle11, List.of(candidate(21L, shuffle11)), 10));
+    Assertions.assertEquals(
+        1, scheduler.scheduleNow(shuffle7, List.of(candidate(22L, shuffle7)), 10));
+    Assertions.assertEquals(
+        0, scheduler.scheduleNow(shuffle7, List.of(candidate(23L, shuffle7)), 10));
+
+    SchedulerClient client = CronJobClient.schedulerClient(dataSource);
+    MaintenanceJobSpec first =
+        (MaintenanceJobSpec)
+            client
+                .getScheduledExecution(
+                    TaskInstanceId.of(
+                        MaintenanceSchedulerPools.CRON_JOB,
+                        MaintenanceTaskIds.forCronBatch(0L, 9L)))
+                .get()
+                .getData();
+    MaintenanceJobSpec second =
+        (MaintenanceJobSpec)
+            client
+                .getScheduledExecution(
+                    TaskInstanceId.of(
+                        MaintenanceSchedulerPools.CRON_JOB,
+                        MaintenanceTaskIds.forCronBatch(0L, 10L)))
+                .get()
+                .getData();
+    Assertions.assertEquals(List.of(21L), first.tableIds());
+    Assertions.assertEquals(List.of(22L, 23L), second.tableIds());
+  }
+
+  @TestTemplate
   void testSnapshotExpiryDoesNotMergeDifferentCatalogs() {
     DataSource dataSource = dataSource();
     CronJobClient scheduler = scheduler(dataSource);
@@ -301,8 +340,26 @@ class TestCronJobClient extends TestJDBCBackend {
         1,
         scheduler.scheduleNow(policy, List.of(candidate(10L, policy), candidate(11L, policy)), 10));
 
-    Assertions.assertTrue(scheduler.isTableAlreadyQueued(10L, 9L));
-    Assertions.assertFalse(scheduler.isTableAlreadyQueued(12L, 9L));
+    Assertions.assertTrue(
+        scheduler.isTableAlreadyQueued(
+            10L, 9L, Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION.policyType()));
+    Assertions.assertFalse(
+        scheduler.isTableAlreadyQueued(
+            12L, 9L, Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION.policyType()));
+  }
+
+  @TestTemplate
+  void testIsTableAlreadyQueuedSeesSameTypeUnderNewPolicyId() {
+    DataSource dataSource = dataSource();
+    CronJobClient scheduler = scheduler(dataSource);
+    PolicyEntity first = compactionPolicy(9L);
+    PolicyEntity second = compactionPolicy(10L);
+    Assertions.assertEquals(1, scheduler.scheduleNow(first, List.of(candidate(99L, first)), 1));
+
+    Assertions.assertTrue(
+        scheduler.isTableAlreadyQueued(
+            99L, 10L, Policy.BuiltInType.ICEBERG_COMPACTION.policyType()));
+    Assertions.assertEquals(0, scheduler.scheduleNow(second, List.of(candidate(99L, second)), 1));
   }
 
   @TestTemplate
@@ -442,6 +499,26 @@ class TestCronJobClient extends TestJDBCBackend {
                     "warehouse_location",
                     "iceberg"),
                 Map.of()))
+        .withAuditInfo(
+            AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
+        .build();
+  }
+
+  private static PolicyEntity expirePolicyWithSpark(long id, Map<String, String> extraJobOptions) {
+    Map<String, String> jobOptions = new LinkedHashMap<>();
+    jobOptions.put("catalog_type", "rest");
+    jobOptions.put("catalog_uri", "http://localhost:9001/iceberg");
+    jobOptions.put("warehouse_location", "iceberg");
+    jobOptions.putAll(extraJobOptions);
+    return PolicyEntity.builder()
+        .withId(id)
+        .withName("e-" + id)
+        .withNamespace(NamespaceUtil.ofPolicy("ml"))
+        .withPolicyType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
+        .withEnabled(true)
+        .withContent(
+            PolicyContents.icebergSnapshotExpiration(
+                null, null, null, null, null, null, null, jobOptions, Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
         .build();

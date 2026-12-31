@@ -430,10 +430,18 @@ public class TableMetaService {
       return false;
     }
 
-    // Delete the table row first and only if it still has the version we read. A stale drop stops
-    // there, before it can remove columns, tags, policies, or any other related data.
-    SessionUtils.doMultipleWithCommit(
-        () -> deleteTableWithVersion(identifier, tablePO), () -> deleteTableDependents(tablePO));
+    // Hold a shared lock on the parent schema so concurrent cascade schema/catalog drops serialize
+    // on schema_meta before touching table_meta, preventing MySQL primary-key vs secondary-index
+    // lock-inversion deadlocks. Delete the table row first and only if it still has the version we
+    // read so a stale drop stops before removing columns, tags, policies, or other dependents.
+    SchemaMetaService.getInstance()
+        .doWithSchemaWriteLock(
+            identifier,
+            tablePO.getSchemaId(),
+            tablePO.getCatalogId(),
+            tablePO.getMetalakeId(),
+            () -> deleteTableWithVersion(identifier, tablePO),
+            () -> deleteTableDependents(tablePO));
 
     return true;
   }

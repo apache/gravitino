@@ -49,8 +49,20 @@ are set, they must be equal. `builtin-iceberg-rewrite-data-files` and
 `target-file-size-bytes`, `min-file-size-bytes`, and `max-file-size-bytes` from that bag when
 computing `custom-data-file-mse` and the rewrite-eligible file metrics.
 
+Save rejects rewrite options that Iceberg would refuse on every run. `delete-ratio-threshold` must
+be greater than `0` and at most `1`. File sizes must satisfy `min < target < max`, where omitted
+`min-file-size-bytes` and `max-file-size-bytes` use Iceberg's 75% and 180% defaults of
+`targetFileSizeBytes`. To set a `min-file-size-bytes` or `max-file-size-bytes` that does not fit the
+default 128 MiB target, set `targetFileSizeBytes` as well.
+
 `rewriteStrategy` and `sortOrder` are **not** part of `rewriteOptions`. Iceberg treats them as procedure
 parameters separate from the `options` map.
+
+Typed compaction fields and the procedure names `strategy`, `sort_order`, `options`, and
+`where_clause` belong on content, not in `jobOptions` or `updaterOptions`. Nested
+`rewriteOptions` keys such as `delete-file-threshold` are Iceberg rewrite options and are not
+reserved option-bag keys. See [Table Maintenance Service](./table-maintenance-service/service.md)
+for `jobOptions` rules.
 
 ## Upgrade from Gravitino 2.0
 

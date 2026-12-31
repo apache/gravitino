@@ -18,10 +18,36 @@
  */
 package org.apache.gravitino.catalog.jdbc.operation;
 
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import javax.annotation.Nullable;
+import org.apache.gravitino.exceptions.NoSuchTableException;
 
 /** Table operations for catalogs using MySQL-compatible JDBC column metadata. */
 public abstract class MysqlCompatibleTableOperations extends JdbcTableOperations {
+
+  /** Only allow purge for native tables. StarRocks also reports external tables as BASE TABLE. */
+  protected static void requireNativeTable(Connection connection, String tableName, String engine)
+      throws SQLException {
+    String sql =
+        "SELECT TABLE_TYPE, ENGINE FROM information_schema.tables "
+            + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?";
+    try (PreparedStatement query = connection.prepareStatement(sql)) {
+      query.setString(1, tableName);
+      try (ResultSet rows = query.executeQuery()) {
+        if (!rows.next()) {
+          throw new NoSuchTableException("Table %s does not exist.", tableName);
+        }
+        if (!"BASE TABLE".equalsIgnoreCase(rows.getString("TABLE_TYPE"))
+            || !engine.equalsIgnoreCase(rows.getString("ENGINE"))
+            || rows.next()) {
+          throw new UnsupportedOperationException("Cannot purge non-native table " + tableName);
+        }
+      }
+    }
+  }
 
   @Override
   protected boolean isGeneratedColumn(@Nullable String columnDef) {

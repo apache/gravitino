@@ -1087,10 +1087,17 @@ public class TestPostgreSqlTableOperations extends TestPostgreSql {
         JdbcConnectorUtils.executeUpdate(
             connection,
             "CREATE VIEW partition_listing.event_view AS SELECT * FROM partition_listing.events");
+        JdbcConnectorUtils.executeUpdate(
+            connection,
+            "CREATE MATERIALIZED VIEW partition_listing.event_mv AS SELECT * FROM partition_listing.events");
         List<String> names = TABLE_OPERATIONS.listTables(schema);
         Assertions.assertEquals(2, names.size());
         Assertions.assertTrue(names.containsAll(List.of("events", "events_1")), names.toString());
         Assertions.assertNotNull(TABLE_OPERATIONS.load(schema, "events"));
+        Assertions.assertThrows(
+            NoSuchTableException.class, () -> TABLE_OPERATIONS.load(schema, "event_view"));
+        Assertions.assertThrows(
+            NoSuchTableException.class, () -> TABLE_OPERATIONS.load(schema, "event_mv"));
       } finally {
         JdbcConnectorUtils.executeUpdate(connection, "DROP SCHEMA " + schema + " CASCADE");
       }

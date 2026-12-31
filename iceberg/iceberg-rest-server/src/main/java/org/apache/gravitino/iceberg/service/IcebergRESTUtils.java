@@ -49,6 +49,7 @@ import javax.ws.rs.core.Response;
 import javax.ws.rs.core.Response.Status;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
 import org.apache.gravitino.credential.Credential;
 import org.apache.gravitino.credential.CredentialPropertyUtils;
 import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerContext;
@@ -636,8 +637,23 @@ public class IcebergRESTUtils {
   }
 
   public static String getCatalogName(String rawPrefix) {
-    String catalogName = normalizePrefix(rawPrefix);
-    if (StringUtils.isBlank(catalogName)) {
+    return resolveCatalogName(normalizePrefix(rawPrefix));
+  }
+
+  /**
+   * Resolves the catalog name sent by a client to the catalog the request runs on.
+   *
+   * <p>A blank name and the {@link IcebergConstants#ICEBERG_REST_DEFAULT_CATALOG} alias both mean
+   * the configured default catalog. Authorization and execution must resolve the name in the same
+   * way; otherwise privileges on a catalog that is literally named like the alias would be applied
+   * to the configured default catalog.
+   *
+   * @param catalogName the catalog name from the request, without a trailing slash
+   * @return the name of the catalog to authorize against and to operate on
+   */
+  public static String resolveCatalogName(@Nullable String catalogName) {
+    if (StringUtils.isBlank(catalogName)
+        || IcebergConstants.ICEBERG_REST_DEFAULT_CATALOG.equals(catalogName)) {
       return IcebergRESTServerContext.getInstance().defaultCatalogName();
     }
     return catalogName;
