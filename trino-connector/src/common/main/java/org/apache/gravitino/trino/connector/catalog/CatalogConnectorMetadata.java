@@ -74,6 +74,7 @@ public class CatalogConnectorMetadata {
 
   private static final String CATALOG_DOES_NOT_EXIST_MSG = "Catalog does not exist";
   private static final String SCHEMA_DOES_NOT_EXIST_MSG = "Schema does not exist";
+  private static final String GLUE_PROVIDER = "glue";
 
   private final String catalogName;
   private final boolean singleMetalakeMode;
@@ -109,10 +110,15 @@ public class CatalogConnectorMetadata {
       }
       this.functionCatalog = fc;
       ViewCatalog vc = null;
-      try {
-        vc = catalog.asViewCatalog();
-      } catch (UnsupportedOperationException e) {
-        LOG.debug("Catalog %s does not support view operations", catalogName);
+      // The client exposes a view catalog for every relational catalog, so it cannot tell whether
+      // the server supports views. Trino asks for a view on every table lookup; skip providers
+      // known to have none, or each lookup sends a request that the server can only reject.
+      if (!jdbcCatalog && !GLUE_PROVIDER.equals(provider)) {
+        try {
+          vc = catalog.asViewCatalog();
+        } catch (UnsupportedOperationException e) {
+          LOG.debug("Catalog %s does not support view operations", catalogName);
+        }
       }
       this.viewCatalog = vc;
     } catch (NoSuchCatalogException e) {
@@ -253,8 +259,9 @@ public class CatalogConnectorMetadata {
     try {
       return viewCatalog.viewExists(NameIdentifier.of(schemaName, viewName));
     } catch (UnsupportedOperationException | NoSuchSchemaException e) {
-      // The client exposes a view catalog for every relational catalog, so a catalog without view
-      // support (for example JDBC) only reports it when called. A missing schema has no views.
+      // The client exposes a view catalog for every relational catalog, so one without view
+      // support that the constructor did not skip only reports it when called. A missing schema has
+      // no views.
       return false;
     } catch (RuntimeException e) {
       throw GravitinoErrorCode.toTrinoException(e);
