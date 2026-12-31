@@ -48,8 +48,9 @@ import org.apache.gravitino.server.authorization.annotations.AuthorizationMetada
  * Spark callbacks for before/after snapshot metrics and soft-slot finish on an in-flight
  * maintenance action.
  *
- * <p>Continue / stop stays in the job. Soft-slot release is via {@code finish=true} query param on
- * metrics, or {@code POST .../finish} when no metrics are written.
+ * <p>Soft-slot release is via {@code finish=true} query param on metrics, or {@code POST
+ * .../finish} when no metrics are written. Metrics and finish are refused once the bound job is
+ * {@code CANCELLING}, {@code CANCELLED}, or {@code FAILED}.
  */
 @Path("metalakes/{metalake}/maintenance/actions")
 @Consumes({

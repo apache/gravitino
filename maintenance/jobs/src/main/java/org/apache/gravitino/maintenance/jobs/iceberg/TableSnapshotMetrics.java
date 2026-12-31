@@ -20,6 +20,7 @@ package org.apache.gravitino.maintenance.jobs.iceberg;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import java.util.Map;
+import javax.annotation.Nullable;
 import org.apache.gravitino.json.JsonUtils;
 
 /**
@@ -28,31 +29,32 @@ import org.apache.gravitino.json.JsonUtils;
  */
 public final class TableSnapshotMetrics {
 
-  private final long snapshotId;
+  @Nullable private final Long snapshotId;
   private final String metricsJson;
 
   /**
-   * @param snapshotId Iceberg snapshot id for this sample ({@code -1} when HEAD is empty)
+   * @param snapshotId Iceberg snapshot id for this sample, or {@code null} when HEAD is empty
    * @param metricsJson metrics payload JSON
    */
-  public TableSnapshotMetrics(long snapshotId, String metricsJson) {
+  public TableSnapshotMetrics(@Nullable Long snapshotId, String metricsJson) {
     this.snapshotId = snapshotId;
     this.metricsJson = metricsJson;
   }
 
   /**
-   * @param snapshotId Iceberg snapshot id for this sample ({@code -1} when HEAD is empty)
+   * @param snapshotId Iceberg snapshot id for this sample, or {@code null} when HEAD is empty
    * @param metrics metrics payload
    * @return sample with metrics serialized to JSON
    */
-  public static TableSnapshotMetrics of(long snapshotId, Map<String, Object> metrics) {
+  public static TableSnapshotMetrics of(@Nullable Long snapshotId, Map<String, Object> metrics) {
     return new TableSnapshotMetrics(snapshotId, toJson(metrics));
   }
 
   /**
-   * @return Iceberg snapshot id for this sample
+   * @return Iceberg snapshot id for this sample, or {@code null} when HEAD is empty
    */
-  public long snapshotId() {
+  @Nullable
+  public Long snapshotId() {
     return snapshotId;
   }
 

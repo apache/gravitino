@@ -107,6 +107,10 @@ public class CronJobPlanner {
       int scheduled = 0;
       int limit = Math.min(candidates.size(), Math.max(1, expandBatchCapacity));
       for (TableCandidate candidate : candidates.subList(0, limit)) {
+        if (isTableAlreadyQueued(
+            client, candidate.tableId(), policy.id(), policy.policyType().policyType())) {
+          continue;
+        }
         Optional<MaintenanceJobSpec> spec = buildSpec(List.of(candidate));
         if (spec.isEmpty()) {
           continue;
@@ -122,7 +126,8 @@ public class CronJobPlanner {
     int batchCapacity = SNAPSHOT_EXPIRY_BATCH_CAPACITY;
     List<TableCandidate> toSchedule = new ArrayList<>();
     for (TableCandidate candidate : candidates) {
-      if (isTableAlreadyQueued(client, candidate.tableId(), policy.id())) {
+      if (isTableAlreadyQueued(
+          client, candidate.tableId(), policy.id(), policy.policyType().policyType())) {
         continue;
       }
       toSchedule.add(candidate);
@@ -616,15 +621,19 @@ public class CronJobPlanner {
 
   /**
    * True when the table should not be scheduled again: a {@code table:} row already exists for this
-   * policy, any queued snapshot-expiry cron-job (any policy) already covers the table, or a
-   * non-expire {@code batch:} for this policy already includes the table.
+   * policy, any queued snapshot-expiry cron-job (any policy) already covers the table, a non-expire
+   * {@code batch:} for this policy already includes the table, or a queued job of the same policy
+   * type already covers the table under a different policy id.
    *
    * @param client cron-job scheduler client
    * @param tableId table entity id
    * @param policyId policy entity id
+   * @param policyType policy type being scheduled
    * @return true when a queued cron-job already covers the table
    */
-  public boolean isTableAlreadyQueued(SchedulerClient client, long tableId, long policyId) {
+  public boolean isTableAlreadyQueued(
+      SchedulerClient client, long tableId, long policyId, String policyType) {
+    Preconditions.checkArgument(policyType != null && !policyType.isBlank(), "policyType");
     if (client
         .getScheduledExecution(
             TaskInstanceId.of(
@@ -641,13 +650,20 @@ public class CronJobPlanner {
     for (ScheduledExecution<MaintenanceJobSpec> execution :
         client.getScheduledExecutionsForTask(
             MaintenanceSchedulerPools.CRON_JOB, MaintenanceJobSpec.class)) {
+      MaintenanceJobSpec data = execution.getData();
+      if (data != null && data.isValid()) {
+        for (Task task : data.getTasks()) {
+          if (task.getTableId() == tableId && policyType.equals(task.getPolicyType())) {
+            return true;
+          }
+        }
+      }
       Optional<long[]> parsed =
           MaintenanceTaskIds.parseCronBatch(execution.getTaskInstance().getId());
       // [batchId, policyId]
       if (parsed.isEmpty() || parsed.get()[1] != policyId) {
         continue;
       }
-      MaintenanceJobSpec data = execution.getData();
       if (data != null
           && data.isValid()
           && !data.isSnapshotExpiration()

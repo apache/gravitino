@@ -146,7 +146,8 @@ public class TableMaintenanceRESTFeature implements Feature {
           MaintenanceActionManager.getInstance(),
           TableMaintenanceActionMetaService.getInstance(),
           tableEnumerator,
-          policyMetaService);
+          policyMetaService,
+          env.internalTableDispatcher());
     } catch (RuntimeException e) {
       unregisterLifecycleHook();
       SCHEDULER_POOLS.set(null);

@@ -24,15 +24,18 @@ import com.google.common.base.Preconditions;
 import java.sql.SQLIntegrityConstraintViolationException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
 import org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper;
 import org.apache.gravitino.maintenance.storage.po.TableMaintenanceActionPO;
@@ -102,8 +105,8 @@ public class TableMaintenanceActionMetaService {
             SessionUtils.doWithCommit(
                 TableMaintenanceActionMapper.class,
                 mapper -> {
-                  mapper.reclaimTerminalJobAction(tableId, policyId, claimTimeoutMs);
-                  mapper.reclaimExpiredUnbound(tableId, policyId, claimTimeoutMs);
+                  mapper.reclaimTerminalJobAction(tableId, policyType.trim(), claimTimeoutMs);
+                  mapper.reclaimExpiredUnbound(tableId, policyType.trim(), claimTimeoutMs);
                 });
             return null;
           });
@@ -118,7 +121,9 @@ public class TableMaintenanceActionMetaService {
     TableMaintenanceActionPO live =
         SessionUtils.getWithoutCommit(
             TableMaintenanceActionMapper.class,
-            mapper -> mapper.selectLiveUnboundByTableAndPolicy(tableId, policyId, claimTimeoutMs));
+            mapper ->
+                mapper.selectLiveUnboundByTableAndPolicyType(
+                    tableId, policyType.trim(), claimTimeoutMs));
     if (live != null) {
       return Optional.empty();
     }
@@ -195,10 +200,11 @@ public class TableMaintenanceActionMetaService {
     List<TableMaintenanceActionPO> actions = new ArrayList<>(policyTypes.size());
     for (Map.Entry<Long, String> entry : policyTypes.entrySet()) {
       long policyId = entry.getKey();
-      mapper.reclaimTerminalJobAction(tableId, policyId, claimTimeoutMs);
-      mapper.reclaimExpiredUnbound(tableId, policyId, claimTimeoutMs);
+      String policyType = entry.getValue();
+      mapper.reclaimTerminalJobAction(tableId, policyType, claimTimeoutMs);
+      mapper.reclaimExpiredUnbound(tableId, policyType, claimTimeoutMs);
       TableMaintenanceActionPO live =
-          mapper.selectLiveUnboundByTableAndPolicy(tableId, policyId, claimTimeoutMs);
+          mapper.selectLiveUnboundByTableAndPolicyType(tableId, policyType, claimTimeoutMs);
       if (live != null) {
         throw new SoftSlotBusyException();
       }
@@ -223,13 +229,17 @@ public class TableMaintenanceActionMetaService {
     Preconditions.checkArgument(
         policyTypes != null && !policyTypes.isEmpty(), "policyTypes must not be empty");
     Map<Long, String> normalized = new LinkedHashMap<>();
+    Set<String> seenTypes = new HashSet<>();
     for (Map.Entry<Long, String> entry : policyTypes.entrySet()) {
       Long policyId = entry.getKey();
       String policyType = entry.getValue();
       Preconditions.checkArgument(policyId != null, "policyId must not be null");
       Preconditions.checkArgument(
           StringUtils.isNotBlank(policyType), "policyType must not be blank");
-      normalized.put(policyId, policyType.trim());
+      String trimmed = policyType.trim();
+      Preconditions.checkArgument(
+          seenTypes.add(trimmed), "policyTypes must not contain duplicate type %s", trimmed);
+      normalized.put(policyId, trimmed);
     }
     return normalized;
   }
@@ -394,10 +404,26 @@ public class TableMaintenanceActionMetaService {
   }
 
   /**
+   * Returns the open bound action only while its job can still accept metrics and finish writes.
+   *
+   * @param actionId action row id
+   * @return the writable action row, or null
+   */
+  @Nullable
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "getWritableBoundTableMaintenanceAction")
+  public TableMaintenanceActionPO getWritableBoundAction(long actionId) {
+    return SessionUtils.getWithoutCommit(
+        TableMaintenanceActionMapper.class, mapper -> mapper.selectWritableBoundAction(actionId));
+  }
+
+  /**
    * Records the S0 metrics row id for a bound in-flight action.
    *
-   * <p>Requires {@code job_id IS NOT NULL} and {@code finished_at = 0}. Safe to retry with the same
-   * {@code beforeMetricsId}. A different metrics id on an already-set row fails.
+   * <p>Requires {@code job_id IS NOT NULL}, {@code finished_at = 0}, and a job that still accepts
+   * callback writes. Safe to retry with the same {@code beforeMetricsId}. A different metrics id on
+   * an already-set row fails.
    *
    * @param actionId action row id
    * @param beforeMetricsId {@code table_snapshot_metrics.metrics_id} for S0
@@ -414,6 +440,14 @@ public class TableMaintenanceActionMetaService {
       return;
     }
     TableMaintenanceActionPO current = getById(actionId);
+    if (current != null
+        && current.beforeMetricsId() != null
+        && current.beforeMetricsId() == beforeMetricsId
+        && current.finishedAt() != null
+        && current.finishedAt() == 0L) {
+      return;
+    }
+    refuseIfJobNoLongerAcceptsWrites(actionId, current);
     Preconditions.checkState(
         current != null
             && current.jobId() != null
@@ -449,6 +483,14 @@ public class TableMaintenanceActionMetaService {
       return;
     }
     TableMaintenanceActionPO current = getById(actionId);
+    if (current != null
+        && current.afterMetricsId() != null
+        && current.afterMetricsId() == afterMetricsId
+        && current.finishedAt() != null
+        && current.finishedAt() == 0L) {
+      return;
+    }
+    refuseIfJobNoLongerAcceptsWrites(actionId, current);
     Preconditions.checkState(
         current != null
             && current.jobId() != null
@@ -467,13 +509,15 @@ public class TableMaintenanceActionMetaService {
    * Marks one bound in-flight action finished by {@code action_id}, setting {@code finished_at} to
    * the database clock.
    *
-   * <p>{@code UNIQUE(table_id, policy_id, finished_at)} exists so {@code finished_at = 0} is a
-   * single soft slot per pair (like {@code deleted_at}). The same index also rejects two completed
-   * rows of one pair with the same millisecond, so a collision is retried a few times before the
-   * error is raised.
+   * <p>{@code UNIQUE(table_id, policy_id, finished_at)} and {@code UNIQUE(table_id, policy_type,
+   * finished_at)} exist so {@code finished_at = 0} is a single soft slot per table and type (like
+   * {@code deleted_at}). Those indexes also reject two completed rows of one pair with the same
+   * millisecond, so a collision is retried a few times before the error is raised.
    *
    * <p>Does not write metrics pointers; call {@link #recordBeforeMetrics} / {@link
    * #recordAfterMetrics} separately when sampling. Safe to retry when the row is already finished.
+   * Refuses a new finish while the bound job is {@code CANCELLING}, {@code CANCELLED}, or {@code
+   * FAILED}.
    *
    * @param actionId action row id
    */
@@ -490,11 +534,29 @@ public class TableMaintenanceActionMetaService {
       return;
     }
     TableMaintenanceActionPO current = getById(actionId);
+    if (current != null && current.finishedAt() != null && current.finishedAt() > 0L) {
+      return;
+    }
+    refuseIfJobNoLongerAcceptsWrites(actionId, current);
     Preconditions.checkState(
         current != null && current.finishedAt() != null && current.finishedAt() > 0L,
         "expected finished action for action_id=%s, updated=%s",
         actionId,
         updated);
+  }
+
+  private void refuseIfJobNoLongerAcceptsWrites(
+      long actionId, @Nullable TableMaintenanceActionPO current) {
+    if (current != null
+        && current.jobId() != null
+        && current.finishedAt() != null
+        && current.finishedAt() == 0L
+        && getWritableBoundAction(actionId) == null) {
+      throw new NoSuchEntityException(
+          "maintenance action action_id=%s cannot accept writes while its job is CANCELLING,"
+              + " CANCELLED, or FAILED",
+          actionId);
+    }
   }
 
   /**
@@ -564,25 +626,28 @@ public class TableMaintenanceActionMetaService {
   }
 
   /**
-   * Whether an open row is bound to a Gravitino job that has not reached a terminal state. A row
-   * whose job is {@code CANCELLED}, {@code FAILED} or {@code SUCCEEDED} can no longer be closed by
-   * the Spark finish callback, so it does not hold the soft slot; the next acquire closes it. This
-   * is a pure read.
+   * Whether an open row is bound to a Gravitino job that still occupies the soft slot. A {@code
+   * CANCELLED} or {@code FAILED} job does not occupy. A {@code SUCCEEDED} job that did not close
+   * its row occupies until {@code claimTimeoutMs} after finish. The next acquire closes a stale
+   * row. This is a pure read.
    *
    * @param tableId table entity id
-   * @param policyId policy entity id
-   * @param claimTimeoutMs grace period after the job's terminal state before its slot is released
-   * @return true when a bound row still waits on a live job or on that grace period
+   * @param policyType policy type that holds the soft slot
+   * @param claimTimeoutMs grace period after a {@code SUCCEEDED} job before its slot is released
+   * @return true when a bound row still waits on a live job or on the succeeded-job grace period
    */
   @Monitored(
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "hasActiveBoundTableMaintenanceAction")
-  public boolean hasActiveBoundAction(long tableId, long policyId, long claimTimeoutMs) {
+  public boolean hasActiveBoundAction(long tableId, String policyType, long claimTimeoutMs) {
     Preconditions.checkArgument(claimTimeoutMs > 0, "claimTimeoutMs must be positive");
+    Preconditions.checkArgument(StringUtils.isNotBlank(policyType), "policyType must not be blank");
     TableMaintenanceActionPO active =
         SessionUtils.getWithoutCommit(
             TableMaintenanceActionMapper.class,
-            mapper -> mapper.selectActiveBoundByTableAndPolicy(tableId, policyId, claimTimeoutMs));
+            mapper ->
+                mapper.selectActiveBoundByTableAndPolicyType(
+                    tableId, policyType.trim(), claimTimeoutMs));
     return active != null;
   }
 
@@ -593,19 +658,22 @@ public class TableMaintenanceActionMetaService {
    * acquire/reclaim already use DB time, and JVM skew would disagree with that lease.
    *
    * @param tableId table entity id
-   * @param policyId policy entity id
+   * @param policyType policy type that holds the soft slot
    * @param claimTimeoutMs unbound claim TTL
    * @return true when a live unbound claim holds the soft slot
    */
   @Monitored(
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "hasLiveUnboundTableMaintenanceAction")
-  public boolean hasLiveUnboundClaim(long tableId, long policyId, long claimTimeoutMs) {
+  public boolean hasLiveUnboundClaim(long tableId, String policyType, long claimTimeoutMs) {
     Preconditions.checkArgument(claimTimeoutMs > 0, "claimTimeoutMs must be positive");
+    Preconditions.checkArgument(StringUtils.isNotBlank(policyType), "policyType must not be blank");
     TableMaintenanceActionPO live =
         SessionUtils.getWithoutCommit(
             TableMaintenanceActionMapper.class,
-            mapper -> mapper.selectLiveUnboundByTableAndPolicy(tableId, policyId, claimTimeoutMs));
+            mapper ->
+                mapper.selectLiveUnboundByTableAndPolicyType(
+                    tableId, policyType.trim(), claimTimeoutMs));
     return live != null;
   }
 

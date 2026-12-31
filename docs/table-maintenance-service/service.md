@@ -143,8 +143,9 @@ The cron path is what `timeTrigger` does after it is due.
 1. The expand pool wakes on the policy cron.
 2. It lists schemas and tables from the catalog. A missing Gravitino schema or table is imported by `loadSchema` or `loadTable`.
 3. It drops tables that lost the nearest-policy check or that are already in flight.
-4. It inserts one cron-job per remaining table. The cron pool submits one `builtin-iceberg-maintenance-task` Spark job for that row.
-5. The job calls the maintenance REST callbacks below.
+4. It inserts one cron-job per remaining table. Before submit, the cron pool loads each table. Compaction, rewrite manifests, and snapshot expiry whose `current-snapshot-id` is `none` are dropped (nothing to do). If no tasks remain, Spark is not started.
+5. Otherwise the cron pool submits one `builtin-iceberg-maintenance-task` Spark job for the remaining tasks.
+6. The job calls the maintenance REST callbacks below. The Spark job rechecks HEAD before the Iceberg procedure and skips the same types if the table still has no current snapshot. After the procedure starts, a missing snapshot fails the task.
 
 TMS fills `action_ids` when it builds the job. Do not put `action_ids` in policy `jobOptions`.
 
@@ -164,6 +165,8 @@ These endpoints are for the Spark job, not for operators. Schemas are in the [ma
 | Before-maintenance metrics  | `POST /api/metalakes/{metalake}/maintenance/actions/{actionId}/metrics/before` |
 | After-maintenance metrics   | `POST /api/metalakes/{metalake}/maintenance/actions/{actionId}/metrics/after`  |
 | Finish and release the slot | `POST /api/metalakes/{metalake}/maintenance/actions/{actionId}/finish`         |
+
+When the bound job is `CANCELLING`, `CANCELLED`, or `FAILED`, metrics and finish callbacks return 404. The Spark job treats that 404 as a stop signal, skips remaining steps, and does not finish the soft slot. `SUCCEEDED` still accepts writes during the occupancy grace period. `CANCELLED` and `FAILED` release occupancy immediately; `CANCELLING` still occupies the table slot for that policy type. Occupancy follows the table and policy type, so replacing the effective policy does not start a second job of the same type while the first is still open. An in-flight Iceberg `CALL` cannot be interrupted.
 
 ### Validation before and after metrics
 
@@ -263,7 +266,7 @@ Without the listener, time triggers still run. Commit-triggered maintenance does
 2. TMS loads the nearest policies with `commitTrigger` set to `true`, in order: compaction, manifest rewrite, then snapshot expiry.
 3. A policy still inside `minIntervalMs` is dropped from the chain.
 4. If the effective `gravitinoAuth` or `ircAuth` bags disagree across the remaining policies, the chain is not submitted.
-5. Otherwise one chained `builtin-iceberg-maintenance-task` job runs every remaining policy. The job needs the same Spark catalog `type`, `uri`, and `warehouse` settings as the cron path.
+5. Otherwise TMS loads the table. Compaction, rewrite manifests, and snapshot expiry are dropped when `current-snapshot-id` is `none`. If no chain policy remains, Spark is not started. Remaining policies run in one chained `builtin-iceberg-maintenance-task` job. The job needs the same Spark catalog `type`, `uri`, and `warehouse` settings as the cron path. The Spark job rechecks HEAD before the Iceberg procedure if a write or expire races with this check.
 
 ## Related
 
