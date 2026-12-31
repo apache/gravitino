@@ -34,9 +34,9 @@ appears. Common uses:
 **1. Create the tag.** Tags are created from the tag list in the UI. A tag needs a name, and can
 also carry a comment and any properties you want to keep with it.
 
-**2. Attach it to an object.** Open the catalog, schema, or table you want to label and add the tag
-from its tag control. Only tags that already exist in the metalake are offered, so create the tag
-first and attach it second.
+**2. Attach it to an object.** Find the catalog, schema, or table you want to label in the list that
+contains it, and click **Associate Tag** in its **Tags** column. Only tags that already exist in the
+metalake are offered, so create the tag first and attach it second.
 
 **3. Label a single column.** A table's column list carries its own tag control on each row, so a
 tag can sit on one column without applying to the rest of the table.
@@ -67,8 +67,8 @@ a dot. Ten object types can carry a tag.
 A metalake cannot carry a tag, so there is no single attachment point that covers everything at
 once. To reach every object in a catalog, attach the tag to the catalog.
 
-The UI attaches tags on catalogs, schemas, tables, and columns. For the other types, use the
-REST API described at the end of this page.
+The UI attaches tags to every type in this table except views and functions. For those two, use the
+REST API or the Java and Python clients, described at the end of this page.
 
 ### Names, Properties, and Assignment Values
 
@@ -122,7 +122,8 @@ When you create a tag, you can choose one of three value constraints:
 Values are case-sensitive strings of up to 256 characters. The constraint cannot be changed after
 the tag is created. Tag properties and assignment values are separate: changing a property affects
 the tag everywhere, while changing an assignment value affects only that object. Assignment values
-are currently managed through the REST API or the Java and Python clients.
+can be set and removed in the [UI](#setting-assignment-values), through the REST API, or with the
+Java and Python clients.
 
 ### Inheritance
 
@@ -163,13 +164,31 @@ deleting one.
 
 ### Attaching and Detaching
 
-Tags attach from the object rather than from the tag, so open the catalog, schema, or table and use
-the tag control there. Inherited tags carry no remove control. Detaching removes the direct
-attachment only, so an object still shows a tag it inherits from an ancestor.
+Tags attach from the object rather than from the tag. Use **Associate Tag** in the **Tags** column of
+the list that contains the object: the catalog list for a catalog, the catalog or parent schema page
+for a schema, and the schema page for a table, fileset, topic, model, or semantic model. The object's
+own page shows its tags but does not edit them.
+
+To detach a tag, click the **X** on it. Inherited tags carry no remove control. Detaching removes the
+direct attachment only, so an object still shows a tag it inherits from an ancestor.
 
 Column tags are edited from the column list on the table page. A column shows its own tags plus
 everything it inherits from the table, schema, and catalog above it, which is usually most of what
 is listed.
+
+### Setting Assignment Values
+
+After you select a tag in **Associate Tag**, the next step depends on the tag's value constraint:
+
+| Constraint     | What to do                                                              |
+|----------------|-------------------------------------------------------------------------|
+| Any value      | Select **Assign without a value**, or enter a value and click elsewhere |
+| No value       | Click elsewhere to attach the tag                                       |
+| Allowed values | Select a value from the list and click elsewhere                        |
+
+A tag with a value is shown as `tag=value`, with one label per value. The **X** on a label removes
+only that value. Adding a different value replaces the existing one unless the tag has the property
+`multiValue=true`.
 
 ### Finding Where a Tag Is Used
 
@@ -186,6 +205,7 @@ tagged.
 | Privilege    | Grantable on              | What it allows                              |
 |--------------|---------------------------|---------------------------------------------|
 | `CREATE_TAG` | Metalake                  | Creating tags in the metalake               |
+| `VIEW_TAG`   | Metalake, or a single tag | Reading a tag                               |
 | `APPLY_TAG`  | Metalake, or a single tag | Reading a tag and attaching or detaching it |
 
 Altering and deleting a tag are reserved for the metalake owner and the tag owner.
@@ -196,8 +216,8 @@ user is allowed to read.
 ## Using the API
 
 Tags can be created, attached, and read over REST and through the Java and Python clients, which is
-also the only way to tag views, filesets, topics, models, and functions today. Endpoints, payload
-shapes, and worked examples are in [Manage Tags](./manage-tags-in-gravitino.md).
+also the only way to tag views and functions today. Endpoints, payload shapes, and worked examples
+are in [Manage Tags](./manage-tags-in-gravitino.md).
 
 [Domains](./domains.md) use explicit backing tags to derive business membership from these same
 assignments, including catalog/schema inheritance. See

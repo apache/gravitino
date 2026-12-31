@@ -381,10 +381,16 @@ class ModelVersionChange(ABC):
         """A model version change to update the aliases of the model version."""
 
         def __init__(self, aliases_to_add, aliases_to_remove):
-            self._aliases_to_add = set(aliases_to_add) if aliases_to_add else set()
-            self._aliases_to_remove = (
-                set(aliases_to_remove) if aliases_to_remove else set()
+            self._aliases_to_add = self._to_alias_set("aliases_to_add", aliases_to_add)
+            self._aliases_to_remove = self._to_alias_set(
+                "aliases_to_remove", aliases_to_remove
             )
+
+        @staticmethod
+        def _to_alias_set(name, aliases):
+            if isinstance(aliases, (str, bytes, bytearray)):
+                raise TypeError(f"{name} must be a list of strings")
+            return frozenset(aliases) if aliases else frozenset()
 
         def aliases_to_add(self):
             """Retrieves the aliases to add.

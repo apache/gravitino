@@ -60,6 +60,15 @@ public class IcebergOrphanFileRemovalContent extends AbstractExecutablePolicyCon
   /** Iceberg {@code prefix_listing} option key shared with the job adapter. */
   public static final String PREFIX_LISTING_KEY = "prefixListing";
 
+  /** Iceberg {@code remove_orphan_files} procedure parameter for file age. */
+  public static final String OLDER_THAN_PROCEDURE_KEY = "older_than";
+
+  /** Iceberg {@code remove_orphan_files} procedure parameter for preview mode. */
+  public static final String DRY_RUN_PROCEDURE_KEY = "dry_run";
+
+  /** Iceberg {@code remove_orphan_files} procedure parameter for prefix listing. */
+  public static final String PREFIX_LISTING_PROCEDURE_KEY = "prefix_listing";
+
   /** Maximum retention, approximately 100 years, to keep cleanup timestamps practical. */
   public static final long MAX_OLDER_THAN_DAYS = 36500;
 

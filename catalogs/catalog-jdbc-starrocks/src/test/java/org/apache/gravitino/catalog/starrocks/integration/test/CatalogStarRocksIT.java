@@ -28,6 +28,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import java.io.IOException;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Arrays;
@@ -319,6 +324,92 @@ public class CatalogStarRocksIT extends BaseIT {
         IllegalArgumentException.class,
         () -> schemas.createSchema(invalidInput, comment, properties));
     assertThrows(IllegalArgumentException.class, () -> schemas.dropSchema(invalidInput, false));
+  }
+
+  @Test
+  void testPurgeRejectsExternalTable() throws SQLException {
+    NameIdentifier ident = NameIdentifier.of(schemaName, tableName);
+    try (Connection connection =
+            DriverManager.getConnection(jdbcUrl + schemaName, StarRocksContainer.USER_NAME, "");
+        Statement statement = connection.createStatement()) {
+      statement.execute(
+          "CREATE TABLE purge_source (id int) DISTRIBUTED BY HASH(id) BUCKETS 1 "
+              + "PROPERTIES ('replication_num'='1')");
+      statement.execute(
+          "CREATE EXTERNAL TABLE `"
+              + tableName
+              + "` (id int) ENGINE=MYSQL "
+              + "PROPERTIES ('host'='127.0.0.1','port'='9030','user'='root','password'='',"
+              + "'database'='"
+              + schemaName
+              + "','table'='purge_source')");
+      assertThrows(
+          UnsupportedOperationException.class, () -> catalog.asTableCatalog().purgeTable(ident));
+      try (ResultSet result = statement.executeQuery("SHOW CREATE TABLE `" + tableName + "`")) {
+        assertTrue(result.next());
+        assertTrue(result.getString(2).startsWith("CREATE EXTERNAL TABLE"));
+      }
+    }
+  }
+
+  @Test
+  void testPurgeRejectsExternalOlapTable() throws SQLException {
+    NameIdentifier ident = NameIdentifier.of(schemaName, tableName);
+    try (Connection connection =
+            DriverManager.getConnection(jdbcUrl + schemaName, StarRocksContainer.USER_NAME, "");
+        Statement statement = connection.createStatement()) {
+      // StarRocks stores the remote table definition without requiring a live remote cluster.
+      statement.execute(
+          "CREATE EXTERNAL TABLE `"
+              + tableName
+              + "` (id int) ENGINE=OLAP "
+              + "PROPERTIES ('host'='127.0.0.1','port'='1','user'='root','password'='',"
+              + "'database'='remote_db','table'='remote_table')");
+      String show = "SHOW CREATE TABLE `" + tableName + "`";
+      String definition;
+      try (ResultSet result = statement.executeQuery(show)) {
+        assertTrue(result.next());
+        definition = result.getString(2);
+        assertTrue(definition.startsWith("CREATE EXTERNAL TABLE"));
+      }
+
+      assertThrows(
+          UnsupportedOperationException.class, () -> catalog.asTableCatalog().purgeTable(ident));
+      try (ResultSet result = statement.executeQuery(show)) {
+        assertTrue(result.next());
+        assertEquals(definition, result.getString(2));
+      }
+    }
+  }
+
+  @Test
+  void testPurgeTable() throws SQLException {
+    NameIdentifier ident = NameIdentifier.of(schemaName, tableName);
+    TableCatalog tables = catalog.asTableCatalog();
+    tables.createTable(
+        ident,
+        createColumns(),
+        table_comment,
+        createTableProperties(),
+        Transforms.EMPTY_TRANSFORM,
+        createDistribution(),
+        null,
+        null);
+    try (Connection connection =
+            DriverManager.getConnection(jdbcUrl + schemaName, StarRocksContainer.USER_NAME, "");
+        Statement statement = connection.createStatement()) {
+      String recover = "RECOVER TABLE `" + tableName + "`";
+      // Verify that ordinary drops are recoverable with this server configuration.
+      assertTrue(tables.dropTable(ident));
+      statement.execute(recover);
+      assertTrue(tables.tableExists(ident));
+
+      assertTrue(tables.purgeTable(ident));
+      assertFalse(tables.tableExists(ident));
+      SQLException missing = assertThrows(SQLException.class, () -> statement.execute(recover));
+      assertEquals(5502, missing.getErrorCode());
+      assertFalse(tables.purgeTable(ident));
+    }
   }
 
   @Test
