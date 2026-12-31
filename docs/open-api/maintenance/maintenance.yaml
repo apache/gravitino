@@ -34,7 +34,8 @@ paths:
         `table_snapshot_metrics` row and records `before_metrics_id` on the action keyed by
         `actionId` (injected at submit). `tableId` and `policyId` must match the soft-slot row.
         Optional query `finish=true` closes that soft slot (for example on snapshot drift / skip).
-        Continue / stop stays in the job. Soft-slot release without metrics uses POST .../finish.
+        Writes are refused with 404 when the bound job is `CANCELLING`, `CANCELLED`, or `FAILED`.
+        Soft-slot release without metrics uses POST .../finish.
       requestBody:
         required: true
         content:
@@ -72,7 +73,8 @@ paths:
         metrics. Use when the maintenance type does not sample metrics, or when metrics were
         already reported and only occupancy release remains. `tableId` and `policyId` must match
         the soft-slot row addressed by `actionId`. Iceberg snapshot ids live on the metrics rows,
-        not on this request.
+        not on this request. Finish is refused with 404 when the bound job is `CANCELLING`,
+        `CANCELLED`, or `FAILED`.
       requestBody:
         required: true
         content:
@@ -110,8 +112,9 @@ paths:
         Spark callback for an in-flight maintenance action at S1: inserts a
         `table_snapshot_metrics` row and records `after_metrics_id` on the action keyed by
         `actionId`. `tableId` and `policyId` must match the soft-slot row. Optional query
-        `finish=true` closes that soft slot. Continue / stop stays in the job. Soft-slot release
-        without metrics uses POST .../finish.
+        `finish=true` closes that soft slot. Writes are refused with 404 when the bound job is
+        `CANCELLING`, `CANCELLED`, or `FAILED`. Soft-slot release without metrics uses POST
+        .../finish.
       requestBody:
         required: true
         content:
