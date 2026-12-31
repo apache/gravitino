@@ -43,6 +43,7 @@ import org.apache.gravitino.auth.ActiveRoles;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.authorization.AuthorizationUtils;
 import org.apache.gravitino.exceptions.BadRequestException;
+import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.IllegalMetadataObjectException;
 import org.apache.gravitino.exceptions.IllegalNameIdentifierException;
@@ -52,6 +53,7 @@ import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.NoSuchViewException;
+import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.listener.api.event.server.AuthorizationDenialFailureEvent;
 import org.apache.gravitino.server.authorization.AuthorizationRequestScope;
 import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
@@ -264,6 +266,12 @@ public class GravitinoInterceptionService implements InterceptionService {
         return methodInvocation.proceed();
       } catch (NoSuchCatalogException ex) {
         return Utils.notFound(ex.getMessage(), ex);
+      } catch (ConnectionFailedException ex) {
+        LOG.warn("Backend connection failed during authorization", ex);
+        return Utils.connectionFailed(ex.getMessage(), ex);
+      } catch (ServiceUnavailableException ex) {
+        LOG.warn("Backend service unavailable during authorization", ex);
+        return Utils.serviceUnavailable(ex.getMessage(), ex);
       } catch (BadRequestException ex) {
         LOG.warn("Invalid authorization request", ex);
         return Utils.illegalArguments(ex.getMessage(), ex);

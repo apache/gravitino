@@ -20,7 +20,9 @@
 package org.apache.iceberg.memory;
 
 import com.google.common.base.Preconditions;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentMap;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.iceberg.common.cache.SupportsMetadataLocation;
@@ -60,6 +62,12 @@ public class MemoryCatalogWithMetadataLocationSupport extends InMemoryCatalog
   @Override
   public String metadataLocation(TableIdentifier tableIdentifier) {
     return tableStore.get(tableIdentifier);
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public Optional<Map<TableIdentifier, String>> allTableMetadataLocations() {
+    return Optional.of(new LinkedHashMap<>(tableStore));
   }
 
   private void overwriteMetadataLocation(

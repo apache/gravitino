@@ -156,6 +156,41 @@ public class JdbcCatalogWithMetadataLocationSupport extends ClosableJdbcCatalog
     }
   }
 
+  /** {@inheritDoc} */
+  @Override
+  public Optional<Map<TableIdentifier, String>> allTableMetadataLocations() {
+    String query =
+        "SELECT table_namespace, table_name, metadata_location FROM iceberg_tables"
+            + " WHERE catalog_name = ?"
+            + (jdbcSchemaVersion == SchemaVersion.V0
+                ? ""
+                : " AND (iceberg_type = 'TABLE' OR iceberg_type IS NULL)");
+    try {
+      return Optional.of(
+          jdbcConnections.run(
+              connection -> {
+                Map<TableIdentifier, String> rows = new LinkedHashMap<>();
+                try (PreparedStatement statement = connection.prepareStatement(query)) {
+                  statement.setString(1, jdbcCatalogName);
+                  try (ResultSet result = statement.executeQuery()) {
+                    while (result.next()) {
+                      rows.put(
+                          TableIdentifier.of(
+                              JdbcUtil.stringToNamespace(result.getString(1)), result.getString(2)),
+                          result.getString(3));
+                    }
+                  }
+                }
+                return rows;
+              }));
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new UncheckedInterruptedException(e, "Interrupted during metadata pointer lookup");
+    } catch (SQLException e) {
+      throw new UncheckedSQLException(e, "Failed to list metadata pointers");
+    }
+  }
+
   /**
    * Check if the JDBC catalog schema version supports view operations. View operations are
    * supported from V1 schema version onwards.

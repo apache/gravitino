@@ -39,6 +39,10 @@ public @interface AuthorizationRequest {
     RUN_JOB,
     LINEAGE,
     LOAD_TABLE,
+    /** Creates a table with location-overlap authorization when supported by the catalog. */
+    CREATE_TABLE,
+    /** Alters a table with location-overlap authorization when supported by the catalog. */
+    ALTER_TABLE,
     /** Loads a view with authorized existence probing. */
     LOAD_VIEW,
     CREATE_SCHEMA,

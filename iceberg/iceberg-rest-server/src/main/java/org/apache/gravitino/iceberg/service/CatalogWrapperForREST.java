@@ -38,7 +38,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.catalog.lakehouse.iceberg.IcebergConstants;
@@ -51,6 +50,7 @@ import org.apache.gravitino.credential.PathBasedCredentialContext;
 import org.apache.gravitino.iceberg.common.IcebergConfig;
 import org.apache.gravitino.iceberg.common.ops.IcebergCatalogWrapper;
 import org.apache.gravitino.iceberg.common.ops.RegisterTableRequestWithMetadata;
+import org.apache.gravitino.iceberg.common.utils.IcebergTableLocationResolver;
 import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerContext;
 import org.apache.gravitino.iceberg.service.cache.ScanPlanCache;
 import org.apache.gravitino.iceberg.service.cache.ScanPlanCacheKey;
@@ -67,7 +67,6 @@ import org.apache.iceberg.Scan;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.TableMetadata;
-import org.apache.iceberg.TableProperties;
 import org.apache.iceberg.TableScan;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
@@ -449,24 +448,18 @@ public class CatalogWrapperForREST extends IcebergCatalogWrapper {
   }
 
   private Credential getCredential(TableMetadata tableMetadata, CredentialPrivilege privilege) {
-    String[] path =
-        Stream.of(
-                tableMetadata.location(),
-                tableMetadata.property(TableProperties.WRITE_DATA_LOCATION, ""),
-                tableMetadata.property(TableProperties.WRITE_METADATA_LOCATION, ""))
-            .filter(StringUtils::isNotBlank)
-            .toArray(String[]::new);
+    List<String> locations = IcebergTableLocationResolver.extractStorageLocations(tableMetadata);
 
     PathBasedCredentialContext context =
         privilege == CredentialPrivilege.WRITE
             ? new PathBasedCredentialContext(
                 PrincipalUtils.getCurrentUserName(),
-                ImmutableSet.copyOf(path),
+                ImmutableSet.copyOf(locations),
                 Collections.emptySet())
             : new PathBasedCredentialContext(
                 PrincipalUtils.getCurrentUserName(),
                 Collections.emptySet(),
-                ImmutableSet.copyOf(path));
+                ImmutableSet.copyOf(locations));
     return catalogCredentialManager
         .getCredentialByPath(tableMetadata.location(), context)
         .orElseThrow(
