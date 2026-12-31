@@ -80,6 +80,11 @@ class TestCommitJobSpecFactory {
     Assertions.assertNotNull(tasksJson);
     Assertions.assertTrue(tasksJson.contains("system_iceberg_compaction"));
     Assertions.assertTrue(tasksJson.contains("system_iceberg_snapshot_expiration"));
+    Assertions.assertTrue(tasksJson.contains("\"options\""));
+    String compactionOptions = spec.getTasks().get(0).getParameters().get("options");
+    Assertions.assertNotNull(compactionOptions);
+    Assertions.assertFalse(compactionOptions.isBlank());
+    Assertions.assertFalse(spec.getTasks().get(1).getParameters().containsKey("options"));
     Assertions.assertTrue(tasksJson.contains("\"policy_id\":202"));
     Assertions.assertTrue(tasksJson.contains("\"policy_id\":303"));
     Assertions.assertTrue(tasksJson.contains("\"older_than\":\"" + olderThan + "\""));
@@ -95,19 +100,32 @@ class TestCommitJobSpecFactory {
   void testMergeSparkConfMaps() throws Exception {
     Map<String, String> into = new HashMap<>();
     into.put("spark.executor.memory", "4g");
-    into.put("shared", "first");
+    into.put("shared", "same");
     MaintenanceJobSpecFactory.mergeSparkConfMaps(
         into,
-        "{\"spark.executor.cores\":\"2\",\"shared\":\"later\",\"spark.driver.memory\":\"2g\"}");
+        "{\"spark.executor.cores\":\"2\",\"shared\":\"same\",\"spark.driver.memory\":\"2g\"}");
     Assertions.assertEquals("4g", into.get("spark.executor.memory"));
-    Assertions.assertEquals("first", into.get("shared"));
+    Assertions.assertEquals("same", into.get("shared"));
     Assertions.assertEquals("2", into.get("spark.executor.cores"));
     Assertions.assertEquals("2g", into.get("spark.driver.memory"));
 
     Map<String, String> empty = new HashMap<>();
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            MaintenanceJobSpecFactory.mergeSparkConfMaps(
+                empty, JsonUtils.anyFieldMapper().writeValueAsString(Map.of("k", "v"))));
+    Map<String, String> initialized = new HashMap<>();
+    initialized.put("k", "v");
     MaintenanceJobSpecFactory.mergeSparkConfMaps(
-        empty, JsonUtils.anyFieldMapper().writeValueAsString(Map.of("k", "v")));
-    Assertions.assertEquals("v", empty.get("k"));
+        initialized, JsonUtils.anyFieldMapper().writeValueAsString(Map.of("k", "v")));
+    Assertions.assertEquals("v", initialized.get("k"));
+
+    Map<String, String> mismatched = new HashMap<>();
+    mismatched.put("shared", "first");
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> MaintenanceJobSpecFactory.mergeSparkConfMaps(mismatched, "{\"shared\":\"later\"}"));
   }
 
   private static Config configWithUri() {
@@ -129,7 +147,8 @@ class TestCommitJobSpecFactory {
         .withEnabled(true)
         .withContent(
             PolicyContents.icebergDataCompaction(
-                IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                 IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                 IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                 IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -138,9 +157,18 @@ class TestCommitJobSpecFactory {
                 "",
                 Map.of(),
                 null,
+                null,
                 true,
                 null,
-                Map.of("spark_executor_memory", "4g"),
+                Map.of(
+                    "spark_executor_memory",
+                    "4g",
+                    "catalog_type",
+                    "rest",
+                    "catalog_uri",
+                    "http://localhost:9001/iceberg",
+                    "warehouse_location",
+                    "iceberg"),
                 Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
@@ -156,7 +184,23 @@ class TestCommitJobSpecFactory {
         .withEnabled(true)
         .withContent(
             PolicyContents.icebergSnapshotExpiration(
-                7L, 10L, true, null, true, null, Map.of("spark_executor_memory", "2g"), Map.of()))
+                7L,
+                10L,
+                true,
+                null,
+                null,
+                true,
+                null,
+                Map.of(
+                    "spark_executor_memory",
+                    "2g",
+                    "catalog_type",
+                    "rest",
+                    "catalog_uri",
+                    "http://localhost:9001/iceberg",
+                    "warehouse_location",
+                    "iceberg"),
+                Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
         .build();

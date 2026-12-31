@@ -18,6 +18,7 @@
 from fastmcp import Context, FastMCP
 
 from mcp_server.client.glossary_operation import GlossaryOperation
+from mcp_server.tools.annotations import READ_ONLY
 
 
 def _glossary(ctx: Context) -> GlossaryOperation:
@@ -30,11 +31,7 @@ def load_glossary_tools(mcp: FastMCP):
     """Register the read-only glossary tools."""
     tool = mcp.tool(
         tags={"glossary"},
-        annotations={
-            "readOnlyHint": True,
-            "destructiveHint": False,
-            "idempotentHint": True,
-        },
+        annotations=READ_ONLY,
     )
 
     @tool

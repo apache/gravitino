@@ -45,6 +45,14 @@ import scala.collection.immutable.HashMap;
 public class TestSparkJdbcTableWriteValidation {
 
   @Test
+  void testTimeFollowsJdbcReader() {
+    for (DataType type : new DataType[] {DataTypes.TimestampType, DataTypes.TimestampNTZType}) {
+      Assertions.assertEquals(
+          type, table(Types.TimeType.of(6), type).schema().fields()[0].dataType());
+    }
+  }
+
+  @Test
   void testTimestampArraysUseTheReaderElementType() {
     Type timestamps = Types.ListType.nullable(Types.TimestampType.withoutTimeZone());
     // Spark 3.5 reads timestamp array elements as TIMESTAMP even with preferTimestampNTZ.

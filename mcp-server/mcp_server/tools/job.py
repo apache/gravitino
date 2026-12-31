@@ -17,9 +17,11 @@
 
 from fastmcp import Context, FastMCP
 
+from mcp_server.tools.annotations import DESTRUCTIVE, READ_ONLY
+
 
 def load_job_tool(mcp: FastMCP):
-    @mcp.tool(tags={"job"})
+    @mcp.tool(tags={"job"}, annotations=READ_ONLY)
     async def list_of_jobs(
         ctx: Context,
         job_template_name: str = None,
@@ -57,7 +59,7 @@ def load_job_tool(mcp: FastMCP):
         client = ctx.request_context.lifespan_context.rest_client()
         return await client.as_job_operation().list_of_jobs(job_template_name)
 
-    @mcp.tool(tags={"job"})
+    @mcp.tool(tags={"job"}, annotations=READ_ONLY)
     async def get_job_by_id(
         ctx: Context,
         job_id: str,
@@ -90,7 +92,7 @@ def load_job_tool(mcp: FastMCP):
         client = ctx.request_context.lifespan_context.rest_client()
         return await client.as_job_operation().get_job_by_id(job_id)
 
-    @mcp.tool(tags={"job"})
+    @mcp.tool(tags={"job"}, annotations=READ_ONLY)
     async def list_of_job_templates(
         ctx: Context,
     ) -> str:
@@ -132,7 +134,7 @@ def load_job_tool(mcp: FastMCP):
         client = ctx.request_context.lifespan_context.rest_client()
         return await client.as_job_operation().list_of_job_templates()
 
-    @mcp.tool(tags={"job"})
+    @mcp.tool(tags={"job"}, annotations=READ_ONLY)
     async def get_job_template_by_name(
         ctx: Context,
         name: str,
@@ -174,7 +176,7 @@ def load_job_tool(mcp: FastMCP):
         client = ctx.request_context.lifespan_context.rest_client()
         return await client.as_job_operation().get_job_template_by_name(name)
 
-    @mcp.tool(tags={"job"})
+    @mcp.tool(tags={"job"}, annotations=DESTRUCTIVE)
     async def run_job(
         ctx: Context,
         job_template_name: str,
@@ -211,7 +213,7 @@ def load_job_tool(mcp: FastMCP):
             job_template_name, job_config
         )
 
-    @mcp.tool(tags={"job"})
+    @mcp.tool(tags={"job"}, annotations=DESTRUCTIVE)
     async def cancel_job(
         ctx: Context,
         job_id: str,

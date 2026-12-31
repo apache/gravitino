@@ -59,10 +59,25 @@ public class MetalakeMetaSQLProviderFactory {
       // concurrent one hit H2's lock timeout instead of a clean conflict.
       return selectMetalakeMetaByIdForUpdate(metalakeId);
     }
+
+    @Override
+    public String selectFirstMetalakeMetaForShare() {
+      return listMetalakePOs() + " ORDER BY metalake_id ASC LIMIT 1 FOR UPDATE";
+    }
   }
 
   public String listMetalakePOs() {
     return getProvider().listMetalakePOs();
+  }
+
+  /** Returns SQL that lists and locks all active metalakes in ascending ID order. */
+  public static String listMetalakePOsForUpdate() {
+    return getProvider().listMetalakePOsForUpdate();
+  }
+
+  /** Returns SQL that locks the lowest-ID active metalake for shared access. */
+  public static String selectFirstMetalakeMetaForShare() {
+    return getProvider().selectFirstMetalakeMetaForShare();
   }
 
   public static String selectMetalakeMetaByName(@Param("metalakeName") String metalakeName) {

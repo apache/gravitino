@@ -52,6 +52,9 @@ import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
 public class TestCatalogNormalizeDispatcher {
+  private static final String NAME_RULE =
+      "It must start with an ASCII letter, digit or underscore, and contain only ASCII letters,"
+          + " digits, underscores and hyphens.";
   private static CatalogNormalizeDispatcher catalogNormalizeDispatcher;
   private static CatalogManager catalogManager;
   private static EntityStore entityStore;
@@ -174,7 +177,8 @@ public class TestCatalogNormalizeDispatcher {
                   catalogNormalizeDispatcher.createCatalog(
                       catalogIdent2, RELATIONAL, "test", null, null));
       Assertions.assertEquals(
-          "The catalog name '" + illegalName + "' is illegal.", exception.getMessage());
+          "The catalog name '" + illegalName + "' is illegal. " + NAME_RULE,
+          exception.getMessage());
     }
   }
 
@@ -209,7 +213,8 @@ public class TestCatalogNormalizeDispatcher {
             () ->
                 catalogNormalizeDispatcher.alterCatalog(
                     ident, CatalogChange.rename("catalog.xxx")));
-    Assertions.assertEquals("The catalog name 'catalog.xxx' is illegal.", exception.getMessage());
+    Assertions.assertEquals(
+        "The catalog name 'catalog.xxx' is illegal. " + NAME_RULE, exception.getMessage());
     Mockito.verify(catalogManager, Mockito.never())
         .alterCatalog(Mockito.eq(ident), Mockito.any(CatalogChange[].class));
   }

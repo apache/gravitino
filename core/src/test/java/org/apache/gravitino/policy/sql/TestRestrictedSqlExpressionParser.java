@@ -30,6 +30,42 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /** Conformance tests for typed SQL read-restriction definitions. */
 class TestRestrictedSqlExpressionParser {
+  @Test
+  void testEscapedLikePrefix() {
+    Like like =
+        (Like)
+            RestrictedSqlExpressionParserFacade.parseRowFilter(
+                    "(x STRING) RETURNS BOOLEAN -> x LIKE 'US!_EAST!%%' ESCAPE '!'")
+                .body();
+    Assertions.assertEquals("US_EAST%", like.prefix());
+    Assertions.assertEquals("!", like.escape());
+    Like first =
+        (Like)
+            RestrictedSqlExpressionParserFacade.parseRowFilter(
+                    "(x STRING) RETURNS BOOLEAN -> x LIKE 'A!!%' ESCAPE '!'")
+                .body();
+    Like second =
+        (Like)
+            RestrictedSqlExpressionParserFacade.parseRowFilter(
+                    "(x STRING) RETURNS BOOLEAN -> x LIKE 'A!!%' ESCAPE '#'")
+                .body();
+    Assertions.assertNotEquals(first, second);
+    Assertions.assertEquals("A!", first.prefix());
+    Assertions.assertEquals("A!!", second.prefix());
+  }
+
+  @Test
+  void testNotLikeWithUnderscoreEscape() {
+    Not not =
+        (Not)
+            RestrictedSqlExpressionParserFacade.parseRowFilter(
+                    "(x STRING) RETURNS BOOLEAN -> x NOT LIKE 'A__%' ESCAPE '_'")
+                .body();
+    Like like = (Like) not.operand();
+    Assertions.assertEquals("A_", like.prefix());
+    Assertions.assertEquals("_", like.escape());
+  }
+
   @ParameterizedTest
   @MethodSource("validFilters")
   void testValidFilters(String source) {
@@ -42,6 +78,8 @@ class TestRestrictedSqlExpressionParser {
         "() RETURNS BOOLEAN -> TRUE",
         "() RETURNS BOOLEAN -> NULL",
         "() returns boolean -> current_user() = 'O''Brien'",
+        "() RETURNS BOOLEAN -> CURRENT_USER() = UsEr_AtTrIbUtE('name')",
+        "() RETURNS BOOLEAN -> REQUEST_ATTRIBUTE('client_id') = 'portal'",
         "() RETURNS BOOLEAN -> is_group_member('auditors')",
         "() RETURNS BOOLEAN -> NOT NULL OR FALSE AND TRUE",
         "() RETURNS BOOLEAN -> 1.0 = 1",
@@ -51,6 +89,10 @@ class TestRestrictedSqlExpressionParser {
         "(x STRING) RETURNS BOOLEAN -> NOT (x = 'US')",
         "(x STRING) RETURNS BOOLEAN -> x IS NULL OR x != 'US'",
         "(x STRING) RETURNS BOOLEAN -> x LIKE 'Acme%'",
+        "(x STRING) RETURNS BOOLEAN -> x LIKE 'US!_EAST%' ESCAPE '!'",
+        "(x STRING) RETURNS BOOLEAN -> x LIKE 'A!%%' ESCAPE '!'",
+        "(x STRING) RETURNS BOOLEAN -> x LIKE 'US\\_EAST%' ESCAPE '\\'",
+        "(escape STRING) RETURNS BOOLEAN -> escape LIKE 'A%'",
         "(x STRING) RETURNS BOOLEAN -> x NOT LIKE 'Acme%'",
         "(x STRING) RETURNS BOOLEAN -> x IN ('US', 'CA', NULL)",
         "(x STRING) RETURNS BOOLEAN -> x NOT IN (NULL)",
@@ -160,8 +202,12 @@ class TestRestrictedSqlExpressionParser {
             "is_group_member(CURRENT_USER())",
             "is_group_member('')",
             "user_attribute('') IS NULL",
-            "user_attribute('region') IS NULL",
-            "CURRENT_USER() = user_attribute('name')",
+            "user_attribute('  ') IS NULL",
+            "user_attribute(CURRENT_USER()) IS NULL",
+            "request_attribute('') IS NULL",
+            "request_attribute(NULL) IS NULL",
+            "request_attribute('client_id', 'azp') IS NULL",
+            "user_attribute() IS NULL",
             "is_nan('a')",
             "year('2026-01-01') = 2026",
             "CASE WHEN 1 THEN TRUE END",
@@ -180,7 +226,12 @@ class TestRestrictedSqlExpressionParser {
             "'x' LIKE '%'",
             "'x' LIKE 'A_me%'",
             "'x' LIKE 'A%%'",
-            "'x' LIKE 'Acme%' ESCAPE '!'",
+            "'x' LIKE 'A%%%' ESCAPE '%'",
+            "'x' LIKE 'Acme!x%' ESCAPE '!'",
+            "'x' LIKE 'Acme!%' ESCAPE '!'",
+            "'x' LIKE 'Acme!%' ESCAPE ''",
+            "'x' LIKE 'Acme%' ESCAPE '!!'",
+            "'x' LIKE 'Acme!' ESCAPE '!'",
             "TRUE NOT NULL",
             "DATE '2025-02-29' IS NULL",
             "TIME '24:00:00' IS NULL",
@@ -389,7 +440,7 @@ class TestRestrictedSqlExpressionParser {
     for (String body :
         new String[] {
           "x IN (" + "'private-value',".repeat(200) + "'private-value')",
-          "user_attribute('private-value') IS NULL",
+          "user_attribute('private-value') = 1",
           "DATE '2025-02-29' IS NULL"
         }) {
       IllegalArgumentException error =

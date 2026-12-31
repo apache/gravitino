@@ -158,6 +158,46 @@ public class TestSemanticModelMetaService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  public void testGetSemanticModelPublishedStates() throws IOException {
+    SemanticModelMetaService service = SemanticModelMetaService.getInstance();
+    assertTrue(service.getSemanticModelPublishedStates(List.of()).isEmpty());
+
+    String publishedName = GravitinoITUtils.genRandomName("published_state_model");
+    String draftName = GravitinoITUtils.genRandomName("draft_state_model");
+    String missingName = GravitinoITUtils.genRandomName("missing_state_model");
+
+    SemanticModelEntity published =
+        semanticModelEntity(
+            RandomIdGenerator.INSTANCE.nextId(), publishedName, "orders_pub", "published", "v1");
+    SemanticModelEntity draftBase =
+        semanticModelEntity(
+            RandomIdGenerator.INSTANCE.nextId(), draftName, "orders_draft", "draft", "v1");
+    SemanticModelEntity draft =
+        SemanticModelEntity.builder()
+            .withId(draftBase.id())
+            .withName(draftName)
+            .withNamespace(namespace)
+            .withComment(draftBase.comment())
+            .withDefinition(draftBase.definition())
+            .withProperties(draftBase.properties())
+            .withAuditInfo(draftBase.auditInfo())
+            .withRevision(1, SemanticModel.Status.DRAFT, null, null)
+            .build();
+    NameIdentifier missingIdent = NameIdentifier.of(namespace, missingName);
+
+    service.insertSemanticModel(published, false);
+    service.insertSemanticModel(draft, false);
+
+    Map<NameIdentifier, Boolean> states =
+        service.getSemanticModelPublishedStates(
+            List.of(published.nameIdentifier(), draft.nameIdentifier(), missingIdent));
+    assertEquals(2, states.size());
+    assertEquals(Boolean.TRUE, states.get(published.nameIdentifier()));
+    assertEquals(Boolean.FALSE, states.get(draft.nameIdentifier()));
+    assertFalse(states.containsKey(missingIdent));
+  }
+
+  @TestTemplate
   public void testUpdateCreatesSnapshotAndRenameOnlyUpdatesIdentity() throws IOException {
     String oldName = GravitinoITUtils.genRandomName("sales_model_old");
     String newName = GravitinoITUtils.genRandomName("sales_model_new");

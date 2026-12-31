@@ -80,9 +80,11 @@ public class Namespace {
         !namespace.startsWith("."), "Cannot create a namespace starting with a dot");
     Preconditions.checkArgument(
         !namespace.contains(".."), "Cannot create a namespace with an empty level");
-    if (StringUtils.isBlank(namespace)) {
+    if (namespace.isEmpty()) {
       return empty();
     }
+    Preconditions.checkArgument(
+        !StringUtils.isBlank(namespace), "Cannot create a namespace from a blank string");
     return Namespace.of(namespace.split("\\."));
   }
 

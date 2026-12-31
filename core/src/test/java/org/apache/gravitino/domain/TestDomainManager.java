@@ -1105,12 +1105,30 @@ public class TestDomainManager {
         IllegalArgumentException.class,
         () -> domainManager.createDomain(METALAKE, "Markets", null, null, null, true));
 
-    // An existing tag is never adopted, and nothing is created.
+    // An existing tag is never adopted, and nothing is created. If the tag backs a domain, the
+    // failure names that domain.
+    BackingTagAlreadyBoundException bound =
+        Assertions.assertThrows(
+            BackingTagAlreadyBoundException.class,
+            () ->
+                domainManager.createSubdomain(
+                    METALAKE,
+                    "Finance",
+                    "Trading",
+                    null,
+                    null,
+                    TagValue.noValue("finance_tag"),
+                    true));
+    Assertions.assertEquals(
+        "Tag finance_tag already backs domain Finance without a value, so it cannot back domain"
+            + " Trading",
+        bound.getMessage());
+    createTag("unbound_tag", TagValueConstraint.noValue());
     Assertions.assertThrows(
         TagAlreadyExistsException.class,
         () ->
             domainManager.createSubdomain(
-                METALAKE, "Finance", "Trading", null, null, TagValue.noValue("finance_tag"), true));
+                METALAKE, "Finance", "Trading", null, null, TagValue.noValue("unbound_tag"), true));
     Assertions.assertThrows(
         NoSuchDomainException.class, () -> domainManager.getDomain(METALAKE, "Trading"));
 

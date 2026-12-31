@@ -31,12 +31,15 @@ import java.net.http.HttpResponse;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.IntVector;
@@ -47,7 +50,6 @@ import org.apache.arrow.vector.types.pojo.ArrowType;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.commons.io.FileUtils;
 import org.apache.gravitino.Catalog;
-import org.apache.gravitino.CatalogChange;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.client.GravitinoMetalake;
@@ -567,33 +569,13 @@ public class LanceRESTServiceIT extends BaseIT {
     Assertions.assertEquals("value_a", loadTable.getStorageOptions().get("a"));
     Assertions.assertEquals("value_b", loadTable.getStorageOptions().get("b"));
 
-    // Check overwrite mode
+    // Check overwrite mode (non-destructive; does not require lance.allow-external-table-purge)
     String newLocation = tempDir + "/" + "table_new/";
     Map<String, String> overwriteTableProperties =
         ImmutableMap.of(
             "key1", "v2",
             "lance.storage.a", "value_va",
             "lance.storage.b", "value_vb");
-
-    LanceNamespaceException denied =
-        Assertions.assertThrows(
-            LanceNamespaceException.class,
-            () -> createTable(ids, newLocation, overwriteTableProperties, body, "overwrite"));
-    Assertions.assertTrue(
-        denied.getMessage().contains(LanceConstants.LANCE_ALLOW_EXTERNAL_TABLE_PURGE));
-    Assertions.assertEquals(
-        location,
-        catalog
-            .asTableCatalog()
-            .loadTable(NameIdentifier.of(SCHEMA_NAME, ids.get(2)))
-            .properties()
-            .get(Table.PROPERTY_LOCATION));
-    Assertions.assertTrue(new File(location).exists());
-    Assertions.assertFalse(new File(newLocation).exists());
-    catalog =
-        metalake.alterCatalog(
-            CATALOG_NAME,
-            CatalogChange.setProperty(LanceConstants.LANCE_ALLOW_EXTERNAL_TABLE_PURGE, "true"));
 
     response =
         Assertions.assertDoesNotThrow(
@@ -604,7 +586,7 @@ public class LanceRESTServiceIT extends BaseIT {
     Assertions.assertEquals("value_va", response.getStorageOptions().get("a"));
     Assertions.assertEquals("value_vb", response.getStorageOptions().get("b"));
     Assertions.assertTrue(new File(newLocation).exists());
-    Assertions.assertFalse(new File(location).exists());
+    Assertions.assertTrue(new File(location).exists());
 
     // Check exist_ok mode
     response =
@@ -770,6 +752,94 @@ public class LanceRESTServiceIT extends BaseIT {
     Assertions.assertFalse(loadTable.getMetadata().containsKey("lance.storage.endpoint"));
     Assertions.assertFalse(loadTable.getMetadata().containsKey("lance.storage.access_key_id"));
     Assertions.assertFalse(loadTable.getMetadata().containsKey("lance.storage.secret_access_key"));
+  }
+
+  @Test
+  void testDisabledCatalogConflict() throws Exception {
+    catalog = createCatalog(CATALOG_NAME);
+    createSchema();
+    metalake.disableCatalog(CATALOG_NAME);
+    try {
+      HttpRequest request =
+          HttpRequest.newBuilder(
+                  URI.create(
+                      getLanceRestServiceUrl()
+                          + "/v1/namespace/"
+                          + CATALOG_NAME
+                          + "."
+                          + SCHEMA_NAME
+                          + "/table/list?delimiter=."))
+              .GET()
+              .build();
+      assertClientError(
+          HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString()),
+          409,
+          ErrorCode.CONCURRENT_MODIFICATION);
+    } finally {
+      metalake.enableCatalog(CATALOG_NAME);
+    }
+  }
+
+  @Test
+  void testConcurrentNamespaceCreation() throws Exception {
+    catalog = createCatalog(CATALOG_NAME);
+    HttpClient http = HttpClient.newHttpClient();
+    HttpRequest request =
+        lancePost(
+            "/v1/namespace/" + CATALOG_NAME + "." + SCHEMA_NAME + "/create",
+            Map.of("mode", "create"));
+    List<CompletableFuture<HttpResponse<String>>> requests = new ArrayList<>();
+    for (int i = 0; i < 10; i++) {
+      requests.add(http.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+    }
+    CompletableFuture.allOf(requests.toArray(new CompletableFuture<?>[0]))
+        .get(30, TimeUnit.SECONDS);
+    int successes = 0;
+    for (CompletableFuture<HttpResponse<String>> future : requests) {
+      HttpResponse<String> response = future.join();
+      if (response.statusCode() == 200) {
+        successes++;
+      } else {
+        assertClientError(response, 409, ErrorCode.NAMESPACE_ALREADY_EXISTS);
+      }
+    }
+    Assertions.assertEquals(1, successes);
+  }
+
+  @Test
+  void testInvalidNamespaceModeHasNoStackTrace() throws Exception {
+    HttpRequest request =
+        lancePost("/v1/namespace/" + CATALOG_NAME + "/create", Map.of("mode", "bogus"));
+    assertClientError(
+        HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString()),
+        400,
+        ErrorCode.INVALID_INPUT);
+  }
+
+  @Test
+  void testColumnChangesBeforeFirstWrite() throws Exception {
+    catalog = createCatalog(CATALOG_NAME);
+    createSchema();
+    DeclareTableRequest declaration = new DeclareTableRequest();
+    declaration.setLocation(tempDir.resolve("unwritten").toString());
+    declaration.setId(List.of(CATALOG_NAME, SCHEMA_NAME, "unwritten"));
+    ns.declareTable(declaration);
+    String path = "/v1/table/" + String.join(DELIMITER, declaration.getId());
+    HttpClient http = HttpClient.newHttpClient();
+    for (HttpRequest request :
+        List.of(
+            lancePost(
+                path + "/alter_columns",
+                Map.of("alterations", List.of(Map.of("path", "id", "rename", "new_id")))),
+            lancePost(path + "/drop_columns", Map.of("columns", List.of("id"))))) {
+      ErrorResponse error =
+          assertClientError(
+              http.send(request, HttpResponse.BodyHandlers.ofString()),
+              400,
+              ErrorCode.INVALID_INPUT);
+      Assertions.assertTrue(error.getError().contains("unwritten"), error.getError());
+    }
+    Assertions.assertFalse(Files.exists(tempDir.resolve("unwritten")));
   }
 
   @Test
@@ -1002,6 +1072,36 @@ public class LanceRESTServiceIT extends BaseIT {
   }
 
   @Test
+  void testDeclareAfterDeregistration() throws Exception {
+    catalog =
+        metalake.createCatalog(
+            CATALOG_NAME,
+            Catalog.Type.RELATIONAL,
+            "lakehouse-generic",
+            "catalog for lance rest service tests",
+            Map.of("location", tempDir.toUri().toString()));
+    createSchema();
+    List<String> ids = List.of(CATALOG_NAME, SCHEMA_NAME, "orders");
+    DeclareTableRequest declare = new DeclareTableRequest();
+    declare.setId(ids);
+    String location = ns.declareTable(declare).getLocation();
+    LanceDatasetTestUtils.createDataset(location);
+
+    DeregisterTableRequest deregister = new DeregisterTableRequest();
+    deregister.setId(ids);
+    ns.deregisterTable(deregister);
+
+    RuntimeException conflict =
+        Assertions.assertThrows(RuntimeException.class, () -> ns.declareTable(declare));
+    assertLanceErrorCode(conflict, ErrorCode.TABLE_ALREADY_EXISTS);
+    DescribeTableRequest describe = new DescribeTableRequest();
+    describe.setId(ids);
+    RuntimeException missing =
+        Assertions.assertThrows(RuntimeException.class, () -> ns.describeTable(describe));
+    assertLanceErrorCode(missing, ErrorCode.TABLE_NOT_FOUND);
+  }
+
+  @Test
   void testDeregisterNonExistingTable() {
     catalog = createCatalog(CATALOG_NAME);
     createSchema();
@@ -1142,8 +1242,7 @@ public class LanceRESTServiceIT extends BaseIT {
             });
     assertLanceErrorCode(declareException, ErrorCode.TABLE_ALREADY_EXISTS);
 
-    // Declare a table with non-existent location should succeed
-    // since storage is not touched
+    // The read-only existence check accepts a location with no Lance dataset.
     DeclareTableRequest anotherRequest = new DeclareTableRequest();
     anotherRequest.setId(List.of(CATALOG_NAME, SCHEMA_NAME, "another_declared_table"));
     String anotherLocation = tempDir + "/" + "another_declared_location/";
@@ -1152,7 +1251,7 @@ public class LanceRESTServiceIT extends BaseIT {
     DeclareTableResponse anotherResponse = ns.declareTable(anotherRequest);
     Assertions.assertNotNull(anotherResponse);
     Assertions.assertEquals(anotherLocation, anotherResponse.getLocation());
-    // Will not touch storage, so the path should not be created.
+    // Declaring the table must leave the directory absent.
     Assertions.assertFalse(new File(anotherLocation).exists());
   }
 
@@ -1342,6 +1441,25 @@ public class LanceRESTServiceIT extends BaseIT {
     String comment = "comment";
     catalog.asSchemas().createSchema(SCHEMA_NAME, comment, schemaProperties);
     catalog.asSchemas().loadSchema(SCHEMA_NAME);
+  }
+
+  private HttpRequest lancePost(String path, Object body) throws IOException {
+    return HttpRequest.newBuilder(URI.create(getLanceRestServiceUrl() + path + "?delimiter=."))
+        .header("Content-Type", "application/json")
+        .POST(
+            HttpRequest.BodyPublishers.ofString(
+                JsonUtils.anyFieldMapper().writeValueAsString(body)))
+        .build();
+  }
+
+  private static ErrorResponse assertClientError(
+      HttpResponse<String> response, int status, ErrorCode code) throws IOException {
+    Assertions.assertEquals(status, response.statusCode(), response.body());
+    ErrorResponse error =
+        JsonUtils.anyFieldMapper().readValue(response.body(), ErrorResponse.class);
+    Assertions.assertEquals(code.getCode(), error.getCode());
+    Assertions.assertEquals("", error.getDetail());
+    return error;
   }
 
   private String getLanceRestServiceUrl() {

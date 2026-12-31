@@ -18,13 +18,19 @@
  */
 package org.apache.gravitino.trino.connector.system.table;
 
+import static io.trino.spi.type.VarcharType.VARCHAR;
+
 import com.google.common.base.Preconditions;
 import io.trino.spi.Page;
+import io.trino.spi.block.BlockBuilder;
+import io.trino.spi.connector.ConnectorSession;
 import io.trino.spi.connector.ConnectorTableMetadata;
 import io.trino.spi.connector.SchemaTableName;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import javax.annotation.Nullable;
 import org.apache.gravitino.trino.connector.catalog.CatalogConnectorManager;
 
@@ -78,6 +84,60 @@ public class GravitinoSystemTableFactory {
   public Page loadPageData(SchemaTableName tableName) {
     Preconditions.checkArgument(systemTables.containsKey(tableName), "table does not exist");
     return systemTables.get(tableName).loadPageData();
+  }
+
+  /**
+   * Loads system-table data filtered using the current user's credentials.
+   *
+   * @param tableName the schema-qualified table name
+   * @param session the current query session
+   * @return rows visible to the caller
+   */
+  public Page loadPageData(SchemaTableName tableName, ConnectorSession session) {
+    Page page = loadPageData(tableName);
+    if (!catalogConnectorManager.isUserForwardingEnabled()) {
+      return page;
+    }
+    if (tableName.equals(GravitinoSystemTableLoadStatus.TABLE_NAME)) {
+      // Global error text can contain catalog names and SQL from the service-identity load loop.
+      BlockBuilder error = VARCHAR.createBlockBuilder(null, 1);
+      if (page.getBlock(4).isNull(0)) {
+        error.appendNull();
+      } else {
+        VARCHAR.writeString(error, "Catalog synchronization failed; see the coordinator log");
+      }
+      BlockBuilder metalakeErrors = VARCHAR.createBlockBuilder(null, 1);
+      metalakeErrors.appendNull();
+      return new Page(
+          page.getBlock(0),
+          page.getBlock(1),
+          page.getBlock(2),
+          page.getBlock(3),
+          error.build(),
+          metalakeErrors.build());
+    }
+    boolean catalogTable = tableName.equals(GravitinoSystemTableCatalog.TABLE_NAME);
+    int metalakeColumn = catalogTable ? 3 : 0;
+    int nameColumn = catalogTable ? 0 : 1;
+    Set<String> metalakes = new HashSet<>();
+    for (int i = 0; i < page.getPositionCount(); i++) {
+      metalakes.add(VARCHAR.getSlice(page.getBlock(metalakeColumn), i).toStringUtf8());
+    }
+    if (metalakes.isEmpty()) {
+      return page;
+    }
+    Map<String, Set<String>> visible =
+        catalogConnectorManager.listCatalogsForUser(session.getIdentity(), metalakes);
+    int[] positions = new int[page.getPositionCount()];
+    int count = 0;
+    for (int i = 0; i < page.getPositionCount(); i++) {
+      String metalakeName = VARCHAR.getSlice(page.getBlock(metalakeColumn), i).toStringUtf8();
+      String catalogName = VARCHAR.getSlice(page.getBlock(nameColumn), i).toStringUtf8();
+      if (visible.getOrDefault(metalakeName, Set.of()).contains(catalogName)) {
+        positions[count++] = i;
+      }
+    }
+    return page.getPositions(positions, 0, count);
   }
 
   /**

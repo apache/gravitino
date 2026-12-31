@@ -68,6 +68,8 @@ import org.apache.iceberg.rest.requests.UpdateTableRequest;
 import org.apache.iceberg.rest.responses.LoadTableResponse;
 import org.apache.iceberg.rest.responses.LoadViewResponse;
 import org.apache.iceberg.types.Types;
+import org.apache.iceberg.view.BaseView;
+import org.apache.iceberg.view.View;
 import org.apache.iceberg.view.ViewOperations;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -194,22 +196,7 @@ public class TestIcebergCatalogWrapper {
     Namespace namespace = Namespace.of("views");
     TableIdentifier oldName = TableIdentifier.of(namespace, "old_name");
     TableIdentifier newName = TableIdentifier.of(namespace, "new_name");
-    AtomicBoolean renameDuringLoad = new AtomicBoolean();
-    AtomicInteger operationLoads = new AtomicInteger();
-    try (JdbcCatalog catalog =
-        new JdbcCatalog() {
-          @Override
-          protected ViewOperations newViewOps(TableIdentifier identifier) {
-            // BaseMetastoreViewCatalog checks one operations instance, then returns a BaseView
-            // backed by another. Rename between those two instances, without timing or threads.
-            if (renameDuringLoad.get()
-                && identifier.equals(oldName)
-                && operationLoads.incrementAndGet() == 2) {
-              renameView(oldName, newName);
-            }
-            return super.newViewOps(identifier);
-          }
-        }) {
+    try (JdbcCatalog catalog = new JdbcCatalog()) {
       catalog.initialize(
           "rename-test",
           Map.of(
@@ -229,7 +216,7 @@ public class TestIcebergCatalogWrapper {
       IcebergCatalogWrapper wrapper =
           Mockito.spy(new IcebergCatalogWrapper(new IcebergConfig(unreachableConfig())));
       Mockito.doReturn(catalog).when(wrapper).getCatalog();
-      renameDuringLoad.set(true);
+      catalog.renameView(oldName, newName);
 
       NoSuchViewException failure =
           Assertions.assertThrows(NoSuchViewException.class, () -> wrapper.loadView(oldName));
@@ -239,6 +226,39 @@ public class TestIcebergCatalogWrapper {
       Assertions.assertNotNull(response.metadata());
       Assertions.assertEquals(
           response.metadata().metadataFileLocation(), response.metadataLocation());
+    }
+  }
+
+  @Test
+  void testLoadViewReportsMissingWhenMetadataDisappearsAfterExistenceCheck(
+      @TempDir Path warehouseDir) throws Exception {
+    // A native rename can remove the view after the catalog's existence check and before the view
+    // metadata is read. Iceberg 1.12 reads the metadata once, so reproduce the missing metadata
+    // with operations that return none.
+    TableIdentifier name = TableIdentifier.of(Namespace.of("views"), "disappearing");
+    try (JdbcCatalog catalog =
+        new JdbcCatalog() {
+          @Override
+          public View loadView(TableIdentifier identifier) {
+            return new BaseView(Mockito.mock(ViewOperations.class), identifier.toString());
+          }
+        }) {
+      catalog.initialize(
+          "disappear-test",
+          Map.of(
+              CatalogProperties.URI,
+              "jdbc:sqlite:" + warehouseDir.resolve("catalog.db"),
+              CatalogProperties.WAREHOUSE_LOCATION,
+              warehouseDir.toUri().toString(),
+              "jdbc.schema-version",
+              "V1"));
+      IcebergCatalogWrapper wrapper =
+          Mockito.spy(new IcebergCatalogWrapper(new IcebergConfig(unreachableConfig())));
+      Mockito.doReturn(catalog).when(wrapper).getCatalog();
+
+      NoSuchViewException failure =
+          Assertions.assertThrows(NoSuchViewException.class, () -> wrapper.loadView(name));
+      Assertions.assertTrue(failure.getMessage().contains(name.toString()));
     }
   }
 

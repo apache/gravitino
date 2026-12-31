@@ -287,6 +287,30 @@ public class TestTypeUtils {
   }
 
   @Test
+  void testUnsignedIntegersUseWiderFlinkTypes() {
+    Assertions.assertEquals(DataTypes.SMALLINT(), TypeUtils.toFlinkType(Types.ByteType.unsigned()));
+    Assertions.assertEquals(DataTypes.INT(), TypeUtils.toFlinkType(Types.ShortType.unsigned()));
+    Assertions.assertEquals(
+        DataTypes.BIGINT(), TypeUtils.toFlinkType(Types.IntegerType.unsigned()));
+    Assertions.assertEquals(
+        DataTypes.DECIMAL(20, 0), TypeUtils.toFlinkType(Types.LongType.unsigned()));
+    for (String declaration : new String[] {"mediumint unsigned", "MEDIUMINT UNSIGNED"}) {
+      Assertions.assertEquals(
+          DataTypes.INT(), TypeUtils.toFlinkType(Types.ExternalType.of(declaration)), declaration);
+    }
+  }
+
+  @Test
+  void testNativeBinaryColumnsKeepTheirBytes() {
+    for (String declaration : new String[] {"binary(0)", "binary(1)", "BINARY(16)"}) {
+      Assertions.assertEquals(
+          DataTypes.BYTES(),
+          TypeUtils.toFlinkType(Types.ExternalType.of(declaration)),
+          declaration);
+    }
+  }
+
+  @Test
   public void testExternalTypeFromOtherCatalogConversion() {
     for (String declaration : new String[] {"numeric(39,0)", "numeric(2,-3)", "numeric(3,5)"}) {
       Assertions.assertEquals(

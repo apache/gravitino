@@ -131,7 +131,7 @@ public class StatisticOperations {
                     DTOConverters.toDTOs(statistics.toArray(new Statistic[0]))));
           });
     } catch (Exception e) {
-      return ExceptionHandlers.handleStatisticException(OperationType.LIST, fullName, metalake, e);
+      return ExceptionHandlers.handleStatisticException(OperationType.LIST, "", fullName, e);
     }
   }
 

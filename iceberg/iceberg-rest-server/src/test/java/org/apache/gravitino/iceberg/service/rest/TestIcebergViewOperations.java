@@ -31,6 +31,7 @@ import javax.ws.rs.core.Application;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.iceberg.service.IcebergRESTUtils;
 import org.apache.gravitino.listener.api.event.Event;
 import org.apache.gravitino.listener.api.event.IcebergCreateViewEvent;
 import org.apache.gravitino.listener.api.event.IcebergCreateViewFailureEvent;
@@ -153,7 +154,11 @@ public class TestIcebergViewOperations extends IcebergNamespaceTestBase {
     dummyEventListener.clearEvent();
 
     String viewPath =
-        IcebergRestTestUtil.NAMESPACE_PATH + "/" + RESTUtil.encodeNamespace(namespace) + "/views";
+        IcebergRestTestUtil.NAMESPACE_PATH
+            + "/"
+            + RESTUtil.encodeNamespace(
+                namespace, IcebergRESTUtils.NAMESPACE_SEPARATOR_URLENCODED_UTF_8)
+            + "/views";
     // pageSize alone must not truncate the list.
     try (Response response =
         getIcebergClientBuilder(viewPath, Optional.of(ImmutableMap.of("pageSize", "2"))).get()) {

@@ -425,7 +425,8 @@ class DTOConverters:
         if isinstance(content, IcebergDataCompactionContent):
             spec = content.execution_spec()
             return IcebergCompactionContentDTO(
-                _min_data_file_mse=content.min_data_file_mse(),
+                _target_file_size_bytes=content.target_file_size_bytes(),
+                _tolerance=content.tolerance(),
                 _min_delete_file_number=content.min_delete_file_number(),
                 _data_file_mse_weight=content.data_file_mse_weight(),
                 _delete_file_number_weight=content.delete_file_number_weight(),
@@ -434,6 +435,7 @@ class DTOConverters:
                 _sort_order=content.sort_order(),
                 _rewrite_options=content.rewrite_options(),
                 _time_trigger=spec.time_trigger(),
+                _time_zone=spec.time_zone(),
                 _commit_trigger=spec.commit_trigger(),
                 _min_interval_ms=spec.min_interval_ms(),
                 _job_options=spec.job_options(),
@@ -446,7 +448,9 @@ class DTOConverters:
                 _older_than_days=content.older_than_days(),
                 _location=content.location(),
                 _dry_run=content.dry_run(),
+                _prefix_listing=content.prefix_listing(),
                 _time_trigger=spec.time_trigger(),
+                _time_zone=spec.time_zone(),
                 _commit_trigger=spec.commit_trigger(),
                 _min_interval_ms=spec.min_interval_ms(),
                 _job_options=spec.job_options(),
@@ -460,6 +464,7 @@ class DTOConverters:
                 _spec_id=content.spec_id(),
                 _use_caching=content.use_caching(),
                 _time_trigger=spec.time_trigger(),
+                _time_zone=spec.time_zone(),
                 _commit_trigger=spec.commit_trigger(),
                 _min_interval_ms=spec.min_interval_ms(),
                 _job_options=spec.job_options(),
@@ -473,6 +478,7 @@ class DTOConverters:
                 _retain_last=content.retain_last(),
                 _stream_results=content.stream_results(),
                 _time_trigger=spec.time_trigger(),
+                _time_zone=spec.time_zone(),
                 _commit_trigger=spec.commit_trigger(),
                 _min_interval_ms=spec.min_interval_ms(),
                 _job_options=spec.job_options(),

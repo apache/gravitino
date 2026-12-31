@@ -19,6 +19,8 @@
 package org.apache.gravitino.dto.requests;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.collect.ImmutableList;
 import org.apache.gravitino.dto.rel.ColumnDTO;
 import org.apache.gravitino.dto.rel.RepresentationDTO;
@@ -29,6 +31,36 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 public class TestViewUpdateRequest {
+
+  @Test
+  void testReplaceOmitsExpandedSql() throws JsonProcessingException {
+    SQLRepresentationDTO hive =
+        SQLRepresentationDTO.builder()
+            .withDialect("hive")
+            .withSql("SELECT id FROM src")
+            .withExpandedSql("SELECT id FROM db.src")
+            .build();
+    RepresentationDTO[] reps = {hive};
+    ViewUpdatesRequest request =
+        new ViewUpdatesRequest(
+            ImmutableList.of(
+                new ViewUpdateRequest.ReplaceViewRequest(
+                    new ColumnDTO[0], reps, null, null, null)));
+    String json = JsonUtils.objectMapper().writeValueAsString(request);
+    JsonNode body = JsonUtils.objectMapper().readTree(json);
+    JsonNode sql = body.at("/updates/0/representations/0");
+    Assertions.assertEquals("sql", sql.path("type").asText());
+    Assertions.assertEquals("hive", sql.path("dialect").asText());
+    Assertions.assertEquals(hive.sql(), sql.path("sql").asText());
+    Assertions.assertFalse(sql.has("expandedSql"));
+    Assertions.assertSame(hive, reps[0]);
+    Assertions.assertEquals("SELECT id FROM db.src", hive.expandedSql());
+    // Ignore the read-only field even when a client sends a full view representation.
+    ((ObjectNode) sql).put("expandedSql", hive.expandedSql());
+    ViewUpdatesRequest parsed =
+        JsonUtils.objectMapper().treeToValue(body, ViewUpdatesRequest.class);
+    Assertions.assertEquals(request, parsed);
+  }
 
   @Test
   public void testRenameViewRequestSerDeAndChange() throws JsonProcessingException {

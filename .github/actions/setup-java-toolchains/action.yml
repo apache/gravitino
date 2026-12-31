@@ -1,5 +1,5 @@
 name: 'Setup Java Toolchains'
-description: 'Install a primary JDK and JDK 24 (for Trino), register JDK 24 with Gradle toolchain'
+description: 'Install a primary JDK, JDK 17 and JDK 24 (for Trino), register JDKs 17 and 24 with Gradle toolchain'
 
 inputs:
   java-version:
@@ -12,25 +12,39 @@ inputs:
 runs:
   using: composite
   steps:
+    # GitHub-hosted runners do not preinstall JDK 24, so every job downloads it. Corretto keeps
+    # these jobs independent of the Adoptium API.
     - uses: actions/setup-java@v4
       id: setup-jdk24
       with:
         java-version: 24
+        distribution: corretto
+
+    # Most modules compile and test with JDK 17, whichever JDK runs Gradle.
+    - uses: actions/setup-java@v4
+      id: setup-jdk17
+      with:
+        java-version: 17
         distribution: temurin
 
+    # The primary JDK comes last so that it becomes JAVA_HOME.
     - uses: ./.github/actions/setup-java-with-cache
       with:
         java-version: ${{ inputs.java-version }}
         cache: ${{ inputs.cache }}
 
-    - name: Register JDK 24 with Gradle toolchain
+    - name: Register JDKs 17 and 24 with Gradle toolchain
       shell: bash
       run: |
         mkdir -p ~/.gradle
         GRADLE_PROPERTIES=~/.gradle/gradle.properties
         TMP=$(mktemp)
+        PATHS="${{ steps.setup-jdk17.outputs.path }},${{ steps.setup-jdk24.outputs.path }}"
         if [ -f "${GRADLE_PROPERTIES}" ]; then
           awk '!/^org\.gradle\.java\.installations\.paths=/' "${GRADLE_PROPERTIES}" > "${TMP}"
+          # Keep the installations that are already registered.
+          EXISTING=$(sed -n 's/^org\.gradle\.java\.installations\.paths=//p' "${GRADLE_PROPERTIES}" | tail -n 1)
+          PATHS="${PATHS}${EXISTING:+,${EXISTING}}"
         fi
-        echo "org.gradle.java.installations.paths=${{ steps.setup-jdk24.outputs.path }}" >> "${TMP}"
+        echo "org.gradle.java.installations.paths=${PATHS}" >> "${TMP}"
         mv "${TMP}" "${GRADLE_PROPERTIES}"

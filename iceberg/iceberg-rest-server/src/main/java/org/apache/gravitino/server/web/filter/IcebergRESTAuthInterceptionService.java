@@ -22,7 +22,9 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import java.lang.reflect.Method;
 import java.util.List;
+import javax.inject.Inject;
 import org.aopalliance.intercept.MethodInterceptor;
+import org.apache.gravitino.iceberg.service.idempotency.IcebergIdempotencyManager;
 import org.apache.gravitino.iceberg.service.rest.IcebergConfigOperations;
 import org.apache.gravitino.iceberg.service.rest.IcebergNamespaceOperations;
 import org.apache.gravitino.iceberg.service.rest.IcebergTableOperations;
@@ -38,6 +40,8 @@ import org.glassfish.hk2.api.Filter;
  */
 public class IcebergRESTAuthInterceptionService extends BaseInterceptionService {
 
+  @Inject private IcebergIdempotencyManager idempotencyManager;
+
   @Override
   public Filter getDescriptorFilter() {
     return new ClassListFilter(
@@ -52,6 +56,6 @@ public class IcebergRESTAuthInterceptionService extends BaseInterceptionService 
 
   @Override
   public List<MethodInterceptor> getMethodInterceptors(Method method) {
-    return ImmutableList.of(new IcebergMetadataAuthorizationMethodInterceptor());
+    return ImmutableList.of(new IcebergMetadataAuthorizationMethodInterceptor(idempotencyManager));
   }
 }

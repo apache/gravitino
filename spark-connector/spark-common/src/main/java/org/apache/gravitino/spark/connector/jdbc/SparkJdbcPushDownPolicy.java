@@ -103,6 +103,12 @@ class SparkJdbcPushDownPolicy {
         ambiguousColumns.add(normalize(column.name()));
       }
       Type type = column.dataType();
+      if (column.name().contains("\"") && GravitinoJdbcCatalog.needsQuoteEscaping(dialect)) {
+        // Spark compiles pushed expressions using the original, unescaped column name.
+        sensitiveColumns.add(normalize(column.name()));
+        externalColumns.add(normalize(column.name()));
+        continue;
+      }
       if (containsExternal(type)) {
         externalColumns.add(normalize(column.name()));
       } else {
@@ -312,7 +318,8 @@ class SparkJdbcPushDownPolicy {
       }
       return false;
     }
-    return type instanceof Types.StringType
+    return type instanceof Types.TimeType
+        || type instanceof Types.StringType
         || type instanceof Types.VarCharType
         || type instanceof Types.FixedCharType
         || type instanceof Types.BinaryType

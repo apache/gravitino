@@ -82,6 +82,15 @@ public class IcebergRewriteManifestsContent extends AbstractExecutablePolicyCont
   /** Rule key for caching option, or null for the Iceberg default. */
   public static final String USE_CACHING = "use_caching";
 
+  /** REST content field for the inclusive manifest-count trigger. */
+  public static final String MANIFEST_COUNT_THRESHOLD_KEY = "manifestCountThreshold";
+
+  /** REST content field for the requested partition spec ID. */
+  public static final String SPEC_ID_KEY = "specId";
+
+  /** REST content field for the caching option. */
+  public static final String USE_CACHING_KEY = "useCaching";
+
   /**
    * Default in-job / enqueue trigger: manifest count at or above Iceberg's {@code
    * commit.manifest.min-count-to-merge} default.

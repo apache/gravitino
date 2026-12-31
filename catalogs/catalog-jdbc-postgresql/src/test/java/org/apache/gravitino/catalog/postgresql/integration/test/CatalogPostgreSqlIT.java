@@ -30,6 +30,7 @@ import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Map;
@@ -67,6 +68,7 @@ import org.apache.gravitino.rel.expressions.FunctionExpression;
 import org.apache.gravitino.rel.expressions.UnparsedExpression;
 import org.apache.gravitino.rel.expressions.distributions.Distribution;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
+import org.apache.gravitino.rel.expressions.literals.Literal;
 import org.apache.gravitino.rel.expressions.literals.Literals;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
@@ -909,6 +911,38 @@ public class CatalogPostgreSqlIT extends BaseIT {
 
     Assertions.assertEquals(1, table.index().length);
     Assertions.assertEquals("u4_key_2", table.index()[0].name());
+  }
+
+  @Test
+  void testTypedColumnDefaults() {
+    NameIdentifier ident =
+        NameIdentifier.of(schemaName, GravitinoITUtils.genRandomName("typed_defaults"));
+    TableCatalog tables = catalog.asTableCatalog();
+    Column overflow =
+        Column.of("n", Types.ShortType.get(), null, Literals.of("32768", Types.ShortType.get()));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> tables.createTable(ident, new Column[] {overflow}, null, ImmutableMap.of()));
+
+    String id = "550e8400-e29b-41d4-a716-446655440000";
+    String time = "2024-01-02T03:04:05.123+05:30";
+    Types.TimestampType zoned = Types.TimestampType.withTimeZone(3);
+    Column[] columns = {
+      Column.of("u", Types.UUIDType.get(), null, Literals.of(id, Types.UUIDType.get())),
+      Column.of("t", zoned, null, Literals.of(time, zoned))
+    };
+    tables.createTable(ident, columns, null, ImmutableMap.of());
+    try {
+      Column[] loaded = tables.loadTable(ident).columns();
+      Assertions.assertEquals(columns[0].defaultValue(), loaded[0].defaultValue());
+      Literal<?> timestamp = Assertions.assertInstanceOf(Literal.class, loaded[1].defaultValue());
+      Assertions.assertEquals(zoned, timestamp.dataType());
+      Assertions.assertEquals(
+          OffsetDateTime.parse(time).toInstant(),
+          OffsetDateTime.parse(timestamp.value().toString()).toInstant());
+    } finally {
+      tables.dropTable(ident);
+    }
   }
 
   @Test

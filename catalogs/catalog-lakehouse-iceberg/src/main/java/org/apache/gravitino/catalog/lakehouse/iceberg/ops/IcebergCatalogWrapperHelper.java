@@ -258,8 +258,13 @@ public class IcebergCatalogWrapperHelper {
       if (change instanceof ColumnChange) {
         gravitinoColumnChanges.add((ColumnChange) change);
       } else if (change instanceof UpdateComment) {
-        UpdateComment updateComment = (UpdateComment) change;
-        gravitinoPropertyChanges.add(new SetProperty("comment", updateComment.getNewComment()));
+        // The comment is the table's comment property; a comment update without a comment
+        // removes it, since Iceberg properties cannot hold a null value.
+        String newComment = ((UpdateComment) change).getNewComment();
+        gravitinoPropertyChanges.add(
+            newComment == null
+                ? TableChange.removeProperty("comment")
+                : new SetProperty("comment", newComment));
       } else if (change instanceof RemoveProperty) {
         RemoveProperty removeProperty = (RemoveProperty) change;
         Preconditions.checkArgument(

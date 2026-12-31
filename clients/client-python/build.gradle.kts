@@ -158,7 +158,7 @@ fun generatePypiProjectHomePage() {
 tasks {
   val pipInstall by registering(VenvTask::class) {
     venvExec = "pip"
-    args = listOf("install", "-e", ".[dev]")
+    args = listOf("install", "-e", ".[dev,http]")
   }
 
   val black by registering(VenvTask::class) {

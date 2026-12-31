@@ -89,6 +89,7 @@ public class ConvertUtil {
    */
   public static IcebergColumn fromNestedField(Types.NestedField nestedField) {
     return IcebergColumn.builder()
+        .withFieldId(nestedField.fieldId())
         .withName(nestedField.name())
         .withNullable(nestedField.isOptional())
         .withComment(nestedField.doc())

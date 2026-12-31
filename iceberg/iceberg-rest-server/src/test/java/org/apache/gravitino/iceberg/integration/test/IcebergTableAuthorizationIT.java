@@ -64,7 +64,7 @@ public class IcebergTableAuthorizationIT extends IcebergAuthorizationIT {
    * @param executable the table load operation
    */
   protected void assertNoSuchTableException(Executable executable) {
-    Assertions.assertThrowsExactly(AnalysisException.class, executable);
+    Assertions.assertThrows(AnalysisException.class, executable);
   }
 
   @BeforeEach

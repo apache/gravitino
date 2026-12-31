@@ -23,6 +23,8 @@ import static org.apache.gravitino.integration.test.util.TestDatabaseName.MYSQL_
 
 import com.google.common.base.Preconditions;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
@@ -192,6 +194,47 @@ public abstract class FlinkJdbcMysqlCatalogIT extends FlinkCommonIT {
     org.apache.gravitino.Catalog gravitinoCatalog = metalake.loadCatalog(catalogName);
     Map<String, String> properties = gravitinoCatalog.properties();
     Assertions.assertEquals(driver, properties.get(JdbcPropertiesConstants.GRAVITINO_JDBC_DRIVER));
+  }
+
+  @Test
+  void testReadUnsignedIntegerLimits() throws Exception {
+    String schema = "test_unsigned_integers";
+    String table = schema + ".unsigned_limits";
+    catalog.asSchemas().createSchema(schema, null, ImmutableMap.of());
+    try {
+      try (Connection connection =
+              DriverManager.getConnection(mysqlUrl, mysqlUsername, mysqlPassword);
+          Statement statement = connection.createStatement()) {
+        statement.execute(
+            "CREATE TABLE "
+                + table
+                + " (u8 TINYINT UNSIGNED, u16 SMALLINT UNSIGNED, u24 MEDIUMINT UNSIGNED,"
+                + " u32 INT UNSIGNED, u64 BIGINT UNSIGNED)");
+        statement.executeUpdate(
+            "INSERT INTO "
+                + table
+                + " VALUES (255, 65535, 16777215, 4294967295, 18446744073709551615),"
+                + " (0, 0, 0, 0, 0), (NULL, NULL, NULL, NULL, NULL)");
+      }
+
+      try (CloseableIterator<Row> rows =
+          tableEnv.executeSql("SELECT * FROM " + CATALOG_NAME + "." + table).collect()) {
+        Assertions.assertEquals(
+            ImmutableSet.of(
+                Row.of(
+                    (short) 255,
+                    65535,
+                    16777215,
+                    4294967295L,
+                    new BigDecimal("18446744073709551615")),
+                Row.of((short) 0, 0, 0, 0L, BigDecimal.ZERO),
+                Row.of(null, null, null, null, null)),
+            ImmutableSet.of(rows.next(), rows.next(), rows.next()));
+        Assertions.assertFalse(rows.hasNext());
+      }
+    } finally {
+      catalog.asSchemas().dropSchema(schema, true);
+    }
   }
 
   @Test

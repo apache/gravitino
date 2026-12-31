@@ -95,6 +95,7 @@ import org.apache.gravitino.catalog.clickhouse.ClickHouseConstants.TableConstant
 import org.apache.gravitino.catalog.clickhouse.ClickHouseTablePropertiesMetadata;
 import org.apache.gravitino.catalog.clickhouse.ClickHouseTablePropertiesMetadata.ENGINE;
 import org.apache.gravitino.catalog.clickhouse.converter.ClickHouseColumnDefaultValueConverter;
+import org.apache.gravitino.catalog.clickhouse.converter.TypeUtils;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
 import org.apache.gravitino.catalog.jdbc.bean.JdbcIndexBean;
@@ -762,13 +763,18 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
    * integers (Int128/256, UInt128/256) that map to {@link Types.ExternalType}. The regex matches
    * the ClickHouse naming convention {@code U?INT<width>} to automatically cover future integer
    * variants (e.g. Int512) without code changes.
+   *
+   * <p>A {@code LowCardinality} wrapper is stripped first: the converter keeps it on fallback types
+   * so restating a column does not drop it, but it is a storage hint and does not change whether
+   * the underlying type is an integer.
    */
   private static boolean isIntegerType(Type type) {
     if (type instanceof Type.IntegralType) {
       return true;
     }
     if (type instanceof Types.ExternalType ext) {
-      return WIDE_INTEGER_PATTERN.matcher(ext.catalogString().toUpperCase(Locale.ROOT)).matches();
+      String typeName = TypeUtils.stripLowCardinality(ext.catalogString());
+      return WIDE_INTEGER_PATTERN.matcher(typeName.toUpperCase(Locale.ROOT)).matches();
     }
     return false;
   }
@@ -1637,12 +1643,9 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
     String col = addColumn.fieldName()[0];
     StringBuilder columnDefinition = new StringBuilder();
     //  [IF NOT EXISTS] name [type] [default_expr] [codec] [AFTER name_after | FIRST]
-    if (addColumn.isNullable()) {
-      columnDefinition.append(
-          "ADD COLUMN %s Nullable(%s) ".formatted(quoteIdentifier(col), dataType));
-    } else {
-      columnDefinition.append("ADD COLUMN %s %s ".formatted(quoteIdentifier(col), dataType));
-    }
+    columnDefinition.append(
+        "ADD COLUMN %s %s "
+            .formatted(quoteIdentifier(col), nullableType(dataType, addColumn.isNullable())));
 
     if (addColumn.isAutoIncrement()) {
       throw new UnsupportedOperationException(
@@ -3519,14 +3522,28 @@ public class ClickHouseTableOperations extends JdbcTableOperations {
         .checkDefaultValue(columnType, defaultValue);
   }
 
-  private StringBuilder appendColumnDefinition(JdbcColumn column, StringBuilder sqlBuilder) {
-    // Add Nullable data type
-    String dataType = typeConverter.fromGravitino(column.dataType());
-    if (column.nullable()) {
-      sqlBuilder.append(" Nullable(%s) ".formatted(dataType));
-    } else {
-      sqlBuilder.append(" %s ".formatted(dataType));
+  private static final String LOW_CARDINALITY_PREFIX = "LowCardinality(";
+
+  /**
+   * Renders a ClickHouse column type with nullability. ClickHouse requires {@code
+   * LowCardinality(Nullable(X))}, never {@code Nullable(LowCardinality(X))}, so a nullable
+   * LowCardinality type gets its {@code Nullable} placed inside the {@code LowCardinality} wrapper.
+   */
+  private static String nullableType(String dataType, boolean nullable) {
+    if (!nullable) {
+      return dataType;
     }
+    if (dataType.startsWith(LOW_CARDINALITY_PREFIX) && dataType.endsWith(")")) {
+      String inner = dataType.substring(LOW_CARDINALITY_PREFIX.length(), dataType.length() - 1);
+      return "LowCardinality(Nullable(%s))".formatted(inner);
+    }
+    return "Nullable(%s)".formatted(dataType);
+  }
+
+  private StringBuilder appendColumnDefinition(JdbcColumn column, StringBuilder sqlBuilder) {
+    // Add the data type, adding Nullable when the column is nullable.
+    String dataType = typeConverter.fromGravitino(column.dataType());
+    sqlBuilder.append(" %s ".formatted(nullableType(dataType, column.nullable())));
 
     // Add DEFAULT value if specified
     if (!DEFAULT_VALUE_NOT_SET.equals(column.defaultValue())) {

@@ -16,6 +16,8 @@
 # under the License.
 
 
+from copy import deepcopy
+from functools import reduce
 from typing import ClassVar, List, Optional, final
 
 from gravitino.api.rel.indexes.index import Index
@@ -83,8 +85,8 @@ class Indexes:
         ):
             self._index_type = index_type
             self._name = name
-            self._field_names = field_names
-            self._properties = properties or {}
+            self._field_names = deepcopy(field_names)
+            self._properties = deepcopy(properties) if properties else {}
 
         def type(self) -> Index.IndexType:
             return self._index_type
@@ -93,7 +95,27 @@ class Indexes:
             return self._name
 
         def field_names(self) -> List[List[str]]:
-            return self._field_names
+            return deepcopy(self._field_names)
 
         def properties(self) -> dict[str, str]:
-            return self._properties
+            return deepcopy(self._properties)
+
+        def __eq__(self, other) -> bool:
+            if not isinstance(other, Indexes.IndexImpl):
+                return False
+            return (
+                self._index_type is other.type()
+                and self._name == other.name()
+                and self._field_names == other.field_names()
+                and self._properties == other.properties()
+            )
+
+        def __hash__(self) -> int:
+            initial_hash = hash(
+                (self._index_type, self._name, frozenset(self._properties.items()))
+            )
+            return reduce(
+                lambda result, field_name: 31 * result + hash(tuple(field_name)),
+                self._field_names or [],
+                initial_hash,
+            )

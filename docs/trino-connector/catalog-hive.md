@@ -72,6 +72,9 @@ CREATE TABLE catalog.schema_name.table_name
 )
 ```
 
+:::note
+Avro has no `tinyint` or `smallint` type and only supports string map keys, so `CREATE TABLE` refuses `tinyint` and `smallint` columns and maps with a key other than `varchar` when the table format is `AVRO`. Use `integer` instead of `tinyint` and `smallint`. Partition columns are not affected.
+:::
 
 ### Alter Table
 

@@ -53,6 +53,7 @@ import org.apache.gravitino.iceberg.service.dispatcher.IcebergViewOperationDispa
 import org.apache.gravitino.iceberg.service.dispatcher.IcebergViewOperationExecutor;
 import org.apache.gravitino.iceberg.service.idempotency.IcebergIdempotencyManager;
 import org.apache.gravitino.iceberg.service.metrics.IcebergMetricsManager;
+import org.apache.gravitino.iceberg.service.provider.DynamicIcebergConfigProvider;
 import org.apache.gravitino.iceberg.service.provider.IcebergConfigProvider;
 import org.apache.gravitino.iceberg.service.provider.IcebergConfigProviderFactory;
 import org.apache.gravitino.iceberg.service.restriction.IcebergReadRestrictionLoader;
@@ -178,10 +179,11 @@ public class RESTService implements GravitinoAuxiliaryService {
     // Table: EventDispatcher -> HookDispatcher -> OperationExecutor
     IcebergTableOperationDispatcher icebergTableOperationDispatcher =
         new IcebergTableOperationExecutor(icebergCatalogWrapperManager, cleanupManager);
-    if (authorizationContext.isAuthorizationEnabled()) {
+    // Tags on registered tables also need schema synchronization without authorization.
+    if (enableAuth || (auxMode && configProvider instanceof DynamicIcebergConfigProvider)) {
       icebergTableOperationDispatcher =
           new IcebergTableHookDispatcher(
-              icebergTableOperationDispatcher, namespaceOperationDispatcher);
+              icebergTableOperationDispatcher, namespaceOperationDispatcher, !enableAuth);
     }
     IcebergTableOperationDispatcher icebergTableDispatcher =
         new IcebergTableEventDispatcher(icebergTableOperationDispatcher, eventBus, metalakeName);

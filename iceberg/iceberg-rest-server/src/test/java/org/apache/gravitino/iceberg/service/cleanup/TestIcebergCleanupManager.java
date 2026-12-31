@@ -20,6 +20,7 @@
 package org.apache.gravitino.iceberg.service.cleanup;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.common.util.concurrent.Uninterruptibles;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -379,6 +380,74 @@ class TestIcebergCleanupManager extends TestJDBCBackend {
           .until(() -> store.stateOf(id) == IcebergCleanupJob.State.FAILED);
     } finally {
       svc.close();
+    }
+  }
+
+  @TestTemplate
+  void testCloseHandsOffInterruptedJobWithoutConsumingAttempt() throws InterruptedException {
+    CountDownLatch started = new CountDownLatch(1);
+    long id = store.addJob(sampleJob());
+    IcebergConfig config =
+        new IcebergConfig(
+            ImmutableMap.of(
+                "async-cleanup.worker-threads", "1", "async-cleanup.max-attempts", "1"));
+    try (IcebergCleanupManager manager =
+        new IcebergCleanupManager(store, config) {
+          @Override
+          void cleanupFiles(FileIO io, String metadataLocation) {
+            started.countDown();
+            try {
+              new CountDownLatch(1).await();
+            } catch (InterruptedException e) {
+              Thread.currentThread().interrupt();
+              throw new RuntimeException(e);
+            }
+          }
+        }) {
+      manager.start();
+      Assertions.assertTrue(started.await(5, TimeUnit.SECONDS));
+      manager.refreshHeartbeats();
+    }
+
+    Assertions.assertEquals(IcebergCleanupJob.State.PENDING, store.stateOf(id));
+    Assertions.assertEquals(id, store.findUnfinishedJobId(CATALOG_ID, "db", "t").orElseThrow());
+    long now = System.currentTimeMillis();
+    Assertions.assertEquals(id, store.takePendingJob(now, 300_000L, 1).orElseThrow().id());
+    Assertions.assertTrue(store.markSucceeded(id, now));
+    Assertions.assertTrue(store.findUnfinishedJobId(CATALOG_ID, "db", "t").isEmpty());
+  }
+
+  @TestTemplate
+  void testCloseLeavesJobRunningWhileDeleteBatchIsStillActive() throws InterruptedException {
+    CountDownLatch deleting = new CountDownLatch(1);
+    CountDownLatch unblock = new CountDownLatch(1);
+    CountDownLatch stopped = new CountDownLatch(1);
+    long id = store.addJob(sampleJob());
+    try (FileIO blockedIO =
+            new RecordingFileIO(new CopyOnWriteArrayList<>()) {
+              @Override
+              public void deleteFiles(Iterable<String> paths) {
+                deleting.countDown();
+                Uninterruptibles.awaitUninterruptibly(unblock, 30, TimeUnit.SECONDS);
+                stopped.countDown();
+              }
+            };
+        IcebergCleanupManager manager =
+            new IcebergCleanupManager(store, fastPollConfig()) {
+              @Override
+              void cleanupFiles(FileIO io, String metadataLocation) {
+                deleteAll(blockedIO, List.of(metadataLocation));
+              }
+            }) {
+      manager.start();
+      Assertions.assertTrue(deleting.await(5, TimeUnit.SECONDS));
+      manager.close();
+      Assertions.assertEquals(IcebergCleanupJob.State.RUNNING, store.stateOf(id));
+      Assertions.assertTrue(
+          store.takePendingJob(System.currentTimeMillis(), 300_000L, 1).isEmpty());
+    } finally {
+      unblock.countDown();
+      Assertions.assertTrue(stopped.await(5, TimeUnit.SECONDS));
     }
   }
 

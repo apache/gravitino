@@ -22,8 +22,10 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import io.trino.spi.Plugin;
 import io.trino.spi.connector.ConnectorFactory;
+import io.trino.spi.security.SystemAccessControlFactory;
 import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.trino.connector.catalog.CatalogConnectorManager;
+import org.apache.gravitino.trino.connector.security.GravitinoSystemAccessControlFactory;
 
 /** Trino plugin endpoint, using java spi mechanism */
 public class GravitinoPlugin implements Plugin {
@@ -38,8 +40,14 @@ public class GravitinoPlugin implements Plugin {
 
   @Override
   public Iterable<ConnectorFactory> getConnectorFactories() {
-    factory = createConnectorFactory(client);
-    return ImmutableList.of(factory);
+    return ImmutableList.of(connectorFactory());
+  }
+
+  @Override
+  public Iterable<SystemAccessControlFactory> getSystemAccessControlFactories() {
+    return ImmutableList.of(
+        new GravitinoSystemAccessControlFactory(
+            () -> connectorFactory().getCatalogConnectorManager()));
   }
 
   protected GravitinoConnectorFactory createConnectorFactory(GravitinoAdminClient client) {
@@ -54,5 +62,12 @@ public class GravitinoPlugin implements Plugin {
   @VisibleForTesting
   int getTrinoVersion() {
     return factory.getTrinoVersion();
+  }
+
+  private synchronized GravitinoConnectorFactory connectorFactory() {
+    if (factory == null) {
+      factory = createConnectorFactory(client);
+    }
+    return factory;
   }
 }

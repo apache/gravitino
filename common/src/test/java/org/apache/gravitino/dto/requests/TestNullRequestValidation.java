@@ -95,6 +95,26 @@ class TestNullRequestValidation {
   }
 
   @Test
+  void testNullUpdatesInOtherRequests() throws Exception {
+    for (Class<? extends RESTRequest> type :
+        List.of(
+            MetalakeUpdatesRequest.class,
+            CatalogUpdatesRequest.class,
+            FilesetUpdatesRequest.class,
+            TopicUpdatesRequest.class,
+            ModelUpdatesRequest.class,
+            ModelVersionUpdatesRequest.class,
+            TagUpdatesRequest.class,
+            PolicyUpdatesRequest.class,
+            JobTemplateUpdatesRequest.class)) {
+      RESTRequest request = JsonUtils.objectMapper().readValue("{\"updates\":[null]}", type);
+      IllegalArgumentException error =
+          assertThrows(IllegalArgumentException.class, request::validate, type.getSimpleName());
+      assertEquals("updates[0] must not be null", error.getMessage());
+    }
+  }
+
+  @Test
   void testNullPropertyValues() throws Exception {
     for (Class<? extends RESTRequest> type :
         List.of(

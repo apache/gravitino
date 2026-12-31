@@ -30,6 +30,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -294,6 +295,40 @@ public class GravitinoCatalogManager {
   }
 
   /**
+   * Loads enabled relational catalogs using the current caller's credentials.
+   *
+   * <p>Discovery deliberately bypasses the metadata cache so disabling a catalog or revoking a
+   * privilege takes effect on the next discovery operation.
+   *
+   * @return enabled catalogs visible to the caller, keyed by name
+   */
+  public Map<String, Catalog> listEnabledCatalogs() {
+    return listEnabledCatalogs(applicationCatalogs.keySet());
+  }
+
+  Map<String, Catalog> listEnabledCatalogs(Set<String> managedNames) {
+    GravitinoIdentity identity = currentIdentity();
+    Map<String, Catalog> visible =
+        Arrays.stream(getClient(identity).listCatalogsInfo(false))
+            .filter(catalog -> Catalog.Type.RELATIONAL.equals(catalog.type()))
+            .filter(GravitinoCatalogManager::isEnabled)
+            .collect(Collectors.toMap(Catalog::name, Function.identity()));
+    // A session may change tokens between initialization and eviction. Discard stale handles
+    // for the missing catalogs regardless of which identity observed their disappearance.
+    if (!visible.keySet().containsAll(managedNames)) {
+      gravitinoCatalogs
+          .asMap()
+          .values()
+          .removeIf(
+              cached -> {
+                String name = cached.catalog.name();
+                return managedNames.contains(name) && !visible.containsKey(name);
+              });
+    }
+    return visible;
+  }
+
+  /**
    * Resolves the identity of the caller. Outside {@code token} mode this is the application
    * identity and no session state is consulted at all. In {@code token} mode the bearer token is
    * read exactly as the request-time provider reads it, active session configuration first and
@@ -346,8 +381,14 @@ public class GravitinoCatalogManager {
     Catalog catalog = client.loadCatalog(catalogName);
     Preconditions.checkArgument(
         Catalog.Type.RELATIONAL.equals(catalog.type()), "Only support relational catalog");
+    Preconditions.checkState(isEnabled(catalog), "Catalog is disabled: %s", catalogName);
     LOG.debug("Load catalog {} from Gravitino successfully for {}.", catalogName, identity);
     return catalog;
+  }
+
+  private static boolean isEnabled(Catalog catalog) {
+    Map<String, String> properties = catalog.properties();
+    return properties == null || !"false".equalsIgnoreCase(properties.get(Catalog.PROPERTY_IN_USE));
   }
 
   private static String cacheKey(GravitinoIdentity identity, String catalogName) {

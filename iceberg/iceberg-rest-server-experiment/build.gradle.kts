@@ -239,6 +239,7 @@ val readRestrictionAuthenticatorJar by tasks.registering(Jar::class) {
 }
 
 val experimentalTest by tasks.registering(Test::class) {
+  enabled = !project.hasProperty("skipITs")
   description = "Runs Iceberg REST tests that require the experimental Iceberg runtime"
   group = "verification"
   testClassesDirs = experimentalTestSources.output.classesDirs

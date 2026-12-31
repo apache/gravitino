@@ -18,16 +18,25 @@ package org.apache.gravitino.server.web.filter.authorization;
 
 import java.lang.reflect.Parameter;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
+import org.apache.gravitino.authorization.GravitinoAuthorizer;
 import org.apache.gravitino.authorization.Privilege;
+import org.apache.gravitino.catalog.ViewDispatcher;
 import org.apache.gravitino.exceptions.BadRequestException;
+import org.apache.gravitino.exceptions.NoSuchTableException;
+import org.apache.gravitino.exceptions.NotFoundException;
+import org.apache.gravitino.exceptions.NotInUseException;
+import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
 import org.apache.gravitino.server.authorization.annotations.ExpressionCondition;
+import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
 import org.apache.gravitino.server.web.filter.ParameterUtil;
 import org.apache.gravitino.server.web.filter.RequestValidation;
@@ -82,17 +91,77 @@ public class LoadTableAuthorizationExecutor extends CommonAuthorizerExecutor {
       return true;
     }
 
-    if (allowCheckExistenceEvaluator == null
-        || !allowCheckExistenceEvaluator.evaluate(
-            metadataContext, pathParams, authorizationRequestContext, entityType)) {
+    if (allowCheckExistenceEvaluator == null) {
       return false;
     }
 
     NameIdentifier tableIdentifier = metadataContext.get(Entity.EntityType.TABLE);
-    if (tableIdentifier != null) {
-      GravitinoEnv.getInstance().internalTableDispatcher().loadTable(tableIdentifier);
+    if (allowCheckExistenceEvaluator.evaluate(
+        metadataContext, pathParams, authorizationRequestContext, entityType)) {
+      if (tableIdentifier != null) {
+        GravitinoEnv.getInstance().internalTableDispatcher().loadTable(tableIdentifier);
+      }
+      return false;
+    }
+
+    // Connectors such as Spark and Flink resolve relation names by calling loadTable first and
+    // falling back to loadView only on 404. If the requested name is a view that this caller is
+    // authorized to load (for example via SELECT_VIEW or VIEW::OWNER), report NoSuchTableException
+    // so the connector can fall back without requiring schema-wide PROBE_TABLE_LIKE and without
+    // disclosing whether non-view table names exist.
+    if (isVisibleView(tableIdentifier, authorizationRequestContext)) {
+      throw new NoSuchTableException("Table %s does not exist", tableIdentifier);
     }
     return false;
+  }
+
+  private boolean isVisibleView(
+      @Nullable NameIdentifier tableIdentifier,
+      AuthorizationRequestContext authorizationRequestContext) {
+    if (tableIdentifier == null) {
+      return false;
+    }
+    GravitinoAuthorizer authorizer =
+        GravitinoAuthorizerProvider.getInstance().getGravitinoAuthorizer();
+    if (authorizer == null) {
+      return false;
+    }
+    Map<Entity.EntityType, NameIdentifier> viewContext = new HashMap<>(metadataContext);
+    viewContext.remove(Entity.EntityType.TABLE);
+    viewContext.put(Entity.EntityType.VIEW, tableIdentifier);
+    AuthorizationExpressionEvaluator loadViewEvaluator =
+        new AuthorizationExpressionEvaluator(
+            AuthorizationExpressionConstants.LOAD_VIEW_AUTHORIZATION_EXPRESSION, authorizer);
+    if (!loadViewEvaluator.evaluate(
+        viewContext,
+        pathParams,
+        authorizationRequestContext,
+        Optional.of(Entity.EntityType.VIEW.name()))) {
+      return false;
+    }
+    ViewDispatcher viewDispatcher = internalViewDispatcherOrNull();
+    if (viewDispatcher == null) {
+      return false;
+    }
+    try {
+      return viewDispatcher.viewExists(tableIdentifier);
+    } catch (NotFoundException | NotInUseException | UnsupportedOperationException e) {
+      // Preserve the primary denial when the catalog does not support views or cannot probe them.
+      return false;
+    }
+  }
+
+  @Nullable
+  private static ViewDispatcher internalViewDispatcherOrNull() {
+    GravitinoEnv env = GravitinoEnv.getInstance();
+    if (env == null) {
+      return null;
+    }
+    try {
+      return env.internalViewDispatcher();
+    } catch (IllegalArgumentException e) {
+      return null;
+    }
   }
 
   private static boolean shouldCheckModifyTablePrivilege(

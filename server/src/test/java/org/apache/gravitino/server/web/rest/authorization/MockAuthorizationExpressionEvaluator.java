@@ -55,8 +55,21 @@ public class MockAuthorizationExpressionEvaluator {
     MockAuthorizer mockAuthorizer = new MockAuthorizer(mockPrivileges);
     OgnlContext ognlContext = Ognl.createDefaultContext(null);
     ognlContext.put("authorizer", mockAuthorizer);
+    ognlContext.put("semanticModelDraftAccess", MockSemanticModelDraftAccess.INSTANCE);
     Object value = Ognl.getValue(ognlExpression, ognlContext);
     return (boolean) value;
+  }
+
+  private static final class MockSemanticModelDraftAccess {
+    private static final MockSemanticModelDraftAccess INSTANCE = new MockSemanticModelDraftAccess();
+
+    public boolean isPublishedOrMissing(Object metalake, Object object, Object context) {
+      return true;
+    }
+
+    public boolean canViewDraft(Object principal, Object metalake, Object object) {
+      return false;
+    }
   }
 
   private static final class MockAuthorizer {

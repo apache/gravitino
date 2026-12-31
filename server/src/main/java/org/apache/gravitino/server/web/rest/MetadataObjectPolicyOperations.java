@@ -23,7 +23,6 @@ import static org.apache.gravitino.server.authorization.expression.Authorization
 import com.codahale.metrics.annotation.ResponseMetered;
 import com.codahale.metrics.annotation.Timed;
 import java.util.Arrays;
-import java.util.Locale;
 import java.util.Optional;
 import javax.inject.Inject;
 import javax.servlet.http.HttpServletRequest;
@@ -37,7 +36,6 @@ import javax.ws.rs.core.Context;
 import javax.ws.rs.core.Response;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.MetadataObject;
-import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.dto.policy.PolicyDTO;
 import org.apache.gravitino.dto.responses.MetadataObjectPolicyListResponse;
 import org.apache.gravitino.dto.responses.PolicyNameListResponse;
@@ -90,10 +88,7 @@ public class MetadataObjectPolicyOperations {
       return Utils.doAs(
           httpRequest,
           () -> {
-            MetadataObject object =
-                MetadataObjects.parse(
-                    fullName, MetadataObject.Type.valueOf(type.toUpperCase(Locale.ROOT)));
-            TagOperations.checkVisibleTag(metalake, object);
+            MetadataObject object = MetadataObjectTagOperations.parseLookupTarget(type, fullName);
 
             PolicyEntity[] policies =
                 policyDispatcher.listPolicyInfosForMetadataObject(metalake, object);

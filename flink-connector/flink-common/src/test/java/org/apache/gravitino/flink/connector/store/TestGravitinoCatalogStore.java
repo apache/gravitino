@@ -76,6 +76,15 @@ public class TestGravitinoCatalogStore {
     verify(gravitinoCatalogMockManager).dropCatalog(catalogName);
   }
 
+  /** Disabled metadata remains on the server but cannot initialize a Flink catalog. */
+  @Test
+  public void testDisabledCatalogHasNoRuntimeDescriptor() {
+    Catalog disabled = mock(Catalog.class);
+    when(disabled.properties()).thenReturn(Map.of(Catalog.PROPERTY_IN_USE, "false"));
+    when(gravitinoCatalogMockManager.getGravitinoCatalogInfo("disabled")).thenReturn(disabled);
+    assertEquals(Optional.empty(), gravitinoCatalogStore.getCatalog("disabled"));
+  }
+
   @Test
   public void testRemoveCatalog_whenCatalogNotExists_ignoreFlagTrue_shouldNotThrow() {
     String catalogName = "missingCatalog";

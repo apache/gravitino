@@ -346,7 +346,16 @@ public class JobManager implements JobOperationDispatcher {
       return false;
     }
 
-    boolean hasActiveJobs = jobs.stream().anyMatch(job -> !isFinishedStatus(job.status()));
+    // A job the status pull still records as active may have ended since, e.g. a cancelled one, so
+    // its current status is checked first. Checking stops at the first job that is still active,
+    // as the job template can't be deleted anyway.
+    boolean hasActiveJobs = false;
+    for (JobEntity job : jobs) {
+      if (!isFinishedStatus(refreshJobStatus(metalake, job).status())) {
+        hasActiveJobs = true;
+        break;
+      }
+    }
     if (hasActiveJobs) {
       throw new InUseException(
           "Job template %s under metalake %s has active jobs associated with it",
@@ -593,9 +602,11 @@ public class JobManager implements JobOperationDispatcher {
     // Serialize the resolved (placeholder-replaced) job template so callers can later see exactly
     // what was submitted for execution, not just the original template. This is done before
     // submission so that a serialization failure never leaves a job running on the executor
-    // without a corresponding JobEntity.
+    // without a corresponding JobEntity. Credentials are masked before the template is stored;
+    // the executor receives the unmasked jobTemplate in memory.
     JobTemplateDTO runtimeJobTemplateDTO =
-        DTOConverters.toDTO(jobTemplate, DTOConverters.toDTO(jobTemplateEntity.auditInfo()));
+        JobRuntimeTemplateMaskUtils.maskSensitiveFields(
+            DTOConverters.toDTO(jobTemplate, DTOConverters.toDTO(jobTemplateEntity.auditInfo())));
     String runtimeJobTemplateJson;
     try {
       runtimeJobTemplateJson = JsonUtils.anyFieldMapper().writeValueAsString(runtimeJobTemplateDTO);
@@ -994,7 +1005,7 @@ public class JobManager implements JobOperationDispatcher {
 
     if (jobEntity.status() == JobHandle.Status.CANCELLING) {
       // The cancellation above is retried, but its durable intent and timeout must not be reset.
-      return jobEntity;
+      return refreshJobStatus(metalake, jobEntity);
     }
 
     // Update the job status to CANCELING
@@ -1053,7 +1064,9 @@ public class JobManager implements JobOperationDispatcher {
             e);
       }
     }
-    return cancellingJobEntity;
+    // The job executor may have ended the job already, e.g. a job that wasn't started yet, so the
+    // job is reported as cancelled at once rather than after the next status pull.
+    return refreshJobStatus(metalake, cancellingJobEntity);
   }
 
   private JobEntity toCancellingJobEntity(JobEntity latestJobEntity) {
@@ -1397,7 +1410,7 @@ public class JobManager implements JobOperationDispatcher {
         // would ever settle it. The other jobs left behind by a server that has exited are settled
         // by cleanUpStagingDirs() once they expire.
         if (jobExecutor.ownsJob(job.jobExecutionId())) {
-          pullAndUpdateOwnedJobStatus(metalake, job);
+          pullAndUpdateOwnedJobStatus(metalake, job, true);
         } else if (jobExecutor.isJobStateNodeLocal() && isCancellationUnanswered(job, now)) {
           settleUnansweredCancellation(metalake, job, now);
         }
@@ -1425,14 +1438,51 @@ public class JobManager implements JobOperationDispatcher {
     }
   }
 
-  private void pullAndUpdateOwnedJobStatus(String metalake, JobEntity job) {
+  // Refreshes the status of an active job from the job executor, for a request that acts on its
+  // current status rather than the one recorded by the last status pull: cancelling the job, or
+  // deleting its job template. Only a job this server owns is refreshed, the others keep their
+  // recorded status until the owner pulls it. A failure to refresh the job keeps its recorded
+  // status too, so it never fails the request.
+  private JobEntity refreshJobStatus(String metalake, JobEntity job) {
+    if (isFinishedStatus(job.status()) || isPendingSubmission(job)) {
+      return job;
+    }
+
+    try {
+      if (!jobExecutor.ownsJob(job.jobExecutionId())) {
+        return job;
+      }
+      return pullAndUpdateOwnedJobStatus(metalake, job, false);
+    } catch (RuntimeException e) {
+      // The job is refreshed by the status pull anyway, which reports its failures, so a failure
+      // here is only logged at debug level rather than once per request.
+      LOG.debug(
+          "Failed to refresh the status of job {} with execution id {} under metalake {}, "
+              + "keeping its recorded status {}",
+          job.name(),
+          job.jobExecutionId(),
+          metalake,
+          job.status(),
+          e);
+      return job;
+    }
+  }
+
+  // Updates a job this server owns with the execution info reported by the job executor, and
+  // returns the job as recorded afterward. A job that can't be updated, e.g. because of a
+  // concurrent update, is returned as given. A CANCELLING job that the job executor still runs is
+  // cancelled again if retryCancellation is set, which only the status pull does: a refresh never
+  // repeats a cancellation, e.g. when deleting a job template.
+  private JobEntity pullAndUpdateOwnedJobStatus(
+      String metalake, JobEntity job, boolean retryCancellation) {
     JobExecutionInfo observed;
     try {
       observed = jobExecutor.getJobExecutionInfo(job.jobExecutionId());
       // CANCELLING is a durable intent, including for shared runners. Retry until the runner
       // acknowledges cancellation or reports a terminal result. An acknowledged asynchronous
       // cancellation is left alone while it reports CANCELLING.
-      if (job.status() == JobHandle.Status.CANCELLING
+      if (retryCancellation
+          && job.status() == JobHandle.Status.CANCELLING
           && (observed.status() == JobHandle.Status.QUEUED
               || observed.status() == JobHandle.Status.STARTED)) {
         observed = cancelOwnedJob(metalake, job);
@@ -1461,7 +1511,7 @@ public class JobManager implements JobOperationDispatcher {
     // status, so the job is also updated when only its timestamps change. The job is not written
     // at all when nothing changes.
     if (!changesJob(job, observed)) {
-      return;
+      return job;
     }
 
     // Update the job entity with new status. entityStore.update() re-fetches the
@@ -1473,17 +1523,19 @@ public class JobManager implements JobOperationDispatcher {
     // gap between that snapshot and this point; the updater must not regress any of
     // that using the stale snapshot's view of the world.
     JobExecutionInfo finalObserved = observed;
-    updateJobEntity(
+    Optional<JobEntity> updated =
+        updateJobEntity(
             metalake,
             job,
-            latestJobEntity -> toUpdatedStatusJobEntity(latestJobEntity, finalObserved))
-        .ifPresent(
-            updated ->
-                LOG.info(
-                    "Updated the job {} with execution id {} status to {}",
-                    job.name(),
-                    job.jobExecutionId(),
-                    updated.status()));
+            latestJobEntity -> toUpdatedStatusJobEntity(latestJobEntity, finalObserved));
+    updated.ifPresent(
+        updatedJob ->
+            LOG.info(
+                "Updated the job {} with execution id {} status to {}",
+                job.name(),
+                job.jobExecutionId(),
+                updatedJob.status()));
+    return updated.orElse(job);
   }
 
   private JobExecutionInfo cancelOwnedJob(String metalake, JobEntity job) {
