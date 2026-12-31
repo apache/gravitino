@@ -143,6 +143,28 @@ class TestSemanticModelTagsAndOwner(AuthorizationIntegrationTestEnv):
         )
         self.assertEqual([], tags.list_tags())
 
+    def test_missing_tags(self):
+        self._gravitino_client.create_tag("other", "other tag", {})
+        tags = self._model.supports_tags()
+        # associate_tags sends the v1 request format and assign_tags sends the v2 one.
+        for associate in (tags.associate_tags, tags.assign_tags):
+            with self.subTest(method=associate.__name__):
+                self.assertEqual(["reviewed"], associate(["reviewed"], []))
+
+                # A missing tag to add fails the request, and neither the valid add nor the
+                # remove is applied.
+                with self.assertRaises(NoSuchTagException) as context:
+                    associate(["missing1", "other", "missing2"], ["reviewed"])
+                self.assertIn("[missing1, missing2]", str(context.exception))
+                self.assertEqual(["reviewed"], tags.list_tags())
+
+                # A missing tag to remove is ignored, and the rest is applied.
+                self.assertEqual(
+                    ["other"], associate(["other"], ["reviewed", "missing1"])
+                )
+                self.assertEqual(["other"], tags.list_tags())
+                self.assertEqual([], associate([], ["other"]))
+
     def test_tag_errors(self):
         tags = self._model.supports_tags()
         for name in ("missing", "reviewed"):
@@ -152,8 +174,6 @@ class TestSemanticModelTagsAndOwner(AuthorizationIntegrationTestEnv):
         with self.assertRaises(TagAlreadyAssociatedException):
             tags.associate_tags(["reviewed"], [])
         self.assertEqual(["reviewed"], tags.list_tags())
-        # Missing tag additions/removals are ignored by the existing tag API.
-        self.assertEqual(["reviewed"], tags.associate_tags(["missing"], ["absent"]))
         tags.associate_tags([], ["reviewed"])
         with self.assertRaises(NoSuchTagException):
             tags.get_tag("reviewed")
