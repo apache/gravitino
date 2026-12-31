@@ -76,7 +76,7 @@ Builds with Apache Paimon `1.2`.
 ```
 connect to Aliyun DLF, more information can be found in the [Paimon REST Catalog](https://paimon.apache.org/docs/master/concepts/rest/).
 - The hive backend does not support the kerberos authentication now.
-- For `catalog-backend=jdbc`, `catalog-backend-name` maps to Paimon's `catalog-key`. If an existing JDBC catalog created before this mapping already sets `catalog-backend-name` and stores metadata under Paimon's previous default key (`jdbc`), set `gravitino.bypass.catalog-key=jdbc` to keep reading the existing key or migrate the Paimon JDBC tables as described in the [Migration Guide](./migration-guide.md#paimon-jdbc-catalog-catalog-backend-name-mapping-to-catalog-key).
+- For `catalog-backend=jdbc`, `catalog-backend-name` maps to Paimon's `catalog-key`. If an existing JDBC catalog created before this mapping already sets `catalog-backend-name` and stores metadata under Paimon's previous default key (`jdbc`), set `gravitino.bypass.catalog-key=jdbc` to keep reading the existing key. Moving the metadata to the new key is only safe if no other catalog uses the existing key. See the [Migration Guide](./migration-guide.md#paimon-jdbc-catalog-catalog-backend-name-mapping-to-catalog-key).
 :::
 
 Any properties not defined by Gravitino with `gravitino.bypass.` prefix will pass to Paimon catalog properties and HDFS configuration. For example, if specify `gravitino.bypass.table.type`, `table.type` will pass to Paimon catalog properties.
