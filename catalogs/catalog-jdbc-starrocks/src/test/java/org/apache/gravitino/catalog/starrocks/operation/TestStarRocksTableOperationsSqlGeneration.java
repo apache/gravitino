@@ -22,9 +22,11 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import javax.sql.DataSource;
 import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
@@ -187,19 +189,50 @@ public class TestStarRocksTableOperationsSqlGeneration {
   }
 
   @Test
-  void testPurgeIsRejectedWithoutExecutingSql() {
-    ConnectionCountingDataSource connections = new ConnectionCountingDataSource();
-    TestableStarRocksTableOperations ops = new TestableStarRocksTableOperations(connections);
+  void testPurgeForcesDropOnlyForNativeTables() throws SQLException {
+    DataSource source = Mockito.mock(DataSource.class);
+    Connection connection = Mockito.mock(Connection.class);
+    PreparedStatement query = Mockito.mock(PreparedStatement.class);
+    Statement statement = Mockito.mock(Statement.class);
+    ResultSet table = Mockito.mock(ResultSet.class);
+    Mockito.when(source.getConnection()).thenReturn(connection);
+    Mockito.when(connection.prepareStatement(Mockito.anyString())).thenReturn(query);
+    Mockito.when(query.executeQuery()).thenReturn(table);
+    Mockito.when(connection.createStatement()).thenReturn(statement);
+    StarRocksTableOperations ops = new StarRocksTableOperations();
+    ops.initialize(
+        source,
+        new JdbcExceptionConverter(),
+        new StarRocksTypeConverter(),
+        new JdbcColumnDefaultValueConverter(),
+        Collections.emptyMap());
 
-    UnsupportedOperationException exception =
-        Assertions.assertThrows(
-            UnsupportedOperationException.class, () -> ops.purge("database", "test_table"));
+    Assertions.assertFalse(ops.purge("database", "missing"));
 
-    Assertions.assertEquals(
-        "StarRocks does not support purge table in Gravitino, please use drop table",
-        exception.getMessage());
-    Assertions.assertTrue(connections.executedSql().isEmpty());
-    Assertions.assertEquals(0, connections.borrowed());
+    Mockito.when(table.next()).thenReturn(true, false);
+    Mockito.when(table.getString("TABLE_TYPE")).thenReturn("BASE TABLE");
+    Mockito.when(table.getString("ENGINE")).thenReturn("MySQL");
+    Assertions.assertThrows(
+        UnsupportedOperationException.class, () -> ops.purge("database", "external"));
+    Mockito.verifyNoInteractions(statement);
+
+    Mockito.when(table.next()).thenReturn(true, false);
+    Mockito.when(table.getString("ENGINE")).thenReturn("StarRocks");
+    ResultSet ddl = Mockito.mock(ResultSet.class);
+    Mockito.when(statement.executeQuery(Mockito.anyString())).thenReturn(ddl);
+    Mockito.when(ddl.next()).thenReturn(true);
+    Mockito.when(ddl.getString("Create Table"))
+        .thenReturn("CREATE EXTERNAL TABLE `remote` (id int)");
+    Assertions.assertThrows(
+        UnsupportedOperationException.class, () -> ops.purge("database", "remote"));
+    Mockito.verify(statement, Mockito.never()).executeUpdate(Mockito.anyString());
+
+    Mockito.when(table.next()).thenReturn(true, false);
+    Mockito.when(ddl.getString("Create Table")).thenReturn("CREATE TABLE `test_table` (id int)");
+    Assertions.assertTrue(ops.purge("database", "test_table"));
+    Mockito.verify(query).setString(1, "test_table");
+    Mockito.verify(statement).executeUpdate("DROP TABLE `test_table` FORCE");
+    Mockito.verify(connection, Mockito.times(4)).close();
   }
 
   @Test

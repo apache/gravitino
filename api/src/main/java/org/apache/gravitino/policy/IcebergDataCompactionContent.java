@@ -101,6 +101,24 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   /** Rule key for max partition number selected for compaction. */
   public static final String MAX_PARTITION_NUM_KEY = "max-partition-num";
 
+  /** REST content field for max partition number selected for compaction. */
+  public static final String MAX_PARTITION_NUM_CONTENT_KEY = "maxPartitionNum";
+
+  /** REST content field for rewrite options forwarded as job.options.*. */
+  public static final String REWRITE_OPTIONS_KEY = "rewriteOptions";
+
+  /** Iceberg {@code rewrite_data_files} procedure parameter for rewrite strategy. */
+  public static final String STRATEGY_PROCEDURE_KEY = "strategy";
+
+  /** Iceberg {@code rewrite_data_files} procedure parameter for sort order. */
+  public static final String SORT_ORDER_PROCEDURE_KEY = "sort_order";
+
+  /** Iceberg {@code rewrite_data_files} procedure parameter for rewrite options. */
+  public static final String OPTIONS_PROCEDURE_KEY = "options";
+
+  /** Iceberg {@code rewrite_data_files} procedure parameter for the filter predicate. */
+  public static final String WHERE_CLAUSE_PROCEDURE_KEY = "where_clause";
+
   /** Metric name for data file MSE. */
   public static final String DATA_FILE_MSE_METRIC = "custom-data-file-mse";
 
@@ -293,6 +311,7 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
   private static final Pattern OPTION_KEY_PATTERN = Pattern.compile("[A-Za-z0-9._-]+");
   private static final Set<String> REWRITE_JOB_ORDERS =
       ImmutableSet.of("bytes-asc", "bytes-desc", "files-asc", "files-desc", "none");
+
   // Names mirror Iceberg RewriteDataFiles / SizeBasedFileRewriter / SizeBasedDataRewriter.
   private static final String MAX_FILE_GROUP_SIZE_BYTES_OPTION = "max-file-group-size-bytes";
   private static final String MAX_CONCURRENT_FILE_GROUP_REWRITES_OPTION =
@@ -659,6 +678,7 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
     }
 
     rewriteOptions.forEach(IcebergDataCompactionContent::validateRewriteOption);
+    validateRewriteFileSizeRelation(rewriteOptions);
     String rewriteTarget = rewriteOptions.get(TARGET_FILE_SIZE_OPTION);
     Preconditions.checkArgument(
         rewriteTarget != null && Long.parseLong(rewriteTarget.trim()) == targetFileSizeBytes,
@@ -807,16 +827,49 @@ public class IcebergDataCompactionContent extends AbstractExecutablePolicyConten
         try {
           double ratio = Double.parseDouble(value.trim());
           Preconditions.checkArgument(
-              ratio >= 0.0D && ratio <= 1.0D,
-              rewriteOptionMessage(key, "a number between 0 and 1"));
+              ratio > 0.0D && ratio <= 1.0D,
+              rewriteOptionMessage(key, "a number greater than 0 and at most 1"));
         } catch (NumberFormatException e) {
           throw new IllegalArgumentException(
-              rewriteOptionMessage(key, "a number between 0 and 1"), e);
+              rewriteOptionMessage(key, "a number greater than 0 and at most 1"), e);
         }
         break;
       default:
         throw new IllegalStateException("Unhandled rewrite option kind: " + kind);
     }
+  }
+
+  /**
+   * Rejects file-size options that Iceberg {@code rewrite_data_files} would refuse on every run.
+   *
+   * <p>The target is always present, as it is filled from {@code targetFileSizeBytes}. Omitted min
+   * and max use Iceberg's 75% and 180% defaults of that target.
+   */
+  private static void validateRewriteFileSizeRelation(Map<String, String> rewriteOptions) {
+    long target = Long.parseLong(rewriteOptions.get(TARGET_FILE_SIZE_OPTION).trim());
+    Long min = rewriteOptionLong(rewriteOptions, MIN_FILE_SIZE_BYTES_OPTION);
+    Long max = rewriteOptionLong(rewriteOptions, MAX_FILE_SIZE_BYTES_OPTION);
+    long effectiveMin = min != null ? min : defaultMinFileSizeBytes(target);
+    long effectiveMax = max != null ? max : defaultMaxFileSizeBytes(target);
+    Preconditions.checkArgument(
+        target > effectiveMin,
+        "'%s' (%s) must be > '%s' (%s)",
+        TARGET_FILE_SIZE_OPTION,
+        target,
+        MIN_FILE_SIZE_BYTES_OPTION,
+        effectiveMin);
+    Preconditions.checkArgument(
+        target < effectiveMax,
+        "'%s' (%s) must be < '%s' (%s)",
+        TARGET_FILE_SIZE_OPTION,
+        target,
+        MAX_FILE_SIZE_BYTES_OPTION,
+        effectiveMax);
+  }
+
+  private static Long rewriteOptionLong(Map<String, String> rewriteOptions, String key) {
+    String value = rewriteOptions.get(key);
+    return value == null ? null : Long.parseLong(value.trim());
   }
 
   private static void parseRewriteOptionLong(String key, String value, Consumer<Long> check) {

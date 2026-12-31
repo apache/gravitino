@@ -56,20 +56,20 @@ class TestManifestRewritePolicyDTO {
 
   @ParameterizedTest
   @CsvSource({
-    "use_caching,0",
-    "use_caching,1",
-    "use_caching,1.0",
-    "use_caching,\"true\"",
-    "use_caching,\"false\"",
-    "use_caching,[]",
-    "use_caching,{}",
-    "spec_id,1.5",
-    "spec_id,2147483648",
-    "spec_id,true",
-    "spec_id,\"1\"",
-    "manifest_count_threshold,500.5",
-    "manifest_count_threshold,9223372036854775808",
-    "manifest_count_threshold,\"100\"",
+    "useCaching,0",
+    "useCaching,1",
+    "useCaching,1.0",
+    "useCaching,\"true\"",
+    "useCaching,\"false\"",
+    "useCaching,[]",
+    "useCaching,{}",
+    "specId,1.5",
+    "specId,2147483648",
+    "specId,true",
+    "specId,\"1\"",
+    "manifestCountThreshold,500.5",
+    "manifestCountThreshold,9223372036854775808",
+    "manifestCountThreshold,\"100\"",
     "minIntervalMs,1.5",
     "minIntervalMs,\"100\"",
     "commitTrigger,1",
@@ -107,7 +107,7 @@ class TestManifestRewritePolicyDTO {
     PolicyContentDTO.IcebergRewriteManifestsContentDTO dto =
         JsonUtils.objectMapper()
             .readValue(
-                "{\"use_caching\":" + useCaching + "}",
+                "{\"useCaching\":" + useCaching + "}",
                 PolicyContentDTO.IcebergRewriteManifestsContentDTO.class);
     dto.validate();
     Assertions.assertEquals(
@@ -119,7 +119,7 @@ class TestManifestRewritePolicyDTO {
     PolicyContentDTO.IcebergRewriteManifestsContentDTO bounds =
         JsonUtils.objectMapper()
             .readValue(
-                "{\"spec_id\":2147483647,\"manifest_count_threshold\":9223372036854775807}",
+                "{\"specId\":2147483647,\"manifestCountThreshold\":9223372036854775807}",
                 PolicyContentDTO.IcebergRewriteManifestsContentDTO.class);
     bounds.validate();
     Assertions.assertEquals(Integer.MAX_VALUE, bounds.specId());
@@ -127,7 +127,7 @@ class TestManifestRewritePolicyDTO {
     PolicyContentDTO.IcebergRewriteManifestsContentDTO defaults =
         JsonUtils.objectMapper()
             .readValue(
-                "{\"spec_id\":null,\"manifest_count_threshold\":null,\"use_caching\":null}",
+                "{\"specId\":null,\"manifestCountThreshold\":null,\"useCaching\":null}",
                 PolicyContentDTO.IcebergRewriteManifestsContentDTO.class);
     defaults.validate();
     Assertions.assertEquals(
@@ -149,8 +149,7 @@ class TestManifestRewritePolicyDTO {
     dto.validate();
     PolicyContentDTO.IcebergRewriteManifestsContentDTO invalid =
         JsonUtils.objectMapper()
-            .readValue(
-                "{\"spec_id\":-1}", PolicyContentDTO.IcebergRewriteManifestsContentDTO.class);
+            .readValue("{\"specId\":-1}", PolicyContentDTO.IcebergRewriteManifestsContentDTO.class);
     Assertions.assertThrows(IllegalArgumentException.class, invalid::validate);
   }
 }
