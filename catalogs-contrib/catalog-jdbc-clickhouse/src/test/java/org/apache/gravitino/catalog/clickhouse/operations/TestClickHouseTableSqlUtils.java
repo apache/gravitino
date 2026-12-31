@@ -166,6 +166,63 @@ public class TestClickHouseTableSqlUtils {
   }
 
   @Test
+  void testParsePartitioningParenthesizedTuple() {
+    // ClickHouse 26.5+ reports PARTITION BY (tuple(a, b)) as "(tuple(a, b))" and
+    // PARTITION BY (tuple()) as "(tuple())".
+    for (String key : new String[] {"tuple(a, b)", "(tuple(a, b))", "(a, b)", "((a, b))"}) {
+      Transform[] parsed = ClickHouseTableSqlUtils.parsePartitioning(key);
+      Assertions.assertEquals(2, parsed.length, key);
+      Assertions.assertEquals("identity", parsed[0].name(), key);
+      Assertions.assertEquals("a", ((NamedReference) parsed[0].arguments()[0]).fieldName()[0], key);
+      Assertions.assertEquals("b", ((NamedReference) parsed[1].arguments()[0]).fieldName()[0], key);
+    }
+    Assertions.assertEquals(0, ClickHouseTableSqlUtils.parsePartitioning("(tuple())").length);
+  }
+
+  @Test
+  void testParsePartitioningParenthesizedFunctionArguments() {
+    // ClickHouse 26.5+ reports PARTITION BY toYYYYMM((day)) as "toYYYYMM((day))".
+    Map<String, String> types = Map.of("day", "Date", "event-time", "Date", "ts", "DateTime");
+    Assertions.assertArrayEquals(
+        new Transform[] {Transforms.month("day")},
+        ClickHouseTableSqlUtils.parsePartitioning("toYYYYMM((day))", types));
+    Assertions.assertArrayEquals(
+        new Transform[] {Transforms.month("day"), Transforms.year("day")},
+        ClickHouseTableSqlUtils.parsePartitioning("(toYYYYMM((day)), toYear(((day))))", types));
+    Assertions.assertArrayEquals(
+        new Transform[] {Transforms.day("event-time")},
+        ClickHouseTableSqlUtils.parsePartitioning("toYYYYMMDD((`event-time`))", types));
+    Assertions.assertArrayEquals(
+        new Transform[] {Transforms.month("day")},
+        ClickHouseTableSqlUtils.parsePartitioning("toYYYYMM((toDate((day))))", types));
+    Assertions.assertArrayEquals(
+        new Transform[] {Transforms.year("ts")},
+        ClickHouseTableSqlUtils.parsePartitioning("toYear((toDateTime((ts))))", types));
+  }
+
+  @Test
+  void testParsePartitioningParenthesizedElements() {
+    // ClickHouse 26.5+ reports PARTITION BY ((a), (b)) as "((a), (b))".
+    for (String key : new String[] {"((a), (b))", "(a), (b)", "(a, (b))"}) {
+      Transform[] parsed = ClickHouseTableSqlUtils.parsePartitioning(key);
+      Assertions.assertArrayEquals(
+          new Transform[] {Transforms.identity("a"), Transforms.identity("b")}, parsed, key);
+    }
+    Assertions.assertArrayEquals(
+        new Transform[] {Transforms.month("dt"), Transforms.identity("b")},
+        ClickHouseTableSqlUtils.parsePartitioning("((toYYYYMM(dt)), (b))"));
+  }
+
+  @Test
+  void testParsePartitioningKeepsExpressionOfTwoQuotedColumns() {
+    // "`a-b` + `x-y`" is an expression, not a quoted column named "a-b` + `x-y".
+    Assertions.assertEquals(0, ClickHouseTableSqlUtils.parsePartitioning("`a-b` + `x-y`").length);
+    Assertions.assertArrayEquals(
+        new Transform[] {Transforms.identity("a-b")},
+        ClickHouseTableSqlUtils.parsePartitioning("`a-b`"));
+  }
+
+  @Test
   void testUnsupportedNestedExpressionsRemainUnsupported() {
     for (String expression :
         new String[] {

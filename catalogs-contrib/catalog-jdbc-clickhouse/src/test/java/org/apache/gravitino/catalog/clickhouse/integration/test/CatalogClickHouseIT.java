@@ -3988,9 +3988,204 @@ public class CatalogClickHouseIT extends BaseIT {
 
   @Test
   @Tag("gravitino-docker-test")
+  void testLoadNativeTableWithParenthesizedMetadata() {
+    // ClickHouse 26.5+ keeps the parentheses written in DDL when it stores primary keys, sorting
+    // keys, partition keys, index expressions and defaults. Loading must give the same metadata as
+    // on versions before 26.5, which dropped them.
+    String tableName = GravitinoITUtils.genRandomName("ch_paren_meta_");
+    NameIdentifier tableIdentifier = NameIdentifier.of(schemaName, tableName);
+    clickhouseService.executeQuery(
+        String.format(
+            "CREATE TABLE `%s`.`%s` (\n"
+                + "  `id` UInt32,\n"
+                + "  `amount` UInt32,\n"
+                + "  `label` String DEFAULT ('x'),\n"
+                + "  `delta` Int32 DEFAULT (-1),\n"
+                + "  `score` Float64 DEFAULT (rand()),\n"
+                + "  `day` Date,\n"
+                + "  INDEX `idx_amount` (`amount`) TYPE minmax GRANULARITY 1\n"
+                + ") ENGINE = MergeTree PARTITION BY (toYYYYMM(`day`)) "
+                + "PRIMARY KEY (`id`) ORDER BY (`id`)",
+            schemaName, tableName));
+
+    Table loaded = catalog.asTableCatalog().loadTable(tableIdentifier);
+
+    Index primaryKey =
+        Arrays.stream(loaded.index())
+            .filter(index -> index.type() == Index.IndexType.PRIMARY_KEY)
+            .findFirst()
+            .orElseThrow();
+    Assertions.assertArrayEquals(new String[][] {{"id"}}, primaryKey.fieldNames());
+
+    Index amountIndex =
+        Arrays.stream(loaded.index())
+            .filter(index -> Objects.equals(index.name(), "idx_amount"))
+            .findFirst()
+            .orElseThrow();
+    Assertions.assertEquals(Index.IndexType.DATA_SKIPPING_MINMAX, amountIndex.type());
+    Assertions.assertArrayEquals(new String[][] {{"amount"}}, amountIndex.fieldNames());
+
+    Assertions.assertEquals(1, loaded.sortOrder().length);
+    Assertions.assertEquals(
+        NamedReference.field("id"), loaded.sortOrder()[0].expression(), "sort key");
+
+    Assertions.assertEquals(1, loaded.partitioning().length);
+    Assertions.assertEquals(Transforms.NAME_OF_MONTH, loaded.partitioning()[0].name());
+
+    Map<String, Column> columns =
+        Arrays.stream(loaded.columns()).collect(Collectors.toMap(Column::name, c -> c));
+    Assertions.assertEquals(Literals.stringLiteral("x"), columns.get("label").defaultValue());
+    Assertions.assertEquals(Literals.integerLiteral(-1), columns.get("delta").defaultValue());
+    Assertions.assertEquals(UnparsedExpression.of("rand()"), columns.get("score").defaultValue());
+  }
+
+  @Test
+  @Tag("gravitino-docker-test")
+  void testLoadNativeCompositePrimaryKeyWithQuotedComma() {
+    // system.tables.primary_key reports this key as "`x,y`, b" before ClickHouse 26.5 and as
+    // "(`x,y`), (b)" from 26.5. The comma inside the quoted name must not split the column.
+    String tableName = GravitinoITUtils.genRandomName("ch_pk_comma_");
+    NameIdentifier tableIdentifier = NameIdentifier.of(schemaName, tableName);
+    clickhouseService.executeQuery(
+        String.format(
+            "CREATE TABLE `%s`.`%s` (`x,y` UInt32, `b` UInt32, `c` UInt32) ENGINE = MergeTree "
+                + "PRIMARY KEY ((`x,y`), (`b`)) ORDER BY ((`x,y`), (`b`), `c`)",
+            schemaName, tableName));
+
+    Table loaded = catalog.asTableCatalog().loadTable(tableIdentifier);
+
+    Index primaryKey =
+        Arrays.stream(loaded.index())
+            .filter(index -> index.type() == Index.IndexType.PRIMARY_KEY)
+            .findFirst()
+            .orElseThrow();
+    Assertions.assertArrayEquals(new String[][] {{"x,y"}, {"b"}}, primaryKey.fieldNames());
+  }
+
+  @Test
+  @Tag("gravitino-docker-test")
+  void testLoadNativeTableWithParenthesizedTuplePartitionKey() {
+    // ClickHouse 26.5+ reports PARTITION BY (tuple(a, b)) as "(tuple(a, b))"; earlier versions
+    // report "(a, b)". Both must load as two identity partitions.
+    String tableName = GravitinoITUtils.genRandomName("ch_tuple_part_");
+    NameIdentifier tableIdentifier = NameIdentifier.of(schemaName, tableName);
+    clickhouseService.executeQuery(
+        String.format(
+            "CREATE TABLE `%s`.`%s` (`id` UInt32, `a` UInt32, `b` UInt32) ENGINE = MergeTree "
+                + "PARTITION BY (tuple(`a`, `b`)) ORDER BY `id`",
+            schemaName, tableName));
+
+    Table loaded = catalog.asTableCatalog().loadTable(tableIdentifier);
+
+    Assertions.assertEquals(2, loaded.partitioning().length);
+    Assertions.assertEquals(Transforms.identity("a"), loaded.partitioning()[0]);
+    Assertions.assertEquals(Transforms.identity("b"), loaded.partitioning()[1]);
+  }
+
+  @Test
+  @Tag("gravitino-docker-test")
+  void testLoadNativeKeyExpressionOfQuotedColumns() {
+    // The key element "`a-b` + `x-y`" starts and ends with a backtick, but it is an expression of
+    // two quoted columns. Only "`my col`" is a single quoted identifier to unquote.
+    String tableName = GravitinoITUtils.genRandomName("ch_quoted_expr_");
+    clickhouseService.executeQuery(
+        String.format(
+            "CREATE TABLE `%s`.`%s` (`my col` Int32, `a-b` Int32, `x-y` Int32) "
+                + "ENGINE = MergeTree ORDER BY (`my col`, `a-b` + `x-y`)",
+            schemaName, tableName));
+
+    Table loaded = catalog.asTableCatalog().loadTable(NameIdentifier.of(schemaName, tableName));
+
+    Index primaryKey =
+        Arrays.stream(loaded.index())
+            .filter(index -> index.type() == Index.IndexType.PRIMARY_KEY)
+            .findFirst()
+            .orElseThrow();
+    Assertions.assertArrayEquals(
+        new String[][] {{"my col"}, {"`a-b` + `x-y`"}}, primaryKey.fieldNames());
+  }
+
+  @Test
+  @Tag("gravitino-docker-test")
+  void testLoadNativeTableWithParenthesizedPartitionElements() {
+    // ClickHouse 26.5+ reports PARTITION BY ((a), (b)) as "((a), (b))"; earlier versions report
+    // "(a, b)". Both must load as identity(a), identity(b).
+    String tableName = GravitinoITUtils.genRandomName("ch_paren_part_");
+    clickhouseService.executeQuery(
+        String.format(
+            "CREATE TABLE `%s`.`%s` (`id` UInt32, `a` UInt32, `b` UInt32) ENGINE = MergeTree "
+                + "PARTITION BY ((`a`), (`b`)) ORDER BY `id`",
+            schemaName, tableName));
+
+    Table loaded = catalog.asTableCatalog().loadTable(NameIdentifier.of(schemaName, tableName));
+
+    Assertions.assertArrayEquals(
+        new Transform[] {Transforms.identity("a"), Transforms.identity("b")},
+        loaded.partitioning());
+  }
+
+  @Test
+  @Tag("gravitino-docker-test")
+  void testLoadNativePrimaryKeyWithEscapedColumnNames() {
+    // ClickHouse reports these key columns as "`a\\`b`, `c\\\\d`". The loaded key fields must
+    // equal the loaded column names a`b and c\d.
+    String tableName = GravitinoITUtils.genRandomName("ch_escaped_pk_");
+    clickhouseService.executeQuery(
+        String.format(
+            "CREATE TABLE `%s`.`%s` (`a``b` Int32, `c\\\\d` Int32) ENGINE = MergeTree "
+                + "ORDER BY (`a``b`, `c\\\\d`)",
+            schemaName, tableName));
+
+    Table loaded = catalog.asTableCatalog().loadTable(NameIdentifier.of(schemaName, tableName));
+
+    String[][] columnNames =
+        Arrays.stream(loaded.columns())
+            .map(column -> new String[] {column.name()})
+            .toArray(String[][]::new);
+    Assertions.assertArrayEquals(new String[][] {{"a`b"}, {"c\\d"}}, columnNames);
+    Index primaryKey =
+        Arrays.stream(loaded.index())
+            .filter(index -> index.type() == Index.IndexType.PRIMARY_KEY)
+            .findFirst()
+            .orElseThrow();
+    Assertions.assertArrayEquals(columnNames, primaryKey.fieldNames());
+  }
+
+  @Test
+  @Tag("gravitino-docker-test")
+  void testLoadNativeTableWithParenthesizedPartitionArgument() {
+    // ClickHouse 26.5+ reports PARTITION BY toYYYYMM((day)) as "toYYYYMM((day))"; earlier versions
+    // report "toYYYYMM(day)". Both must load as month(day).
+    String tableName = GravitinoITUtils.genRandomName("ch_paren_arg_");
+    clickhouseService.executeQuery(
+        String.format(
+            "CREATE TABLE `%s`.`%s` (`id` UInt32, `day` Date) ENGINE = MergeTree "
+                + "PARTITION BY toYYYYMM((`day`)) ORDER BY `id`",
+            schemaName, tableName));
+
+    Table loaded = catalog.asTableCatalog().loadTable(NameIdentifier.of(schemaName, tableName));
+
+    Assertions.assertArrayEquals(new Transform[] {Transforms.month("day")}, loaded.partitioning());
+  }
+
+  @Test
+  @Tag("gravitino-docker-test")
   void testLoadNativeTextDataSkippingIndexes() {
     String tableName = GravitinoITUtils.genRandomName("ch_text_idx_");
     NameIdentifier tableIdentifier = NameIdentifier.of(schemaName, tableName);
+
+    // ClickHouse 25.10 renamed the text-index tokenizers: 'default' became 'splitByNonAlpha' and
+    // 'ngram' with ngram_size became ngrams(size). Each version accepts only its own names.
+    String[] version = clickhouseService.executeQueryForResult("SELECT version()").split("\\.");
+    int majorVersion = Integer.parseInt(version[0]);
+    int minorVersion = Integer.parseInt(version[1]);
+    boolean renamedTokenizers = majorVersion > 25 || (majorVersion == 25 && minorVersion >= 10);
+    String tokensType =
+        renamedTokenizers ? "text(tokenizer = 'splitByNonAlpha')" : "text(tokenizer = 'default')";
+    String ngramsType =
+        renamedTokenizers
+            ? "text(tokenizer = ngrams(3))"
+            : "text(tokenizer = 'ngram', ngram_size = 3)";
 
     // ClickHouse 24.8 requires the experimental text-index setting for this table creation.
     clickhouseService.executeQuery(
@@ -3999,11 +4194,13 @@ public class CatalogClickHouseIT extends BaseIT {
                 + "  `id` UInt64,\n"
                 + "  `token_text` String,\n"
                 + "  `ngram_text` String,\n"
-                + "  INDEX `idx_tokens` `token_text` TYPE text(tokenizer = 'default') GRANULARITY 1,\n"
-                + "  INDEX `idx_ngrams` `ngram_text` TYPE text(tokenizer = 'ngram', ngram_size = 3) GRANULARITY 1\n"
+                + "  `big_text` String,\n"
+                + "  INDEX `idx_tokens` `token_text` TYPE %s GRANULARITY 1,\n"
+                + "  INDEX `idx_ngrams` `ngram_text` TYPE %s GRANULARITY 1,\n"
+                + "  INDEX `idx_big` `big_text` TYPE %s GRANULARITY 100000000\n"
                 + ") ENGINE = MergeTree ORDER BY `id` COMMENT 'text index IT' "
                 + "SETTINGS allow_experimental_full_text_index = 1",
-            schemaName, tableName));
+            schemaName, tableName, tokensType, ngramsType, tokensType));
 
     Table loaded = catalog.asTableCatalog().loadTable(tableIdentifier);
     Index loadedTokens =
@@ -4024,6 +4221,20 @@ public class CatalogClickHouseIT extends BaseIT {
     Assertions.assertArrayEquals(new String[][] {{"ngram_text"}}, loadedNgrams.fieldNames());
     Assertions.assertEquals(
         Map.of("tokenizer", "ngrams", "ngram_size", "3"), loadedNgrams.properties());
+
+    // Since 25.12 every text index is stored with GRANULARITY 100000000, so the value is omitted.
+    // Earlier versions store the DDL value, so an explicit 100000000 is kept.
+    boolean fixedTextGranularity = majorVersion > 25 || (majorVersion == 25 && minorVersion >= 12);
+    Index loadedBig =
+        Arrays.stream(loaded.index())
+            .filter(index -> Objects.equals(index.name(), "idx_big"))
+            .findFirst()
+            .orElseThrow();
+    Assertions.assertEquals(
+        fixedTextGranularity
+            ? Map.of("tokenizer", "tokens")
+            : Map.of("tokenizer", "tokens", GRANULARITY, "100000000"),
+        loadedBig.properties());
   }
 
   @Test
