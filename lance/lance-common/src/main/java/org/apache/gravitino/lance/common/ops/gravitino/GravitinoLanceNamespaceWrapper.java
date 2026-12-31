@@ -59,6 +59,7 @@ import org.apache.gravitino.exceptions.NonEmptyEntityException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.lance.common.config.LanceConfig;
 import org.apache.gravitino.lance.common.ops.LanceMetadataFilter;
+import org.apache.gravitino.lance.common.ops.LanceMetadataFilter.TableSecretAccess;
 import org.apache.gravitino.lance.common.ops.LanceNamespaceOperations;
 import org.apache.gravitino.lance.common.ops.LanceTableOperations;
 import org.apache.gravitino.lance.common.ops.NamespaceWrapper;
@@ -208,19 +209,22 @@ public class GravitinoLanceNamespaceWrapper extends NamespaceWrapper {
       return Map.of();
     }
     try {
-      if (!filter.canReadTable(catalogName, schemaName, tableName)
-          || !filter.canUseSecrets(Entity.EntityType.TABLE, catalogName, schemaName, tableName)) {
+      if (filter == LanceMetadataFilter.NOOP) {
+        return snapshot.recoverMaskedProperties(LANCE_STORAGE_OPTIONS_PREFIX, true);
+      }
+      StringIdentifier observed =
+          StringIdentifier.fromProperties(snapshot.tableFromCatalog().properties());
+      if (observed == null) {
         return Map.of();
       }
-      boolean includeStaticCredentials =
-          filter.canIncludeCredentialSecrets(
-              Entity.EntityType.TABLE, catalogName, schemaName, tableName);
-      if (filter != LanceMetadataFilter.NOOP
-          && !matchesRegistration(snapshot, tableIdent(catalogName, tableIdent))) {
+      TableSecretAccess access =
+          filter.tableSecretAccess(catalogName, schemaName, tableName, observed.id());
+      if (access == TableSecretAccess.NONE
+          || !matchesRegistration(observed.id(), tableIdent(catalogName, tableIdent))) {
         return Map.of();
       }
       return snapshot.recoverMaskedProperties(
-          LANCE_STORAGE_OPTIONS_PREFIX, includeStaticCredentials);
+          LANCE_STORAGE_OPTIONS_PREFIX, access == TableSecretAccess.ALL);
     } catch (IOException | RuntimeException e) {
       // Table creation may already be committed. Preserve the response with masked properties.
       LOG.warn(
@@ -239,18 +243,12 @@ public class GravitinoLanceNamespaceWrapper extends NamespaceWrapper {
     }
   }
 
-  private static boolean matchesRegistration(EntityCombinedTable snapshot, NameIdentifier ident)
+  private static boolean matchesRegistration(long observedId, NameIdentifier ident)
       throws IOException {
-    // Authorization checks use the current name. A replacement created after the snapshot was
-    // loaded must not authorize reading the old table's credentials. Bypass local caches without
-    // reloading the connector or opening the dataset.
-    StringIdentifier observed =
-        StringIdentifier.fromProperties(snapshot.tableFromCatalog().properties());
-    if (observed == null) {
-      return false;
-    }
+    // Confirm the authorized snapshot is still registered without using local caches or
+    // reopening the dataset.
     long currentId = GravitinoEnv.getInstance().entityStore().getTableForReconciliation(ident).id();
-    return observed.id() == currentId;
+    return observedId == currentId;
   }
 
   private SecretPropertyOperationDispatcher secretDispatcher() {

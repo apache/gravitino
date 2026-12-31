@@ -28,8 +28,9 @@ public interface LanceMetadataFilter {
   LanceMetadataFilter NOOP =
       new LanceMetadataFilter() {
         @Override
-        public boolean canReadTable(String catalogName, String schemaName, String tableName) {
-          return true;
+        public TableSecretAccess tableSecretAccess(
+            String catalogName, String schemaName, String tableName, long registrationId) {
+          return TableSecretAccess.ALL;
         }
 
         @Override
@@ -78,15 +79,27 @@ public interface LanceMetadataFilter {
   }
 
   /**
-   * Checks the permission required by DescribeTable before returning table-scoped secrets.
+   * Checks DescribeTable access and the secret privileges for an observed table registration.
    *
    * @param catalogName the catalog holding the schema
    * @param schemaName the schema holding the table
    * @param tableName the table name
-   * @return whether the caller has table metadata access
+   * @param registrationId the ID stored with the table snapshot
+   * @return the level of secret access permitted for this registration
    */
-  default boolean canReadTable(String catalogName, String schemaName, String tableName) {
-    return false;
+  default TableSecretAccess tableSecretAccess(
+      String catalogName, String schemaName, String tableName, long registrationId) {
+    return TableSecretAccess.NONE;
+  }
+
+  /** Secret access levels for a table snapshot. */
+  enum TableSecretAccess {
+    /** No table secrets. */
+    NONE,
+    /** Secrets excluding static credentials. */
+    NON_STATIC,
+    /** Secrets including static credentials. */
+    ALL
   }
 
   /**

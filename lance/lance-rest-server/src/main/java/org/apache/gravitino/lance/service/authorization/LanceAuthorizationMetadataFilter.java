@@ -22,19 +22,29 @@ import static org.apache.gravitino.server.authorization.expression.Authorization
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.apache.gravitino.Entity;
+import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.authorization.AuthorizationRequestContext;
+import org.apache.gravitino.authorization.GravitinoAuthorizer;
 import org.apache.gravitino.lance.common.ops.LanceMetadataFilter;
+import org.apache.gravitino.meta.EntityIdResolver;
+import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
+import org.apache.gravitino.storage.relational.RelationalEntityStoreIdResolver;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 
 /** Removes the catalogs, schemas, and tables the caller may not see from a Lance listing. */
 public class LanceAuthorizationMetadataFilter implements LanceMetadataFilter {
 
   private final String metalakeName;
+  private final EntityIdResolver idResolver;
 
   /**
    * Creates a filter bound to a metalake.
@@ -42,7 +52,12 @@ public class LanceAuthorizationMetadataFilter implements LanceMetadataFilter {
    * @param metalakeName the metalake Lance REST is bound to.
    */
   public LanceAuthorizationMetadataFilter(String metalakeName) {
+    this(metalakeName, new RelationalEntityStoreIdResolver());
+  }
+
+  LanceAuthorizationMetadataFilter(String metalakeName, EntityIdResolver idResolver) {
     this.metalakeName = metalakeName;
+    this.idResolver = idResolver;
   }
 
   @Override
@@ -73,11 +88,51 @@ public class LanceAuthorizationMetadataFilter implements LanceMetadataFilter {
   }
 
   @Override
-  public boolean canReadTable(String catalogName, String schemaName, String tableName) {
+  public TableSecretAccess tableSecretAccess(
+      String catalogName, String schemaName, String tableName, long registrationId) {
+    GravitinoAuthorizer authorizer =
+        GravitinoAuthorizerProvider.getInstance().getGravitinoAuthorizer();
+    if (!authorizer.supportsResolvedTargetAuthorization()) {
+      return TableSecretAccess.NONE;
+    }
+    NameIdentifier identifier =
+        NameIdentifierUtil.ofTable(metalakeName, catalogName, schemaName, tableName);
+    var ids = idResolver.getEntityIds(identifier, Entity.EntityType.TABLE);
+    if (ids.entityId() != registrationId) {
+      return TableSecretAccess.NONE;
+    }
+    long[] parents = ids.namespaceIds();
+    Map<MetadataObject, Long> scopes =
+        Map.of(
+            MetadataObjects.of(null, metalakeName, MetadataObject.Type.METALAKE),
+            parents[0],
+            MetadataObjects.of(null, catalogName, MetadataObject.Type.CATALOG),
+            parents[1],
+            MetadataObjects.of(catalogName, schemaName, MetadataObject.Type.SCHEMA),
+            parents[2],
+            MetadataObjects.of(
+                List.of(catalogName, schemaName, tableName), MetadataObject.Type.TABLE),
+            registrationId);
+    AuthorizationRequestContext context =
+        new AuthorizationRequestContext(
+            metalakeName, scope -> Optional.ofNullable(scopes.get(scope)));
+    if (!MetadataAuthzHelper.checkAccess(
+            identifier, Entity.EntityType.TABLE, LOAD_TABLE_AUTHORIZATION_EXPRESSION, context)
+        || !MetadataAuthzHelper.checkAccess(
+            identifier,
+            Entity.EntityType.TABLE,
+            AuthorizationExpressionConstants.FILTER_USE_SECRET_AUTHORIZATION_EXPRESSION,
+            context)) {
+      return TableSecretAccess.NONE;
+    }
     return MetadataAuthzHelper.checkAccess(
-        NameIdentifierUtil.ofTable(metalakeName, catalogName, schemaName, tableName),
-        Entity.EntityType.TABLE,
-        LOAD_TABLE_AUTHORIZATION_EXPRESSION);
+            identifier,
+            Entity.EntityType.TABLE,
+            AuthorizationExpressionConstants
+                .FILTER_INCLUDE_CREDENTIAL_SECRETS_AUTHORIZATION_EXPRESSION,
+            context)
+        ? TableSecretAccess.ALL
+        : TableSecretAccess.NON_STATIC;
   }
 
   @Override

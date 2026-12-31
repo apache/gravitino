@@ -469,7 +469,9 @@ Authorization governs metadata requests. Engines access Lance data files directl
 authorization is enabled, secret-backed properties and static storage credentials in namespace
 descriptions and table `storage_options` are resolved only for callers with `USE_SECRETS` (and
 `INCLUDE_CREDENTIAL_SECRETS` for static credentials); callers without those privileges receive
-masked values (`******`). Recovering table-scoped values also requires DescribeTable access.
+masked values (`******`). Recovering table-scoped values also requires DescribeTable access to
+the same table registration. The auxiliary service retains masks when the configured authorizer
+cannot evaluate access using the resolved table and ancestor IDs.
 In standalone mode, the backend Gravitino server checks secret privileges for the backend
 identity on catalog and schema requests. Table-scoped values remain masked because standalone
 requests cannot bind a secret lookup to the returned table registration. For authorized callers, these are shared configured credentials, not

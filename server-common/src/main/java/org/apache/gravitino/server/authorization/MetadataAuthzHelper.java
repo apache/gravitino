@@ -516,6 +516,23 @@ public class MetadataAuthzHelper {
    */
   public static boolean checkAccess(
       NameIdentifier identifier, Entity.EntityType entityType, String expression) {
+    return checkAccess(identifier, entityType, expression, new AuthorizationRequestContext());
+  }
+
+  /**
+   * Evaluates authorization using the supplied request context, including any observed identities.
+   *
+   * @param identifier the target identifier
+   * @param entityType the target type
+   * @param expression the authorization expression
+   * @param context the request's authorization context
+   * @return whether access is allowed
+   */
+  public static boolean checkAccess(
+      NameIdentifier identifier,
+      Entity.EntityType entityType,
+      String expression,
+      AuthorizationRequestContext context) {
     if (!enableAuthorization()) {
       return true;
     }
@@ -525,8 +542,7 @@ public class MetadataAuthzHelper {
         NameIdentifierUtil.splitNameIdentifier(metalake, entityType, identifier);
     AuthorizationExpressionEvaluator authorizationExpressionEvaluator =
         new AuthorizationExpressionEvaluator(expression);
-    return authorizationExpressionEvaluator.evaluate(
-        nameIdentifierMap, new AuthorizationRequestContext());
+    return authorizationExpressionEvaluator.evaluate(nameIdentifierMap, context);
   }
 
   /**

@@ -84,6 +84,7 @@ import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.indexes.Indexes;
 import org.apache.gravitino.secret.SecretManager;
+import org.apache.gravitino.secret.SecretPropertyUtils;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.utils.NamespaceUtil;
 import org.apache.gravitino.utils.PrincipalUtils;
@@ -237,7 +238,9 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     TableEntity.NAME.validate(ident.name(), TABLE);
     WritableDataTypeValidator.validateTable(columns, partitions, distribution, sortOrders);
     validateColumns(columns);
-    secretManager.checkSecretKeys(properties, null, null);
+    if (properties != null) {
+      properties.forEach(TableOperationDispatcher::checkTableProperty);
+    }
 
     // Load the schema to make sure the schema exists.
     SchemaDispatcher schemaDispatcher = getSchemaDispatcher();
@@ -302,8 +305,7 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
     for (int i = 0; i < changes.length; i++) {
       WritableDataTypeValidator.validateTableChange(changes[i], "updates[" + i + "]");
       if (changes[i] instanceof TableChange.SetProperty property) {
-        secretManager.checkSecretKeys(
-            Collections.singletonMap(property.getProperty(), property.getValue()), null, null);
+        checkTableProperty(property.getProperty(), property.getValue());
       }
     }
     for (TableChange change : changes) {
@@ -1627,6 +1629,13 @@ public class TableOperationDispatcher extends OperationDispatcher implements Tab
       ColumnEntity.NAME.validate(column.name(), COLUMN);
       ColumnEntity.validateCommentForWrite(column.name(), column.comment());
     }
+  }
+
+  private static void checkTableProperty(String key, String value) {
+    Preconditions.checkArgument(
+        !SecretPropertyUtils.isSecretProperty(key, value),
+        "Table property \"%s\" must use an inline value. Raw Gravitino secret URNs are not supported.",
+        key);
   }
 
   private static void validateColumnChange(TableChange change) {

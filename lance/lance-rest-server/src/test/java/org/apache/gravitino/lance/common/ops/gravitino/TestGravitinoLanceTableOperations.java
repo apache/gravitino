@@ -40,7 +40,6 @@ import org.apache.arrow.vector.types.pojo.FieldType;
 import org.apache.arrow.vector.types.pojo.Schema;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Catalog;
-import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
@@ -314,21 +313,13 @@ class TestGravitinoLanceTableOperations {
     wrapper.setMetadataFilter(
         new LanceMetadataFilter() {
           @Override
-          public boolean canReadTable(String catalogName, String schemaName, String tableName) {
-            return true;
-          }
-
-          @Override
-          public boolean canUseSecrets(Entity.EntityType entityType, String... names) {
-            Assertions.assertEquals(Entity.EntityType.TABLE, entityType);
-            Assertions.assertArrayEquals(new String[] {"cat", "schema", "table"}, names);
-            return true;
-          }
-
-          @Override
-          public boolean canIncludeCredentialSecrets(
-              Entity.EntityType entityType, String... names) {
-            return includeStaticCredentials;
+          public TableSecretAccess tableSecretAccess(
+              String catalogName, String schemaName, String tableName, long registrationId) {
+            Assertions.assertEquals("cat", catalogName);
+            Assertions.assertEquals("schema", schemaName);
+            Assertions.assertEquals("table", tableName);
+            Assertions.assertEquals(5L, registrationId);
+            return includeStaticCredentials ? TableSecretAccess.ALL : TableSecretAccess.NON_STATIC;
           }
         });
     var env = GravitinoEnv.getInstance();
