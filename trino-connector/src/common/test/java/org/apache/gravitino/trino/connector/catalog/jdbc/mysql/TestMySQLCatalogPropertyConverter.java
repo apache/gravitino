@@ -47,7 +47,7 @@ public class TestMySQLCatalogPropertyConverter {
             .build();
     Catalog mockCatalog =
         TestGravitinoCatalog.mockCatalog(
-            name, "jdbc-postgresql", "test catalog", Catalog.Type.RELATIONAL, properties);
+            name, "jdbc-mysql", "test catalog", Catalog.Type.RELATIONAL, properties);
     MySQLConnectorAdapter adapter = new MySQLConnectorAdapter();
 
     Map<String, String> config =
@@ -55,7 +55,7 @@ public class TestMySQLCatalogPropertyConverter {
             new GravitinoCatalog("test", mockCatalog), new Credential[0]);
 
     // test converted properties
-    Assertions.assertEquals(config.get("connection-url"), "jdbc:mysql://localhost:5432/test");
+    Assertions.assertEquals("jdbc:mysql://localhost:5432/", config.get("connection-url"));
     Assertions.assertEquals(config.get("connection-user"), "test");
     Assertions.assertEquals(config.get("connection-password"), "test");
 

@@ -121,6 +121,25 @@ public class TestIcebergRESTUtils {
   }
 
   @Test
+  void testDefaultCatalogAliasResolvesToConfiguredCatalog() {
+    IcebergConfigProvider provider = Mockito.mock(IcebergConfigProvider.class);
+    Mockito.when(provider.getMetalakeName()).thenReturn("metalake");
+    Mockito.when(provider.getDefaultCatalogName()).thenReturn("configured");
+    IcebergRESTServerContext.create(provider, false, false, true, null);
+    try {
+      String alias = IcebergConstants.ICEBERG_REST_DEFAULT_CATALOG;
+      Assertions.assertEquals("configured", IcebergRESTUtils.getCatalogName(alias + "/"));
+      Assertions.assertEquals("configured", IcebergRESTUtils.getCatalogName(""));
+      Assertions.assertEquals("configured", IcebergRESTUtils.resolveCatalogName(alias));
+      Assertions.assertEquals("configured", IcebergRESTUtils.resolveCatalogName(null));
+      Assertions.assertEquals("other", IcebergRESTUtils.getCatalogName("other/"));
+      Assertions.assertEquals("other", IcebergRESTUtils.resolveCatalogName("other"));
+    } finally {
+      init();
+    }
+  }
+
+  @Test
   void testSerdeIcebergRESTObject() {
     Schema tableSchema =
         new Schema(

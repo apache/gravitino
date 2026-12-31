@@ -215,8 +215,7 @@ public class GravitinoLanceNamespaceWrapper extends NamespaceWrapper {
     try {
       catalog = loadCatalog(catalogName);
     } catch (NoSuchCatalogException e) {
-      throw new NamespaceNotFoundException(
-          "Catalog not found: " + catalogName, CommonUtil.formatCurrentStackTrace(), catalogName);
+      throw new NamespaceNotFoundException("Catalog not found: " + catalogName, "", catalogName);
     }
     validateLakehouseCatalog(catalogName, catalog);
     return catalog;
@@ -233,9 +232,7 @@ public class GravitinoLanceNamespaceWrapper extends NamespaceWrapper {
   void validateLakehouseCatalog(String catalogName, Catalog catalog) {
     if (!isLakehouseCatalog(catalog)) {
       throw new NamespaceNotFoundException(
-          "Catalog is not a lakehouse catalog: " + catalogName,
-          CommonUtil.formatCurrentStackTrace(),
-          catalogName);
+          "Catalog is not a lakehouse catalog: " + catalogName, "", catalogName);
     }
   }
 

@@ -144,17 +144,17 @@ class TestPolicyDTO(unittest.TestCase):
 
     def test_compaction_round_trip_and_defaults(self) -> None:
         policy = PolicyDTO.from_json(
-            _policy_json("system_iceberg_compaction", {"minDataFileMse": 7})
+            _policy_json("system_iceberg_compaction", {"targetFileSizeBytes": 1048576})
         )
         content = policy.content()
         self.assertIsInstance(content, IcebergCompactionContentDTO)
-        self.assertEqual(7, content.min_data_file_mse())
+        self.assertEqual(1048576, content.target_file_size_bytes())
         self.assertEqual(1, content.min_delete_file_number())
         self.assertEqual(100, content.delete_file_number_weight())
         self.assertEqual("binpack", content.rewrite_strategy())
         self.assertEqual(PolicyExecutionSpec.empty(), content.execution_spec())
         # Unset fields are omitted from the wire form.
-        self.assertEqual({"minDataFileMse": 7}, policy.to_dict()["content"])
+        self.assertEqual({"targetFileSizeBytes": 1048576}, policy.to_dict()["content"])
         self.assertEqual(policy, PolicyDTO.from_json(policy.to_json()))
 
     def test_compaction_execution_peers_round_trip(self) -> None:
@@ -232,14 +232,14 @@ class TestPolicyDTO(unittest.TestCase):
         self.assertTrue(content.dry_run())
         self.assertEqual(policy, PolicyDTO.from_json(policy.to_json()))
 
-    def test_rewrite_manifests_snake_case_wire_names(self) -> None:
+    def test_rewrite_manifests_camel_case_wire_names(self) -> None:
         policy = PolicyDTO.from_json(
             _policy_json(
                 "system_iceberg_rewrite_manifests",
                 {
-                    "manifest_count_threshold": 900,
-                    "spec_id": 3,
-                    "use_caching": True,
+                    "manifestCountThreshold": 900,
+                    "specId": 3,
+                    "useCaching": True,
                 },
             )
         )
@@ -249,8 +249,8 @@ class TestPolicyDTO(unittest.TestCase):
         self.assertEqual(3, content.spec_id())
         self.assertTrue(content.use_caching())
         wire = policy.to_dict()["content"]
-        self.assertEqual(900, wire["manifest_count_threshold"])
-        self.assertEqual(3, wire["spec_id"])
+        self.assertEqual(900, wire["manifestCountThreshold"])
+        self.assertEqual(3, wire["specId"])
         self.assertEqual(policy, PolicyDTO.from_json(policy.to_json()))
 
     def test_rewrite_manifests_defaults(self) -> None:

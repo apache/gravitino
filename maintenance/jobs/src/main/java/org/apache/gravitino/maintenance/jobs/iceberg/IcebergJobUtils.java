@@ -28,6 +28,8 @@ import java.time.DateTimeException;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,6 +41,7 @@ import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfigUtils;
 import org.apache.gravitino.maintenance.optimizer.common.util.IdentifierUtils;
+import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.IcebergSnapshotExpirationContent;
 import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
@@ -65,6 +68,16 @@ public final class IcebergJobUtils {
    * {{use_caching}}}.
    */
   private static final Pattern UNRESOLVED_PLACEHOLDER_PATTERN = Pattern.compile("^\\{\\{[^{}]*}}$");
+
+  /**
+   * Matches an identifier level that is already backtick-quoted, up to the next level separator. A
+   * backtick inside the quotes must be doubled, so a stray backtick in a raw name doesn't match.
+   */
+  private static final Pattern QUOTED_LEVEL_PATTERN =
+      Pattern.compile("\\s*`[^`]*+(?:``[^`]*+)*+`\\s*(?=[.:]|$)");
+
+  /** Matches an identifier level that Spark parses without backticks. */
+  private static final Pattern PLAIN_LEVEL_PATTERN = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
 
   /**
    * Matches relative day wire values: a bare integer ({@code 7}) or legacy {@code 7d}/{@code 7D}.
@@ -133,7 +146,7 @@ public final class IcebergJobUtils {
       List<String> requiredLines,
       List<String> optionalLines,
       List<String> exampleLines) {
-    Preconditions.checkArgument(jobSimpleName != null && !jobSimpleName.isEmpty(), "jobSimpleName");
+    Preconditions.checkArgument(StringUtils.isNotEmpty(jobSimpleName), "jobSimpleName");
     Preconditions.checkNotNull(requiredLines, "requiredLines");
     Preconditions.checkNotNull(optionalLines, "optionalLines");
     Preconditions.checkNotNull(exampleLines, "exampleLines");
@@ -253,7 +266,8 @@ public final class IcebergJobUtils {
 
   /**
    * Builds a backtick-quoted {@code catalog.ns…table} SQL reference from a Spark table identifier
-   * that may include hierarchical Iceberg namespace levels (e.g. {@code a.b.c.events}).
+   * that may include hierarchical Iceberg namespace levels (e.g. {@code a.b.c.events}). Levels that
+   * are already backtick-quoted are not quoted again.
    *
    * @param catalogName Spark catalog name
    * @param sparkTableIdentifier dotted schema…table identifier
@@ -263,10 +277,44 @@ public final class IcebergJobUtils {
     Preconditions.checkArgument(
         StringUtils.isNotBlank(catalogName), "catalogName must not be blank");
     StringBuilder sql = new StringBuilder(escapeSqlIdentifier(catalogName.trim()));
-    for (String level : IdentifierUtils.sparkTableIdentifierLevels(sparkTableIdentifier)) {
+    for (String level : requireSparkTableIdentifier(sparkTableIdentifier)) {
       sql.append('.').append(escapeSqlIdentifier(level));
     }
     return sql.toString();
+  }
+
+  /**
+   * Converts a Gravitino hierarchical schema in {@code schema.table} form into a Spark dotted
+   * identifier. The schema may still use {@link IdentifierUtils#DEFAULT_SCHEMA_SEPARATOR} ({@code
+   * :}); Spark SQL cannot parse that separator. Backtick-quoted levels are kept as they are, and a
+   * separator inside the quotes doesn't split them.
+   *
+   * @param tableIdentifier schema.table or already-dotted Spark identifier
+   * @return Spark identifier with nested namespace levels joined by {@code .}
+   */
+  public static String toSparkTableIdentifier(String tableIdentifier) {
+    return String.join(".", splitTableIdentifier(tableIdentifier));
+  }
+
+  /**
+   * Converts a table identifier into the text of an Iceberg procedure's {@code table} argument,
+   * which Spark parses again as a multipart identifier. Levels that Spark can't parse bare, such as
+   * {@code x-y}, are backtick-quoted. The result still has to be escaped as a string literal.
+   *
+   * @param tableIdentifier schema.table or already-dotted Spark identifier
+   * @return identifier text for the {@code table} argument
+   */
+  public static String toProcedureTableIdentifier(String tableIdentifier) {
+    List<String> levels = new ArrayList<>();
+    for (String level : splitTableIdentifier(tableIdentifier)) {
+      // A raw name with an apostrophe is passed through; callers quote such a name themselves.
+      boolean parsable =
+          isQuotedLevel(level)
+              || PLAIN_LEVEL_PATTERN.matcher(level).matches()
+              || level.indexOf('\'') >= 0;
+      levels.add(parsable ? level : escapeSqlIdentifier(level));
+    }
+    return String.join(".", levels);
   }
 
   /**
@@ -290,10 +338,12 @@ public final class IcebergJobUtils {
    * Validates a Spark table identifier has at least {@code schema.table} levels.
    *
    * @param sparkTableIdentifier dotted schema…table identifier
-   * @return the split levels
+   * @return the split levels, without surrounding backticks
    */
   public static String[] requireSparkTableIdentifier(String sparkTableIdentifier) {
-    return IdentifierUtils.sparkTableIdentifierLevels(sparkTableIdentifier);
+    return splitTableIdentifier(sparkTableIdentifier).stream()
+        .map(IcebergJobUtils::unquoteLevel)
+        .toArray(String[]::new);
   }
 
   /**
@@ -321,7 +371,9 @@ public final class IcebergJobUtils {
    * @param sparkTableIdentifier Spark table id
    */
   public static void appendSqlStringTableArg(StringBuilder sql, String sparkTableIdentifier) {
-    sql.append("table => '").append(escapeSqlString(sparkTableIdentifier)).append("'");
+    sql.append("table => '")
+        .append(escapeSqlString(toProcedureTableIdentifier(sparkTableIdentifier)))
+        .append("'");
   }
 
   /**
@@ -332,7 +384,9 @@ public final class IcebergJobUtils {
    * @param sparkTableIdentifier Spark table id
    */
   public static void appendSparkCallStringTableArg(StringBuilder sql, String sparkTableIdentifier) {
-    sql.append("table => '").append(escapeSparkCallStringArg(sparkTableIdentifier)).append("'");
+    sql.append("table => '")
+        .append(escapeSparkCallStringArg(toProcedureTableIdentifier(sparkTableIdentifier)))
+        .append("'");
   }
 
   /**
@@ -354,7 +408,7 @@ public final class IcebergJobUtils {
         if (i + 1 < args.length && !args[i + 1].startsWith("--")) {
           String value = args[i + 1];
           // Only add non-empty values
-          if (value != null && !value.trim().isEmpty()) {
+          if (StringUtils.isNotBlank(value)) {
             argMap.put(key, value);
           }
           i++; // Skip the value in next iteration
@@ -397,7 +451,7 @@ public final class IcebergJobUtils {
         throw new IllegalArgumentException("Duplicate argument: " + flag);
       }
       String value = nullIfUnresolvedPlaceholder(args[i + 1].trim());
-      parsed.put(key, value == null || value.isEmpty() ? null : value);
+      parsed.put(key, StringUtils.isBlank(value) ? null : value);
     }
     for (String required : requiredArguments) {
       if (parsed.get(required) == null) {
@@ -417,6 +471,116 @@ public final class IcebergJobUtils {
   public static Map<String, String> parseCustomSparkConfigs(String sparkConfJson) {
     return filterCustomSparkConfigs(
         IcebergSparkConfigUtils.parseFlatJsonMap(sparkConfJson, "spark-conf"));
+  }
+
+  /**
+   * Parses the shared Iceberg rewrite/update-stats {@code --options} JSON map.
+   *
+   * <p>Both {@code builtin-iceberg-rewrite-data-files} and {@code builtin-iceberg-update-stats}
+   * receive the same compaction {@code rewriteOptions} bag through this argument. Parse errors name
+   * {@code --options}. Nested objects and arrays are rejected.
+   *
+   * @param optionsJson JSON string; {@code null} or empty yields an empty map
+   * @return option keys to values
+   */
+  public static Map<String, String> parseOptionsJson(@Nullable String optionsJson) {
+    return IcebergSparkConfigUtils.parseFlatJsonMap(optionsJson, "options");
+  }
+
+  /**
+   * Resolves the MSE target from shared {@code options}, falling back to the policy default.
+   *
+   * @param optionsJson rewrite/update-stats {@code options} JSON, or {@code null} when unset
+   * @return target file size in bytes
+   */
+  public static long resolveTargetFileSizeBytes(@Nullable String optionsJson) {
+    String resolved = nullIfUnresolvedPlaceholder(optionsJson);
+    if (StringUtils.isBlank(resolved)) {
+      return IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES;
+    }
+    return parseTargetFileSizeBytes(
+        parseOptionsJson(resolved).get(IcebergDataCompactionContent.TARGET_FILE_SIZE_OPTION));
+  }
+
+  /**
+   * Parses {@code target-file-size-bytes}. Blank values use the policy default.
+   *
+   * @param value option value, or {@code null} when unset
+   * @return target file size in bytes
+   */
+  public static long parseTargetFileSizeBytes(@Nullable String value) {
+    if (StringUtils.isBlank(value)) {
+      return IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES;
+    }
+    try {
+      long parsed = Long.parseLong(value.trim());
+      if (parsed <= 0) {
+        throw new IllegalArgumentException("target-file-size-bytes must be a positive long");
+      }
+      return parsed;
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException("target-file-size-bytes must be a positive long", e);
+    }
+  }
+
+  /**
+   * Resolves Iceberg {@code min-file-size-bytes} from shared {@code options}.
+   *
+   * <p>When the option is absent, uses Iceberg's default {@code 0.75 * target-file-size-bytes}.
+   *
+   * @param optionsJson rewrite/update-stats {@code options} JSON, or {@code null} when unset
+   * @return minimum file size selected for rewrite
+   */
+  public static long resolveMinFileSizeBytes(@Nullable String optionsJson) {
+    Map<String, String> options = parseResolvedOptions(optionsJson);
+    long targetFileSizeBytes =
+        parseTargetFileSizeBytes(options.get(IcebergDataCompactionContent.TARGET_FILE_SIZE_OPTION));
+    return parsePositiveLongOption(
+        options.get(IcebergDataCompactionContent.MIN_FILE_SIZE_BYTES_OPTION),
+        IcebergDataCompactionContent.defaultMinFileSizeBytes(targetFileSizeBytes),
+        IcebergDataCompactionContent.MIN_FILE_SIZE_BYTES_OPTION);
+  }
+
+  /**
+   * Resolves Iceberg {@code max-file-size-bytes} from shared {@code options}.
+   *
+   * <p>When the option is absent, uses Iceberg's default {@code 1.8 * target-file-size-bytes}.
+   *
+   * @param optionsJson rewrite/update-stats {@code options} JSON, or {@code null} when unset
+   * @return maximum file size selected for rewrite when exceeded
+   */
+  public static long resolveMaxFileSizeBytes(@Nullable String optionsJson) {
+    Map<String, String> options = parseResolvedOptions(optionsJson);
+    long targetFileSizeBytes =
+        parseTargetFileSizeBytes(options.get(IcebergDataCompactionContent.TARGET_FILE_SIZE_OPTION));
+    return parsePositiveLongOption(
+        options.get(IcebergDataCompactionContent.MAX_FILE_SIZE_BYTES_OPTION),
+        IcebergDataCompactionContent.defaultMaxFileSizeBytes(targetFileSizeBytes),
+        IcebergDataCompactionContent.MAX_FILE_SIZE_BYTES_OPTION);
+  }
+
+  private static Map<String, String> parseResolvedOptions(@Nullable String optionsJson) {
+    String resolved = nullIfUnresolvedPlaceholder(optionsJson);
+    if (StringUtils.isBlank(resolved)) {
+      return Collections.emptyMap();
+    }
+    return parseOptionsJson(resolved);
+  }
+
+  private static long parsePositiveLongOption(
+      @Nullable String value, long defaultValue, String optionName) {
+    if (StringUtils.isBlank(value)) {
+      return defaultValue;
+    }
+    try {
+      long parsed = Long.parseLong(value.trim());
+      if (parsed <= 0) {
+        throw new IllegalArgumentException(optionName + " must be a positive long");
+      }
+      return parsed;
+    } catch (NumberFormatException e) {
+      throw new IllegalArgumentException(optionName + " must be a positive long", e);
+    }
   }
 
   /**
@@ -530,7 +694,7 @@ public final class IcebergJobUtils {
    *
    * @param spark active Spark session
    * @param catalogName Iceberg catalog name
-   * @param tableIdentifier fully qualified table name
+   * @param tableIdentifier schema.table identifier; hierarchical schemas may still use {@code :}
    * @return loaded Iceberg table
    */
   public static Table loadIcebergTable(
@@ -541,7 +705,7 @@ public final class IcebergJobUtils {
       // fails with REQUIRES_SINGLE_PART_NAMESPACE and hides the real REST/config error.
       spark.sessionState().catalogManager().catalog(catalogName);
       return Spark3Util.loadIcebergTable(
-          spark, String.format("%s.%s", catalogName, tableIdentifier));
+          spark, qualifyCatalogTableSql(catalogName, tableIdentifier));
     } catch (RuntimeException e) {
       throw e;
     } catch (Exception e) {
@@ -559,26 +723,27 @@ public final class IcebergJobUtils {
    */
   public static long requireCurrentSnapshotId(
       SparkSession spark, String catalogName, String tableIdentifier) {
-    Snapshot snapshot = loadIcebergTable(spark, catalogName, tableIdentifier).currentSnapshot();
-    if (snapshot == null) {
+    Long snapshotId = currentSnapshotId(spark, catalogName, tableIdentifier);
+    if (snapshotId == null) {
       throw new IllegalStateException(
           "Iceberg table has no current snapshot: " + catalogName + "." + tableIdentifier);
     }
-    return snapshot.snapshotId();
+    return snapshotId;
   }
 
   /**
-   * After expiry/orphan, HEAD may briefly be empty; report {@code -1} in that case.
+   * Current snapshot id of the Iceberg table.
    *
    * @param spark active Spark session
    * @param catalogName Iceberg catalog name
    * @param tableIdentifier fully qualified table name
-   * @return current snapshot id, or {@code -1} when HEAD is empty
+   * @return current snapshot id, or {@code null} when HEAD is absent
    */
-  public static long currentSnapshotIdOrEmpty(
+  @Nullable
+  public static Long currentSnapshotId(
       SparkSession spark, String catalogName, String tableIdentifier) {
     Snapshot snapshot = loadIcebergTable(spark, catalogName, tableIdentifier).currentSnapshot();
-    return snapshot == null ? -1L : snapshot.snapshotId();
+    return snapshot == null ? null : snapshot.snapshotId();
   }
 
   /**
@@ -587,7 +752,7 @@ public final class IcebergJobUtils {
    * Clock#systemUTC()} in production.
    */
   public static String normalizeOlderThan(@Nullable String olderThan, Clock clock) {
-    if (olderThan == null || olderThan.trim().isEmpty()) {
+    if (StringUtils.isBlank(olderThan)) {
       return olderThan;
     }
     Preconditions.checkNotNull(clock, "clock");
@@ -609,6 +774,65 @@ public final class IcebergJobUtils {
   /** Visible for unit tests that assert the missing-class error message. */
   static void requireClassForTest(String className, String description) {
     requireClass(className, description);
+  }
+
+  /**
+   * Splits a table identifier into levels, expanding a hierarchical schema. The levels are trimmed
+   * and keep their backticks if they are quoted.
+   */
+  private static List<String> splitTableIdentifier(String tableIdentifier) {
+    Preconditions.checkArgument(
+        StringUtils.isNotBlank(tableIdentifier), "table identifier must not be blank");
+    List<String> dotted = splitOutsideQuotes(tableIdentifier, '.');
+    Preconditions.checkArgument(
+        dotted.size() >= 2,
+        "table identifier must have at least schema.table, but got: %s",
+        tableIdentifier);
+    List<String> levels = new ArrayList<>();
+    for (String schemaLevel : dotted.subList(0, dotted.size() - 1)) {
+      levels.addAll(
+          splitOutsideQuotes(schemaLevel, IdentifierUtils.DEFAULT_SCHEMA_SEPARATOR.charAt(0)));
+    }
+    levels.add(dotted.get(dotted.size() - 1));
+    for (String level : levels) {
+      Preconditions.checkArgument(
+          StringUtils.isNotBlank(unquoteLevel(level)),
+          "table identifier contains an empty level: %s",
+          tableIdentifier);
+    }
+    return levels;
+  }
+
+  private static List<String> splitOutsideQuotes(String text, char separator) {
+    List<String> parts = new ArrayList<>();
+    Matcher quoted = QUOTED_LEVEL_PATTERN.matcher(text);
+    int partStart = 0;
+    int pos = 0;
+    boolean atLevelStart = true;
+    while (pos < text.length()) {
+      if (atLevelStart && quoted.region(pos, text.length()).lookingAt()) {
+        pos = quoted.end();
+        atLevelStart = false;
+        continue;
+      }
+      char current = text.charAt(pos);
+      if (current == separator) {
+        parts.add(text.substring(partStart, pos).trim());
+        partStart = pos + 1;
+      }
+      atLevelStart = current == '.' || current == ':';
+      pos++;
+    }
+    parts.add(text.substring(partStart).trim());
+    return parts;
+  }
+
+  private static boolean isQuotedLevel(String level) {
+    return QUOTED_LEVEL_PATTERN.matcher(level).matches();
+  }
+
+  private static String unquoteLevel(String level) {
+    return isQuotedLevel(level) ? level.substring(1, level.length() - 1).replace("``", "`") : level;
   }
 
   private static void requireClass(String className, String description) {
