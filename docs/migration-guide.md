@@ -9,6 +9,18 @@ This guide lists user-visible behavior changes by upgrade version and the action
 existing deployments. For database backup, schema scripts, and rollback commands, see
 [Upgrade Gravitino](./how-to-upgrade.md).
 
+## Upgrading from Gravitino 2.0 to 2.1
+
+### Attaching a tag that does not exist fails
+
+- Attaching tags to a metadata object now fails with 404 `NoSuchTagException` when any tag in
+  `tagsToAdd` does not exist, and nothing in the request is applied. Earlier versions skipped the
+  missing tags, applied the rest, and returned 200. This applies to both the v1 and v2 request
+  formats, and to the Java client, the Python client, and the CLI.
+- Tags in `tagsToRemove` that do not exist are still ignored.
+- Before upgrading, check scripts that rely on missing tags being skipped. Create the tags first, or
+  remove the missing names from the request.
+
 ## Upgrading from Gravitino 1.3 to 2.0
 
 ### External catalog re-registration
