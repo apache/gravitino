@@ -531,7 +531,8 @@ Confirm these before assuming a configuration problem is a code problem.
 - Compaction: rewrite log shows `Rewritten data files: N` with `N > 0` when enough small files exist
   (`min-input-files`, default 5). `N = 0` is usually a data-shape issue.
 - Manifest rewrite: log shows rewritten/added manifest counts (both zero can be a successful no-op).
-- Snapshot expiry: log shows deleted data/manifest/manifest-list counts.
+- Snapshot expiry: log shows how many data, delete, manifest, manifest-list, and statistics files
+  were deleted.
 - Orphan cleanup: dry-run log lists candidate paths before you switch `dry_run` to `false`.
 
 ## Related

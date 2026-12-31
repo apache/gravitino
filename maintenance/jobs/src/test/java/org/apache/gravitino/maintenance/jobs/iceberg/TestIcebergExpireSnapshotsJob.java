@@ -33,6 +33,10 @@ import java.util.Map;
 import org.apache.gravitino.job.JobTemplateProvider;
 import org.apache.gravitino.job.SparkJobTemplate;
 import org.apache.gravitino.policy.IcebergSnapshotExpirationContent;
+import org.apache.spark.sql.Row;
+import org.apache.spark.sql.catalyst.expressions.GenericRowWithSchema;
+import org.apache.spark.sql.types.DataTypes;
+import org.apache.spark.sql.types.StructType;
 import org.junit.jupiter.api.Test;
 
 public class TestIcebergExpireSnapshotsJob {
@@ -522,6 +526,28 @@ public class TestIcebergExpireSnapshotsJob {
         IcebergExpireSnapshotsJob.parseStreamResults(
             IcebergJobUtils.parseArguments(new String[] {"--stream-results"})
                 .get("stream-results")));
+  }
+
+  @Test
+  public void testFormatResultLabelsEachColumnByName() {
+    StructType schema =
+        new StructType()
+            .add("deleted_data_files_count", DataTypes.LongType)
+            .add("deleted_position_delete_files_count", DataTypes.LongType)
+            .add("deleted_equality_delete_files_count", DataTypes.LongType)
+            .add("deleted_manifest_files_count", DataTypes.LongType)
+            .add("deleted_manifest_lists_count", DataTypes.LongType)
+            .add("deleted_statistics_files_count", DataTypes.LongType);
+    Row result = new GenericRowWithSchema(new Object[] {1L, 2L, 3L, 4L, 5L, 6L}, schema);
+
+    assertEquals(
+        "deleted_data_files_count=1, "
+            + "deleted_position_delete_files_count=2, "
+            + "deleted_equality_delete_files_count=3, "
+            + "deleted_manifest_files_count=4, "
+            + "deleted_manifest_lists_count=5, "
+            + "deleted_statistics_files_count=6",
+        IcebergExpireSnapshotsJob.formatResult(result));
   }
 
   @Test

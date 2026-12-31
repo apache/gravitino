@@ -696,10 +696,7 @@ cat /tmp/gravitino/jobs/staging/test/builtin-iceberg-expire-snapshots/{job_id}/o
 A successful run reports `SUCCEEDED` and logs the counts it removed:
 
 ```text
-Expire Snapshots Results:
-  Deleted data files: 12
-  Deleted manifest files: 8
-  Deleted manifest lists: 3
+Expire Snapshots Results: deleted_data_files_count=12, deleted_position_delete_files_count=0, deleted_equality_delete_files_count=0, deleted_manifest_files_count=8, deleted_manifest_lists_count=3, deleted_statistics_files_count=0
 ```
 
 ## Remove Orphan Files
