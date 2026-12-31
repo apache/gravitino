@@ -21,6 +21,11 @@ MySQL-compatible, can use the MySQL driver as a workaround. Apache Doris support
 read-only governed path described below; when that path is disabled, `jdbc-doris` keeps the
 generic JDBC behavior. Other JDBC providers require a separate Spark connector extension.
 
+The generic JDBC and PostgreSQL catalogs expose `CHAR(n)` and `VARCHAR(n)` columns as Spark
+`STRING`, matching the JDBC reader. Spark does not add padding to these strings. The source
+database and driver determine which trailing spaces are returned. These catalogs do not support
+`DELETE`, including on tables with `CHAR` columns.
+
 ### Governed Apache Doris batch reads
 
 Set `spark.sql.gravitino.enableDorisSupport=true` to select the specialized Spark 3.5 / Scala 2.12 Doris read path for a `jdbc-doris` catalog. The specialized path requires a catalog-managed `jdbc-url` and `jdbc-driver`, plus a vended JDBC credential. The generic JDBC credential behavior remains unchanged for other providers and when specialized Doris support is disabled.

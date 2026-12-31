@@ -24,6 +24,7 @@ import java.util.Map;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.connector.SupportsExternalId;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.exceptions.GravitinoRuntimeException;
 import org.apache.gravitino.iceberg.common.IcebergConfig;
@@ -142,7 +143,11 @@ public class TestIcebergCatalogOperations {
               "",
               Map.of(formatVersion, "2"));
 
-      Assertions.assertEquals("3", operations.loadTable(ident).properties().get(formatVersion));
+      IcebergTable loaded = (IcebergTable) operations.loadTable(ident);
+      Assertions.assertNotNull(loaded.externalId());
+      Assertions.assertEquals(loaded.externalId(), ((IcebergTable) created).externalId());
+      Assertions.assertEquals("1", ((SupportsExternalId) created.columns()[0]).externalId());
+      Assertions.assertEquals("3", loaded.properties().get(formatVersion));
       Assertions.assertEquals("3", created.properties().get(formatVersion));
     }
   }

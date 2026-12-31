@@ -20,18 +20,18 @@
 package org.apache.gravitino.spark.connector.jdbc;
 
 import org.apache.spark.sql.connector.read.SupportsPushDownJoin;
+import org.apache.spark.sql.execution.datasources.jdbc.JDBCOptions;
 import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCScanBuilder;
 
 /**
  * Carries the {@code JDBCScanBuilder} constructor call for {@link SparkJdbcScanBuilder}. Spark 4.1
  * added a fourth constructor parameter, so each Spark line has its own copy of this class while the
- * scan builder itself stays shared. Spark 4.1 also added join pushdown, which this copy turns off
- * when the builder is the left side of the join, the side Spark asks.
+ * scan builder itself stays shared. Keep joins involving this builder in Spark on either side.
  */
 public abstract class SparkJdbcScanBuilderBase extends JDBCScanBuilder {
 
   /**
-   * Creates a scan builder for the same table and options as {@code delegate}.
+   * Creates a scan builder for the same table as {@code delegate}.
    *
    * @param delegate the scan builder Spark created
    */
@@ -40,7 +40,7 @@ public abstract class SparkJdbcScanBuilderBase extends JDBCScanBuilder {
     super(
         delegate.session(),
         delegate.schema(),
-        delegate.jdbcOptions(),
+        withoutJoinPushDown(delegate.jdbcOptions()),
         delegate.additionalMetrics());
   }
 
@@ -56,5 +56,12 @@ public abstract class SparkJdbcScanBuilderBase extends JDBCScanBuilder {
   @Override
   public boolean isOtherSideCompatibleForJoin(SupportsPushDownJoin other) {
     return false;
+  }
+
+  private static JDBCOptions withoutJoinPushDown(JDBCOptions options) {
+    // Spark asks only the left builder. A native JDBC builder accepts a right-hand JDBC scan
+    // when the options match apart from the table or query. Mark this scan as disabled so its
+    // options cannot match those of a native builder with join pushdown enabled.
+    return new JDBCOptions(options.parameters().updated(JDBCOptions.JDBC_PUSHDOWN_JOIN(), "false"));
   }
 }

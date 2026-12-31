@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import json
 import unittest
 from unittest.mock import patch, Mock
 
@@ -90,6 +91,30 @@ class TestBaseSchemaCatalog(unittest.TestCase):
         for blank in ["", "   "]:
             with self.assertRaises(IllegalArgumentException):
                 self.catalog.as_schemas().list_schemas(blank)
+
+    def test_create_schema_sends_name_unchanged(self):
+        # Hierarchical schema names use ":" as the separator. The name goes
+        # in the JSON body, so it must not be percent-encoded.
+        resp_body = json.dumps(
+            {
+                "code": 0,
+                "schema": {
+                    "name": "a:b:c",
+                    "comment": "",
+                    "properties": {},
+                    "audit": {"creator": "anonymous"},
+                },
+            }
+        )
+        mock_resp = self._get_mock_http_resp(resp_body)
+
+        with patch(
+            "gravitino.utils.http_client.HTTPClient.post", return_value=mock_resp
+        ) as mock_post:
+            schema = self.catalog.as_schemas().create_schema("a:b:c", "", {})
+            self.assertEqual("a:b:c", schema.name())
+            request = mock_post.call_args.kwargs["json"]
+            self.assertEqual("a:b:c", json.loads(request.to_json())["name"])
 
     def test_list_schemas_under_missing_parent(self):
         with patch(

@@ -590,6 +590,8 @@ Supports operations:
 - `UpdateColumnNullability`
 - `UpdateColumnComment`
 
+The table comment is stored as the Iceberg table property `comment`. An `UpdateComment` without a comment removes that property.
+
 :::info
 The default column position is `LAST` when you add a column. If you add a non nullability column, there may be compatibility issues.
 :::

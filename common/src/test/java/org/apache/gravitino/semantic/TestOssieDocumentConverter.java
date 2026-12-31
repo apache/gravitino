@@ -254,6 +254,35 @@ public class TestOssieDocumentConverter {
         "Trailing token");
   }
 
+  /** YAML aliases must not become column names when importing a field expression. */
+  @Test
+  public void testRejectsYamlAliasesInExpressions() {
+    String yaml =
+        """
+        version: 0.2.0.dev0
+        name: Shop
+        datasets:
+          - name: orders
+            source: sales.mart.orders
+            fields: &columns
+              - name: gross
+                expression:
+                  dialects: [{dialect: ANSI_SQL, expression: &amount net_price}]
+              - name: cost
+                expression:
+                  dialects: [{dialect: ANSI_SQL, expression: *amount}]
+        """;
+    assertInvalid(yaml, "YAML aliases are not supported");
+    assertInvalid(yaml.replace("*amount", "*missing"), "YAML aliases are not supported");
+
+    ParsedSemanticModel model =
+        OssieDocumentConverter.importDocument(
+            OssieDocument.yaml(yaml.replace("*amount", "'*amount'")));
+    assertEquals(
+        "*amount",
+        model.definition().datasets()[0].fields()[1].expression().dialects()[0].expression());
+  }
+
   @Test
   public void testRejectsIncorrectOssieTypes() {
     assertInvalid("version: 0.2.0.dev0\nname: 123\ndatasets: []\n", "$.name: must be a string");

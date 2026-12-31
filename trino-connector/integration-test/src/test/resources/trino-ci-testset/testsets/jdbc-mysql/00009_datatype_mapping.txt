@@ -18,9 +18,9 @@
    decimal_unsigned_col decimal(12, 6),
    char_col char(10),
    varchar_col varchar(255),
-   tinytext_col varchar,
+   tinytext_col varchar(255),
    text_col varchar,
-   mediumtext_col varchar,
+   mediumtext_col varchar(16777215),
    longtext_col varchar,
    date_col date,
    time_col time(0),
@@ -28,8 +28,8 @@
    timestamp_col timestamp(0) with time zone,
    year_col date,
    json_col json,
-   enum_col varchar,
-   set_col varchar,
+   enum_col varchar(5),
+   set_col char(18),
    binary_col varbinary,
    varbinary_col varbinary,
    tinyblob_col varbinary,
@@ -45,4 +45,14 @@ WITH (
    primary_key = ARRAY['id']
 )"
 
-"1","100","100","500","500","10000","10000","200000","200000","200000","200000","123.45","123.45","9876.5432","9876.5432","123456.789000","123456.789000","abc       ","abc","abc","abc","abc","abc","2025-07-04","14:30:00","2025-07-04 14:30:00","2025-07-04 14:30:00 UTC","2025-01-01","{""x"":1,""y"":2}","green","read,write","a1 b2 c3 d4 00 00 00 00 00 00 00 00 00 00 00 00","a1 b2","12 34 56","ab cd ef","12 34 56 78 90","a1 b2 c3 d4 e5","00 00 00 00 01 01 00 00 00 00 00 00 00 00 00 24 40 00 00 00 00 00 00 34 40","00 00 00 00 01 02 00 00 00 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 24 40 00 00 00 00 00 00 24 40"
+"1","100","100","500","500","10000","10000","200000","200000","200000","200000","123.45","123.45","9876.5432","9876.5432","123456.789000","123456.789000","abc       ","abc","abc","abc","abc","abc","2025-07-04","14:30:00","2025-07-04 14:30:00","2025-07-04 14:30:00 UTC","2025-01-01","{""x"":1,""y"":2}","green","read,write        ","a1 b2 c3 d4 00 00 00 00 00 00 00 00 00 00 00 00","a1 b2","12 34 56","ab cd ef","12 34 56 78 90","a1 b2 c3 d4 e5","00 00 00 00 01 01 00 00 00 00 00 00 00 00 00 24 40 00 00 00 00 00 00 34 40","00 00 00 00 01 02 00 00 00 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 24 40 00 00 00 00 00 00 24 40"
+
+CREATE TABLE: 1 row
+
+"abc"
+
+INSERT: 1 row
+
+"70000"
+
+DROP TABLE

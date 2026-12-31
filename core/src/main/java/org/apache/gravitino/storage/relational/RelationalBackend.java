@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.Config;
@@ -40,6 +41,7 @@ import org.apache.gravitino.SupportsTableIdLookup;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SemanticModelEntity;
+import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
@@ -278,6 +280,19 @@ public interface RelationalBackend
    */
   boolean delete(NameIdentifier ident, Entity.EntityType entityType, boolean cascade)
       throws IOException;
+
+  /**
+   * Atomically deletes the table and its dependents if the registration ID still matches.
+   *
+   * @param ident the table identifier
+   * @param matches condition checked against the registration being deleted
+   * @return true if the expected registration was deleted
+   * @throws IOException if the delete fails
+   */
+  default boolean deleteTableIfMatches(NameIdentifier ident, Predicate<TableEntity> matches)
+      throws IOException {
+    throw new UnsupportedOperationException("Conditional table deletion is not supported");
+  }
 
   /**
    * Deletes an entity and returns the snapshot used by that delete.

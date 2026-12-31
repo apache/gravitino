@@ -22,6 +22,7 @@ package org.apache.gravitino.trino.connector.catalog.jdbc.mysql;
 import static org.apache.gravitino.trino.connector.catalog.jdbc.mysql.MySQLDataTypeTransformer.JSON_TYPE;
 
 import io.trino.spi.TrinoException;
+import io.trino.spi.type.CharType;
 import io.trino.spi.type.DateType;
 import io.trino.spi.type.DoubleType;
 import io.trino.spi.type.IntegerType;
@@ -238,6 +239,21 @@ public class TestMySQLDataTypeTransformer {
         transformer.getSupportedType(TimestampWithTimeZoneType.TIMESTAMP_TZ_PICOS));
     Assertions.assertEquals(
         Optional.of(TimeType.TIME_MICROS), transformer.getSupportedType(TimeType.TIME_NANOS));
+
+    // Wide CHAR types (e.g. from MySQL SET columns with combined display width > 255) are not
+    // coerced in getSupportedType so explicit CREATE TABLE / ADD COLUMN CHAR(>255) still fails,
+    // while getCtasType maps them to a writable VARCHAR or unbounded VARCHAR (TEXT) for CTAS.
+    Assertions.assertEquals(
+        Optional.empty(), transformer.getSupportedType(CharType.createCharType(255)));
+    Assertions.assertEquals(
+        Optional.empty(), transformer.getSupportedType(CharType.createCharType(300)));
+    Assertions.assertEquals(
+        CharType.createCharType(255), transformer.getCtasType(CharType.createCharType(255)));
+    Assertions.assertEquals(
+        VarcharType.createVarcharType(300), transformer.getCtasType(CharType.createCharType(300)));
+    Assertions.assertEquals(
+        VarcharType.createUnboundedVarcharType(),
+        transformer.getCtasType(CharType.createCharType(20_000)));
   }
 
   @Test
@@ -266,7 +282,11 @@ public class TestMySQLDataTypeTransformer {
 
     Type mediumtextType = Types.ExternalType.of("mediumtext");
     Assertions.assertEquals(
-        generalDataTypeTransformer.getTrinoType(mediumtextType), VarcharType.VARCHAR);
+        VarcharType.createVarcharType(16_777_215),
+        generalDataTypeTransformer.getTrinoType(mediumtextType));
+    Assertions.assertEquals(
+        mediumtextType,
+        generalDataTypeTransformer.getGravitinoType(VarcharType.createVarcharType(16_777_215)));
 
     Type longtextType = Types.ExternalType.of("longtext");
     Assertions.assertEquals(

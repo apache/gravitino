@@ -48,7 +48,6 @@ import org.apache.gravitino.dto.responses.MetadataObjectPolicyListResponse;
 import org.apache.gravitino.dto.responses.NameListResponse;
 import org.apache.gravitino.dto.responses.PolicyListResponse;
 import org.apache.gravitino.dto.responses.PolicyNameListResponse;
-import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.policy.Policy;
@@ -123,39 +122,29 @@ public class TestMetadataObjectPolicyOperations extends BaseOperationsTest {
   }
 
   /**
-   * Hidden tag path objects return the same error as missing tags in both response formats.
+   * Rejects unsupported lookup targets before checking tag visibility in either response format.
    *
    * @param verbose Whether to request detailed policy metadata.
    */
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  public void testTagPathObjectVisibility(boolean verbose) {
-    MetadataObject hidden = MetadataObjects.parse("GRAVITINO_HIDDEN_123", MetadataObject.Type.TAG);
-    MetadataObject missing = MetadataObjects.parse("missing_tag", MetadataObject.Type.TAG);
-    when(policyManager.listPolicyInfosForMetadataObject(metalake, hidden))
-        .thenReturn(new PolicyEntity[0]);
-    when(policyManager.listPolicyInfosForMetadataObject(metalake, missing))
-        .thenThrow(new NoSuchMetadataObjectException("Tag does not exist"));
-
-    for (MetadataObject object : new MetadataObject[] {hidden, missing}) {
+  public void testUnsupportedLookupTargets(boolean verbose) {
+    for (String path : new String[] {"tag/GRAVITINO_HIDDEN_123", "tag/missing_tag", "policy/foo"}) {
       try (Response response =
           target(basePath(metalake))
-              .path("tag")
-              .path(object.fullName())
+              .path(path)
               .path("policies")
               .queryParam("details", verbose)
               .request(MediaType.APPLICATION_JSON_TYPE)
               .accept("application/vnd.gravitino.v1+json")
               .get()) {
-        Assertions.assertEquals(Response.Status.NOT_FOUND.getStatusCode(), response.getStatus());
+        Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), response.getStatus());
         ErrorResponse error = response.readEntity(ErrorResponse.class);
-        Assertions.assertEquals(ErrorConstants.NOT_FOUND_CODE, error.getCode());
-        Assertions.assertEquals(
-            NoSuchMetadataObjectException.class.getSimpleName(), error.getType());
+        Assertions.assertEquals(ErrorConstants.ILLEGAL_ARGUMENTS_CODE, error.getCode());
+        Assertions.assertEquals(IllegalArgumentException.class.getSimpleName(), error.getType());
       }
     }
-    Mockito.verify(policyManager, Mockito.never())
-        .listPolicyInfosForMetadataObject(metalake, hidden);
+    Mockito.verifyNoInteractions(policyManager);
   }
 
   @Test

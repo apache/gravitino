@@ -215,7 +215,7 @@ class BaseSchemaCatalog(
              The created Schema.
         """
         req = SchemaCreateRequest(
-            encode_string(schema_name),
+            schema_name,
             comment,
             properties,
             secret_bindings,

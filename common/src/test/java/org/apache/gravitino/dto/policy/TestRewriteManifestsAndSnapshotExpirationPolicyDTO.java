@@ -53,6 +53,7 @@ class TestRewriteManifestsAndSnapshotExpirationPolicyDTO {
             null,
             null,
             null,
+            null,
             true,
             900_000L,
             ImmutableMap.of("spark.executor.memory", "2g"),
@@ -65,6 +66,7 @@ class TestRewriteManifestsAndSnapshotExpirationPolicyDTO {
         "system_iceberg_snapshot_expiration",
         PolicyContents.icebergSnapshotExpiration(
             "0 0 4 * * ?",
+            "UTC",
             null,
             null,
             ImmutableMap.of("spark.driver.memory", "1g"),

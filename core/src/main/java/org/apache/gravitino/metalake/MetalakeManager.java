@@ -25,7 +25,9 @@ import com.google.common.collect.Maps;
 import java.io.Closeable;
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -441,6 +443,13 @@ public class MetalakeManager implements MetalakeDispatcher, Closeable {
         ident);
   }
 
+  private static int catalogDropOrder(CatalogEntity catalog) {
+    if (!"hive".equals(catalog.getProvider())) {
+      return 2;
+    }
+    return CatalogManager.publishesWarehouses(catalog) ? 1 : 0;
+  }
+
   /**
    * Force-drop child catalogs via {@link CatalogDispatcher#dropCatalog} so schema/fileset secrets
    * are cleaned on the same path as a normal catalog force-drop ({@code ops.dropSchema} →
@@ -470,7 +479,11 @@ public class MetalakeManager implements MetalakeDispatcher, Closeable {
       try {
         enableMetalakeIfDisabled(metalakeIdent, weEnabled);
         List<CatalogEntity> catalogs =
-            store.list(Namespace.of(metalakeIdent.name()), CatalogEntity.class, EntityType.CATALOG);
+            new ArrayList<>(
+                store.list(
+                    Namespace.of(metalakeIdent.name()), CatalogEntity.class, EntityType.CATALOG));
+        // Keep potential HDFS publishers available until their Hive consumers have been dropped.
+        catalogs.sort(Comparator.comparingInt(MetalakeManager::catalogDropOrder));
         for (CatalogEntity catalog : catalogs) {
           catalogDispatcher.dropCatalog(
               NameIdentifier.of(metalakeIdent.name(), catalog.name()), true /* force */);

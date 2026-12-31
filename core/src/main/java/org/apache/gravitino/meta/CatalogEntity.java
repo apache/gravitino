@@ -138,6 +138,34 @@ public class CatalogEntity implements Entity, Auditable, HasIdentifier {
   }
 
   /**
+   * Creates a builder with this catalog's identity, properties, and audit information.
+   *
+   * @return a builder for a separate entity
+   */
+  public Builder toBuilder() {
+    return builder()
+        .withId(id)
+        .withName(name)
+        .withNamespace(namespace)
+        .withType(type)
+        .withProvider(provider)
+        .withComment(comment)
+        .withProperties(properties)
+        .withAuditInfo(auditInfo);
+  }
+
+  /**
+   * Uses the provider name used by live connectors for legacy Hadoop fileset catalogs.
+   *
+   * @return this entity or a copy with the current provider name
+   */
+  public CatalogEntity withCurrentProvider() {
+    return type == Catalog.Type.FILESET && "hadoop".equalsIgnoreCase(provider)
+        ? toBuilder().withProvider("fileset").build()
+        : this;
+  }
+
+  /**
    * Converts the catalog entity to a {@link CatalogInfo} instance.
    *
    * @return a new {@link CatalogInfo} instance

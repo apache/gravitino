@@ -22,6 +22,7 @@ import com.google.common.base.Preconditions;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.maintenance.MaintenanceActionManager;
 import org.apache.gravitino.maintenance.model.TableCandidate;
 import org.apache.gravitino.maintenance.policy.MaintenancePolicyDefinitions;
@@ -72,6 +73,9 @@ public final class PolicyExpandPlanner {
   /**
    * Plans one expand pick for {@code policyId}.
    *
+   * <p>This due pick still writes {@code cron-job} rows. If the cron has no later fire, the expand
+   * row is deleted afterwards. The policy itself is left unchanged.
+   *
    * @param policyId expand task instance id
    * @return next due time when the expand row should stay, or empty to delete the row
    */
@@ -89,29 +93,34 @@ public final class PolicyExpandPlanner {
           MaintenancePolicyDefinitions.isMaintenance(policy.content()));
       return Optional.empty();
     }
-    String timeTrigger = MaintenancePolicyDefinitions.timeTrigger(policy.content());
-    if (timeTrigger == null || timeTrigger.isBlank()) {
-      LOG.info("Removing expand row for policy {} with blank timeTrigger", policyId);
-      return Optional.empty();
-    }
-
-    // Resolve next due before any cron-job writes so a bad crontab cannot leave orphans.
-    final Instant nextDue;
-    try {
-      nextDue = PolicyExpandClient.nextExecution(timeTrigger);
-    } catch (RuntimeException e) {
-      LOG.warn(
-          "Removing expand row for policy {} with invalid timeTrigger {}: {}",
-          policyId,
-          timeTrigger,
-          e.toString());
+    if (StringUtils.isBlank(MaintenancePolicyDefinitions.timeTrigger(policy.content()))) {
+      LOG.info("Removing expand row for policy {} without timeTrigger", policyId);
       return Optional.empty();
     }
 
     // Expand / cron has no minIntervalMs; overlap is blocked by in-flight / already-queued only.
+    // Schedule this due pick before computing the next fire, so a finite cron still expands its
+    // last occurrence.
     List<TableCandidate> toSchedule =
         tableEnumerator.listTableIds(policy, scheduleBatchSize, actionManager, cronJobClient);
     int scheduled = cronJobClient.scheduleNow(policy, toSchedule, scheduleBatchSize);
+
+    // Expand picks only compute the next due. Cron checks belong to create, alter, and startup.
+    // No later fire, or a cron/time zone that cannot be scheduled, deletes only the expand row.
+    final Instant nextDue;
+    try {
+      nextDue =
+          PolicyExpandClient.nextExecution(
+              MaintenancePolicyDefinitions.timeTrigger(policy.content()),
+              MaintenancePolicyDefinitions.timeZone(policy.content()));
+    } catch (RuntimeException e) {
+      LOG.warn(
+          "Removing expand row for policy {} after this pick; timeTrigger has no next execution: {}",
+          policyId,
+          e.toString());
+      return Optional.empty();
+    }
+
     LOG.info(
         "Expanded policy {}: scheduled {} cron-job rows for {} tables (type={}); next expand due {}",
         policyId,

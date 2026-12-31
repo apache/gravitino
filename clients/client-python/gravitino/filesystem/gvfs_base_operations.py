@@ -228,6 +228,14 @@ class BaseGVFSOperations(ABC):
             }
         )
 
+        # Cached filesystems have no matching shutdown hook for a shared pool.
+        if self._client_config and (
+            GravitinoClientConfig.CLIENT_CONNECTION_POOL_SIZE in self._client_config
+        ):
+            raise ValueError(
+                "GVFS does not support gvfs_gravitino_client_connection_pool_size"
+            )
+
         # Lazy initialization - client is created on first access
         self._client = None
         self._client_lock = threading.Lock()
@@ -454,7 +462,7 @@ class BaseGVFSOperations(ABC):
         pass
 
     @abstractmethod
-    def get_file(self, rpath, lpath, callback=None, outfile=None, **kwargs):
+    def get_file(self, rpath, lpath=None, callback=None, outfile=None, **kwargs):
         """Copy single remote file to local.
         :param rpath: Remote file path
         :param lpath: Local file path

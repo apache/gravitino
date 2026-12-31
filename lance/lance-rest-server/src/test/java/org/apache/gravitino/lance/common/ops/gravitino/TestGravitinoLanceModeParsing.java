@@ -23,6 +23,7 @@ import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_LOCAT
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_STORAGE_OPTIONS_PREFIX;
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_TABLE_DECLARED;
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_TABLE_FORMAT;
+import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_TABLE_REGISTER;
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_TABLE_VERSION;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -213,6 +214,28 @@ class TestGravitinoLanceModeParsing {
             any(NameIdentifier.class), any(Column[].class), isNull(), propertiesCaptor.capture());
     for (Map<String, String> properties : propertiesCaptor.getAllValues()) {
       Assertions.assertEquals("CREATE", properties.get(LANCE_CREATION_MODE));
+    }
+  }
+
+  @Test
+  void testCreateAndDeclareCannotRequestRegistration() {
+    TableCatalog tableCatalog = Mockito.mock(TableCatalog.class);
+    Table table = Mockito.mock(Table.class);
+    when(table.properties()).thenReturn(Map.of(LANCE_LOCATION, "/tmp/table"));
+    when(tableCatalog.createTable(
+            any(NameIdentifier.class), any(Column[].class), isNull(), anyMap()))
+        .thenReturn(table);
+    GravitinoLanceTableOperations operations = newTableOperations(tableCatalog);
+    Map<String, String> properties = Map.of(LANCE_TABLE_REGISTER, "true");
+
+    operations.createTable("catalog.schema.table", "create", ".", null, properties, null);
+    operations.declareTable("catalog.schema.table", ".", null, properties);
+
+    ArgumentCaptor<Map<String, String>> captor = propertiesCaptor();
+    Mockito.verify(tableCatalog, Mockito.times(2))
+        .createTable(any(NameIdentifier.class), any(Column[].class), isNull(), captor.capture());
+    for (Map<String, String> captured : captor.getAllValues()) {
+      Assertions.assertFalse(captured.containsKey(LANCE_TABLE_REGISTER));
     }
   }
 

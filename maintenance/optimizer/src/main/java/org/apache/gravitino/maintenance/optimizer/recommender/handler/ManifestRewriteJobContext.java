@@ -69,9 +69,9 @@ public final class ManifestRewriteJobContext implements JobExecutionContext {
   public Map<String, String> jobOptions() {
     // An empty option clears shared submitter settings and preserves Iceberg's runtime default.
     return Map.of(
-        "spec_id",
+        IcebergRewriteManifestsContent.SPEC_ID,
         Integer.toString(specId),
-        "use_caching",
+        IcebergRewriteManifestsContent.USE_CACHING,
         useCaching == null ? "" : useCaching.toString());
   }
 }

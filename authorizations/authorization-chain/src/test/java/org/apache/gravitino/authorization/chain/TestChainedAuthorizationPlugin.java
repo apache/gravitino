@@ -20,6 +20,10 @@ package org.apache.gravitino.authorization.chain;
 
 import java.lang.reflect.Field;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.apache.gravitino.MetadataObject;
+import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.authorization.MetadataObjectChange;
 import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
 import org.junit.jupiter.api.Assertions;
@@ -37,6 +41,28 @@ class TestChainedAuthorizationPlugin {
     Field plugins = ChainedAuthorizationPlugin.class.getDeclaredField("plugins");
     plugins.setAccessible(true);
     plugins.set(chain, List.of(first, second));
+    Mockito.when(second.requiresCatalogLocation()).thenReturn(true);
+    Assertions.assertTrue(chain.requiresCatalogLocation());
+    Mockito.when(first.sharedCatalogLocationServices(Map.of())).thenReturn(Set.of("a"));
+    Mockito.when(second.sharedCatalogLocationServices(Map.of())).thenReturn(Set.of("b"));
+    Assertions.assertEquals(Set.of("a", "b"), chain.sharedCatalogLocationServices(Map.of()));
+    MetadataObjectChange.RemoveMetadataObject drop =
+        (MetadataObjectChange.RemoveMetadataObject)
+            MetadataObjectChange.remove(
+                MetadataObjects.of(null, "hive", MetadataObject.Type.CATALOG),
+                List.of("/warehouse"));
+    Map<String, Set<String>> peers = Map.of("a", Set.of("/warehouse"));
+    Runnable validate = () -> {};
+    Mockito.when(first.onCatalogRemoval(drop, peers, validate)).thenReturn(true);
+    Mockito.when(second.onCatalogRemoval(drop, peers, validate)).thenReturn(null, false, true);
+    Assertions.assertFalse(chain.onCatalogRemoval(drop, peers, validate));
+    Assertions.assertFalse(chain.onCatalogRemoval(drop, peers, validate));
+    Assertions.assertTrue(chain.onCatalogRemoval(drop, peers, validate));
+    Mockito.when(second.onWarehouseRemoval(drop, peers, validate)).thenReturn(false, true);
+    Assertions.assertFalse(chain.onWarehouseRemoval(drop, peers, validate));
+    Assertions.assertTrue(chain.onWarehouseRemoval(drop, peers, validate));
+    Mockito.verify(first, Mockito.never()).onWarehouseRemoval(drop, peers, validate);
+    Mockito.verify(first, Mockito.times(3)).onCatalogRemoval(drop, peers, validate);
     MetadataObjectChange removal = Mockito.mock(MetadataObjectChange.class);
     Mockito.when(first.onMetadataUpdated(removal)).thenReturn(true);
     Mockito.when(second.onMetadataUpdated(removal)).thenReturn(null, false, true);

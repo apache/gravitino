@@ -102,8 +102,10 @@ The expression body supports:
 - `IS NULL` and `IS NOT NULL`; Boolean equality and membership, without ordering.
 - `IN` and `NOT IN` with non-empty literal lists, including NULL members.
 - Inclusive `BETWEEN` and `NOT BETWEEN` ranges.
-- `LIKE` and `NOT LIKE` with a non-empty fixed prefix followed by exactly one `%`.
-  Other `%` positions, `_` wildcards and `ESCAPE` are rejected.
+- `LIKE` and `NOT LIKE` with a non-empty fixed prefix followed by exactly one `%`. An optional
+  single-character `ESCAPE` lets the prefix contain literal `%`, `_`, or the escape character,
+  for example `code LIKE 'US!_EAST%' ESCAPE '!'`.
+  Other `%` positions and unescaped `_` wildcards are rejected.
 - `NOT`, `AND`, `OR`, in that precedence order after predicates; parentheses may nest.
 - Searched `CASE WHEN condition THEN result ... ELSE result END` and simple
   `CASE selector WHEN match THEN result ... ELSE result END`. ELSE is optional.
@@ -159,7 +161,7 @@ predicate   := scalar (compareOp scalar
 | -------------------------------------- |
 | NOT? IN "(" literal ("," literal)* ")" |
 | NOT? BETWEEN scalar AND scalar         |
-| NOT? LIKE string)?                     |
+| NOT? LIKE string (ESCAPE string)?)?    |
 scalar      := identifier | literal | functionCall | caseExpr | "(" expr ")"
 functionCall := identifier "(" (expr ("," expr)*)? ")"
 caseExpr    := CASE expr? (WHEN expr THEN expr)+ (ELSE expr)? END
@@ -176,17 +178,20 @@ quotedIdentifier := '"' (nonDoubleQuote | '""')+ '"'
 string      := "'" (nonSingleQuote | "''")* "'"
 ```
 
-`asciiLetter` means A–Z or a–z. Keywords shown in the grammar are reserved; quote them when used
-as parameter names. Quoted identifiers and strings preserve Unicode and decode doubled quotes
-once. There is no backslash escape layer inside SQL literals. Every number must end at a token
-boundary: `1and TRUE` is invalid. The `AND` in `BETWEEN` separates its two scalar bounds;
-`NOT active = TRUE` means `NOT (active = TRUE)`. Chained comparisons are invalid.
+`asciiLetter` means A–Z or a–z. You can use `ESCAPE` as an unquoted parameter name. Quote
+other grammar keywords when using them as parameter names. Quoted identifiers and strings
+preserve Unicode and decode doubled quotes once. SQL literals do not interpret backslashes as
+escapes. Every number must end at a token boundary, so `1and TRUE` is invalid. The `AND` in
+`BETWEEN` separates its two scalar bounds. `NOT active = TRUE` means `NOT (active = TRUE)`.
+Chained comparisons are invalid.
 
 #### Result Types and Binding Contract
 
-A row filter declares zero or more parameters and returns BOOLEAN. Each input must resolve to
-exactly one table column under the identifier matching rules; each declared type must match exactly.
-Missing, ambiguous or mismatched inputs are errors. A context-only filter can declare no inputs:
+A row filter declares zero or more parameters and returns BOOLEAN. When you create a policy or
+update its row filter, Gravitino rejects any declared parameter that the expression does not use.
+Each input must resolve to exactly one table column under the identifier matching rules and its
+declared type must match exactly. Missing, ambiguous or mismatched inputs are errors.
+A context-only filter can declare no inputs, as in this example.
 
 ```sql
 () RETURNS BOOLEAN -> is_group_member('auditors')
@@ -391,13 +396,14 @@ the new selector. Removing an association leaves the policy, tag, and tag assign
 Deleting a policy removes its associations.
 
 Object policy lookup covers `CATALOG`, `SCHEMA`, `TABLE`, `VIEW`, `COLUMN`, `FILESET`, `TOPIC`,
-`MODEL`, `MODEL_VERSION`, `SEMANTIC_MODEL`, and `FUNCTION`. A model version cannot carry a tag directly,
-but it can inherit tags from its model and higher ancestors, so their policies appear in model
-version lookups.
-This also includes columns, which did not support direct policy associations.
+`MODEL`, `SEMANTIC_MODEL`, and `FUNCTION`. This includes columns, which did not support direct
+policy associations.
 A tag assigned to a catalog or schema can therefore make its policies appear in descendant column
 lookups. Because lookup does not filter by `supportedObjectTypes`, a policy whose content lists
 only `TABLE` can still appear in a column lookup; consumers must enforce the intended scope.
+
+A model version is not a metadata object type, so it cannot carry a tag or be used in a policy
+lookup. Look up the policies of its model instead.
 
 ### Effective Tags and Inheritance
 

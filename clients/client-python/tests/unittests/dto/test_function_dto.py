@@ -18,6 +18,7 @@
 
 import unittest
 
+from gravitino.api.function.function_resources import FunctionResources
 from gravitino.api.function.function_type import FunctionType
 from gravitino.api.rel.types.types import Types
 from gravitino.dto.audit_dto import AuditDTO
@@ -179,6 +180,20 @@ class TestFunctionDTO(unittest.TestCase):
         json_str = resources.to_json()
         deserialized = FunctionResourcesDTO.from_json(json_str)
         self.assertEqual(resources.jars(), deserialized.jars())
+
+    def test_function_resources_rejects_single_string(self):
+        """A bare string must not be split into single-character resources."""
+        for kwargs in (
+            {"jars": "a.jar"},
+            {"files": "data.txt"},
+            {"archives": "bundle.zip"},
+            {"jars": ""},
+            {"jars": b"a.jar"},
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaisesRegex(TypeError, next(iter(kwargs))):
+                    FunctionResources.of(**kwargs)
+        self.assertEqual(FunctionResources.of(jars=("a.jar",)).jars(), ["a.jar"])
 
     def test_function_column_dto(self):
         """Test FunctionColumnDTO serialization and deserialization."""

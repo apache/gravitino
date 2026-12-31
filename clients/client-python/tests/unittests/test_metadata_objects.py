@@ -313,6 +313,18 @@ class TestMetadataObjects(unittest.TestCase):
         self.assertEqual(MetadataObject.Type.TABLE, obj.type())
         self.assertEqual("catalog1.schema1", obj.parent())
 
+    def test_parse_dotted_column(self):
+        full_name = "catalog.schema.table.contact.email.address"
+        column = MetadataObjects.parse(full_name, MetadataObject.Type.COLUMN)
+        self.assertEqual("contact.email.address", column.name())
+        self.assertEqual("catalog.schema.table", column.parent())
+        self.assertEqual(full_name, column.full_name())
+
+        with self.assertRaises(IllegalArgumentException):
+            MetadataObjects.parse("catalog.schema.table", MetadataObject.Type.COLUMN)
+        with self.assertRaises(IllegalArgumentException):
+            MetadataObjects.parse(full_name, MetadataObject.Type.TABLE)
+
     def test_parse_view(self):
         obj = MetadataObjects.parse("catalog1.schema1.view1", MetadataObject.Type.VIEW)
         self.assertEqual("view1", obj.name())

@@ -38,6 +38,19 @@ public class MetalakeMetaBaseSQLProvider {
         + " WHERE deleted_at = 0";
   }
 
+  /** Returns SQL that lists and locks all active metalakes in ascending ID order. */
+  public String listMetalakePOsForUpdate() {
+    return listMetalakePOs() + " ORDER BY metalake_id ASC FOR UPDATE";
+  }
+
+  /**
+   * Returns SQL that locks the lowest-ID active metalake for shared access to fence concurrent
+   * metalake creation against cross-metalake catalog cleanup.
+   */
+  public String selectFirstMetalakeMetaForShare() {
+    return listMetalakePOs() + " ORDER BY metalake_id ASC LIMIT 1 LOCK IN SHARE MODE";
+  }
+
   public String selectMetalakeMetaByName(@Param("metalakeName") String metalakeName) {
     return "SELECT metalake_id as metalakeId, metalake_name as metalakeName,"
         + " metalake_comment as metalakeComment, properties,"

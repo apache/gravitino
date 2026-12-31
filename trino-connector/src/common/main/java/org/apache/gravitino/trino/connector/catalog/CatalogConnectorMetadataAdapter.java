@@ -187,7 +187,7 @@ public class CatalogConnectorMetadataAdapter {
    * @param gravitinoTable the Gravitino table
    * @return the Trino columns of the table
    */
-  protected List<ColumnMetadata> getColumnMetadataList(GravitinoTable gravitinoTable) {
+  public List<ColumnMetadata> getColumnMetadataList(GravitinoTable gravitinoTable) {
     List<ColumnMetadata> columns = new ArrayList<>();
     for (GravitinoColumn column : gravitinoTable.getColumns()) {
       try {

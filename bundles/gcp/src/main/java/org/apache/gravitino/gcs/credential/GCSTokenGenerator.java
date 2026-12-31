@@ -30,7 +30,6 @@ import com.google.auth.oauth2.ImpersonatedCredentials;
 import com.google.auth.oauth2.ServiceAccountCredentials;
 import com.google.auth.oauth2.UserCredentials;
 import com.google.common.base.Preconditions;
-import dev.cel.common.CelValidationException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -38,7 +37,6 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -116,7 +114,10 @@ public class GCSTokenGenerator implements CredentialGenerator<GCSTokenCredential
     if (tokenFactory != null) {
       try {
         return tokenFactory.generateToken(boundary);
-      } catch (GeneralSecurityException | CelValidationException e) {
+      } catch (IOException | RuntimeException e) {
+        throw e;
+      } catch (Exception e) {
+        // Iceberg REST relocates CAB's CEL classes, including its checked validation exception.
         throw new IOException("Failed to generate downscoped GCS token", e);
       }
     }
