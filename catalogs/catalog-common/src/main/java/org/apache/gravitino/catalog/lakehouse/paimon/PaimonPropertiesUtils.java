@@ -47,7 +47,7 @@ public class PaimonPropertiesUtils {
     gravitinoConfigToPaimon.put(PaimonConstants.URI, PaimonConstants.URI);
     gravitinoConfigToPaimon.put(PaimonConstants.WAREHOUSE, PaimonConstants.WAREHOUSE);
     gravitinoConfigToPaimon.put(
-        PaimonConstants.CATALOG_BACKEND_NAME, PaimonConstants.CATALOG_BACKEND_NAME);
+        PaimonConstants.CATALOG_BACKEND_NAME, PaimonConstants.PAIMON_CATALOG_KEY);
     // S3
     gravitinoConfigToPaimon.put(S3Properties.GRAVITINO_S3_ENDPOINT, PaimonConstants.S3_ENDPOINT);
     gravitinoConfigToPaimon.put(

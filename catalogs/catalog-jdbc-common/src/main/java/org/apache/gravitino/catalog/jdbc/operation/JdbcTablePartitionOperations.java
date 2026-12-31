@@ -41,8 +41,17 @@ public abstract class JdbcTablePartitionOperations implements TableOperations, S
 
   protected Connection getConnection(String databaseName) throws SQLException {
     Connection connection = dataSource.getConnection();
-    connection.setCatalog(databaseName);
-    return connection;
+    try {
+      connection.setCatalog(databaseName);
+      return connection;
+    } catch (Throwable e) {
+      try {
+        connection.close();
+      } catch (Throwable closeException) {
+        e.addSuppressed(closeException);
+      }
+      throw e;
+    }
   }
 
   @Override

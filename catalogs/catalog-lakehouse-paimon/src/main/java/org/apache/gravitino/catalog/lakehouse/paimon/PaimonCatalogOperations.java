@@ -618,6 +618,10 @@ public class PaimonCatalogOperations
         "Paimon bucket number must be positive or AUTO.");
 
     if (distribution.expressions() != null && distribution.expressions().length > 0) {
+      Preconditions.checkArgument(
+          bucketNumber > 0,
+          "Paimon requires a positive bucket number when bucket keys are specified; "
+              + "AUTO (-1) bucket cannot be combined with bucket-key.");
       List<String> bucketKeys = extractBucketKeys(distribution);
       List<String> columnNames =
           Arrays.stream(columns).map(Column::name).collect(Collectors.toList());

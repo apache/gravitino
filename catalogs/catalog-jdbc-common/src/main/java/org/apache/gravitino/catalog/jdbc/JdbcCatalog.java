@@ -87,10 +87,14 @@ public abstract class JdbcCatalog extends BaseCatalog<JdbcCatalog> {
     return false;
   }
 
+  private Map<String, String> preparedConf;
+
   /** {@inheritDoc} */
   @Override
   public JdbcCatalog withCatalogConf(Map<String, String> configuration) {
-    return super.withCatalogConf(prepareConfiguration(configuration));
+    Map<String, String> prepared = prepareConfiguration(configuration);
+    this.preparedConf = prepared;
+    return super.withCatalogConf(prepared);
   }
 
   /**
@@ -123,14 +127,15 @@ public abstract class JdbcCatalog extends BaseCatalog<JdbcCatalog> {
    */
   @Override
   public boolean shouldValidateOnCreate() {
-    Map<String, String> properties = entity().getProperties();
+    Map<String, String> properties = preparedConf != null ? preparedConf : entity().getProperties();
     if (properties == null) {
       return true;
     }
     JdbcCatalogPropertiesMetadata metadata =
         (JdbcCatalogPropertiesMetadata) catalogPropertiesMetadata();
-    return new JdbcConfig(metadata.jdbcProperties(prepareConfiguration(properties)))
-        .getVerifyOnCreate();
+    Map<String, String> effectiveProperties =
+        preparedConf != null ? properties : prepareConfiguration(properties);
+    return new JdbcConfig(metadata.jdbcProperties(effectiveProperties)).getVerifyOnCreate();
   }
 
   /**

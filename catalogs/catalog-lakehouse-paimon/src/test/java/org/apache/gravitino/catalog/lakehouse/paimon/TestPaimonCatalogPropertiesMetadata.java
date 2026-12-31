@@ -18,9 +18,11 @@
  */
 package org.apache.gravitino.catalog.lakehouse.paimon;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Map;
 import org.apache.gravitino.storage.AzureProperties;
 import org.apache.gravitino.storage.COSProperties;
 import org.apache.gravitino.storage.GCSProperties;
@@ -61,5 +63,22 @@ public class TestPaimonCatalogPropertiesMetadata {
     assertFalse(metadata.isHiddenProperty(PaimonConstants.GRAVITINO_TOKEN_PROVIDER));
     assertFalse(metadata.isHiddenProperty(PaimonConstants.GRAVITINO_DLF_TOKEN_PATH));
     assertFalse(metadata.isHiddenProperty(PaimonConstants.GRAVITINO_DLF_TOKEN_LOADER));
+    assertTrue(metadata.containsProperty(PaimonConstants.CATALOG_BACKEND_NAME));
+    assertFalse(metadata.isHiddenProperty(PaimonConstants.CATALOG_BACKEND_NAME));
+  }
+
+  @Test
+  void testCatalogBackendNameMapsToPaimonCatalogKey() {
+    Map<String, String> input =
+        Map.of(
+            PaimonConstants.CATALOG_BACKEND, "jdbc",
+            PaimonConstants.WAREHOUSE, "s3://bucket/wh",
+            PaimonConstants.CATALOG_BACKEND_NAME, "custom_paimon_backend");
+
+    Map<String, String> transformed = metadata.transformProperties(input);
+    assertEquals("custom_paimon_backend", transformed.get(PaimonConstants.PAIMON_CATALOG_KEY));
+
+    Map<String, String> commonProps = PaimonPropertiesUtils.toPaimonCatalogProperties(input);
+    assertEquals("custom_paimon_backend", commonProps.get(PaimonConstants.PAIMON_CATALOG_KEY));
   }
 }

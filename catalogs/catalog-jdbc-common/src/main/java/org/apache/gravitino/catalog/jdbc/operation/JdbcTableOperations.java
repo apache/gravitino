@@ -864,8 +864,21 @@ public abstract class JdbcTableOperations implements TableOperation {
 
   protected Connection getConnection(String catalog) throws SQLException {
     Connection connection = dataSource.getConnection();
-    connection.setCatalog(catalog);
-    return connection;
+    try {
+      connection.setCatalog(catalog);
+      return connection;
+    } catch (Throwable e) {
+      closeConnectionQuietly(connection, e);
+      throw e;
+    }
+  }
+
+  private static void closeConnectionQuietly(Connection connection, Throwable primary) {
+    try {
+      connection.close();
+    } catch (Throwable closeException) {
+      primary.addSuppressed(closeException);
+    }
   }
 
   protected JdbcTable.Builder getBasicJdbcTableInfo(ResultSet table) throws SQLException {

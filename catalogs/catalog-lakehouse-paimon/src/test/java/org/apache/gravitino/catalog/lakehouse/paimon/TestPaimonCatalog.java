@@ -47,8 +47,16 @@ import org.apache.gravitino.credential.OSSSecretKeyCredential;
 import org.apache.gravitino.credential.S3SecretKeyCredential;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.ViewCatalog;
+import org.apache.gravitino.rel.expressions.NamedReference;
+import org.apache.gravitino.rel.expressions.distributions.Distributions;
+import org.apache.gravitino.rel.expressions.sorts.SortOrders;
+import org.apache.gravitino.rel.expressions.transforms.Transforms;
+import org.apache.gravitino.rel.indexes.Index;
+import org.apache.gravitino.rel.indexes.Indexes;
+import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.storage.AzureProperties;
 import org.apache.gravitino.storage.OSSProperties;
 import org.apache.gravitino.storage.S3Properties;
@@ -245,6 +253,35 @@ public class TestPaimonCatalog {
     ViewCatalog viewCatalog = paimonCatalog.asViewCatalog();
     Assertions.assertNotNull(viewCatalog);
     Assertions.assertSame(paimonCatalog.ops(), viewCatalog);
+  }
+
+  @Test
+  void testCreateTableRejectsAutoBucketWithBucketKey() {
+    PaimonCatalog paimonCatalog = newPaimonCatalog("catalog_dist_validation");
+    PaimonCatalogOperations ops = (PaimonCatalogOperations) paimonCatalog.ops();
+    String schemaName = "dist_schema";
+    ops.createSchema(
+        NameIdentifier.of("metalake", "catalog_dist_validation", schemaName), "", Map.of());
+
+    Column[] columns =
+        new Column[] {
+          Column.of("id", Types.LongType.get(), "id", false, false, null),
+          Column.of("name", Types.StringType.get(), "name", true, false, null)
+        };
+    IllegalArgumentException error =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.createTable(
+                    NameIdentifier.of("metalake", "catalog_dist_validation", schemaName, "t_auto"),
+                    columns,
+                    "comment",
+                    Map.of(),
+                    Transforms.EMPTY_TRANSFORM,
+                    Distributions.hash(Distributions.AUTO, NamedReference.field("id")),
+                    SortOrders.NONE,
+                    new Index[] {Indexes.primary("pk", new String[][] {{"id"}})}));
+    Assertions.assertTrue(error.getMessage().contains("bucket-key"), error.getMessage());
   }
 
   @Test

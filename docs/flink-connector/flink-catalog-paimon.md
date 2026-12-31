@@ -20,7 +20,7 @@ This document provides a comprehensive guide on configuring and using Apache Gra
 
 * HASH distribution via `bucket-key` and `bucket` table properties.
 * Only HASH strategy is supported. Range or other strategies are not applicable.
-* When `bucket-key` is specified without `bucket`, the bucket number defaults to auto.
+* When `bucket-key` is specified, a positive `bucket` number is required; Paimon does not allow `bucket-key` with dynamic/auto bucket (`-1`).
 
 ### Operation Types
 
