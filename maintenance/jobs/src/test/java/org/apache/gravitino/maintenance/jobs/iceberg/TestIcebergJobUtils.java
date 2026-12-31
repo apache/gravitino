@@ -30,6 +30,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.spark.SparkConf;
 import org.junit.jupiter.api.Test;
 
@@ -141,6 +142,106 @@ public class TestIcebergJobUtils {
     assertEquals(
         ImmutableMap.of("spark.executor.memory", "2g"),
         IcebergJobUtils.filterCustomSparkConfigs(configs, new SparkConf(false)));
+  }
+
+  @Test
+  public void testToSparkTableIdentifierExpandsHierarchicalSchema() {
+    assertEquals("db.t", IcebergJobUtils.toSparkTableIdentifier("db.t"));
+    assertEquals("db.x-y", IcebergJobUtils.toSparkTableIdentifier("db.x-y"));
+    assertEquals(
+        "finance.reporting.daily.t_nested",
+        IcebergJobUtils.toSparkTableIdentifier("finance:reporting:daily.t_nested"));
+    assertEquals("a.b.c.events", IcebergJobUtils.toSparkTableIdentifier("a.b.c.events"));
+  }
+
+  @Test
+  public void testQualifyCatalogTableSqlQuotesHyphenAndNestedSchema() {
+    assertEquals(
+        "`lake_local`.`tm10`.`x-y`",
+        IcebergJobUtils.qualifyCatalogTableSql("lake_local", "tm10.x-y"));
+    assertEquals(
+        "`lake`.`finance`.`reporting`.`daily`.`t_nested`",
+        IcebergJobUtils.qualifyCatalogTableSql("lake", "finance:reporting:daily.t_nested"));
+  }
+
+  @Test
+  public void testQualifyCatalogTableSqlDoesNotQuoteQuotedLevelsAgain() {
+    assertEquals("`lake`.`db`.`x-y`", IcebergJobUtils.qualifyCatalogTableSql("lake", "db.`x-y`"));
+    assertEquals(
+        "`lake`.`db`.`quo'te`", IcebergJobUtils.qualifyCatalogTableSql("lake", "`db`.`quo'te`"));
+    assertEquals("`lake`.`db`.`a``b`", IcebergJobUtils.qualifyCatalogTableSql("lake", "db.`a``b`"));
+    // Separators inside the quotes belong to the name.
+    assertEquals(
+        "`lake`.`a`.`b.c:d`.`x.y`",
+        IcebergJobUtils.qualifyCatalogTableSql("lake", "a:`b.c:d`.`x.y`"));
+    // An unbalanced backtick is part of a raw name.
+    assertEquals("`lake`.`db`.```x`", IcebergJobUtils.qualifyCatalogTableSql("lake", "db.`x"));
+  }
+
+  @Test
+  public void testToProcedureTableIdentifierQuotesOnlyWhenNeeded() {
+    assertEquals("db.t_1", IcebergJobUtils.toProcedureTableIdentifier("db.t_1"));
+    assertEquals("db.`x-y`", IcebergJobUtils.toProcedureTableIdentifier("db.x-y"));
+    assertEquals("db.`x-y`", IcebergJobUtils.toProcedureTableIdentifier("db.`x-y`"));
+    assertEquals("db.`quo'te`", IcebergJobUtils.toProcedureTableIdentifier("db.`quo'te`"));
+    assertEquals("db.`a``b`", IcebergJobUtils.toProcedureTableIdentifier("db.a`b"));
+    assertEquals(
+        "finance.`re-port`.t", IcebergJobUtils.toProcedureTableIdentifier("finance:re-port.t"));
+  }
+
+  @Test
+  public void testTableIdentifierRejectsMissingOrEmptyLevels() {
+    for (String invalid :
+        new String[] {null, " ", "t", "`db.t`", "db.", ".t", "a::b.t", "db.``", "db.` `"}) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> IcebergJobUtils.requireSparkTableIdentifier(invalid),
+          invalid);
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> IcebergJobUtils.toProcedureTableIdentifier(invalid),
+          invalid);
+    }
+  }
+
+  @Test
+  public void testParseAndResolveSharedRewriteOptions() {
+    Map<String, String> parsed =
+        IcebergJobUtils.parseOptionsJson(
+            "{\"min-input-files\":\"2\",\"target-file-size-bytes\":\"536870912\"}");
+    assertEquals("2", parsed.get("min-input-files"));
+    assertEquals("536870912", parsed.get("target-file-size-bytes"));
+    assertEquals(
+        536870912L,
+        IcebergJobUtils.resolveTargetFileSizeBytes(
+            "{\"min-input-files\":\"2\",\"target-file-size-bytes\":\"536870912\"}"));
+    assertEquals(
+        134217728L, IcebergJobUtils.resolveTargetFileSizeBytes("{\"min-input-files\":\"2\"}"));
+    assertEquals(134217728L, IcebergJobUtils.resolveTargetFileSizeBytes("{{options:-}}"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> IcebergJobUtils.resolveTargetFileSizeBytes("{\"target-file-size-bytes\":\"-1\"}"));
+    assertEquals(
+        IcebergDataCompactionContent.defaultMinFileSizeBytes(
+            IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES),
+        IcebergJobUtils.resolveMinFileSizeBytes(null));
+    assertEquals(
+        IcebergDataCompactionContent.defaultMaxFileSizeBytes(
+            IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES),
+        IcebergJobUtils.resolveMaxFileSizeBytes(null));
+    assertEquals(
+        IcebergDataCompactionContent.defaultMinFileSizeBytes(536870912L),
+        IcebergJobUtils.resolveMinFileSizeBytes("{\"target-file-size-bytes\":\"536870912\"}"));
+    assertEquals(
+        1048576L, IcebergJobUtils.resolveMinFileSizeBytes("{\"min-file-size-bytes\":\"1048576\"}"));
+    assertEquals(
+        2097152L, IcebergJobUtils.resolveMaxFileSizeBytes("{\"max-file-size-bytes\":\"2097152\"}"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> IcebergJobUtils.resolveMinFileSizeBytes("{\"min-file-size-bytes\":\"0\"}"));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> IcebergJobUtils.resolveMaxFileSizeBytes("{\"max-file-size-bytes\":\"-1\"}"));
   }
 
   @Test

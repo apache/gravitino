@@ -100,19 +100,32 @@ class TestCommitJobSpecFactory {
   void testMergeSparkConfMaps() throws Exception {
     Map<String, String> into = new HashMap<>();
     into.put("spark.executor.memory", "4g");
-    into.put("shared", "first");
+    into.put("shared", "same");
     MaintenanceJobSpecFactory.mergeSparkConfMaps(
         into,
-        "{\"spark.executor.cores\":\"2\",\"shared\":\"later\",\"spark.driver.memory\":\"2g\"}");
+        "{\"spark.executor.cores\":\"2\",\"shared\":\"same\",\"spark.driver.memory\":\"2g\"}");
     Assertions.assertEquals("4g", into.get("spark.executor.memory"));
-    Assertions.assertEquals("first", into.get("shared"));
+    Assertions.assertEquals("same", into.get("shared"));
     Assertions.assertEquals("2", into.get("spark.executor.cores"));
     Assertions.assertEquals("2g", into.get("spark.driver.memory"));
 
     Map<String, String> empty = new HashMap<>();
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            MaintenanceJobSpecFactory.mergeSparkConfMaps(
+                empty, JsonUtils.anyFieldMapper().writeValueAsString(Map.of("k", "v"))));
+    Map<String, String> initialized = new HashMap<>();
+    initialized.put("k", "v");
     MaintenanceJobSpecFactory.mergeSparkConfMaps(
-        empty, JsonUtils.anyFieldMapper().writeValueAsString(Map.of("k", "v")));
-    Assertions.assertEquals("v", empty.get("k"));
+        initialized, JsonUtils.anyFieldMapper().writeValueAsString(Map.of("k", "v")));
+    Assertions.assertEquals("v", initialized.get("k"));
+
+    Map<String, String> mismatched = new HashMap<>();
+    mismatched.put("shared", "first");
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> MaintenanceJobSpecFactory.mergeSparkConfMaps(mismatched, "{\"shared\":\"later\"}"));
   }
 
   private static Config configWithUri() {
@@ -134,7 +147,8 @@ class TestCommitJobSpecFactory {
         .withEnabled(true)
         .withContent(
             PolicyContents.icebergDataCompaction(
-                IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
                 IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
                 IcebergDataCompactionContent.DEFAULT_DATA_FILE_MSE_WEIGHT,
                 IcebergDataCompactionContent.DEFAULT_DELETE_FILE_NUMBER_WEIGHT,
@@ -142,6 +156,7 @@ class TestCommitJobSpecFactory {
                 "binpack",
                 "",
                 Map.of(),
+                null,
                 null,
                 true,
                 null,
@@ -172,6 +187,7 @@ class TestCommitJobSpecFactory {
                 7L,
                 10L,
                 true,
+                null,
                 null,
                 true,
                 null,
