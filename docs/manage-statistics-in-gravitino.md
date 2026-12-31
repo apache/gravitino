@@ -288,13 +288,14 @@ For Lance remote storage, you can refer to the document [here](https://lance.org
 | Configuration item                                                   | Description                                               | Default value                        | Required |
 |----------------------------------------------------------------------|-----------------------------------------------------------|--------------------------------------|----------|
 | `gravitino.stats.partition.storageOption.location`                   | The location of Lance files                               | `${GRAVITINO_HOME}/data/lance`       | No       |
-| `gravitino.stats.partition.storageOption.maxRowsPerFile`             | The maximum rows per file                                 | `1000000`                            | No       |
-| `gravitino.stats.partition.storageOption.maxBytesPerFile`            | The maximum bytes per file                                | `104857600`                          | No       |
-| `gravitino.stats.partition.storageOption.maxRowsPerGroup`            | The maximum rows per group                                | `1000000`                            | No       |
 | `gravitino.stats.partition.storageOption.readBatchSize`              | The batch record number when reading                      | `10000`                              | No       |
 | `gravitino.stats.partition.storageOption.metadataFileCacheSizeBytes` | The Lance's metadata file cache size                      | `102400`                             | No       |
 | `gravitino.stats.partition.storageOption.indexCacheSizeBytes`        | The Lance's index cache size                              | `102400`                             | No       |
 | `gravitino.stats.partition.storageOption.maxStatisticsPerUpdate`     | Maximum number of statistics allowed per update operation | `100`                                | No       |
+
+The `maxRowsPerFile`, `maxBytesPerFile`, and `maxRowsPerGroup` partition storage options are
+deprecated. Atomic partition-statistic updates use Lance's merge operation, which controls its own
+file sizing. Gravitino ignores these options and logs a warning when they are configured.
 
 If you have many tables with a small number of partitions, you should set a smaller metadataFileCacheSizeBytes and indexCacheSizeBytes.
 

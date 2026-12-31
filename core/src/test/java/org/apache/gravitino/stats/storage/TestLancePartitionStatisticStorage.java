@@ -19,15 +19,25 @@
 package org.apache.gravitino.stats.storage;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import org.apache.commons.io.FileUtils;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.EntityStore;
@@ -42,8 +52,157 @@ import org.apache.gravitino.stats.StatisticValue;
 import org.apache.gravitino.stats.StatisticValues;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class TestLancePartitionStatisticStorage {
+
+  private static final String METALAKE = "metalake";
+  private static final String PARTITION = "target";
+  private static final MetadataObject TABLE =
+      MetadataObjects.of(List.of("catalog", "schema", "table"), MetadataObject.Type.TABLE);
+
+  @TempDir private Path temporaryDirectory;
+
+  @Test
+  void testReplaceStatisticLeavesOneRowPerKey() throws Exception {
+    EntityStore previousStore = setTestEntityStore();
+    try (LancePartitionStatisticStorage storage =
+        new LancePartitionStatisticStorage(
+            Map.of(
+                "location", temporaryDirectory.toString(),
+                "maxRowsPerFile", "1",
+                "maxBytesPerFile", "1024",
+                "maxRowsPerGroup", "1"))) {
+      writePartition(
+          storage,
+          Map.of("updated", StatisticValues.longValue(10), "kept", StatisticValues.longValue(20)));
+      writePartition(storage, Map.of("updated", StatisticValues.longValue(30)));
+
+      Assertions.assertEquals(Map.of("updated", 30L, "kept", 20L), readPartition(storage));
+    } finally {
+      restoreEntityStore(previousStore);
+    }
+  }
+
+  @Test
+  void testConcurrentReplacementKeepsCompletePartitionVisible() throws Exception {
+    EntityStore previousStore = setTestEntityStore();
+    Map<String, String> properties = Map.of("location", temporaryDirectory.toString());
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    CountDownLatch serializationStarted = new CountDownLatch(1);
+    CountDownLatch resumeWriter = new CountDownLatch(1);
+    StatisticValue<String> delayedValue = spy(StatisticValues.stringValue("last"));
+    doAnswer(
+            invocation -> {
+              serializationStarted.countDown();
+              Assertions.assertTrue(resumeWriter.await(15, TimeUnit.SECONDS));
+              return invocation.callRealMethod();
+            })
+        .when(delayedValue)
+        .value();
+
+    try (LancePartitionStatisticStorage writer = new LancePartitionStatisticStorage(properties);
+        LancePartitionStatisticStorage other = new LancePartitionStatisticStorage(properties)) {
+      writePartition(
+          other,
+          Map.of(
+              "text", StatisticValues.stringValue("old"), "version", StatisticValues.longValue(0)));
+      Future<?> pending =
+          executor.submit(
+              () -> {
+                writePartition(
+                    writer, Map.of("text", delayedValue, "version", StatisticValues.longValue(2)));
+                return null;
+              });
+      try {
+        // The first writer opened its snapshot and is preparing the update.
+        Assertions.assertTrue(serializationStarted.await(15, TimeUnit.SECONDS));
+        Assertions.assertEquals(Map.of("text", "old", "version", 0L), readPartition(other));
+        writePartition(
+            other,
+            Map.of(
+                "text",
+                StatisticValues.stringValue("middle"),
+                "version",
+                StatisticValues.longValue(1)));
+        Assertions.assertEquals(Map.of("text", "middle", "version", 1L), readPartition(other));
+      } finally {
+        resumeWriter.countDown();
+        pending.get(20, TimeUnit.SECONDS);
+      }
+      Assertions.assertEquals(Map.of("text", "last", "version", 2L), readPartition(other));
+    } finally {
+      executor.shutdownNow();
+      restoreEntityStore(previousStore);
+    }
+  }
+
+  @Test
+  void testSerializationFailureLeavesPreviousValueAndReleasesBuffers() throws Exception {
+    EntityStore previousStore = setTestEntityStore();
+    StatisticValue<String> badValue = spy(StatisticValues.stringValue("invalid"));
+    doAnswer(
+            invocation -> {
+              throw new IllegalStateException("Cannot serialize test value");
+            })
+        .when(badValue)
+        .value();
+    try (LancePartitionStatisticStorage storage =
+        new LancePartitionStatisticStorage(Map.of("location", temporaryDirectory.toString()))) {
+      writePartition(storage, Map.of("value", StatisticValues.stringValue("original")));
+      RuntimeException failure =
+          Assertions.assertThrows(
+              RuntimeException.class, () -> writePartition(storage, Map.of("value", badValue)));
+      Assertions.assertTrue(
+          failure.getCause().getMessage().contains("Cannot serialize test value"));
+      Assertions.assertEquals(Map.of("value", "original"), readPartition(storage));
+    } finally {
+      restoreEntityStore(previousStore);
+    }
+  }
+
+  private static EntityStore setTestEntityStore() throws Exception {
+    EntityStore previousStore =
+        (EntityStore) FieldUtils.readField(GravitinoEnv.getInstance(), "entityStore", true);
+    EntityStore entityStore = mock(EntityStore.class);
+    TableEntity tableEntity = mock(TableEntity.class);
+    when(entityStore.get(any(), any(), any())).thenReturn(tableEntity);
+    when(tableEntity.id()).thenReturn(1L);
+    restoreEntityStore(entityStore);
+    return previousStore;
+  }
+
+  private static void restoreEntityStore(EntityStore store) throws IllegalAccessException {
+    FieldUtils.writeField(GravitinoEnv.getInstance(), "entityStore", store, true);
+  }
+
+  private static void writePartition(
+      LancePartitionStatisticStorage storage, Map<String, StatisticValue<?>> statistics)
+      throws IOException {
+    storage.updateStatistics(
+        METALAKE,
+        List.of(
+            MetadataObjectStatisticsUpdate.of(
+                TABLE, List.of(PartitionStatisticsModification.update(PARTITION, statistics)))));
+  }
+
+  private static Map<String, Object> readPartition(LancePartitionStatisticStorage storage)
+      throws IOException {
+    List<PersistedPartitionStatistics> partitions =
+        storage.listStatistics(
+            METALAKE,
+            TABLE,
+            PartitionRange.between(
+                PARTITION,
+                PartitionRange.BoundType.CLOSED,
+                PARTITION,
+                PartitionRange.BoundType.CLOSED));
+    Assertions.assertEquals(1, partitions.size());
+    // toMap also detects duplicate rows for a statistic name.
+    return partitions.get(0).statistics().stream()
+        .collect(
+            Collectors.toMap(PersistedStatistic::name, statistic -> statistic.value().value()));
+  }
 
   @Test
   public void testLancePartitionStatisticStorage() throws Exception {
