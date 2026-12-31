@@ -19,6 +19,7 @@ import copy
 import json
 import unittest
 import warnings
+from unittest.mock import patch
 
 from gravitino.api.stats.partition_statistics import PartitionStatistics
 from gravitino.dto.responses.partition_statistics_list_response import (
@@ -71,6 +72,16 @@ class TestPartitionStatisticsListResponse(unittest.TestCase):
         self.assertEqual(
             [], self.decode(self.payload).partition_statistics[0].statistics()
         )
+
+    def test_rejects_non_boolean_flags(self):
+        for field in ("reserved", "modifiable"):
+            for value in ("false", "true", 0, 1, None):
+                with (
+                    self.subTest(field=field, value=value),
+                    patch.dict(self.statistic, {field: value}),
+                    self.assertRaises(IllegalArgumentException),
+                ):
+                    self.decode(self.payload)
 
     def test_missing_or_null_required_result_fields(self):
         payloads = [

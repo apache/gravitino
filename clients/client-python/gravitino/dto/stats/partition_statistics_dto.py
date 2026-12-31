@@ -25,12 +25,28 @@ from gravitino.dto.stats.statistic_dto import StatisticDTO
 from gravitino.utils.precondition import Precondition
 
 
+def _decode_statistics(data: list[dict]) -> list[StatisticDTO]:
+    """Check flags before dataclasses-json coerces non-empty strings to True."""
+    Precondition.check_argument(isinstance(data, list), '"statistics" must be a list')
+    statistics = []
+    for item in data:
+        Precondition.check_argument(isinstance(item, dict), "Expected a statistic")
+        for flag in ("reserved", "modifiable"):
+            Precondition.check_argument(
+                isinstance(item.get(flag), bool), f'"{flag}" must be a boolean'
+            )
+        statistics.append(StatisticDTO.from_dict(item, infer_missing=True))
+    return statistics
+
+
 @dataclass
 class PartitionStatisticsDTO(PartitionStatistics, DataClassJsonMixin):
     """The wire representation implementing the public partition result."""
 
     _partition_name: str = field(metadata=config(field_name="partitionName"))
-    _statistics: list[StatisticDTO] = field(metadata=config(field_name="statistics"))
+    _statistics: list[StatisticDTO] = field(
+        metadata=config(field_name="statistics", decoder=_decode_statistics)
+    )
 
     def partition_name(self) -> str:
         return self._partition_name
