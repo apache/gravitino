@@ -164,5 +164,8 @@ class SupportsSchemas(ABC):
         Raises:
             NonEmptySchemaException: If the schema is non-empty and cascade is false,
                 or the catalog cannot safely cascade within the schema.
+            InUseException: If the drop would delete data of a fileset outside the
+                schema, or of an EXTERNAL fileset in it. A refusal during deletion can
+                leave some filesets already dropped.
         """
         pass

@@ -630,7 +630,8 @@ public class SchemaOperationDispatcher extends OperationDispatcher implements Sc
       } catch (IOException e) {
         throw new RuntimeException("Failed to list filesets under schema " + ident, e);
       }
-      // The filesets of the schema do not block each other while it is dropped with all of them.
+      // The MANAGED filesets of the schema do not block each other while it is dropped with all its
+      // filesets.
       try (FilesetDropScope ignored = FilesetDropScope.enter(ident)) {
         // Refuse the whole drop before anything of it is deleted.
         if (!filesets.isEmpty()) {

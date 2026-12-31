@@ -1488,8 +1488,8 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
             boolean managedStorage = isManagedStorageCatalog(catalogWrapper);
             List<Map<String, String>> unmanagedSchemaSecrets =
                 managedStorage ? null : new ArrayList<>();
-            // The schemas of a catalog that is dropped with all of them do not block each other.
-            // The check of the whole drop and the deletion share this scope.
+            // The MANAGED filesets of a catalog that is dropped with all its schemas do not block
+            // each other. The check of the whole drop and the deletion share this scope.
             try (FilesetDropScope ignored = FilesetDropScope.enter(ident)) {
               // Refuse the whole drop before anything of it, including its privileges, is removed.
               if (managedStorage) {

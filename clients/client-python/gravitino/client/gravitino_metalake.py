@@ -446,6 +446,11 @@ class GravitinoMetalake(
 
         Returns:
             true if the catalog is dropped successfully, false if the catalog does not exist.
+
+        Raises:
+            InUseException: If the drop would delete data of a fileset outside the catalog,
+                or of an EXTERNAL fileset in it, even if force is true. A refusal during
+                deletion can leave some filesets already dropped.
         """
         params = {"force": str(force)}
         url = self.API_METALAKES_CATALOGS_PATH.format(

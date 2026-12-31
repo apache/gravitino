@@ -26,8 +26,9 @@ import java.util.Set;
 import org.apache.gravitino.NameIdentifier;
 
 /**
- * The metalake, catalog or schema that the current thread is dropping. Filesets within it do not
- * stop each other from being dropped.
+ * The metalake, catalog or schema that the current thread is dropping. MANAGED filesets within it
+ * do not stop each other from being dropped. An EXTERNAL fileset within it still stops the drop of
+ * data it uses, unless the whole metalake is being dropped.
  *
  * <p>The scope is held per thread, so it covers the drops that the cascading drop makes on the same
  * thread. The outermost scope wins: a catalog or schema dropped as part of a larger drop does not
@@ -89,7 +90,8 @@ public final class FilesetDropScope implements AutoCloseable {
    *
    * @param container the container that was pre-checked
    * @param rowId the greatest location row ID before the pre-check read any location
-   * @param filesetIds the filesets whose locations were compared with the filesets outside
+   * @param filesetIds the filesets whose locations were compared with the ones that could refuse
+   *     the drop
    */
   static void recordPreCheck(NameIdentifier container, long rowId, Set<Long> filesetIds) {
     State state = CURRENT.get();

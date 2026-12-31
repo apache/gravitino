@@ -286,7 +286,8 @@ public class TestFilesetDropOverlap {
 
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
-  void testOverlapsInsideTheScopeDoNotBlock(boolean dropCatalog) throws IOException {
+  void testOverlapsOfManagedFilesetsInsideTheScopeDoNotBlock(boolean dropCatalog)
+      throws IOException {
     createCatalog("c1");
     createSchema("c1", "s1");
     String secondSchema = dropCatalog ? "s2" : "s1";
@@ -294,14 +295,103 @@ public class TestFilesetDropOverlap {
       createSchema("c1", secondSchema);
     }
     NameIdentifier outer = managed("c1", "s1", "outer", location("data"));
-    external("c1", secondSchema, "inner", location("data/inner"));
+    managed("c1", secondSchema, "inner", location("data/inner"));
     managed("c1", secondSchema, "innermost", location("data/inner/most"));
+    // EXTERNAL filesets that overlap each other, but no MANAGED one, do not matter.
+    external("c1", "s1", "external", location("elsewhere"));
+    external("c1", secondSchema, "alsoExternal", location("elsewhere/inner"));
     File data = write(location("data/inner/data.txt"));
 
     Assertions.assertTrue(cascade(dropCatalog, "c1", "s1"));
 
     Assertions.assertFalse(data.exists());
     Assertions.assertFalse(store.exists(outer, Entity.EntityType.FILESET));
+  }
+
+  private static Stream<Arguments> cascadesOverAnExternal() {
+    return Stream.of(Relation.values())
+        .flatMap(
+            relation ->
+                Stream.of(false, true).map(dropCatalog -> Arguments.of(relation, dropCatalog)));
+  }
+
+  @ParameterizedTest
+  @MethodSource("cascadesOverAnExternal")
+  void testExternalInsideTheScopeRefusesTheCascade(Relation relation, boolean dropCatalog)
+      throws IOException {
+    createCatalog("c1");
+    createSchema("c1", "s1");
+    String externalSchema = dropCatalog ? "s2" : "s1";
+    if (dropCatalog) {
+      createSchema("c1", externalSchema);
+    }
+    String root = location("data");
+    NameIdentifier first = managed("c1", "s1", "first", location("first"));
+    NameIdentifier managed =
+        managed("c1", "s1", "managed", relation == Relation.OTHER_ABOVE ? root + "/inner" : root);
+    NameIdentifier external =
+        external(
+            "c1",
+            externalSchema,
+            "external",
+            relation == Relation.OTHER_BELOW ? root + "/inner" : root);
+    File data = write(root + "/inner/data.txt");
+    File firstData = write(location("first/data.txt"));
+
+    FilesetLocationInUseException refusal =
+        Assertions.assertThrows(
+            FilesetLocationInUseException.class, () -> cascade(dropCatalog, "c1", "s1"));
+
+    Assertions.assertEquals(List.of(external), refusal.conflictingFilesets());
+    Assertions.assertTrue(data.exists());
+    Assertions.assertTrue(firstData.exists());
+    assertExists(first, managed, external);
+
+    // Dropping the EXTERNAL fileset first is the consent to lose its data with the MANAGED one.
+    Assertions.assertTrue(filesets.dropFileset(external));
+    Assertions.assertTrue(cascade(dropCatalog, "c1", "s1"));
+    Assertions.assertFalse(data.exists());
+    Assertions.assertFalse(firstData.exists());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testExternalRegisteredInsideTheScopeDuringTheCascadeIsSeen(boolean dropCatalog)
+      throws IOException {
+    createCatalog("c1");
+    createSchema("c1", "s1");
+    createSchema("c1", "s2");
+    NameIdentifier managed = managed("c1", "s1", "f1", location("f1"));
+    File data = write(location("f1/data.txt"));
+    String lateSchema = dropCatalog ? "s2" : "s1";
+
+    AtomicBoolean registered = new AtomicBoolean();
+    Mockito.doAnswer(
+            invocation -> {
+              Object page = invocation.callRealMethod();
+              // The last read of the pre-check, this registers a fileset after it.
+              if (registered.compareAndSet(false, true)) {
+                external("c1", lateSchema, "late", location("f1/inner"));
+              }
+              return page;
+            })
+        .when(store)
+        .listFilesetLocations(
+            Mockito.eq(metalake),
+            Mockito.isNull(),
+            Mockito.isNull(),
+            Mockito.anyLong(),
+            Mockito.anyInt());
+
+    FilesetLocationInUseException refusal =
+        Assertions.assertThrows(
+            FilesetLocationInUseException.class, () -> cascade(dropCatalog, "c1", "s1"));
+
+    Assertions.assertEquals(
+        List.of(NameIdentifierUtil.ofFileset(metalake, "c1", lateSchema, "late")),
+        refusal.conflictingFilesets());
+    Assertions.assertTrue(data.exists());
+    assertExists(managed);
   }
 
   @ParameterizedTest
@@ -333,6 +423,7 @@ public class TestFilesetDropOverlap {
     external("c2", "s1", "inner", location("a/inner"));
     managed("c2", "s1", "outer", location("b"));
     external("c1", "s1", "inner", location("b/inner"));
+    external("c1", "s1", "sameCatalog", location("a/inner"));
     File first = write(location("a/inner/data.txt"));
     File second = write(location("b/inner/data.txt"));
 
@@ -466,7 +557,7 @@ public class TestFilesetDropOverlap {
     createCatalog("c2");
     createSchema("c2", "s1");
     NameIdentifier outer = managed("c1", "s1", "outer", location("data"));
-    external("c1", "s1", "inner", location("data/inner"));
+    managed("c1", "s1", "inner", location("data/inner"));
     external("c2", "s1", "outside", location("data/elsewhere"));
 
     Assertions.assertThrows(

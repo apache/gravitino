@@ -65,8 +65,10 @@ public class FilesetLocationOverlapChecker {
   }
 
   /**
-   * Checks that the storage of a managed fileset can be deleted. Filesets that are dropped by the
-   * same cascading drop are ignored.
+   * Checks that the storage of a managed fileset can be deleted. Another fileset that uses one of
+   * its locations refuses the drop, except a MANAGED one that is dropped by the same cascading
+   * drop. An EXTERNAL fileset refuses it even if the cascading drop includes it, as its data must
+   * be kept.
    *
    * <p>If {@link #checkCascadeDrop} of the current drop already compared the fileset, only the
    * locations stored since then are read, as stored locations never change. A location whose row ID
@@ -94,12 +96,7 @@ public class FilesetLocationOverlapChecker {
     Set<NameIdentifier> conflicts = new LinkedHashSet<>();
     Consumer<FilesetLocation> collect =
         other -> {
-          boolean sameDrop =
-              other.filesetId() == fileset.id()
-                  || scope
-                      .map(s -> FilesetDropScope.isWithin(other.filesetIdent(), s))
-                      .orElse(false);
-          if (!sameDrop) {
+          if (other.filesetId() != fileset.id() && blocksDrop(other, scope.orElse(null))) {
             StorageLocationPath otherPath = parse(other);
             if (dropped.stream().anyMatch(otherPath::overlaps)) {
               conflicts.add(other.filesetIdent());
@@ -119,13 +116,15 @@ public class FilesetLocationOverlapChecker {
 
   /**
    * Checks that the storage of every managed fileset in a catalog or schema can be deleted, against
-   * the filesets outside of it. Nothing is checked when the whole metalake is being dropped.
+   * the filesets outside of it and the EXTERNAL filesets inside it. Nothing is checked when the
+   * whole metalake is being dropped.
    *
    * <p>If the thread is in the {@link FilesetDropScope} of this container and the check passes, the
    * later {@link #checkDrop} of each compared fileset reads only the locations stored from now on.
    *
    * @param container the identifier of the catalog or schema to drop
-   * @throws FilesetLocationInUseException if a fileset outside the drop uses one of the locations
+   * @throws FilesetLocationInUseException if a fileset outside the drop, or an EXTERNAL fileset
+   *     inside it, uses one of the locations
    * @throws IOException if the filesets cannot be read
    */
   public void checkCascadeDrop(NameIdentifier container) throws IOException {
@@ -166,8 +165,7 @@ public class FilesetLocationOverlapChecker {
         null,
         0,
         location -> {
-          if (!FilesetDropScope.isWithin(location.filesetIdent(), scope)
-              && managed.overlapsAny(parse(location))) {
+          if (blocksDrop(location, scope) && managed.overlapsAny(parse(location))) {
             conflicts.add(location.filesetIdent());
           }
         });
@@ -265,6 +263,15 @@ public class FilesetLocationOverlapChecker {
         lastRowId = location.rowId();
       }
     } while (page.size() == PAGE_SIZE);
+  }
+
+  // Whether another fileset that overlaps a location to be deleted refuses the drop. The MANAGED
+  // filesets of one cascading drop lose their data together. An EXTERNAL one keeps its data, so it
+  // has to be dropped on its own first.
+  private static boolean blocksDrop(FilesetLocation other, @Nullable NameIdentifier scope) {
+    return scope == null
+        || other.filesetType() == Fileset.Type.EXTERNAL
+        || !FilesetDropScope.isWithin(other.filesetIdent(), scope);
   }
 
   private static StorageLocationPath parse(FilesetLocation location) {

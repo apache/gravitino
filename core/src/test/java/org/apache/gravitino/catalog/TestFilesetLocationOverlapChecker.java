@@ -70,18 +70,78 @@ public class TestFilesetLocationOverlapChecker {
   }
 
   @Test
-  void testCascadeIgnoresExternalAndScopeAndSiblings() throws IOException {
+  void testCascadeIgnoresHarmlessOverlaps() throws IOException {
     EntityStore store =
         store(
             location("s", "external", Fileset.Type.EXTERNAL, "s3://b/external"),
+            location("s", "external2", Fileset.Type.EXTERNAL, "s3://b/external/nested"),
             location("s", "managed", Fileset.Type.MANAGED, "s3://b/data"),
-            location("s", "nested", Fileset.Type.EXTERNAL, "s3://b/data/nested"),
+            location("s", "nested", Fileset.Type.MANAGED, "s3://b/data/nested"),
             location("other", "overExternal", Fileset.Type.MANAGED, "s3://b/external/inner"),
             location("other", "sibling", Fileset.Type.EXTERNAL, "s3://b/dataset"),
             location("other", "elsewhere", Fileset.Type.EXTERNAL, "s3://c/data"));
 
     Assertions.assertDoesNotThrow(
         () -> new FilesetLocationOverlapChecker(store).checkCascadeDrop(SCHEMA));
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "s3://b/data, s3://b/data",
+    "s3://b/data, s3a://b/data/inner",
+    "s3://b/data/inner, s3://b/data"
+  })
+  void testExternalInTheScopeRefusesTheDrop(String managed, String external) throws IOException {
+    FilesetLocation dropped = location("s", "dropped", Fileset.Type.MANAGED, managed);
+    EntityStore store = store(dropped, location("s", "kept", Fileset.Type.EXTERNAL, external));
+    FilesetLocationOverlapChecker checker = new FilesetLocationOverlapChecker(store);
+    List<NameIdentifier> kept = List.of(NameIdentifier.of("m", "c", "s", "kept"));
+
+    for (NameIdentifier container : List.of(SCHEMA, CATALOG)) {
+      try (FilesetDropScope scope = FilesetDropScope.enter(container)) {
+        Assertions.assertEquals(
+            kept,
+            Assertions.assertThrows(
+                    FilesetLocationInUseException.class, () -> checker.checkCascadeDrop(container))
+                .conflictingFilesets());
+        // The check of each fileset applies the same rule.
+        Assertions.assertEquals(
+            kept,
+            Assertions.assertThrows(
+                    FilesetLocationInUseException.class,
+                    () -> checker.checkDrop(dropped.filesetIdent(), entity(dropped)))
+                .conflictingFilesets());
+      }
+    }
+
+    try (FilesetDropScope scope = FilesetDropScope.enter(NameIdentifier.of("m"))) {
+      Assertions.assertDoesNotThrow(() -> checker.checkCascadeDrop(SCHEMA));
+      Assertions.assertDoesNotThrow(
+          () -> checker.checkDrop(dropped.filesetIdent(), entity(dropped)));
+    }
+  }
+
+  @Test
+  void testDropAfterPreCheckRefusesANewExternalInTheScope() throws IOException {
+    FilesetLocation dropped = location("s", "dropped", Fileset.Type.MANAGED, "s3://b/data");
+    List<FilesetLocation> rows = new ArrayList<>(List.of(withRowId(1, dropped)));
+    EntityStore store = store(rows);
+    FilesetLocationOverlapChecker checker = new FilesetLocationOverlapChecker(store);
+
+    try (FilesetDropScope scope = FilesetDropScope.enter(SCHEMA)) {
+      checker.checkCascadeDrop(SCHEMA);
+      rows.add(withRowId(2, location("s", "managed", Fileset.Type.MANAGED, "s3://b/data/managed")));
+      Assertions.assertDoesNotThrow(
+          () -> checker.checkDrop(dropped.filesetIdent(), entity(dropped)));
+      rows.add(withRowId(3, location("s", "late", Fileset.Type.EXTERNAL, "s3://b/data/late")));
+
+      FilesetLocationInUseException refusal =
+          Assertions.assertThrows(
+              FilesetLocationInUseException.class,
+              () -> checker.checkDrop(dropped.filesetIdent(), entity(dropped)));
+      Assertions.assertEquals(
+          List.of(NameIdentifier.of("m", "c", "s", "late")), refusal.conflictingFilesets());
+    }
   }
 
   @Test
@@ -106,7 +166,7 @@ public class TestFilesetLocationOverlapChecker {
     EntityStore store =
         store(
             location("s", "dropped", Fileset.Type.MANAGED, "s3://b/data"),
-            location("other", "kept", Fileset.Type.EXTERNAL, "s3://b/data/inner"));
+            location("other", "kept", Fileset.Type.MANAGED, "s3://b/data/inner"));
     FilesetLocationOverlapChecker checker = new FilesetLocationOverlapChecker(store);
 
     try (FilesetDropScope outer = FilesetDropScope.enter(CATALOG)) {
@@ -289,6 +349,9 @@ public class TestFilesetLocationOverlapChecker {
                   .limit(limit)
                   .collect(Collectors.toList());
             });
+    // The checker compares the paths itself, so the store may return more than the candidates.
+    Mockito.when(store.listFilesetLocationsByPath(Mockito.eq("m"), Mockito.any()))
+        .thenAnswer(invocation -> new ArrayList<>(rows));
     return store;
   }
 }

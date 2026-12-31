@@ -480,6 +480,9 @@ public class GravitinoMetalake extends MetalakeDTO
    * @return True if the catalog was dropped, false if the catalog does not exist.
    * @throws NonEmptyEntityException If the catalog is not empty and force is false.
    * @throws CatalogInUseException If the catalog is in use and force is false.
+   * @throws InUseException If the drop would delete data of a fileset outside the catalog, or of an
+   *     {@code EXTERNAL} fileset in it, even if force is true. A refusal during deletion can leave
+   *     some filesets already dropped.
    */
   @Override
   public boolean dropCatalog(String catalogName, boolean force)

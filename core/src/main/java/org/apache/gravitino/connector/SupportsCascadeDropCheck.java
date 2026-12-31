@@ -34,7 +34,8 @@ public interface SupportsCascadeDropCheck {
    *
    * @param container the identifier of the catalog or schema being dropped
    * @throws org.apache.gravitino.exceptions.InUseException if dropping the content would destroy
-   *     data that something outside the drop still uses
+   *     data that has to survive the drop, because something that is not dropped, or something
+   *     dropped without its data, still uses it
    */
   void checkCascadeDrop(NameIdentifier container);
 }

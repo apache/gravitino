@@ -283,6 +283,10 @@ class FilesetCatalog(
 
         Returns:
              true If the fileset is dropped, false the fileset did not exist.
+
+        Raises:
+            InUseException: If the fileset is managed and deleting its files would delete
+                data of another fileset.
         """
         self.check_fileset_name_identifier(ident)
 

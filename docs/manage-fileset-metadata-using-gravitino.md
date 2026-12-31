@@ -266,8 +266,9 @@ dropping either type removes only its metadata. See [Managed and External](./fil
 
 Dropping a `MANAGED` fileset, or cascading or force dropping the schema or catalog that holds it, is
 refused with an `InUseException` if another fileset uses a location that overlaps one of its
-locations. See [Overlapping Storage Locations](./filesets.md#overlapping-storage-locations) for how
-to resolve it.
+locations. In a cascading or force drop, `EXTERNAL` filesets of the same schema or catalog count
+too, while `MANAGED` ones do not. See
+[Overlapping Storage Locations](./filesets.md#overlapping-storage-locations) for how to resolve it.
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">

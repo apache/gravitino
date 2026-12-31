@@ -1146,8 +1146,8 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       // cleanup. Drop each fileset before its schema so a storage failure preserves the failed
       // fileset and its parent for retry. Stop at the first failure; earlier drops stay committed.
       if (cascade) {
-        // The filesets of this schema, or of a larger drop that reached it, do not block each
-        // other.
+        // The MANAGED filesets of this schema, or of a larger drop that reached it, do not block
+        // each other.
         try (FilesetDropScope ignored = FilesetDropScope.enter(ident)) {
           for (FilesetEntity fileset : filesets) {
             dropFilesetAndGet(fileset.nameIdentifier())

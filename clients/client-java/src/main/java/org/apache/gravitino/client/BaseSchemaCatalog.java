@@ -44,6 +44,7 @@ import org.apache.gravitino.dto.responses.EntityListResponse;
 import org.apache.gravitino.dto.responses.SchemaResponse;
 import org.apache.gravitino.dto.secret.SecretBindingDTO;
 import org.apache.gravitino.dto.secret.SecretReferenceDTO;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NonEmptySchemaException;
@@ -300,6 +301,9 @@ abstract class BaseSchemaCatalog extends CatalogDTO
    * @return true if the schema is dropped successfully, false otherwise.
    * @throws NonEmptySchemaException if the schema is non-empty and cascade is false, or the catalog
    *     cannot safely cascade within the schema.
+   * @throws InUseException If the drop would delete data of a fileset outside the schema, or of an
+   *     {@code EXTERNAL} fileset in it. A refusal during deletion can leave some filesets already
+   *     dropped.
    */
   @Override
   public boolean dropSchema(String schemaName, boolean cascade) throws NonEmptySchemaException {

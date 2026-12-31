@@ -1419,12 +1419,19 @@ public class FilesetCatalogIT extends BaseIT {
     catalog.asSchemas().createSchema(schema, "comment", ImmutableMap.of());
     String location = storageLocation(GravitinoITUtils.genRandomName("overlap_inside"));
     overlapFileset(catalog, schema, MANAGED, location);
-    overlapFileset(catalog, schema, Fileset.Type.EXTERNAL, location + "/inner");
-    overlapFileset(catalog, schema, Fileset.Type.EXTERNAL, location);
+    overlapFileset(catalog, schema, MANAGED, location + "/inner");
+    NameIdentifier external =
+        overlapFileset(catalog, schema, Fileset.Type.EXTERNAL, location + "/inner");
     Path data = writeFile(location + "/inner/data.txt");
 
-    Assertions.assertTrue(catalog.asSchemas().dropSchema(schema, true));
+    // The EXTERNAL fileset keeps its data, so it has to be dropped on its own first.
+    Assertions.assertThrows(
+        InUseException.class, () -> catalog.asSchemas().dropSchema(schema, true));
+    Assertions.assertTrue(fileSystem.exists(data));
 
+    // The MANAGED filesets do not block each other.
+    Assertions.assertTrue(catalog.asFilesetCatalog().dropFileset(external));
+    Assertions.assertTrue(catalog.asSchemas().dropSchema(schema, true));
     Assertions.assertFalse(fileSystem.exists(data));
   }
 

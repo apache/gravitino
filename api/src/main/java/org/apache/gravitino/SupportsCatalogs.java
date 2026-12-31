@@ -24,6 +24,7 @@ import org.apache.gravitino.annotation.Evolving;
 import org.apache.gravitino.exceptions.CatalogAlreadyExistsException;
 import org.apache.gravitino.exceptions.CatalogInUseException;
 import org.apache.gravitino.exceptions.CatalogNotInUseException;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NonEmptyEntityException;
@@ -240,6 +241,9 @@ public interface SupportsCatalogs {
    * @return True if the catalog was dropped, false if the catalog does not exist.
    * @throws NonEmptyEntityException If the catalog is not empty and force is false.
    * @throws CatalogInUseException If the catalog is in use and force is false.
+   * @throws InUseException If the drop would delete data of a fileset outside the catalog, or of an
+   *     {@code EXTERNAL} fileset in it, even if force is true. A refusal during deletion can leave
+   *     some filesets already dropped.
    */
   boolean dropCatalog(String catalogName, boolean force)
       throws NonEmptyEntityException, CatalogInUseException;

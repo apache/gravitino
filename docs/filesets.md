@@ -107,8 +107,9 @@ checks for overlaps when data is about to be deleted and when an overlap is abou
 
 Dropping a managed fileset, dropping a schema with cascade, and force dropping a catalog are refused
 with an in-use error (HTTP 409, code 1010) if one of the locations to be deleted overlaps the
-location of a fileset that is not part of the drop, whatever its type. The message names the
-filesets you are allowed to load and counts the others; ask the metalake owner about those.
+location of another fileset, whatever its type. The one exception is a `MANAGED` fileset that is
+part of the same drop. The message names the filesets you are allowed to load and counts the others;
+ask the metalake owner about those.
 
 The whole drop is checked before anything is deleted, so nothing is deleted if that check refuses it.
 A cascading or force drop then checks each fileset again right before deleting its files. If an
@@ -124,11 +125,12 @@ Depending on which data should survive, resolve a refused drop as follows:
 - If an overlapping `EXTERNAL` fileset must keep its data, convert the `MANAGED` fileset to
   `EXTERNAL`, drop it, and remove the files that nothing uses anymore by hand.
 
-The filesets of one cascading drop do not block each other. In particular, **an `EXTERNAL` fileset
-nested inside a `MANAGED` one loses its data when both are dropped by the same schema or catalog
-drop.** Force dropping a metalake is never refused. Dropping an `EXTERNAL` fileset is never refused.
-Catalogs with `disable-filesystem-ops=true` delete no files, so their drops are not checked, but
-their filesets still block the drops of other catalogs.
+The `MANAGED` filesets of one cascading drop do not block each other, because their data is deleted
+anyway. An `EXTERNAL` fileset in the drop does block it: **to delete data that an `EXTERNAL` fileset
+shares with a `MANAGED` one, drop the `EXTERNAL` fileset first.** `EXTERNAL` filesets that only
+overlap each other block nothing. Force dropping a metalake is never refused. Dropping an `EXTERNAL`
+fileset is never refused. Catalogs with `disable-filesystem-ops=true` delete no files, so their
+drops are not checked, but their filesets still block the drops of other catalogs.
 
 #### Creates and Type Conversions
 
@@ -139,6 +141,14 @@ a warning. Set
 to `true` to reject it as an illegal argument instead. `EXTERNAL` filesets may always overlap each
 other, and converting a fileset to `EXTERNAL` is never checked. Catalogs with
 `disable-filesystem-ops=true` do not check their own creates and conversions.
+
+#### Cost
+
+Creating a fileset, converting an `EXTERNAL` fileset to `MANAGED`, and dropping a single `MANAGED`
+fileset scan the storage locations of all filesets of the metalake, in the default mode as well.
+With a local MySQL database, that takes roughly 45 ms for 10,000 filesets and 550 ms for 100,000,
+which adds up when filesets are registered in bulk. Catalogs with `disable-filesystem-ops=true` do
+not check their own creates and drops.
 
 #### Limits
 
@@ -164,8 +174,13 @@ These checks do not make it safe to share storage between unrelated data:
   may both be accepted. Drops protect their data once both are registered.
 - Two overlapping managed filesets that are dropped at the same time can both be refused. Retry one
   of them.
-- Filesets removed by the same cascading drop do not protect each other. If the drop fails partway,
-  a fileset that was not removed yet stays, but data it shared with a removed fileset is gone.
+- `MANAGED` filesets removed by the same cascading drop do not protect each other. If the drop fails
+  partway, a fileset that was not removed yet stays, but data it shared with a removed fileset is
+  gone.
+- A `MANAGED` fileset of a cascading drop that is converted to `EXTERNAL` after the initial check
+  may not be protected: its data can be deleted with the other `MANAGED` filesets of the drop. This
+  can happen in a schema cascade, and in a force drop of a catalog if another server makes the
+  conversion.
 - Force dropping a catalog removes its privileges from the authorization plugin after the check of the
   whole drop and before any files are deleted. If the drop is refused or fails after that, for example
   because another server registered an overlapping fileset in between, the catalog stays but those
