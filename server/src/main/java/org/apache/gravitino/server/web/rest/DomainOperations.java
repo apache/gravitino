@@ -142,7 +142,7 @@ public class DomainOperations {
     return execute(
         OperationType.CREATE,
         metalake,
-        "",
+        request == null ? "" : request.getName(),
         () -> {
           validateRequest(request);
           DomainCreateRequest.BackingTag tag = request.getBackingTag();

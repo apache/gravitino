@@ -25,7 +25,7 @@ plugins {
 }
 
 val scalaVersion: String = project.properties["scalaVersion"] as? String ?: extra["defaultScalaVersion"].toString()
-val sparkVersion: String = libs.versions.spark34.get()
+val sparkVersion: String = libs.versions.spark35.get()
 val sparkMajorVersion: String = sparkVersion.substringBeforeLast(".")
 val icebergVersion: String = libs.versions.iceberg.get()
 val scalaCollectionCompatVersion: String = libs.versions.scala.collection.compat.get()
@@ -45,6 +45,7 @@ listOf(
 ).forEach {
   configurations.named(it) { extendsFrom(jacksonBom) }
 }
+
 dependencies {
   jacksonBom(platform(libs.jackson.bom))
   implementation(project(":api"))
@@ -91,6 +92,9 @@ dependencies {
   implementation(libs.metrics.jersey2)
   implementation(libs.mybatis)
   implementation(libs.ognl)
+
+  // Iceberg bundles its own CEL classes, and Spark tests bring a different ANTLR runtime.
+  runtimeOnly(project(":bundles:gcp-cab"))
 
   annotationProcessor(libs.lombok)
   compileOnly(libs.lombok)
@@ -241,6 +245,10 @@ tasks.register("experimentalTest") {
 }
 
 tasks.test {
+  val serverClasspath = configurations.runtimeClasspath
+  inputs.files(serverClasspath).withPropertyName("icebergRestServerClasspath")
+  doFirst { systemProperty("icebergRestServerClasspath", serverClasspath.get().asPath) }
+
   val skipITs = project.hasProperty("skipITs")
   if (skipITs) {
     // Exclude integration tests

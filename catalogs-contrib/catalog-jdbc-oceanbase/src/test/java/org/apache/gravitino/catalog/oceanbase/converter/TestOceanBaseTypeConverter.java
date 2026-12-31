@@ -95,7 +95,13 @@ public class TestOceanBaseTypeConverter {
     checkJdbcTypeToGravitinoType(Types.VarCharType.of(20), VARCHAR, 20, null, 0);
     checkJdbcTypeToGravitinoType(Types.FixedCharType.of(20), CHAR, 20, null, 0);
     checkJdbcTypeToGravitinoType(Types.StringType.get(), TEXT, null, null, 0);
-    checkJdbcTypeToGravitinoType(Types.BinaryType.get(), BINARY, null, null, 0);
+    checkJdbcTypeToGravitinoType(Types.BinaryType.get(), "LONGBLOB", null, null, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("binary"), BINARY, null, null, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("binary(0)"), BINARY, 0, null, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("char(0)"), CHAR, 0, null, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("varchar(0)"), VARCHAR, 0, null, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("binary(1)"), BINARY, 1, null, 0);
+    checkJdbcTypeToGravitinoType(Types.ExternalType.of("binary(16)"), BINARY, 16, null, 0);
     checkJdbcTypeToGravitinoType(
         Types.ExternalType.of(USER_DEFINED_TYPE), USER_DEFINED_TYPE, null, null, 0);
   }
@@ -115,11 +121,38 @@ public class TestOceanBaseTypeConverter {
     checkGravitinoTypeToJdbcType(VARCHAR + "(20)", Types.VarCharType.of(20));
     checkGravitinoTypeToJdbcType(CHAR + "(20)", Types.FixedCharType.of(20));
     checkGravitinoTypeToJdbcType(TEXT, Types.StringType.get());
-    checkGravitinoTypeToJdbcType(BINARY, Types.BinaryType.get());
+    checkGravitinoTypeToJdbcType("longblob", Types.BinaryType.get());
     checkGravitinoTypeToJdbcType(USER_DEFINED_TYPE, Types.ExternalType.of(USER_DEFINED_TYPE));
     Assertions.assertThrows(
         IllegalArgumentException.class,
         () -> OCEANBASE_TYPE_CONVERTER.fromGravitino(Types.UnparsedType.of(USER_DEFINED_TYPE)));
+  }
+
+  @Test
+  void testCharacterLengthBounds() {
+    for (int length : new int[] {1, 255}) {
+      checkGravitinoTypeToJdbcType("char(" + length + ")", Types.FixedCharType.of(length));
+    }
+    for (int length : new int[] {1, 65535}) {
+      checkGravitinoTypeToJdbcType("varchar(" + length + ")", Types.VarCharType.of(length));
+    }
+    for (Type type :
+        new Type[] {
+          Types.FixedCharType.of(0),
+          Types.FixedCharType.of(256),
+          Types.VarCharType.of(0),
+          Types.VarCharType.of(65536)
+        }) {
+      Assertions.assertThrows(
+          IllegalArgumentException.class, () -> OCEANBASE_TYPE_CONVERTER.fromGravitino(type));
+    }
+  }
+
+  @Test
+  void testUnsupportedBoolean() {
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> OCEANBASE_TYPE_CONVERTER.fromGravitino(Types.BooleanType.get()));
   }
 
   protected void checkGravitinoTypeToJdbcType(String jdbcTypeName, Type gravitinoType) {

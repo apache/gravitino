@@ -20,6 +20,7 @@ package org.apache.gravitino.rel;
 
 import com.google.common.base.Preconditions;
 import java.util.Objects;
+import javax.annotation.Nullable;
 import org.apache.gravitino.annotation.Unstable;
 
 /**
@@ -35,9 +36,12 @@ public final class SQLRepresentation implements Representation {
   private final String dialect;
   private final String sql;
 
-  private SQLRepresentation(String dialect, String sql) {
+  @Nullable private final String expandedSql;
+
+  private SQLRepresentation(String dialect, String sql, @Nullable String expandedSql) {
     this.dialect = dialect;
     this.sql = sql;
+    this.expandedSql = expandedSql;
   }
 
   /**
@@ -73,17 +77,29 @@ public final class SQLRepresentation implements Representation {
     return sql;
   }
 
+  /**
+   * Returns the expanded SQL supplied by the catalog for this definition.
+   *
+   * @return The expanded SQL, or null when unavailable.
+   */
+  @Nullable
+  public String expandedSql() {
+    return expandedSql;
+  }
+
   @Override
   public boolean equals(Object o) {
     if (this == o) return true;
     if (o == null || getClass() != o.getClass()) return false;
     SQLRepresentation that = (SQLRepresentation) o;
-    return dialect.equals(that.dialect) && sql.equals(that.sql);
+    return dialect.equals(that.dialect)
+        && Objects.equals(sql, that.sql)
+        && Objects.equals(expandedSql, that.expandedSql);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(dialect, sql);
+    return Objects.hash(dialect, sql, expandedSql);
   }
 
   @Override
@@ -96,6 +112,7 @@ public final class SQLRepresentation implements Representation {
 
     private String dialect;
     private String sql;
+    @Nullable private String expandedSql;
 
     private Builder() {}
 
@@ -122,6 +139,17 @@ public final class SQLRepresentation implements Representation {
     }
 
     /**
+     * Sets the catalog-provided expansion of the SQL text.
+     *
+     * @param expandedSql The expanded SQL, or null when unavailable.
+     * @return This builder.
+     */
+    public Builder withExpandedSql(@Nullable String expandedSql) {
+      this.expandedSql = expandedSql;
+      return this;
+    }
+
+    /**
      * Builds a new {@link SQLRepresentation}.
      *
      * @return The constructed {@link SQLRepresentation}.
@@ -131,7 +159,7 @@ public final class SQLRepresentation implements Representation {
       Preconditions.checkArgument(
           dialect != null && !dialect.isEmpty(), "dialect must not be null or empty");
       Preconditions.checkArgument(sql != null && !sql.isEmpty(), "sql must not be null or empty");
-      return new SQLRepresentation(dialect, sql);
+      return new SQLRepresentation(dialect, sql, expandedSql);
     }
   }
 }

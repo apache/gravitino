@@ -30,21 +30,27 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Entity;
+import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
+import org.apache.gravitino.catalog.CapabilityHelpers;
 import org.apache.gravitino.catalog.CatalogManager;
 import org.apache.gravitino.catalog.FilesetDispatcher;
 import org.apache.gravitino.catalog.hive.HiveConstants;
+import org.apache.gravitino.connector.BaseCatalog;
+import org.apache.gravitino.connector.SupportsSchemas;
 import org.apache.gravitino.connector.authorization.AuthorizationPlugin;
+import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.dto.authorization.PrivilegeDTO;
 import org.apache.gravitino.dto.util.DTOConverters;
 import org.apache.gravitino.exceptions.AuthorizationPluginException;
@@ -53,8 +59,10 @@ import org.apache.gravitino.exceptions.IllegalPrivilegeException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchMetadataObjectException;
 import org.apache.gravitino.file.Fileset;
+import org.apache.gravitino.lock.LockType;
+import org.apache.gravitino.lock.TreeLockUtils;
 import org.apache.gravitino.meta.RoleEntity;
-import org.apache.gravitino.rel.Table;
+import org.apache.gravitino.rel.TableCatalog;
 import org.apache.gravitino.utils.MetadataObjectUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.slf4j.Logger;
@@ -65,7 +73,6 @@ public class AuthorizationUtils {
   private static final Logger LOG = LoggerFactory.getLogger(AuthorizationUtils.class);
   private static final String FILESET_CATALOG_LOCATION = "location";
   private static final String FILESET_SCHEMA_LOCATION = "location";
-  private static final String HIVE_LOCATION = "location";
   static final String USER_DOES_NOT_EXIST_MSG = "User %s does not exist in the metalake %s";
   static final String GROUP_DOES_NOT_EXIST_MSG = "Group %s does not exist in the metalake %s";
   static final String ROLE_DOES_NOT_EXIST_MSG = "Role %s does not exist in the metalake %s";
@@ -402,21 +409,37 @@ public class AuthorizationUtils {
   }
 
   /**
-   * Removes catalog privileges using the live catalog's name while its operation lease is held.
+   * Removes catalog privileges for locations already resolved by the caller.
    *
    * @param catalogIdent the identifier used to load the catalog
    * @param locations the catalog storage locations
    */
   public static void removeCatalogPrivileges(NameIdentifier catalogIdent, List<String> locations) {
     callAuthorizationPluginImpl(
-        (authorizationPlugin, catalogName) -> {
-          MetadataObject metadataObject =
-              MetadataObjects.of(null, catalogName, MetadataObject.Type.CATALOG);
-          authorizationPlugin.onMetadataUpdated(
-              MetadataObjectChange.remove(metadataObject, locations));
-        },
+        (plugin, name) -> removeCatalogPrivileges(plugin, name, locations),
         GravitinoEnv.getInstance().catalogManager(),
         catalogIdent);
+  }
+
+  /**
+   * Runs removal on the plugin of the leased catalog before deleting its metadata.
+   *
+   * @param plugin the live plugin
+   * @param name the catalog name
+   * @param locations the resolved storage locations
+   */
+  public static void removeCatalogPrivileges(
+      AuthorizationPlugin plugin, String name, List<String> locations) {
+    MetadataObject object = MetadataObjects.of(null, name, MetadataObject.Type.CATALOG);
+    Boolean removed;
+    try {
+      removed = plugin.onMetadataUpdated(MetadataObjectChange.remove(object, locations));
+    } catch (RuntimeException e) {
+      throw new AuthorizationPluginException(e, "Failed to remove privileges for catalog %s", name);
+    }
+    if (!Boolean.TRUE.equals(removed)) {
+      throw new AuthorizationPluginException("Failed to remove privileges for catalog %s", name);
+    }
   }
 
   public static void authorizationPluginRenamePrivileges(
@@ -591,6 +614,32 @@ public class AuthorizationUtils {
     return !SKIP_APPLY_TYPES.contains(type);
   }
 
+  static void runCatalogCallback(
+      BaseCatalog<?> catalog,
+      AuthorizationPlugin plugin,
+      Supplier<EntityStore> store,
+      Runnable callback) {
+    // Metalake grants can resolve Hive paths even through a fileset catalog's HDFS plugin.
+    if (plugin.requiresCatalogLocation()) {
+      // Catalog drop takes the metalake tree write lock before the database locks.
+      // Enter the tree first too, since the plugin can load catalogs while resolving paths.
+      TreeLockUtils.doWithTreeLock(
+          NameIdentifier.of(catalog.entity().namespace().levels()),
+          LockType.READ,
+          () ->
+              store
+                  .get()
+                  .withWarehouseChange(
+                      catalog.entity(),
+                      () -> {
+                        callback.run();
+                        return null;
+                      }));
+    } else {
+      callback.run();
+    }
+  }
+
   private static void callAuthorizationPluginImpl(
       BiConsumer<AuthorizationPlugin, String> consumer,
       CatalogManager catalogManager,
@@ -600,7 +649,11 @@ public class AuthorizationUtils {
         catalog -> {
           AuthorizationPlugin authorizationPlugin = catalog.getAuthorizationPlugin();
           if (authorizationPlugin != null) {
-            consumer.accept(authorizationPlugin, catalog.name());
+            runCatalogCallback(
+                catalog,
+                authorizationPlugin,
+                () -> GravitinoEnv.getInstance().entityStore(),
+                () -> consumer.accept(authorizationPlugin, catalog.name()));
           }
           return null;
         });
@@ -642,22 +695,43 @@ public class AuthorizationUtils {
     return Collections.emptyList();
   }
 
-  // The Hive default schema location is Hive warehouse directory
-  private static String getHiveDefaultLocation(String metalakeName, String catalogName) {
-    NameIdentifier defaultSchemaIdent =
-        NameIdentifier.of(metalakeName, catalogName, "default" /*Hive default schema*/);
-    Schema schema =
-        GravitinoEnv.getInstance().internalSchemaDispatcher().loadSchema(defaultSchemaIdent);
-    if (schema.properties().containsKey(HiveConstants.LOCATION)) {
-      String defaultSchemaLocation = schema.properties().get(HiveConstants.LOCATION);
-      if (defaultSchemaLocation != null && !defaultSchemaLocation.isEmpty()) {
-        return defaultSchemaLocation;
-      } else {
-        LOG.warn("Schema {} location is not found", defaultSchemaIdent);
-      }
+  // A role callback can resolve several paths while holding the warehouse transaction. The
+  // ordinary schema and table dispatchers may import a cold object and retain a catalog row
+  // lock until the callback returns. A schema drop can then hold the tree lock needed for
+  // the next path while waiting for that row. Read only the connector's location here.
+  private static void addHiveLocation(
+      List<String> locations, NameIdentifier ident, Capability.Scope scope) {
+    GravitinoEnv env = GravitinoEnv.getInstance();
+    CatalogManager manager = env.catalogManager();
+    NameIdentifier normalized =
+        CapabilityHelpers.normalizeMetadataIdentifier(ident, scope, manager, env::entityStore);
+    String path =
+        TreeLockUtils.doWithTreeLock(
+            normalized,
+            LockType.READ,
+            () ->
+                manager.doWithCatalog(
+                    NameIdentifierUtil.getCatalogIdentifier(normalized),
+                    catalog -> {
+                      catalog.checkMetalakeAndCatalogInUse();
+                      if (!"hive".equals(catalog.provider())) {
+                        return null;
+                      }
+                      return scope == Capability.Scope.TABLE
+                          ? ((TableCatalog) catalog.ops())
+                              .loadTable(normalized)
+                              .properties()
+                              .get(HiveConstants.LOCATION)
+                          : ((SupportsSchemas) catalog.ops())
+                              .loadSchema(normalized)
+                              .properties()
+                              .get(HiveConstants.LOCATION);
+                    }));
+    if (StringUtils.isNotBlank(path)) {
+      locations.add(path);
+    } else {
+      LOG.warn("Hive location is not found for {}", normalized);
     }
-
-    return null;
   }
 
   public static List<String> getMetadataObjectLocation(
@@ -678,12 +752,10 @@ public class AuthorizationUtils {
             Catalog catalogObj =
                 GravitinoEnv.getInstance().internalCatalogDispatcher().loadCatalog(ident);
             if (catalogObj.provider().equals("hive")) {
-              // The Hive default schema location is Hive warehouse directory
-              String defaultSchemaLocation =
-                  getHiveDefaultLocation(ident.namespace().level(0), ident.name());
-              if (defaultSchemaLocation != null && !defaultSchemaLocation.isEmpty()) {
-                locations.add(defaultSchemaLocation);
-              }
+              addHiveLocation(
+                  locations,
+                  NameIdentifier.of(ident.namespace().level(0), ident.name(), "default"),
+                  Capability.Scope.SCHEMA);
             }
           }
           break;
@@ -693,23 +765,17 @@ public class AuthorizationUtils {
                   .internalCatalogDispatcher()
                   .loadCatalog(
                       NameIdentifier.of(ident.namespace().level(0), ident.namespace().level(1)));
-          Schema schema = GravitinoEnv.getInstance().internalSchemaDispatcher().loadSchema(ident);
-
           switch (catalogObj.type()) {
             case RELATIONAL:
-              if ("hive".equals(catalogObj.provider())
-                  && schema.properties().containsKey(HIVE_LOCATION)) {
-                String schemaLocation = schema.properties().get(HIVE_LOCATION);
-                if (StringUtils.isNotBlank(schemaLocation)) {
-                  locations.add(schemaLocation);
-                } else {
-                  LOG.warn("Schema {} location is not found", ident);
-                }
+              if ("hive".equals(catalogObj.provider())) {
+                addHiveLocation(locations, ident, Capability.Scope.SCHEMA);
               }
               break;
 
             case FILESET:
               if ("fileset".equals(catalogObj.provider())) {
+                Schema schema =
+                    GravitinoEnv.getInstance().internalSchemaDispatcher().loadSchema(ident);
                 String schemaLocation =
                     schema.properties() == null
                         ? null
@@ -743,15 +809,7 @@ public class AuthorizationUtils {
                     .loadCatalog(
                         NameIdentifier.of(ident.namespace().level(0), ident.namespace().level(1)));
             if (catalogObj.provider().equals("hive")) {
-              Table table = GravitinoEnv.getInstance().internalTableDispatcher().loadTable(ident);
-              if (table.properties().containsKey(HiveConstants.LOCATION)) {
-                String tableLocation = table.properties().get(HiveConstants.LOCATION);
-                if (StringUtils.isNotBlank(tableLocation)) {
-                  locations.add(tableLocation);
-                } else {
-                  LOG.warn("Table {} location is not found", ident);
-                }
-              }
+              addHiveLocation(locations, ident, Capability.Scope.TABLE);
             }
           }
           break;

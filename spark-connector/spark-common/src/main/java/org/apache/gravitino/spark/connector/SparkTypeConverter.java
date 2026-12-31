@@ -22,6 +22,7 @@ package org.apache.gravitino.spark.connector;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
+import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.rel.types.Types.UUIDType;
@@ -39,6 +40,7 @@ import org.apache.spark.sql.types.FloatType;
 import org.apache.spark.sql.types.IntegerType;
 import org.apache.spark.sql.types.LongType;
 import org.apache.spark.sql.types.MapType;
+import org.apache.spark.sql.types.Metadata;
 import org.apache.spark.sql.types.MetadataBuilder;
 import org.apache.spark.sql.types.NullType;
 import org.apache.spark.sql.types.ShortType;
@@ -51,6 +53,19 @@ import org.apache.spark.sql.types.VarcharType;
 
 /** Transform DataTypes between Apache Gravitino and Apache Spark. */
 public class SparkTypeConverter {
+  /**
+   * Converts a table column to a Spark schema field.
+   *
+   * @param column Gravitino column
+   * @return the Spark field including its comment
+   */
+  public StructField toSparkField(Column column) {
+    StructField field =
+        StructField.apply(
+            column.name(), toSparkType(column.dataType()), column.nullable(), Metadata.empty());
+    return column.comment() == null ? field : field.withComment(column.comment());
+  }
+
   public Type toGravitinoType(DataType sparkType) {
     if (sparkType instanceof ByteType) {
       return Types.ByteType.get();

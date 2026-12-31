@@ -26,6 +26,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Map;
 import org.apache.commons.io.FileUtils;
@@ -46,15 +47,19 @@ import org.apache.gravitino.credential.OSSSecretKeyCredential;
 import org.apache.gravitino.credential.S3SecretKeyCredential;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.ViewCatalog;
 import org.apache.gravitino.storage.AzureProperties;
 import org.apache.gravitino.storage.OSSProperties;
 import org.apache.gravitino.storage.S3Properties;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.FileSystem;
+import org.apache.paimon.schema.Schema;
+import org.apache.paimon.types.DataTypes;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class TestPaimonCatalog {
 
@@ -107,6 +112,38 @@ public class TestPaimonCatalog {
       FileUtils.deleteDirectory(new File(tempDir));
     } catch (Exception e) {
       // Ignore
+    }
+  }
+
+  @Test
+  void testDefaultNullabilityRestriction(@TempDir Path warehouse) throws Exception {
+    try (PaimonCatalogOperations ops = new PaimonCatalogOperations()) {
+      ops.paimonCatalogOps =
+          new PaimonCatalogOps(
+              new PaimonConfig(
+                  ImmutableMap.of(
+                      PaimonCatalogPropertiesMetadata.WAREHOUSE, warehouse.toString())));
+      ops.paimonCatalogOps.createDatabase("db", ImmutableMap.of());
+      ops.paimonCatalogOps.createTable(
+          "db.people", Schema.newBuilder().column("age", DataTypes.INT()).build());
+
+      UnsupportedOperationException error =
+          Assertions.assertThrows(
+              UnsupportedOperationException.class,
+              () ->
+                  ops.alterTable(
+                      NameIdentifier.of("db", "people"),
+                      TableChange.updateColumnNullability(new String[] {"age"}, false)));
+      Assertions.assertTrue(error.getMessage().contains("age"));
+      Assertions.assertTrue(error.getMessage().contains("alter-column-null-to-not-null.disabled"));
+      Assertions.assertTrue(
+          ops.paimonCatalogOps
+              .loadTable("db.people")
+              .rowType()
+              .getFields()
+              .get(0)
+              .type()
+              .isNullable());
     }
   }
 

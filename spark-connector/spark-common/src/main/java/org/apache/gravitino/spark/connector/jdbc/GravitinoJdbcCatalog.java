@@ -21,7 +21,10 @@ package org.apache.gravitino.spark.connector.jdbc;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.common.collect.MapMaker;
 import com.google.common.collect.Maps;
+import java.io.Serializable;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Arrays;
@@ -39,6 +42,8 @@ import org.apache.gravitino.Catalog;
 import org.apache.gravitino.credential.Credential;
 import org.apache.gravitino.credential.CredentialInfos;
 import org.apache.gravitino.credential.JdbcCredential;
+import org.apache.gravitino.rel.Column;
+import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.spark.connector.PropertiesConverter;
 import org.apache.gravitino.spark.connector.SparkTransformConverter;
 import org.apache.gravitino.spark.connector.SparkTypeConverter;
@@ -56,9 +61,11 @@ import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCTable;
 import org.apache.spark.sql.execution.datasources.v2.jdbc.JDBCTableCatalog;
 import org.apache.spark.sql.jdbc.JdbcDialect;
 import org.apache.spark.sql.jdbc.JdbcDialects;
+import org.apache.spark.sql.jdbc.NoopDialect$;
 import org.apache.spark.sql.util.CaseInsensitiveStringMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import scala.Function1;
 import scala.Tuple2;
 
 public class GravitinoJdbcCatalog extends BaseCatalog {
@@ -91,7 +98,15 @@ public class GravitinoJdbcCatalog extends BaseCatalog {
   @Override
   protected TableCatalog createAndInitSparkCatalog(
       String name, CaseInsensitiveStringMap options, Map<String, String> properties) {
-    Map<String, String> all = jdbcOptions(gravitinoCatalog(), options, properties);
+    Catalog source = gravitinoCatalog();
+    Map<String, String> all = jdbcOptions(source, options, properties);
+    String url = all.get(JdbcPropertiesConstants.SPARK_JDBC_URL);
+    if ("jdbc-oceanbase".equalsIgnoreCase(source.provider())
+        && url != null
+        && url.regionMatches(true, 0, "jdbc:oceanbase:", 0, "jdbc:oceanbase:".length())
+        && JdbcDialects.get(url) == NoopDialect$.MODULE$) {
+      all.put(JdbcPropertiesConstants.SPARK_JDBC_URL, OceanBaseDialect.bind(url));
+    }
     useTimestampNtz = false;
     if (supportsPreferTimestampNtz()) {
       String value = preferTimestampNtz(options, properties);
@@ -135,6 +150,12 @@ public class GravitinoJdbcCatalog extends BaseCatalog {
   @Override
   protected Table loadSparkTable(Identifier ident, org.apache.gravitino.rel.Table gravitinoTable) {
     verifyJdbcConnectionUnchanged();
+    if ("jdbc-postgresql".equalsIgnoreCase(gravitinoCatalog().provider())) {
+      Column[] columns = gravitinoTable.columns();
+      if (Arrays.stream(columns).anyMatch(GravitinoJdbcCatalog::isExternalNumeric)) {
+        return loadPostgresNumericTable(jdbcOptions, ident, columns);
+      }
+    }
     return loadJdbcTable(ident);
   }
 
@@ -143,10 +164,10 @@ public class GravitinoJdbcCatalog extends BaseCatalog {
    */
   protected Table loadJdbcTable(Identifier ident) {
     try {
-      return sparkCatalog.loadTable(ident);
+      return sparkCatalog.loadTable(readerIdentifier(jdbcOptions, ident));
     } catch (NoSuchTableException e) {
       String table = String.join(".", getDatabase(ident), ident.name());
-      SQLException sourceError = sourceError(jdbcOptions, ident);
+      Exception sourceError = sourceError(jdbcOptions, ident);
       if (sourceError != null) {
         throw new RuntimeException(
             String.format(
@@ -219,25 +240,90 @@ public class GravitinoJdbcCatalog extends BaseCatalog {
     return catalog.auditInfo() == null ? null : catalog.auditInfo().createTime();
   }
 
+  private static boolean isExternalNumeric(Column column) {
+    if (!(column.dataType() instanceof Types.ExternalType)) {
+      return false;
+    }
+    String declaration = ((Types.ExternalType) column.dataType()).catalogString();
+    return declaration.equals("numeric") || declaration.startsWith("numeric(");
+  }
+
+  // Spark inspects every column before projection, even for SELECT id. Infer the JDBC reader
+  // schema with text in place of external NUMERIC so it matches SparkJdbcTypeConverter. Keep
+  // the original table for scans and DML. Spark's string reader uses ResultSet.getString.
+  @VisibleForTesting
+  static JDBCTable loadPostgresNumericTable(
+      Map<String, String> options, Identifier ident, Column[] columns) {
+    JdbcDialect dialect = JdbcDialects.get(options.get(JDBCOptions.JDBC_URL()));
+    String table = quotedTable(options, ident, dialect);
+    String projection =
+        Arrays.stream(columns)
+            .map(
+                column -> {
+                  String name =
+                      dialect.quoteIdentifier(
+                          needsQuoteEscaping(dialect)
+                              ? escapeQuotes(column.name())
+                              : column.name());
+                  return isExternalNumeric(column) ? "CAST(" + name + " AS TEXT) AS " + name : name;
+                })
+            .collect(Collectors.joining(", "));
+    Map<String, String> tableOptions = new HashMap<>(options);
+    tableOptions.put(JDBCOptions.JDBC_TABLE_NAME(), table);
+    JDBCOptions physical = new JDBCOptions(toScalaMap(tableOptions));
+    tableOptions.put(
+        JDBCOptions.JDBC_TABLE_NAME(),
+        "(SELECT " + projection + " FROM " + table + ") AS gravitino_schema");
+    return SparkJdbcTableBase.withReaderSchema(
+        ident, new JDBCOptions(toScalaMap(tableOptions)), physical);
+  }
+
+  private static String quotedTable(
+      Map<String, String> options, Identifier ident, JdbcDialect dialect) {
+    Identifier reader = readerIdentifier(options, ident);
+    return Stream.concat(Arrays.stream(reader.namespace()), Stream.of(reader.name()))
+        .map(dialect::quoteIdentifier)
+        .collect(Collectors.joining("."));
+  }
+
+  // Older Spark dialects wrap names in double quotes without escaping embedded quotes.
+  // Check the dialect to avoid double escaping when Spark already handles them.
+  static boolean needsQuoteEscaping(JdbcDialect dialect) {
+    return "\"\"\"".equals(dialect.quoteIdentifier("\""));
+  }
+
+  static Identifier readerIdentifier(Map<String, String> options, Identifier ident) {
+    String url = options.get(JDBCOptions.JDBC_URL());
+    if (url == null || !needsQuoteEscaping(JdbcDialects.get(url))) {
+      return ident;
+    }
+    String[] namespace =
+        Arrays.stream(ident.namespace())
+            .map(GravitinoJdbcCatalog::escapeQuotes)
+            .toArray(String[]::new);
+    return Identifier.of(namespace, escapeQuotes(ident.name()));
+  }
+
+  static String escapeQuotes(String name) {
+    return name.replace("\"", "\"\"");
+  }
+
   /**
    * Reads a table's schema the way Spark's JDBC catalog does and returns the source's error.
    *
    * @param options the catalog's Spark JDBC options
    * @param ident the Spark table identifier
-   * @return the source's error, or null if the schema can be read or no SQL error explains it
+   * @return the source's error, or null if the schema can be read or the URL is unavailable
    */
   @VisibleForTesting
   @Nullable
-  static SQLException sourceError(Map<String, String> options, Identifier ident) {
+  static Exception sourceError(Map<String, String> options, Identifier ident) {
     String url = options.get(JDBCOptions.JDBC_URL());
     if (url == null) {
       return null;
     }
     JdbcDialect dialect = JdbcDialects.get(url);
-    String table =
-        Stream.concat(Arrays.stream(ident.namespace()), Stream.of(ident.name()))
-            .map(dialect::quoteIdentifier)
-            .collect(Collectors.joining("."));
+    String table = quotedTable(options, ident, dialect);
     Map<String, String> tableOptions = new HashMap<>(options);
     tableOptions.put(JDBCOptions.JDBC_TABLE_NAME(), table);
     try {
@@ -252,8 +338,8 @@ public class GravitinoJdbcCatalog extends BaseCatalog {
           return (SQLException) t;
         }
       }
-      LOG.debug("Failed to read the schema of {} again", table, e);
-      return null;
+      // Spark schema conversion can also fail before a JDBC exception is produced.
+      return e;
     }
   }
 
@@ -424,5 +510,51 @@ public class GravitinoJdbcCatalog extends BaseCatalog {
       }
     }
     return "false";
+  }
+
+  // Spark caches the dialect during JDBCTableCatalog initialization and looks it up again
+  // when planning scans. Restrict the JVM-wide registry entry to this catalog's URL object.
+  private static final class OceanBaseDialect extends JdbcDialect {
+    private static final Set<String> URLS =
+        Collections.newSetFromMap(new MapMaker().weakKeys().makeMap());
+
+    static {
+      JdbcDialects.registerDialect(new OceanBaseDialect());
+    }
+
+    private static String bind(String url) {
+      // Weak keys use identity, so an unrelated session using the same URL keeps its dialect.
+      String scopedUrl = new String(url);
+      URLS.add(scopedUrl);
+      return scopedUrl;
+    }
+
+    /** Matches only URLs owned by Gravitino OceanBase catalogs. */
+    @Override
+    public boolean canHandle(String url) {
+      return url != null && URLS.contains(url);
+    }
+
+    /** Restores the task-local URL binding before Spark builds the executor's JDBC query. */
+    @Override
+    public Function1<Object, Connection> createConnectionFactory(JDBCOptions options) {
+      Function1<Object, Connection> factory = super.createConnectionFactory(options);
+      String url = options.url();
+      // JDBCRDD serializes this factory and its URL together. The executor receives a new
+      // String shared by both, and opens the connection before looking up the scan dialect.
+      return (Function1<Object, Connection> & Serializable)
+          partitionId -> {
+            if (JdbcDialects.get(url) == NoopDialect$.MODULE$) {
+              URLS.add(url);
+            }
+            return factory.apply(partitionId);
+          };
+    }
+
+    /** Quotes a single MySQL-compatible OceanBase identifier. */
+    @Override
+    public String quoteIdentifier(String name) {
+      return "`" + name.replace("`", "``") + "`";
+    }
   }
 }

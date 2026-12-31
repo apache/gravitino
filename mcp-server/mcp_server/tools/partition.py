@@ -17,9 +17,11 @@
 
 from fastmcp import Context, FastMCP
 
+from mcp_server.tools.annotations import READ_ONLY
+
 
 def load_partition_tools(mcp: FastMCP):
-    @mcp.tool(tags={"partition"})
+    @mcp.tool(tags={"partition"}, annotations=READ_ONLY)
     async def list_of_partitions(
         ctx: Context,
         catalog_name: str,
@@ -75,7 +77,7 @@ def load_partition_tools(mcp: FastMCP):
             catalog_name, schema_name, table_name, details
         )
 
-    @mcp.tool(tags={"partition"})
+    @mcp.tool(tags={"partition"}, annotations=READ_ONLY)
     async def get_partition(
         ctx: Context,
         catalog_name: str,

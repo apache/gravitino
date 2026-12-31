@@ -111,11 +111,12 @@ public class TestLancePropertiesUtils {
   }
 
   @Test
-  public void testResolveLanceStorageOptionsKeepsCatalogValues() {
+  public void testResolveLanceStorageOptionsReplacesCatalogWhenTableSetsOptions() {
     Map<String, String> catalogProperties =
         ImmutableMap.of(
             "lance.storage.endpoint", "http://catalog:9000",
-            "lance.storage.region", "us-east-1");
+            "lance.storage.region", "us-east-1",
+            "lance.storage.secret_access_key", "catalog-sk");
     Map<String, String> tableProperties =
         ImmutableMap.of(
             "lance.storage.endpoint", "http://table:9000",
@@ -124,12 +125,32 @@ public class TestLancePropertiesUtils {
     Map<String, String> storageOptions =
         LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, tableProperties);
 
-    Assertions.assertEquals(3, storageOptions.size());
-    // The table cannot redirect the catalog credentials to another endpoint.
+    // Table storage options replace catalog storage options as a whole without inheriting catalog
+    // credentials or other catalog storage keys.
+    Assertions.assertEquals(2, storageOptions.size());
+    Assertions.assertEquals("http://table:9000", storageOptions.get("endpoint"));
+    Assertions.assertEquals("table-ak", storageOptions.get("access_key_id"));
+    Assertions.assertFalse(storageOptions.containsKey("region"));
+    Assertions.assertFalse(storageOptions.containsKey("secret_access_key"));
+    Assertions.assertEquals(
+        List.of("endpoint", "access_key_id"), new ArrayList<>(storageOptions.keySet()));
+  }
+
+  @Test
+  public void testResolveLanceStorageOptionsInheritsCatalogWhenTableHasNoStorageOptions() {
+    Map<String, String> catalogProperties =
+        ImmutableMap.of(
+            "lance.storage.endpoint", "http://catalog:9000",
+            "lance.storage.region", "us-east-1");
+    Map<String, String> tableProperties = ImmutableMap.of("format", "lance");
+
+    Map<String, String> storageOptions =
+        LancePropertiesUtils.resolveLanceStorageOptions(catalogProperties, tableProperties);
+
+    Assertions.assertEquals(2, storageOptions.size());
     Assertions.assertEquals("http://catalog:9000", storageOptions.get("endpoint"));
     Assertions.assertEquals("us-east-1", storageOptions.get("region"));
-    Assertions.assertEquals("table-ak", storageOptions.get("access_key_id"));
     Assertions.assertEquals(
-        List.of("endpoint", "region", "access_key_id"), new ArrayList<>(storageOptions.keySet()));
+        List.of("endpoint", "region"), new ArrayList<>(storageOptions.keySet()));
   }
 }

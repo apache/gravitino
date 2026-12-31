@@ -320,6 +320,24 @@ class TestDTOConverters(unittest.TestCase):
         self.assertTrue(expected.default_value() != Column.DEFAULT_VALUE_NOT_SET)
         self.assertTrue(converted == expected)
 
+    def test_generated_column_with_initial_default_round_trip(self):
+        # A default forces conversion to ColumnImpl instead of returning the DTO directly.
+        column_type = Types.IntegerType.get()
+        dto = (
+            ColumnDTO.builder()
+            .with_name("computed")
+            .with_data_type(column_type)
+            .with_generated(True)
+            .with_initial_default_value(
+                LiteralDTO.builder().with_data_type(column_type).with_value("1").build()
+            )
+            .build()
+        )
+        column = DTOConverters.from_dto(dto)
+        self.assertIsNot(column, dto)
+        self.assertTrue(column.generated())
+        self.assertEqual(DTOConverters.to_dto(column), dto)
+
     def test_from_dto_partitioning(self):
         field_name = ["score"]
         field_names = [field_name]

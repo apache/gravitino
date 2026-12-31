@@ -20,6 +20,7 @@ import unittest
 from http.client import HTTPResponse
 from typing import Optional
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
 from gravitino.api.authorization.privileges import Privilege
 from gravitino.api.credential.supports_credentials import SupportsCredentials
@@ -196,10 +197,9 @@ class TestRelationalCatalog(unittest.TestCase):
         resp_body = TableResponse(0, self.table_dto)
         mock_resp = self._get_mock_http_resp(resp_body.to_json())
 
-        with patch(
-            "gravitino.utils.http_client.HTTPClient.post",
-            return_value=mock_resp,
-        ):
+        with patch.object(
+            self.rest_client, "_make_request", return_value=(True, mock_resp)
+        ) as send:
             table = self.catalog.create_table(
                 identifier=self.table_identifier,
                 columns=DTOConverters.from_dtos(self.table_dto.columns()),
@@ -211,7 +211,23 @@ class TestRelationalCatalog(unittest.TestCase):
                 indexes=DTOConverters.from_dtos(self.table_dto.index()),
                 properties=self.table_dto.properties(),
             )
-            self.assertEqual(table.name(), self.table_dto.name())
+        self.assertEqual(table.name(), self.table_dto.name())
+        send.assert_called_once()
+        method, url, data, headers = send.call_args.args[:4]
+        self.assertEqual(method, "POST")
+        self.assertEqual(
+            urlsplit(url).path,
+            "/api/metalakes/test_metalake/catalogs/test_catalog/schemas/test_schema/tables",
+        )
+        media_type = headers["Content-Type"].split(";", 1)[0]
+        self.assertEqual(media_type, "application/json")
+        body = json.loads(data)
+        self.assertEqual(body["name"], self.table_name)
+        column = body["columns"][0]
+        self.assertEqual(column["name"], "id")
+        self.assertEqual(column["type"], "integer")
+        self.assertIs(column["nullable"], False)
+        self.assertEqual(body["properties"]["format"], "ORC")
 
     def test_load_table(self):
         resp_body = TableResponse(0, self.table_dto)
@@ -223,6 +239,28 @@ class TestRelationalCatalog(unittest.TestCase):
         ):
             table = self.catalog.load_table(self.table_identifier)
             self.assertEqual(table.name(), self.table_dto.name())
+
+    def test_loaded_generated_column_cannot_be_used_to_create_table(self):
+        response = json.loads(TableResponse(0, self.table_dto).to_json())
+        column = response["table"]["columns"][0]
+        self.assertNotIn("generated", column)
+        column["generated"] = True
+        with patch(
+            "gravitino.utils.http_client.HTTPClient.get",
+            return_value=self._get_mock_http_resp(json.dumps(response)),
+        ):
+            columns = self.catalog.load_table(self.table_identifier).columns()
+
+        with patch("gravitino.utils.http_client.HTTPClient.post") as post:
+            with self.assertRaisesRegex(
+                IllegalArgumentException, "Column id .*read-only"
+            ):
+                self.catalog.create_table(NameIdentifier.of("schema", "copy"), columns)
+            post.assert_not_called()
+        self.assertTrue(columns[0].generated())
+        self.assertTrue(
+            json.loads(DTOConverters.to_dto(columns[0]).to_json())["generated"]
+        )
 
     def test_load_table_with_vector_similarity_index(self):
         response_json = json.loads(TableResponse(0, self.table_dto).to_json())
@@ -256,23 +294,36 @@ class TestRelationalCatalog(unittest.TestCase):
         )
 
     def test_load_table_with_required_privilege_names(self):
-        resp_body = TableResponse(0, self.table_dto)
-        mock_resp = self._get_mock_http_resp(resp_body.to_json())
+        name = "report ?#%"
+        table_data = json.loads(self.TABLE_DTO_JSON_STRING)
+        table_data["name"] = name
+        mock_resp = self._get_mock_http_resp(
+            json.dumps({"code": 0, "table": table_data})
+        )
 
-        with patch(
-            "gravitino.utils.http_client.HTTPClient.get",
-            return_value=mock_resp,
-        ) as mock_get:
+        with patch.object(
+            self.rest_client, "_make_request", return_value=(True, mock_resp)
+        ) as send:
             privileges = {Privilege.Name.SELECT_TABLE, Privilege.Name.MODIFY_TABLE}
             table = self.catalog.load_table(
-                self.table_identifier, required_privilege_names=privileges
+                NameIdentifier.of(self.schema_name, name),
+                required_privilege_names=privileges,
             )
-            self.assertEqual(table.name(), self.table_dto.name())
-            mock_get.assert_called_once()
-            call_args = mock_get.call_args
-            self.assertEqual(
-                call_args.kwargs["params"]["privileges"], "MODIFY_TABLE,SELECT_TABLE"
-            )
+        self.assertEqual(table.name(), name)
+        self.assertEqual(table.properties()["format"], "ORC")
+        send.assert_called_once()
+        method, url = send.call_args.args[:2]
+        self.assertEqual(method, "GET")
+        url = urlsplit(url)
+        self.assertEqual(
+            url.path,
+            "/api/metalakes/test_metalake/catalogs/test_catalog/schemas/test_schema"
+            "/tables/report%20%3F%23%25",
+        )
+        self.assertEqual(
+            parse_qs(url.query, keep_blank_values=True),
+            {"privileges": ["MODIFY_TABLE,SELECT_TABLE"]},
+        )
 
     def test_list_tables(self):
         resp_body = EntityListResponse(

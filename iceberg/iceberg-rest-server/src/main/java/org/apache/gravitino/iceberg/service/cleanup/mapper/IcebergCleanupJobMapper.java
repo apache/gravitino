@@ -64,6 +64,15 @@ public interface IcebergCleanupJobMapper {
       @Param("now") long now,
       @Param("heartbeat") long heartbeat);
 
+  /**
+   * @param id job id
+   * @param heartbeat the caller's last heartbeat
+   * @param now state-change timestamp
+   * @return number of owned jobs returned to PENDING
+   */
+  @UpdateProvider(type = IcebergCleanupJobSQLProviderFactory.class, method = "releaseJob")
+  int releaseJob(@Param("id") long id, @Param("heartbeat") long heartbeat, @Param("now") long now);
+
   @UpdateProvider(type = IcebergCleanupJobSQLProviderFactory.class, method = "heartbeat")
   int heartbeat(
       @Param("id") long id, @Param("lastHeartbeat") long lastHeartbeat, @Param("now") long now);

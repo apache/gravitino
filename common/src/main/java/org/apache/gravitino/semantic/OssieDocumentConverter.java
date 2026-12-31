@@ -255,9 +255,7 @@ public final class OssieDocumentConverter {
     String content = document.content();
     try {
       ObjectMapper mapper = document.format() == OssieFormat.JSON ? JSON_MAPPER : YAML_MAPPER;
-      // Reject trailing content after the standalone document.
-      JsonNode parsed =
-          mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(content);
+      JsonNode parsed = OssieDocumentReader.readTree(mapper, content);
       if (!(parsed instanceof ObjectNode)) {
         throw invalid("$", "document root must be an object");
       }

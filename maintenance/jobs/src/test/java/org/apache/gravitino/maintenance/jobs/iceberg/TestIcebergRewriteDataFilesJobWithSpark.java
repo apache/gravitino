@@ -29,6 +29,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -555,6 +556,118 @@ public class TestIcebergRewriteDataFilesJobWithSpark {
           "Requested O'Brien partition files should change");
       assertEquals(
           beforePlain, afterPlain, "Unrequested OBrien partition files must stay unchanged");
+    } finally {
+      spark.sql("DROP TABLE IF EXISTS " + table);
+    }
+  }
+
+  /**
+   * TMS matching-partition rewrite uses the same {@link PartitionUtils} where builder as the
+   * built-in rewrite job and leaves healthy partitions untouched.
+   */
+  @Test
+  public void testTmsMatchingPartitionWhereRewritesOnlyDuePartition() {
+    String table = catalogName + ".db.tms_due";
+    try {
+      spark.sql("DROP TABLE IF EXISTS " + table);
+      spark.sql(
+          "CREATE TABLE "
+              + table
+              + " (id INT, region STRING) USING iceberg PARTITIONED BY (region)");
+      spark.sql(
+          "ALTER TABLE " + table + " SET TBLPROPERTIES ('write.target-file-size-bytes'='1024')");
+
+      for (int commit = 0; commit < 6; commit++) {
+        spark.sql("INSERT INTO " + table + " VALUES (" + commit + ", 'due')");
+      }
+      spark.sql("INSERT INTO " + table + " VALUES (100, 'ok')");
+
+      IcebergRewriteDataFilesJob.CompactionRewriteScope scope =
+          IcebergRewriteDataFilesJob.resolvePartitionedCompactionScope(
+              spark, catalogName, "db.tms_due", Collections.emptyMap(), Collections.emptyMap());
+      assertTrue(scope.maintain());
+      assertNotNull(scope.partitionWhere());
+      assertTrue(scope.partitionWhere().contains("'due'"), scope.partitionWhere());
+      assertFalse(scope.partitionWhere().contains("'ok'"), scope.partitionWhere());
+
+      Set<String> beforeDue = dataFilePathsForRegion(table, "due");
+      Set<String> beforeOk = dataFilePathsForRegion(table, "ok");
+      assertTrue(beforeDue.size() >= 2, "due partition should have multiple data files");
+
+      String sql =
+          IcebergRewriteDataFilesJob.buildProcedureCall(
+              catalogName,
+              "db.tms_due",
+              "binpack",
+              null,
+              scope.partitionWhere(),
+              "{\"rewrite-all\":\"true\",\"min-input-files\":\"1\"}");
+      spark.sql(sql).collect();
+      spark.sql("REFRESH TABLE " + table);
+
+      assertFalse(
+          beforeDue.equals(dataFilePathsForRegion(table, "due")),
+          "Due partition files should change");
+      assertEquals(
+          beforeOk, dataFilePathsForRegion(table, "ok"), "Healthy partition files must stay");
+    } finally {
+      spark.sql("DROP TABLE IF EXISTS " + table);
+    }
+  }
+
+  @Test
+  public void testTmsExplicitWhereAndRewriteAllSkipAutoPartitionWhere() {
+    String table = catalogName + ".db.tms_scope";
+    try {
+      spark.sql("DROP TABLE IF EXISTS " + table);
+      spark.sql(
+          "CREATE TABLE "
+              + table
+              + " (id INT, region STRING) USING iceberg PARTITIONED BY (region)");
+      spark.sql(
+          "ALTER TABLE " + table + " SET TBLPROPERTIES ('write.target-file-size-bytes'='1024')");
+      for (int commit = 0; commit < 6; commit++) {
+        spark.sql("INSERT INTO " + table + " VALUES (" + commit + ", 'due')");
+      }
+      spark.sql("INSERT INTO " + table + " VALUES (100, 'ok')");
+
+      Map<String, String> explicitWhere = new HashMap<>();
+      explicitWhere.put("where", "region = 'ok'");
+      IcebergRewriteDataFilesJob.CompactionRewriteScope withWhere =
+          IcebergRewriteDataFilesJob.resolvePartitionedCompactionScope(
+              spark, catalogName, "db.tms_scope", explicitWhere, Collections.emptyMap());
+      assertTrue(withWhere.maintain());
+      assertEquals(null, withWhere.partitionWhere());
+
+      Map<String, String> rewriteAll = new HashMap<>();
+      rewriteAll.put("options", "{\"rewrite-all\":\"true\"}");
+      Map<String, Object> rewriteAllRules = new HashMap<>();
+      rewriteAllRules.put("trigger-expr", "true");
+      IcebergRewriteDataFilesJob.CompactionRewriteScope rewriteAllScope =
+          IcebergRewriteDataFilesJob.resolvePartitionedCompactionScope(
+              spark, catalogName, "db.tms_scope", rewriteAll, rewriteAllRules);
+      assertTrue(rewriteAllScope.maintain());
+      assertEquals(null, rewriteAllScope.partitionWhere());
+    } finally {
+      spark.sql("DROP TABLE IF EXISTS " + table);
+    }
+  }
+
+  @Test
+  public void testTmsPartitionedCompactionSkipsWhenNoPartitionMatches() {
+    String table = catalogName + ".db.tms_skip";
+    try {
+      spark.sql("DROP TABLE IF EXISTS " + table);
+      spark.sql(
+          "CREATE TABLE "
+              + table
+              + " (id INT, region STRING) USING iceberg PARTITIONED BY (region)");
+      spark.sql("INSERT INTO " + table + " VALUES (1, 'a'), (2, 'b')");
+
+      IcebergRewriteDataFilesJob.CompactionRewriteScope scope =
+          IcebergRewriteDataFilesJob.resolvePartitionedCompactionScope(
+              spark, catalogName, "db.tms_skip", Collections.emptyMap(), Collections.emptyMap());
+      assertFalse(scope.maintain());
     } finally {
       spark.sql("DROP TABLE IF EXISTS " + table);
     }

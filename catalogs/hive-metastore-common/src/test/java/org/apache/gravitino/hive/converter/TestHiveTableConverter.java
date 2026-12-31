@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.common.collect.ImmutableMap;
@@ -234,6 +235,36 @@ public class TestHiveTableConverter {
     assertEquals("v_orders", hiveTable.name());
     assertEquals(0, hiveTable.columns().length);
     assertEquals("SELECT `1`", hiveTable.viewOriginalText());
+  }
+
+  @Test
+  void testViewTextsFromSameRecord() {
+    Table table = new Table();
+    table.setTableName("v");
+    table.setDbName("db");
+    table.setTableType(TableType.VIRTUAL_VIEW.name());
+    table.setOwner("tester");
+    table.setCreateTime(1);
+    table.setParameters(new HashMap<>());
+    table.setViewOriginalText("SELECT id FROM src");
+    table.setViewExpandedText("SELECT id FROM db.src");
+    HiveTable view = HiveTableConverter.fromHiveTable(table);
+    assertEquals("SELECT id FROM src", view.viewOriginalText());
+    assertEquals("SELECT id FROM db.src", view.viewExpandedText());
+    Table written = HiveTableConverter.toHiveTable(view);
+    assertEquals("SELECT id FROM src", written.getViewOriginalText());
+    assertEquals("SELECT id FROM db.src", written.getViewExpandedText());
+
+    table.setViewExpandedText(null);
+    HiveTable missing = HiveTableConverter.fromHiveTable(table);
+    assertEquals("SELECT id FROM src", missing.viewOriginalText());
+    assertNull(missing.viewExpandedText());
+    assertEquals(
+        "SELECT id FROM src", HiveTableConverter.toHiveTable(missing).getViewExpandedText());
+
+    table.setViewExpandedText("  ");
+    HiveTable blank = HiveTableConverter.fromHiveTable(table);
+    assertEquals("SELECT id FROM src", HiveTableConverter.toHiveTable(blank).getViewExpandedText());
   }
 
   @Test

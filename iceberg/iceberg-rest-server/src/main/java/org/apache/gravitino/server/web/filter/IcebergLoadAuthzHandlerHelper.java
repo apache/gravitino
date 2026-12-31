@@ -31,6 +31,7 @@ import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.iceberg.common.ops.IcebergCatalogWrapper;
+import org.apache.gravitino.iceberg.service.CatalogWrapperForREST;
 import org.apache.gravitino.iceberg.service.IcebergRESTUtils;
 import org.apache.gravitino.iceberg.service.authorization.IcebergRESTServerContext;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
@@ -40,12 +41,15 @@ import org.apache.gravitino.server.authorization.annotations.IcebergAuthorizatio
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionEvaluator;
 import org.apache.gravitino.utils.PrincipalUtils;
+import org.apache.iceberg.MetadataTableType;
 import org.apache.iceberg.catalog.Namespace;
+import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.exceptions.BadRequestException;
 import org.apache.iceberg.exceptions.NoSuchNamespaceException;
+import org.apache.iceberg.exceptions.NoSuchTableException;
 import org.apache.iceberg.rest.RESTUtil;
 
-/** Shared helper for Iceberg load table/view authorization handlers. */
+/** Shared authorization and existence checks for Iceberg table and view requests. */
 final class IcebergLoadAuthzHandlerHelper {
 
   private IcebergLoadAuthzHandlerHelper() {}
@@ -88,7 +92,7 @@ final class IcebergLoadAuthzHandlerHelper {
     return new LoadContext(catalogId.namespace().level(0), catalogId.name(), schemaId.name());
   }
 
-  static IcebergCatalogWrapper getCatalogWrapper(
+  static CatalogWrapperForREST getCatalogWrapper(
       String catalog, Map<EntityType, NameIdentifier> nameIdentifierMap) {
     try {
       return IcebergRESTServerContext.getInstance()
@@ -106,6 +110,23 @@ final class IcebergLoadAuthzHandlerHelper {
         throw new NoSuchNamespaceException(e, "No Iceberg configuration for catalog '%s'", catalog);
       }
       throw new BadRequestException(e, "%s", e.getMessage());
+    }
+  }
+
+  static boolean mayBeMetadataTable(TableIdentifier id) {
+    return id.namespace().length() > 1 && MetadataTableType.from(id.name()) != null;
+  }
+
+  // tableExists also returns true for virtual tables such as db.t.files. For ambiguous
+  // names, load once to distinguish the metadata table from a physical table named files.
+  static boolean physicalTableExists(IcebergCatalogWrapper catalog, TableIdentifier id) {
+    if (!mayBeMetadataTable(id)) {
+      return catalog.tableExists(id);
+    }
+    try {
+      return !catalog.resolvesToMetadataTable(id);
+    } catch (NoSuchTableException e) {
+      return false;
     }
   }
 
@@ -142,13 +163,15 @@ final class IcebergLoadAuthzHandlerHelper {
         .evaluate(nameIdentifierMap, Collections.emptyMap(), requestContext, Optional.empty());
   }
 
-  static void authorizeLoadEntity(
+  // Only the primary expression can authorize the operation. An existence check may change
+  // a denial to a not-found response, but must never let the operation proceed.
+  static void authorizeEntity(
       Map<EntityType, NameIdentifier> nameIdentifierMap,
       String primaryExpression,
       String allowCheckExistenceExpression,
       BooleanSupplier exists,
       Supplier<RuntimeException> notFoundException,
-      String entityType,
+      String operation,
       NameIdentifier entityId) {
     AuthorizationRequestContext requestContext = new AuthorizationRequestContext();
     if (isAllowed(nameIdentifierMap, primaryExpression, requestContext)) {
@@ -162,7 +185,7 @@ final class IcebergLoadAuthzHandlerHelper {
 
     String currentUser = PrincipalUtils.getCurrentUserName();
     throw new ForbiddenException(
-        "User '%s' is not authorized to load %s '%s'", currentUser, entityType, entityId);
+        "User '%s' is not authorized to %s '%s'", currentUser, operation, entityId);
   }
 
   static final class LoadTarget {

@@ -24,6 +24,7 @@ import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_CREAT
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_LOCATION;
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_TABLE_DECLARED;
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_TABLE_FORMAT;
+import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_TABLE_REGISTER;
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_TABLE_VERSION;
 import static org.apache.gravitino.rel.Column.DEFAULT_VALUE_NOT_SET;
 
@@ -132,8 +133,7 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     try {
       table = loadAndValidateLanceTable(catalog, tableIdentifier, tableId);
     } catch (NoSuchTableException e) {
-      throw new TableNotFoundException(
-          "Table not found: " + tableId, CommonUtil.formatCurrentStackTrace(), tableId);
+      throw new TableNotFoundException("Table not found: " + tableId, "", tableId);
     }
     DescribeTableResponse response = new DescribeTableResponse();
     response.setMetadata(table.properties());
@@ -184,6 +184,8 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
         NameIdentifier.of(nsId.levelAtListPos(1), nsId.levelAtListPos(2));
 
     Map<String, String> createTableProperties = Maps.newHashMap(tableProperties);
+    // Only RegisterTable may adopt an existing dataset.
+    createTableProperties.remove(LANCE_TABLE_REGISTER);
     if (tableLocation != null) {
       createTableProperties.put(LANCE_LOCATION, tableLocation);
     }
@@ -280,8 +282,7 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     try {
       t = loadAndValidateLanceTable(catalog, tableIdentifier, tableId);
     } catch (NoSuchTableException e) {
-      throw new TableNotFoundException(
-          "Table not found: " + tableId, CommonUtil.formatCurrentStackTrace(), tableId);
+      throw new TableNotFoundException("Table not found: " + tableId, "", tableId);
     }
     Map<String, String> properties = t.properties();
 
@@ -298,8 +299,7 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     // External tables: dropTable removes catalog metadata only, preserving Lance data.
     boolean result = namespaceWrapper.asTableCatalog(catalog).dropTable(tableIdentifier);
     if (!result) {
-      throw new TableNotFoundException(
-          "Table not found: " + tableId, CommonUtil.formatCurrentStackTrace(), tableId);
+      throw new TableNotFoundException("Table not found: " + tableId, "", tableId);
     }
 
     DeregisterTableResponse response = new DeregisterTableResponse();
@@ -349,14 +349,12 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     try {
       table = loadAndValidateLanceTable(catalog, tableIdentifier, tableId);
     } catch (NoSuchTableException e) {
-      throw new TableNotFoundException(
-          "Table not found: " + tableId, CommonUtil.formatCurrentStackTrace(), tableId);
+      throw new TableNotFoundException("Table not found: " + tableId, "", tableId);
     }
 
     boolean deleted = namespaceWrapper.asTableCatalog(catalog).purgeTable(tableIdentifier);
     if (!deleted) {
-      throw new TableNotFoundException(
-          "Table not found: " + tableId, CommonUtil.formatCurrentStackTrace(), tableId);
+      throw new TableNotFoundException("Table not found: " + tableId, "", tableId);
     }
 
     DropTableResponse response = new DropTableResponse();
@@ -402,8 +400,7 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     Table table = namespaceWrapper.asTableCatalog(catalog).loadTable(tableIdentifier);
     if (!LancePropertiesUtils.isLanceTableFormat(
         table.properties().get(Table.PROPERTY_TABLE_FORMAT))) {
-      throw new InvalidInputException(
-          "Table is not a Lance table: " + tableId, CommonUtil.formatCurrentStackTrace(), tableId);
+      throw new InvalidInputException("Table is not a Lance table: " + tableId, "", tableId);
     }
     return table;
   }

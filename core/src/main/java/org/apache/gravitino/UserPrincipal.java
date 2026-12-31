@@ -24,6 +24,7 @@ import java.security.Principal;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import javax.annotation.Nullable;
@@ -40,6 +41,8 @@ public class UserPrincipal implements Principal {
   private final List<UserGroup> groups;
   @Nullable private final String accessToken;
   private final ActiveRoles activeRoles;
+  private final Map<String, String> userAttributes;
+  private final Map<String, String> requestAttributes;
 
   /**
    * Constructs a UserPrincipal with the given username.
@@ -82,14 +85,16 @@ public class UserPrincipal implements Principal {
    */
   public UserPrincipal(
       final String username, final List<UserGroup> groups, @Nullable final String accessToken) {
-    this(username, groups, accessToken, ActiveRoles.all());
+    this(username, groups, accessToken, ActiveRoles.all(), Map.of(), Map.of());
   }
 
   private UserPrincipal(
       final String username,
       final List<UserGroup> groups,
       @Nullable final String accessToken,
-      final ActiveRoles activeRoles) {
+      final ActiveRoles activeRoles,
+      Map<String, String> userAttributes,
+      Map<String, String> requestAttributes) {
     Preconditions.checkArgument(username != null, "UserPrincipal must have the username");
     this.username = username;
     this.groups =
@@ -97,6 +102,8 @@ public class UserPrincipal implements Principal {
             ? Collections.unmodifiableList(new ArrayList<>(groups))
             : Collections.emptyList();
     this.accessToken = accessToken;
+    this.userAttributes = Map.copyOf(userAttributes);
+    this.requestAttributes = Map.copyOf(requestAttributes);
     this.activeRoles = Objects.requireNonNull(activeRoles, "activeRoles must not be null");
   }
 
@@ -142,7 +149,29 @@ public class UserPrincipal implements Principal {
    * @return a new principal with the same identity and the given active roles
    */
   public UserPrincipal withActiveRoles(final ActiveRoles activeRoles) {
-    return new UserPrincipal(username, groups, accessToken, activeRoles);
+    return new UserPrincipal(
+        username, groups, accessToken, activeRoles, userAttributes, requestAttributes);
+  }
+
+  /** Returns a copy with the original authorization header for downstream forwarding. */
+  public UserPrincipal withAccessToken(String token) {
+    return new UserPrincipal(
+        username, groups, token, activeRoles, userAttributes, requestAttributes);
+  }
+
+  /** Returns a copy with an immutable snapshot of verified attributes for this request. */
+  public UserPrincipal withAttributes(Map<String, String> user, Map<String, String> request) {
+    return new UserPrincipal(username, groups, accessToken, activeRoles, user, request);
+  }
+
+  /** Looks up a verified attribute of this user. */
+  public Optional<String> userAttribute(String key) {
+    return Optional.ofNullable(userAttributes.get(key));
+  }
+
+  /** Looks up a verified attribute of this request. */
+  public Optional<String> requestAttribute(String key) {
+    return Optional.ofNullable(requestAttributes.get(key));
   }
 
   @Override

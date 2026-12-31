@@ -26,6 +26,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
+import java.math.RoundingMode;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -36,7 +37,6 @@ import java.util.concurrent.TimeUnit;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.gravitino.dto.responses.OAuth2TokenResponse;
-import org.apache.gravitino.json.JsonUtils;
 
 // Referred from Apache Iceberg's OAuth2Util implementation
 // core/src/main/java/org/apache/iceberg/rest/OAuth2Util.java
@@ -172,7 +172,7 @@ class OAuth2ClientUtil {
   }
 
   /**
-   * If the token is a JWT, extracts the expiration timestamp from the ext claim or null.
+   * If the token is a JWT, extracts the expiration timestamp from the exp claim or null.
    *
    * @param token a token String
    * @return The epoch millisecond the token expires at or null if it's not a valid JWT.
@@ -187,19 +187,22 @@ class OAuth2ClientUtil {
       return null;
     }
 
-    JsonNode node;
     try {
-      node =
+      JsonNode node =
           ObjectMapperProvider.objectMapper().readTree(Base64.getUrlDecoder().decode(parts.get(1)));
-    } catch (IOException e) {
+      JsonNode exp = node.path("exp");
+      if (!exp.isNumber() || !exp.canConvertToLong()) {
+        return null;
+      }
+      if (exp.isIntegralNumber()) {
+        return TimeUnit.SECONDS.toMillis(exp.longValue());
+      }
+      // RFC 7519 permits fractional seconds. Never round the expiration up.
+      return exp.decimalValue().movePointRight(3).setScale(0, RoundingMode.FLOOR).longValueExact();
+    } catch (IOException | IllegalArgumentException | ArithmeticException e) {
+      // Opaque access tokens may also contain two dots.
       return null;
     }
-
-    String property = "exp";
-    if (!node.has(property) || node.get(property).isNull()) {
-      return null;
-    }
-    return TimeUnit.SECONDS.toMillis(JsonUtils.getLong(property, node));
   }
 
   private static final Joiner SCOPE_JOINER = Joiner.on(" ");

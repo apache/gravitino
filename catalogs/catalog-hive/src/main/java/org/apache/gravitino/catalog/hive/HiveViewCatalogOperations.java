@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.NameIdentifier;
@@ -182,13 +183,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
               });
 
       LOG.info("Created Hive view {} in Hive Metastore", ident.name());
-      return toHiveView(
-          ident,
-          hiveTable.comment(),
-          hiveTable.properties(),
-          hiveTable.viewOriginalText(),
-          hiveTable.columns(),
-          hiveTable.auditInfo());
+      return toHiveView(ident, hiveTable);
     } catch (TableAlreadyExistsException e) {
       throw new ViewAlreadyExistsException(e, "View %s already exists in Hive Metastore", ident);
     } catch (InterruptedException e) {
@@ -254,6 +249,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
 
       String newViewName = currentHiveTable.name();
       String updatedViewOriginalText = currentHiveTable.viewOriginalText();
+      String updatedViewExpandedText = currentHiveTable.viewExpandedText();
       Map<String, String> updatedProperties = Maps.newHashMap(currentHiveTable.properties());
       // A native Trino view's owner lives only in the encoded payload, not in the raw HMS
       // parameters just copied above, so seed it here. Without this, replacing such a view as the
@@ -333,6 +329,8 @@ class HiveViewCatalogOperations implements ViewCatalog {
                   ident);
           updatedColumns = encoding.columns;
           updatedViewOriginalText = encoding.viewOriginalText;
+          // A replacement can resolve identical SQL in a different database.
+          updatedViewExpandedText = null;
           updatedComment = encoding.comment;
           isTrinoView = Dialects.TRINO.equalsIgnoreCase(sqlRepresentation.dialect());
         } else {
@@ -366,7 +364,8 @@ class HiveViewCatalogOperations implements ViewCatalog {
               updatedComment,
               updatedProperties,
               updatedColumns,
-              updatedViewOriginalText);
+              updatedViewOriginalText,
+              updatedViewExpandedText);
 
       final String originalName = ident.name();
       clientPool()
@@ -378,13 +377,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
 
       LOG.info("Altered Hive view {} (now {})", ident.name(), newViewName);
       NameIdentifier updatedIdent = NameIdentifier.of(ident.namespace(), newViewName);
-      return toHiveView(
-          updatedIdent,
-          updatedHiveTable.comment(),
-          updatedHiveTable.properties(),
-          updatedHiveTable.viewOriginalText(),
-          updatedHiveTable.columns(),
-          updatedHiveTable.auditInfo());
+      return toHiveView(updatedIdent, updatedHiveTable);
     } catch (NoSuchTableException e) {
       throw new NoSuchViewException(e, "View %s does not exist in Hive Metastore", ident);
     } catch (TableAlreadyExistsException e) {
@@ -410,7 +403,8 @@ class HiveViewCatalogOperations implements ViewCatalog {
       String comment,
       Map<String, String> properties,
       Column[] columns,
-      String viewOriginalText) {
+      String viewOriginalText,
+      @Nullable String viewExpandedText) {
     return HiveTable.builder()
         .withName(viewName)
         .withComment(comment)
@@ -420,6 +414,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
         .withCatalogName(catalogName())
         .withDatabaseName(schemaIdent.name())
         .withViewOriginalText(viewOriginalText)
+        .withViewExpandedText(viewExpandedText)
         .build();
   }
 
@@ -498,13 +493,7 @@ class HiveViewCatalogOperations implements ViewCatalog {
         throw new NoSuchViewException("No view named %s (it is a table, not a view)", ident);
       }
 
-      return toHiveView(
-          ident,
-          hiveTable.comment(),
-          hiveTable.properties(),
-          hiveTable.viewOriginalText(),
-          hiveTable.columns(),
-          hiveTable.auditInfo());
+      return toHiveView(ident, hiveTable);
 
     } catch (NoSuchViewException | UnsupportedOperationException e) {
       throw e;
@@ -517,13 +506,10 @@ class HiveViewCatalogOperations implements ViewCatalog {
     }
   }
 
-  private HiveView toHiveView(
-      NameIdentifier ident,
-      String comment,
-      Map<String, String> properties,
-      String viewOriginalText,
-      Column[] columns,
-      AuditInfo auditInfo) {
+  private HiveView toHiveView(NameIdentifier ident, HiveTable table) {
+    AuditInfo auditInfo = table.auditInfo();
+    String viewOriginalText = table.viewOriginalText();
+    Map<String, String> properties = table.properties();
     Map<String, String> params =
         Maps.newHashMap(properties != null ? properties : ImmutableMap.of());
     String detectedDialect = HiveView.detectDialect(params);
@@ -587,14 +573,21 @@ class HiveViewCatalogOperations implements ViewCatalog {
               .toArray(Column[]::new);
     } else {
       representationSql = viewOriginalText;
-      resolvedComment = comment;
-      resolvedColumns = copyColumns(columns);
+      resolvedComment = table.comment();
+      resolvedColumns = copyColumns(table.columns());
     }
 
+    String expanded = table.viewExpandedText();
     SQLRepresentation rep =
         SQLRepresentation.builder()
             .withDialect(detectedDialect)
             .withSql(StringUtils.defaultString(representationSql))
+            .withExpandedSql(
+                Dialects.HIVE.equalsIgnoreCase(detectedDialect)
+                        && StringUtils.isNotBlank(expanded)
+                        && !expanded.equals(representationSql)
+                    ? expanded
+                    : null)
             .build();
 
     return HiveView.builder()

@@ -118,6 +118,41 @@ public interface SemanticModelMetaMapper {
   List<SemanticModelPO> listSemanticModelPOsByIds(
       @Param("semanticModelIds") List<Long> semanticModelIds);
 
+  /**
+   * Lists active versions of live Semantic Models in one schema by name without loading definition
+   * snapshots.
+   *
+   * @param metalakeName the metalake name
+   * @param catalogName the catalog name
+   * @param schemaName the physical schema name
+   * @param semanticModelNames the model names to look up
+   * @return identity rows carrying each model's name and active version
+   */
+  @Select({
+    "<script>",
+    "SELECT smm.semantic_model_name AS semanticModelName, smm.active_version AS activeVersion",
+    "FROM " + TABLE_NAME + " smm",
+    "INNER JOIN " + SchemaMetaMapper.TABLE_NAME + " sm",
+    "  ON smm.schema_id = sm.schema_id AND sm.deleted_at = 0",
+    "INNER JOIN " + CatalogMetaMapper.TABLE_NAME + " cm",
+    "  ON sm.catalog_id = cm.catalog_id AND cm.deleted_at = 0",
+    "INNER JOIN " + MetalakeMetaMapper.TABLE_NAME + " mm",
+    "  ON cm.metalake_id = mm.metalake_id AND mm.deleted_at = 0",
+    "WHERE mm.metalake_name = #{metalakeName}",
+    "  AND cm.catalog_name = #{catalogName}",
+    "  AND sm.schema_name = #{schemaName}",
+    "  AND smm.deleted_at = 0",
+    "  AND smm.semantic_model_name IN",
+    "<foreach collection='semanticModelNames' item='name' open='(' separator=',' close=')'>"
+        + "#{name}</foreach>",
+    "</script>"
+  })
+  List<SemanticModelPO> listActiveVersionsByFullQualifiedNames(
+      @Param("metalakeName") String metalakeName,
+      @Param("catalogName") String catalogName,
+      @Param("schemaName") String schemaName,
+      @Param("semanticModelNames") List<String> semanticModelNames);
+
   /** Lists current Semantic Model snapshots under a fully qualified schema name. */
   @ResultMap("semanticModelPOResultMap")
   @SelectProvider(

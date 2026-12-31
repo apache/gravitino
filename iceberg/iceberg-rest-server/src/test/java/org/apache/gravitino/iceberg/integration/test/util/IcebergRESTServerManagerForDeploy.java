@@ -29,7 +29,7 @@ import java.util.UUID;
 import java.util.concurrent.Future;
 import org.apache.commons.io.FileUtils;
 import org.apache.gravitino.integration.test.util.CommandExecutor;
-import org.apache.gravitino.integration.test.util.DownloaderUtils;
+import org.apache.gravitino.integration.test.util.ITUtils;
 import org.apache.gravitino.integration.test.util.ProcessData;
 import org.apache.gravitino.integration.test.util.ProcessData.TypesOfData;
 
@@ -41,8 +41,6 @@ public class IcebergRESTServerManagerForDeploy extends IcebergRESTServerManager 
   private static final String KRB5_CONF_PROPERTY = "java.security.krb5.conf";
   private static final String KRB5_REALM_PROPERTY = "java.security.krb5.realm";
   private static final String KRB5_KDC_PROPERTY = "java.security.krb5.kdc";
-  private static final String SQLITE_DRIVER_DOWNLOAD_URL =
-      "https://repo1.maven.org/maven2/org/xerial/sqlite-jdbc/3.42.0.0/sqlite-jdbc-3.42.0.0.jar";
 
   private final Path icebergRESTServerHome;
 
@@ -58,9 +56,10 @@ public class IcebergRESTServerManagerForDeploy extends IcebergRESTServerManager 
 
   @Override
   public Optional<Future<?>> doStartIcebergRESTServer() throws Exception {
-    DownloaderUtils.downloadFile(
-        SQLITE_DRIVER_DOWNLOAD_URL,
-        Paths.get(icebergRESTServerHome.toString(), "iceberg-rest-server", "libs").toString());
+    ITUtils.installJdbcDrivers(
+        ITUtils.getJdbcDriverDir(),
+        icebergRESTServerHome.resolve("iceberg-rest-server/libs"),
+        "sqlite-jdbc-");
 
     String gravitinoRestStartShell = icebergRESTServerHome.toString() + "/bin/" + SCRIPT_NAME;
     String startShell = gravitinoRestStartShell;

@@ -187,9 +187,8 @@ public class IcebergAuthorizationIT extends BaseIT {
             Configs.ENABLE_AUTHORIZATION.getKey(),
             "true",
             Configs.AUTHORIZATION_IMPL.getKey(),
-            JcasbinAuthorizer.class.getCanonicalName(),
-            Configs.CACHE_ENABLED.getKey(),
-            "true"));
+            JcasbinAuthorizer.class.getCanonicalName()));
+    customConfigs.putIfAbsent(Configs.CACHE_ENABLED.getKey(), "true");
     // add dynamic config provider configs
     customConfigs.putAll(
         ImmutableMap.of(

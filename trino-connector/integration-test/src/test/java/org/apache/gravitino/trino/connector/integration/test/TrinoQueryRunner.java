@@ -66,6 +66,16 @@ class TrinoQueryRunner {
     return new QueryRunner(trinoUri, session, true, HttpLoggingInterceptor.Level.NONE);
   }
 
+  String runQueryWithPath(String query, String path) {
+    ClientSession session = queryRunner.getSession();
+    try {
+      queryRunner.setSession(ClientSession.builder(session).path(path).build());
+      return runQuery(query);
+    } finally {
+      queryRunner.setSession(session);
+    }
+  }
+
   String runQuery(String query) {
     String retryFlag = "<RETRY_WITH_NOT_EXISTS>";
     if (!query.startsWith(retryFlag)) {

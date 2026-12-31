@@ -33,6 +33,7 @@ import static org.apache.gravitino.server.authorization.expression.Authorization
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_TAG_AUTHORIZATION_EXPRESSION;
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_TOPICS_AUTHORIZATION_EXPRESSION;
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_VIEW_AUTHORIZATION_EXPRESSION;
+import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.MODIFY_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -192,7 +193,7 @@ public class AuthorizationExpressionConverter {
               ( entityType == 'JOB_TEMPLATE' && (%s)) ||
               ( entityType == 'COLUMN' && (%s)) ||
               ( entityType == 'FUNCTION' && (%s)) ||
-              ( entityType == 'SEMANTIC_MODEL' && (%s)) ||
+              ( entityType == 'SEMANTIC_MODEL' && ((%s) && (semanticModelDraftAccess.isPublishedOrMissing(METALAKE_NAME,SEMANTIC_MODEL,authorizationContext) || (%s) || semanticModelDraftAccess.canViewDraft(principal,METALAKE_NAME,SEMANTIC_MODEL)))) ||
               ( entityType == 'ONTOLOGY' && (%s)) ||
               ( entityType == 'KNOWLEDGE_BASE_ARTICLE' && (authorizer.canAccessArticle(principal,METALAKE_NAME,KNOWLEDGE_BASE_ARTICLE,authorizationContext))) ||
               ( entityType == 'GLOSSARY_TERM' && (authorizer.canAccessGlossaryTerm(principal,METALAKE_NAME,GLOSSARY_TERM,authorizationContext))) ||
@@ -215,6 +216,7 @@ public class AuthorizationExpressionConverter {
                 LOAD_TABLE_AUTHORIZATION_EXPRESSION,
                 LOAD_FUNCTION_AUTHORIZATION_EXPRESSION,
                 LOAD_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION,
+                MODIFY_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION,
                 LOAD_ONTOLOGY_AUTHORIZATION_EXPRESSION));
   }
 

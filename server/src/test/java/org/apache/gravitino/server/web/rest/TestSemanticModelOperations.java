@@ -58,6 +58,7 @@ import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
+import org.apache.gravitino.UserPrincipal;
 import org.apache.gravitino.authorization.GravitinoAuthorizer;
 import org.apache.gravitino.authorization.Privilege;
 import org.apache.gravitino.catalog.EntityCombinedTable;
@@ -117,16 +118,20 @@ import org.apache.gravitino.semantic.OssieFormat;
 import org.apache.gravitino.semantic.SemanticModel;
 import org.apache.gravitino.semantic.SemanticModelChange;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
+import org.apache.gravitino.semantic.SemanticModelDraftVisibilityPolicy;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.semantic.SemanticModelSource;
 import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
+import org.apache.gravitino.server.authorization.MetadataIdConverter;
 import org.apache.gravitino.server.authorization.PassThroughAuthorizer;
+import org.apache.gravitino.server.authorization.SemanticModelDraftAccess;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.server.web.ObjectMapperProvider;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
+import org.apache.gravitino.utils.PrincipalUtils;
 import org.glassfish.jersey.internal.inject.AbstractBinder;
 import org.glassfish.jersey.server.ResourceConfig;
 import org.glassfish.jersey.test.TestProperties;
@@ -965,6 +970,85 @@ public class TestSemanticModelOperations extends BaseOperationsTest {
           ObjectMapperProvider.objectMapper().valueToTree(draftHistory.getEntity());
       Assertions.assertEquals(
           "DRAFT", wireDraftHistory.path("revisions").path(0).path("status").asText());
+    }
+  }
+
+  @Test
+  void testDraftsVisibleWhenDraftVisibilityPolicyAllowsDraft() throws IllegalAccessException {
+    NameIdentifier ident = semanticModelIdentifier("sales");
+    SemanticModel published = semanticModel("sales", "First save");
+    SemanticModel draft = semanticModel("sales", "Next draft", 2, SemanticModel.Status.DRAFT);
+    when(dispatcher.listSemanticModelRevisions(ident))
+        .thenReturn(new SemanticModelRevision[] {draft, published});
+    when(dispatcher.loadSemanticModelRevision(eq(ident), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              Consumer<SemanticModelRevision> check = invocation.getArgument(2);
+              check.accept(draft);
+              return draft;
+            });
+
+    SemanticModelOperations operations =
+        new SemanticModelOperations(
+            dispatcher,
+            new SemanticModelSourceValidator(
+                tables,
+                views,
+                () -> sourceAuthorizer,
+                ignored -> EnumSet.of(EntityType.TABLE, EntityType.VIEW)));
+    FieldUtils.writeField(operations, "httpRequest", mock(HttpServletRequest.class), true);
+    try (MockedStatic<MetadataAuthzHelper> helper = mockStatic(MetadataAuthzHelper.class);
+        MockedStatic<MetadataIdConverter> converter = mockStatic(MetadataIdConverter.class);
+        MockedStatic<PrincipalUtils> principalUtils = mockStatic(PrincipalUtils.class)) {
+      helper
+          .when(
+              () ->
+                  MetadataAuthzHelper.checkAccess(
+                      ident,
+                      EntityType.SEMANTIC_MODEL,
+                      AuthorizationExpressionConstants
+                          .MODIFY_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION))
+          .thenReturn(false);
+      converter
+          .when(() -> MetadataIdConverter.normalizeMetadataObject(any(), eq(metalake)))
+          .thenAnswer(invocation -> invocation.getArgument(0));
+      principalUtils
+          .when(PrincipalUtils::getCurrentPrincipal)
+          .thenReturn(new UserPrincipal("viewer"));
+      principalUtils.when(() -> PrincipalUtils.doAs(any(), any())).thenCallRealMethod();
+
+      // Without a policy allowing the caller, the draft is hidden.
+      Response hiddenList =
+          operations.listSemanticModelRevisions(metalake, catalog, schema, "sales");
+      Assertions.assertEquals(
+          1, ((SemanticModelRevisionListResponse) hiddenList.getEntity()).revisions().length);
+      Response hiddenLoad =
+          operations.loadSemanticModelRevision(metalake, catalog, schema, "sales", "2");
+      Assertions.assertEquals(404, hiddenLoad.getStatus());
+
+      // With a policy allowing the caller, the draft appears in the list and can be loaded.
+      SemanticModelDraftVisibilityPolicy policy =
+          (principal, model) -> "viewer".equals(principal.getName()) && ident.equals(model);
+      FieldUtils.writeStaticField(SemanticModelDraftAccess.class, "policyOverride", policy, true);
+      try {
+        Response visibleList =
+            operations.listSemanticModelRevisions(metalake, catalog, schema, "sales");
+        SemanticModelRevisionListResponse listBody =
+            (SemanticModelRevisionListResponse) visibleList.getEntity();
+        Assertions.assertEquals(2, listBody.revisions().length);
+        Assertions.assertEquals(2, listBody.revisions()[0].revision());
+        Assertions.assertEquals(SemanticModel.Status.DRAFT, listBody.revisions()[0].status());
+
+        Response visibleLoad =
+            operations.loadSemanticModelRevision(metalake, catalog, schema, "sales", "2");
+        Assertions.assertEquals(200, visibleLoad.getStatus());
+        JsonNode wireSnapshot =
+            ObjectMapperProvider.objectMapper().valueToTree(visibleLoad.getEntity());
+        Assertions.assertEquals(
+            "DRAFT", wireSnapshot.path("semanticModel").path("status").asText());
+      } finally {
+        FieldUtils.writeStaticField(SemanticModelDraftAccess.class, "policyOverride", null, true);
+      }
     }
   }
 

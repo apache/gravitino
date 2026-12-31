@@ -478,6 +478,9 @@ to recompile the native libraries like `libhdfs` and others, and completely repl
 | `fs_path_config_<name>`         | Defines a logical location entry. Set `fs_path_config_<name>` to the real base URI (for example, `hdfs://cluster1/`). Any key that starts with the same prefix (such as `fs_path_config_<name>_config.resource`) is treated as a location-scoped property and will be forwarded to the underlying filesystem client. Note: location names must not contain (`.`, `_`). | (none)                                                               | No                                |
 
 To configure the Gravitino client, use properties prefixed with `gvfs_gravitino_client_`. These properties will be passed to the Gravitino client after removing the `gvfs_` prefix.
+The built-in GVFS rejects `gvfs_gravitino_client_connection_pool_size` because cached
+filesystems share a client without an explicit shutdown hook. To reuse connections for
+Fileset API calls, create and close a [Python client](./how-to-use-gravitino-client.md#reuse-python-http-connections) directly.
 
 **Example:** Setting `gvfs_gravitino_client_request_timeout` is equivalent to setting `gravitino_client_request_timeout` for the Gravitino client.
 

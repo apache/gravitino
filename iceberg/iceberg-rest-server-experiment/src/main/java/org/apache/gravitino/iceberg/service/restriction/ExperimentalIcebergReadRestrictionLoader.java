@@ -44,6 +44,7 @@ import org.apache.gravitino.policy.ColumnMaskContent;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyDispatcher;
 import org.apache.gravitino.policy.RowFilterContent;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.apache.gravitino.policy.sql.RestrictedSqlExpressionParserFacade;
 import org.apache.gravitino.policy.sql.SqlDefinition;
 import org.apache.gravitino.utils.HierarchicalSchemaUtil;
@@ -127,7 +128,11 @@ public final class ExperimentalIcebergReadRestrictionLoader
     columns.forEach((fieldId, column) -> maskPolicies.put(fieldId, policies.get(column)));
 
     IdentityBindingContext bindingContext =
-        new IdentityBindingContext(context.userName(), metalake, accessControlDispatcher);
+        new IdentityBindingContext(
+            context.userName(),
+            metalake,
+            accessControlDispatcher,
+            environment.policyAttributeAllowlists());
     ReadRestrictions restrictions =
         resolveForLoad(rowPolicies, maskPolicies, schema, bindingContext);
     if (restrictions.isEmpty()) {
@@ -260,15 +265,26 @@ public final class ExperimentalIcebergReadRestrictionLoader
     private final String userName;
     private final String metalake;
     private final AccessControlDispatcher accessControlDispatcher;
+    private final PolicyAttributeAllowlists allowlists;
+    private final Optional<UserPrincipal> subject;
     private final Optional<Set<String>> groups;
     private final Map<String, Optional<Boolean>> memberships = new HashMap<>();
 
     IdentityBindingContext(
-        String userName, String metalake, AccessControlDispatcher accessControlDispatcher) {
+        String userName,
+        String metalake,
+        AccessControlDispatcher accessControlDispatcher,
+        PolicyAttributeAllowlists allowlists) {
+      this.allowlists = allowlists;
       this.userName = userName;
       this.metalake = metalake;
       this.accessControlDispatcher = accessControlDispatcher;
-      this.groups = snapshotGroups(userName);
+      Principal principal = PrincipalUtils.getCurrentPrincipal();
+      this.subject =
+          principal instanceof UserPrincipal && userName.equals(principal.getName())
+              ? Optional.of((UserPrincipal) principal)
+              : Optional.empty();
+      this.groups = subject.map(IdentityBindingContext::snapshotGroups);
     }
 
     @Override
@@ -279,6 +295,20 @@ public final class ExperimentalIcebergReadRestrictionLoader
     @Override
     public Optional<Boolean> groupMembership(String group) {
       return memberships.computeIfAbsent(group, this::resolveGroupMembership);
+    }
+
+    @Override
+    public Optional<String> userAttribute(String key) {
+      return allowlists.allowsUserAttribute(key)
+          ? subject.flatMap(principal -> principal.userAttribute(key))
+          : Optional.empty();
+    }
+
+    @Override
+    public Optional<String> requestAttribute(String key) {
+      return allowlists.allowsRequestAttribute(key)
+          ? subject.flatMap(principal -> principal.requestAttribute(key))
+          : Optional.empty();
     }
 
     private Optional<Boolean> resolveGroupMembership(String group) {
@@ -302,16 +332,12 @@ public final class ExperimentalIcebergReadRestrictionLoader
       }
     }
 
-    private static Optional<Set<String>> snapshotGroups(String userName) {
-      Principal principal = PrincipalUtils.getCurrentPrincipal();
-      if (!(principal instanceof UserPrincipal) || !userName.equals(principal.getName())) {
-        return Optional.empty();
-      }
+    private static Set<String> snapshotGroups(UserPrincipal principal) {
       Set<String> result = new HashSet<>();
-      for (UserGroup group : ((UserPrincipal) principal).getGroups()) {
+      for (UserGroup group : principal.getGroups()) {
         result.add(group.getGroupName());
       }
-      return Optional.of(Collections.unmodifiableSet(result));
+      return Collections.unmodifiableSet(result);
     }
   }
 }

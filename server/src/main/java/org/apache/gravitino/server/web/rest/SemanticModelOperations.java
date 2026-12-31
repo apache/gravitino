@@ -68,6 +68,7 @@ import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
+import org.apache.gravitino.server.authorization.SemanticModelDraftAccess;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationMetadata;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationRequest;
@@ -75,6 +76,7 @@ import org.apache.gravitino.server.authorization.expression.AuthorizationExpress
 import org.apache.gravitino.server.web.Utils;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.apache.gravitino.utils.NamespaceUtil;
+import org.apache.gravitino.utils.PrincipalUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -516,7 +518,7 @@ public class SemanticModelOperations {
             SemanticModelRevision[] history = dispatcher.listSemanticModelRevisions(ident);
             boolean showDrafts =
                 Arrays.stream(history).anyMatch(SemanticModelOperations::isDraft)
-                    && canModify(ident);
+                    && canViewDraft(ident);
             SemanticModelRevisionDTO[] visible =
                 Arrays.stream(history)
                     .filter(revision -> showDrafts || !isDraft(revision))
@@ -610,7 +612,7 @@ public class SemanticModelOperations {
       NameIdentifier ident,
       SemanticModelRevisionSelector selector,
       SemanticModelRevision revision) {
-    if (isDraft(revision) && !canModify(ident)) {
+    if (isDraft(revision) && !canViewDraft(ident)) {
       String requested =
           selector == SemanticModelRevisionSelector.LATEST
               ? LATEST_REVISION
@@ -622,6 +624,12 @@ public class SemanticModelOperations {
 
   private static boolean isDraft(SemanticModelRevision revision) {
     return revision.status() == SemanticModel.Status.DRAFT;
+  }
+
+  private static boolean canViewDraft(NameIdentifier ident) {
+    return canModify(ident)
+        || SemanticModelDraftAccess.INSTANCE.canViewDraft(
+            PrincipalUtils.getCurrentPrincipal(), ident);
   }
 
   private static boolean canModify(NameIdentifier ident) {

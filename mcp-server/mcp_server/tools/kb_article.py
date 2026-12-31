@@ -21,6 +21,7 @@ from mcp_server.client.kb_article_operation import (
     ArticleAsset,
     KBArticleOperation,
 )
+from mcp_server.tools.annotations import READ_ONLY
 
 
 def _articles(ctx: Context) -> KBArticleOperation:
@@ -33,11 +34,7 @@ def load_kb_article_tools(mcp: FastMCP):
     """Register the read-only Knowledge Base Article tools."""
     tool = mcp.tool(
         tags={"kb_article"},
-        annotations={
-            "readOnlyHint": True,
-            "destructiveHint": False,
-            "idempotentHint": True,
-        },
+        annotations=READ_ONLY,
     )
 
     @tool

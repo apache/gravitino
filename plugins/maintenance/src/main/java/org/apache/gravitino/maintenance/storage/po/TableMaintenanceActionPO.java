@@ -41,6 +41,7 @@ public class TableMaintenanceActionPO {
   private Long jobId;
   private Long tableId;
   private Long policyId;
+  private String policyType;
   private Long beforeMetricsId;
   private Long afterMetricsId;
   private Long createdAt;

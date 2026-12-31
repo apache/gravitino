@@ -32,34 +32,266 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import io.trino.spi.QueryId;
 import io.trino.spi.TrinoException;
 import io.trino.spi.connector.ConnectorContext;
+import io.trino.spi.security.ConnectorIdentity;
+import io.trino.spi.security.Identity;
+import io.trino.spi.security.SystemSecurityContext;
+import java.io.IOException;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.apache.gravitino.Audit;
 import org.apache.gravitino.Catalog;
+import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.client.GravitinoMetalake;
 import org.apache.gravitino.credential.Credential;
 import org.apache.gravitino.credential.JdbcCredential;
 import org.apache.gravitino.credential.SupportsCredentials;
+import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.RESTException;
 import org.apache.gravitino.secret.SupportsSecrets;
 import org.apache.gravitino.trino.connector.GravitinoConfig;
 import org.apache.gravitino.trino.connector.GravitinoErrorCode;
 import org.apache.gravitino.trino.connector.metadata.GravitinoCatalog;
+import org.apache.gravitino.trino.connector.security.GravitinoAuthProvider;
+import org.apache.gravitino.trino.connector.security.GravitinoSystemAccessControl;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 public class TestCatalogConnectorManager {
+
+  @Test
+  void testDisabledCatalogIsSkippedUntilEnabled() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    Catalog catalog = mockCatalog("memory", "memory", Catalog.Type.RELATIONAL);
+    when(catalog.properties()).thenReturn(Map.of(Catalog.PROPERTY_IN_USE, "false"));
+    fixture.withCatalogs(catalog);
+    CatalogConnectorManager manager = fixture.createManager(Map.of());
+    manager.loadMetalakeSync();
+    verify(fixture.catalogRegister, never()).registerCatalog(any(), any());
+    assertEquals(CatalogRegistrationState.Status.SKIPPED, singleState(manager).getStatus());
+    assertTrue(singleState(manager).getLastError().contains("not in use"));
+
+    when(catalog.properties()).thenReturn(Map.of(Catalog.PROPERTY_IN_USE, "true"));
+    manager.loadMetalakeSync();
+    verify(fixture.catalogRegister).registerCatalog(eq("memory"), any());
+    assertEquals(CatalogRegistrationState.Status.REGISTERED, singleState(manager).getStatus());
+  }
+
+  @Test
+  void testDisableAndReenableRegisteredCatalog() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    Catalog catalog = mockCatalog("memory", "memory", Catalog.Type.RELATIONAL);
+    fixture.withCatalogs(catalog);
+    CatalogConnectorManager manager = fixture.createManager(Map.of());
+    manager.loadMetalakeSync();
+    CatalogConnectorContext context =
+        manager.createCatalogConnectorContext(
+            "memory", createConnectorConfig(catalogConfigJson("test", "memory")), mockContext());
+    when(context.getMetalake()).thenReturn(fixture.metalake);
+    when(context.getCatalog())
+        .thenReturn(new GravitinoCatalog("test", "memory", "memory", Map.of(), 0L));
+
+    when(catalog.properties()).thenReturn(Map.of(Catalog.PROPERTY_IN_USE, "false"));
+    manager.loadMetalakeSync();
+    verify(fixture.catalogRegister).unregisterCatalog("memory");
+    assertFalse(manager.catalogConnectorExist("memory"));
+    assertEquals(CatalogRegistrationState.Status.SKIPPED, singleState(manager).getStatus());
+
+    // Older catalogs have no in-use property and must remain usable after re-enabling.
+    when(catalog.properties()).thenReturn(Map.of());
+    manager.loadMetalakeSync();
+    verify(fixture.catalogRegister, times(2)).registerCatalog(eq("memory"), any());
+    assertEquals(CatalogRegistrationState.Status.REGISTERED, singleState(manager).getStatus());
+  }
+
+  @Test
+  void testDisabledCatalogUnregisterFailureIsRetried() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    Catalog catalog = mockCatalog("memory", "memory", Catalog.Type.RELATIONAL);
+    fixture.withCatalogs(catalog);
+    CatalogConnectorManager manager = fixture.createManager(Map.of());
+    manager.loadMetalakeSync();
+    CatalogConnectorContext context =
+        manager.createCatalogConnectorContext(
+            "memory", createConnectorConfig(catalogConfigJson("test", "memory")), mockContext());
+    when(context.getMetalake()).thenReturn(fixture.metalake);
+    when(context.getCatalog())
+        .thenReturn(new GravitinoCatalog("test", "memory", "memory", Map.of(), 0L));
+    when(catalog.properties()).thenReturn(Map.of(Catalog.PROPERTY_IN_USE, "false"));
+    doThrow(new IllegalStateException("temporary failure"))
+        .when(fixture.catalogRegister)
+        .unregisterCatalog("memory");
+    manager.loadMetalakeSync();
+    assertTrue(manager.catalogConnectorExist("memory"));
+    assertEquals(CatalogRegistrationState.Status.FAILED, singleState(manager).getStatus());
+    assertTrue(singleState(manager).getLastError().contains("not in use"));
+
+    Mockito.doNothing().when(fixture.catalogRegister).unregisterCatalog("memory");
+    manager.loadMetalakeSync();
+    verify(fixture.catalogRegister, times(2)).unregisterCatalog("memory");
+    assertFalse(manager.catalogConnectorExist("memory"));
+    assertEquals(CatalogRegistrationState.Status.SKIPPED, singleState(manager).getStatus());
+  }
+
+  @Test
+  void testFailedConnectorRetainsCatalogIdentity() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    Catalog catalog = mockCatalog("memory", "memory", Catalog.Type.RELATIONAL);
+    fixture.withCatalogs(catalog);
+    CatalogConnectorManager manager = fixture.createManager(Map.of());
+    when(fixture.catalogFactory.createCatalogConnectorContextBuilder(any()))
+        .thenThrow(new IllegalStateException("backend unavailable"));
+    assertThrows(
+        TrinoException.class,
+        () ->
+            manager.createCatalogConnectorContext(
+                "memory",
+                createConnectorConfig(catalogConfigJson("test", "memory")),
+                mockContext()));
+    assertEquals(
+        Map.of("memory", NameIdentifier.of("test", "memory")), manager.getCatalogIdentifiers());
+    assertFalse(manager.catalogConnectorExist("memory"));
+  }
+
+  @Test
+  void testDeletedFailedCatalogReleasesNameForNativeCatalog() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    fixture.withCatalogs(mockCatalog("memory", "memory", Catalog.Type.RELATIONAL));
+    CatalogConnectorManager manager = fixture.createManager(Map.of());
+    when(fixture.catalogFactory.createCatalogConnectorContextBuilder(any()))
+        .thenThrow(new IllegalStateException("backend unavailable"));
+    assertThrows(
+        TrinoException.class,
+        () ->
+            manager.createCatalogConnectorContext(
+                "memory",
+                createConnectorConfig(catalogConfigJson("test", "memory")),
+                mockContext()));
+    assertTrue(manager.getCatalogIdentifiers().containsKey("memory"));
+    fixture.withCatalogs();
+    manager.loadMetalakeSync();
+    assertFalse(manager.getCatalogIdentifiers().containsKey("memory"));
+  }
+
+  @Test
+  void testDeletedCatalogKeepsFailedStartupRegistrationHidden() throws Exception {
+    assertFailedStartupOwnership(false);
+  }
+
+  @Test
+  void testPrunedMetalakeKeepsFailedStartupRegistrationHidden() throws Exception {
+    assertFailedStartupOwnership(true);
+  }
+
+  private void assertFailedStartupOwnership(boolean removeMetalake) throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    fixture.withCatalogs(mockCatalog("memory", "memory", Catalog.Type.RELATIONAL));
+    CatalogConnectorManager manager =
+        fixture.createManager(Map.of("gravitino.use-single-metalake", "false"));
+    when(fixture.catalogFactory.createCatalogConnectorContextBuilder(any()))
+        .thenThrow(new IllegalStateException("backend unavailable"));
+    assertThrows(
+        TrinoException.class,
+        () ->
+            manager.createCatalogConnectorContext(
+                "memory",
+                createConnectorConfig(catalogConfigJson("test", "memory")),
+                mockContext()));
+    assertFalse(manager.catalogConnectorExist("memory"));
+    if (removeMetalake) {
+      Mockito.doReturn(new GravitinoMetalake[0]).when(fixture.client).listMetalakes();
+    } else {
+      fixture.withCatalogs();
+    }
+    when(fixture.catalogRegister.isPersistedGravitinoCatalog("memory"))
+        .thenReturn(true)
+        .thenThrow(new IOException("catalog store unavailable"))
+        .thenReturn(false);
+    fixture.userClient = mock(GravitinoAdminClient.class);
+    when(fixture.userClient.loadMetalake("test")).thenThrow(new ForbiddenException("denied"));
+    var access = new GravitinoSystemAccessControl(() -> manager);
+    var context =
+        new SystemSecurityContext(Identity.ofUser("alice"), new QueryId("test"), Instant.now());
+    Set<String> catalogs = Set.of("memory", "system");
+
+    manager.loadMetalakeSync();
+    assertEquals(Set.of("system"), access.filterCatalogs(context, catalogs));
+    manager.loadMetalakeSync();
+    assertEquals(Set.of("system"), access.filterCatalogs(context, catalogs));
+    manager.loadMetalakeSync();
+    assertEquals(catalogs, access.filterCatalogs(context, catalogs));
+    verify(fixture.catalogRegister, never()).unregisterCatalog(any());
+  }
+
+  @Test
+  void testUserCatalogListingRefreshesPrivilegesAndClosesClients() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    CatalogConnectorManager manager =
+        fixture.createManager(
+            Map.of(
+                GravitinoAuthProvider.AUTH_TYPE_KEY, "simple",
+                GravitinoAuthProvider.FORWARD_SESSION_USER_KEY, "true"));
+    ConnectorIdentity alice = ConnectorIdentity.ofUser("alice");
+    GravitinoAdminClient userClient = mock(GravitinoAdminClient.class);
+    GravitinoMetalake userMetalake = mock(GravitinoMetalake.class);
+    when(userClient.loadMetalake("test")).thenReturn(userMetalake);
+    when(userClient.loadMetalake("private")).thenThrow(new ForbiddenException("denied"));
+    when(userMetalake.listCatalogs()).thenReturn(new String[] {"allowed"}, new String[0]);
+    fixture.userClient = userClient;
+    assertEquals(
+        Map.of("test", Set.of("allowed"), "private", Set.of()),
+        manager.listCatalogsForUser(alice, Set.of("test", "private")));
+    assertEquals(Map.of("test", Set.of()), manager.listCatalogsForUser(alice, Set.of("test")));
+    verify(userClient, times(2)).close();
+    verify(userMetalake, times(2)).listCatalogs();
+    verify(fixture.metalake, never()).listCatalogs();
+  }
+
+  @Test
+  void testUserCatalogListingFailureClosesClientAndPropagates() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    CatalogConnectorManager manager =
+        fixture.createManager(
+            Map.of(
+                GravitinoAuthProvider.AUTH_TYPE_KEY, "simple",
+                GravitinoAuthProvider.FORWARD_SESSION_USER_KEY, "true"));
+    ConnectorIdentity alice = ConnectorIdentity.ofUser("alice");
+    GravitinoAdminClient userClient = mock(GravitinoAdminClient.class);
+    when(userClient.loadMetalake("test")).thenThrow(new RESTException("server unavailable"));
+    fixture.userClient = userClient;
+    assertThrows(TrinoException.class, () -> manager.listCatalogsForUser(alice, Set.of("test")));
+    verify(userClient).close();
+    verify(fixture.metalake, never()).listCatalogs();
+  }
+
+  @Test
+  void testMissingOAuthTokenDoesNotUseServiceIdentity() throws Exception {
+    LoadFixture fixture = new LoadFixture();
+    CatalogConnectorManager manager =
+        fixture.createManager(
+            Map.of(
+                GravitinoAuthProvider.AUTH_TYPE_KEY, "oauth2",
+                GravitinoAuthProvider.FORWARD_SESSION_USER_KEY, "true"));
+    fixture.userClient = mock(GravitinoAdminClient.class);
+    assertEquals(
+        Map.of("test", Set.of()),
+        manager.listCatalogsForUser(ConnectorIdentity.ofUser("alice"), Set.of("test")));
+    verifyNoInteractions(fixture.userClient);
+    verify(fixture.metalake, never()).listCatalogs();
+  }
 
   @Test
   public void testSingleMetalakeCatalogNaming() throws Exception {
@@ -1682,6 +1914,7 @@ public class TestCatalogConnectorManager {
     private final GravitinoMetalake metalake = mock(GravitinoMetalake.class);
     private final CatalogConnectorFactory catalogFactory = mock(CatalogConnectorFactory.class);
     private boolean metalakeConfigured = true;
+    private GravitinoAdminClient userClient;
 
     LoadFixture() throws Exception {
       when(catalogRegister.isTrinoReachable()).thenReturn(true);
@@ -1718,7 +1951,12 @@ public class TestCatalogConnectorManager {
         Map<String, String> extraConfig,
         CatalogConnectorManager.TrinoCatalogNameHandler nameHandler) {
       CatalogConnectorManager manager =
-          new CatalogConnectorManager(catalogRegister, catalogFactory, nameHandler);
+          new CatalogConnectorManager(catalogRegister, catalogFactory, nameHandler) {
+            @Override
+            protected GravitinoAdminClient createUserClient(ConnectorIdentity identity) {
+              return userClient == null ? super.createUserClient(identity) : userClient;
+            }
+          };
       manager.config(config(extraConfig), client);
       return manager;
     }

@@ -255,8 +255,11 @@ class TestOwnerAssignmentWrites extends TestJDBCBackend {
 
   @TestTemplate
   void testRetiredOwnerRowsAlwaysGetANewerDeletedAt() throws Exception {
-    // PostgreSQL's transaction-start clock is what lets retired rows repeat a deleted_at.
-    Assumptions.assumeTrue("postgresql".equalsIgnoreCase(backendType));
+    // A transaction-start or millisecond-resolution clock lets retired rows repeat a
+    // deleted_at on PostgreSQL and H2.
+    // MySQL cannot read the table it updates in a subquery, so it is not covered yet.
+    Assumptions.assumeTrue(
+        "postgresql".equalsIgnoreCase(backendType) || "h2".equalsIgnoreCase(backendType));
     createAndInsertMakeLake(METALAKE);
     CatalogEntity owned = createAndInsertCatalog(METALAKE, "owned");
     NameIdentifier first = insertPrincipal(false, "first");

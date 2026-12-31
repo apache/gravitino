@@ -45,6 +45,7 @@ import io.trino.spi.connector.TableProcedureMetadata;
 import io.trino.spi.procedure.Procedure;
 import io.trino.spi.session.PropertyMetadata;
 import io.trino.spi.transaction.IsolationLevel;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -52,7 +53,6 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.NameIdentifier;
@@ -471,7 +471,7 @@ public class GravitinoConnector implements Connector {
 
     return CacheBuilder.newBuilder()
         .maximumSize(maxSize)
-        .expireAfterAccess(expireAfterAccessSeconds, TimeUnit.SECONDS)
+        .expireAfterAccess(Duration.ofSeconds(expireAfterAccessSeconds))
         .removalListener(
             (RemovalNotification<String, UserSession> notification) -> {
               UserSession session = notification.getValue();

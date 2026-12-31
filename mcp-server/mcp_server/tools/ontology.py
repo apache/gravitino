@@ -21,7 +21,8 @@
 from __future__ import annotations
 
 from fastmcp import Context, FastMCP
-from mcp.types import ToolAnnotations
+
+from mcp_server.tools.annotations import ADDITIVE, DESTRUCTIVE, READ_ONLY
 
 
 def load_ontology_tools(mcp: FastMCP):
@@ -29,9 +30,7 @@ def load_ontology_tools(mcp: FastMCP):
 
     @mcp.tool(
         tags={"ontology"},
-        annotations=ToolAnnotations(
-            readOnlyHint=True, destructiveHint=False, idempotentHint=True
-        ),
+        annotations=READ_ONLY,
     )
     async def list_ontologies(ctx: Context) -> str:
         """List visible ontology names."""
@@ -40,9 +39,7 @@ def load_ontology_tools(mcp: FastMCP):
 
     @mcp.tool(
         tags={"ontology"},
-        annotations=ToolAnnotations(
-            readOnlyHint=True, destructiveHint=False, idempotentHint=True
-        ),
+        annotations=READ_ONLY,
     )
     async def load_ontology(ctx: Context, name: str) -> str:
         """Load an ontology and its definition."""
@@ -51,9 +48,7 @@ def load_ontology_tools(mcp: FastMCP):
 
     @mcp.tool(
         tags={"ontology"},
-        annotations=ToolAnnotations(
-            readOnlyHint=False, destructiveHint=False, idempotentHint=False
-        ),
+        annotations=ADDITIVE,
     )
     async def create_ontology(
         ctx: Context,
@@ -70,9 +65,7 @@ def load_ontology_tools(mcp: FastMCP):
 
     @mcp.tool(
         tags={"ontology"},
-        annotations=ToolAnnotations(
-            readOnlyHint=False, destructiveHint=True, idempotentHint=False
-        ),
+        annotations=DESTRUCTIVE,
     )
     async def alter_ontology(
         ctx: Context, name: str, updates: list[dict]
@@ -85,9 +78,7 @@ def load_ontology_tools(mcp: FastMCP):
 
     @mcp.tool(
         tags={"ontology"},
-        annotations=ToolAnnotations(
-            readOnlyHint=False, destructiveHint=True, idempotentHint=False
-        ),
+        annotations=DESTRUCTIVE,
     )
     async def drop_ontology(ctx: Context, name: str) -> str:
         """Drop an ontology that has no live mappings."""
@@ -96,9 +87,7 @@ def load_ontology_tools(mcp: FastMCP):
 
     @mcp.tool(
         tags={"ontology"},
-        annotations=ToolAnnotations(
-            readOnlyHint=True, destructiveHint=False, idempotentHint=True
-        ),
+        annotations=READ_ONLY,
     )
     async def list_ontology_mappings(
         ctx: Context,
@@ -114,9 +103,7 @@ def load_ontology_tools(mcp: FastMCP):
 
     @mcp.tool(
         tags={"ontology"},
-        annotations=ToolAnnotations(
-            readOnlyHint=True, destructiveHint=False, idempotentHint=True
-        ),
+        annotations=READ_ONLY,
     )
     async def load_ontology_mapping(
         ctx: Context,
@@ -133,9 +120,7 @@ def load_ontology_tools(mcp: FastMCP):
 
     @mcp.tool(
         tags={"ontology"},
-        annotations=ToolAnnotations(
-            readOnlyHint=False, destructiveHint=False, idempotentHint=False
-        ),
+        annotations=ADDITIVE,
     )
     # pylint: disable=too-many-positional-arguments
     async def create_ontology_mapping(
@@ -164,9 +149,7 @@ def load_ontology_tools(mcp: FastMCP):
 
     @mcp.tool(
         tags={"ontology"},
-        annotations=ToolAnnotations(
-            readOnlyHint=False, destructiveHint=True, idempotentHint=False
-        ),
+        annotations=DESTRUCTIVE,
     )
     # pylint: disable=too-many-positional-arguments
     async def alter_ontology_mapping(
@@ -185,9 +168,7 @@ def load_ontology_tools(mcp: FastMCP):
 
     @mcp.tool(
         tags={"ontology"},
-        annotations=ToolAnnotations(
-            readOnlyHint=False, destructiveHint=True, idempotentHint=False
-        ),
+        annotations=DESTRUCTIVE,
     )
     async def drop_ontology_mapping(
         ctx: Context,
@@ -204,9 +185,7 @@ def load_ontology_tools(mcp: FastMCP):
 
     @mcp.tool(
         tags={"ontology"},
-        annotations=ToolAnnotations(
-            readOnlyHint=True, destructiveHint=False, idempotentHint=True
-        ),
+        annotations=READ_ONLY,
     )
     async def list_mappings_by_ontology(ctx: Context, name: str) -> str:
         """List mappings of an ontology whose semantic models the caller can load."""

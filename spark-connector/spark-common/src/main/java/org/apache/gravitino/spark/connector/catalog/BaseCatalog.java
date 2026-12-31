@@ -52,6 +52,7 @@ import org.apache.gravitino.function.FunctionImpl;
 import org.apache.gravitino.function.JavaImpl;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.View;
+import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.spark.connector.ConnectorConstants;
 import org.apache.gravitino.spark.connector.PropertiesConverter;
 import org.apache.gravitino.spark.connector.SparkTableChangeConverter;
@@ -72,6 +73,7 @@ import org.apache.spark.sql.connector.catalog.NamespaceChange.SetProperty;
 import org.apache.spark.sql.connector.catalog.SupportsNamespaces;
 import org.apache.spark.sql.connector.catalog.Table;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
+import org.apache.spark.sql.connector.catalog.TableCatalogCapability;
 import org.apache.spark.sql.connector.catalog.TableChange;
 import org.apache.spark.sql.connector.catalog.TableWritePrivilege;
 import org.apache.spark.sql.connector.catalog.functions.UnboundFunction;
@@ -314,10 +316,12 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
     Map<String, String> gravitinoProperties =
         propertiesConverter.toGravitinoTableProperties(sparkProperties);
     SparkTypeConverter columnTypeConverter = getSparkTypeConverter(gravitinoProperties);
-    org.apache.gravitino.rel.Column[] gravitinoColumns =
+    boolean supportsDefaults =
+        capabilities().contains(TableCatalogCapability.SUPPORT_COLUMN_DEFAULT_VALUE);
+    Column[] gravitinoColumns =
         Arrays.stream(schema.fields())
-            .map(structField -> createGravitinoColumn(structField, columnTypeConverter))
-            .toArray(org.apache.gravitino.rel.Column[]::new);
+            .map(field -> createGravitinoColumn(field, columnTypeConverter, supportsDefaults))
+            .toArray(Column[]::new);
 
     DistributionAndSortOrdersInfo distributionAndSortOrdersInfo =
         sparkTransformConverter.toGravitinoDistributionAndSortOrders(transforms);
@@ -830,15 +834,23 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
    */
   protected static org.apache.gravitino.rel.Column createGravitinoColumn(
       StructField structField, SparkTypeConverter typeConverter) {
-    return org.apache.gravitino.rel.Column.of(
+    return createGravitinoColumn(structField, typeConverter, false);
+  }
+
+  private static Column createGravitinoColumn(
+      StructField structField, SparkTypeConverter typeConverter, boolean supportsDefaults) {
+    Type type = typeConverter.toGravitinoType(structField.dataType());
+    return Column.of(
         structField.name(),
-        typeConverter.toGravitinoType(structField.dataType()),
+        type,
         structField.getComment().isEmpty() ? null : structField.getComment().get(),
         structField.nullable(),
         // Spark doesn't support autoIncrement
         false,
-        // todo: support default value
-        org.apache.gravitino.rel.Column.DEFAULT_VALUE_NOT_SET);
+        supportsDefaults && structField.getCurrentDefaultValue().isDefined()
+            ? SparkTableChangeConverter.convertColumnDefault(
+                structField.getCurrentDefaultValue().get(), structField.name(), type)
+            : Column.DEFAULT_VALUE_NOT_SET);
   }
 
   private void validateNamespace(String[] namespace) {

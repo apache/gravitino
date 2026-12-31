@@ -142,6 +142,20 @@ public class IcebergCleanupJobBaseSQLProvider {
 
   /**
    * @param id job id
+   * @param heartbeat the caller's last heartbeat
+   * @param now state-change timestamp
+   * @return the statement to release an owned job without consuming a retry
+   */
+  public String releaseJob(
+      @Param("id") long id, @Param("heartbeat") long heartbeat, @Param("now") long now) {
+    return "UPDATE "
+        + TABLE_NAME
+        + " SET state = 'PENDING', heartbeat_at = 0, updated_at = #{now}"
+        + " WHERE id = #{id} AND state = 'RUNNING' AND heartbeat_at = #{heartbeat}";
+  }
+
+  /**
+   * @param id job id
    * @param lastHeartbeat previous heartbeat value the caller wrote (compare-and-swap key)
    * @param now new heartbeat value
    * @return the heartbeat UPDATE statement

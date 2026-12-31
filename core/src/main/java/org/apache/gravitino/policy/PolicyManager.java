@@ -28,9 +28,11 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.apache.gravitino.Audit;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
@@ -41,13 +43,18 @@ import org.apache.gravitino.RelationEdgeTarget;
 import org.apache.gravitino.RelationUpdate;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
+import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.exceptions.PolicyAlreadyExistsException;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
+import org.apache.gravitino.policy.sql.InputReference;
+import org.apache.gravitino.policy.sql.PolicyAttributeAllowlists;
 import org.apache.gravitino.policy.sql.RestrictedSqlExpressionParserFacade;
+import org.apache.gravitino.policy.sql.SqlDefinition;
+import org.apache.gravitino.policy.sql.SqlExpression;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.utils.MetadataObjectUtil;
 import org.apache.gravitino.utils.NameIdentifierUtil;
@@ -63,8 +70,19 @@ public class PolicyManager implements PolicyDispatcher {
   private final IdGenerator idGenerator;
   private final EntityStore entityStore;
   private final ObjectPolicyResolver objectPolicyResolver;
+  private final PolicyAttributeAllowlists attributeAllowlists;
 
+  /** Creates a policy manager without configured attributes. */
   public PolicyManager(IdGenerator idGenerator, EntityStore entityStore) {
+    this(idGenerator, entityStore, PolicyAttributeAllowlists.EMPTY);
+  }
+
+  /** Creates a policy manager with the configured read-restriction attribute allowlists. */
+  public PolicyManager(
+      IdGenerator idGenerator,
+      EntityStore entityStore,
+      PolicyAttributeAllowlists attributeAllowlists) {
+    this.attributeAllowlists = attributeAllowlists;
     if (!(entityStore instanceof SupportsRelationOperations)) {
       String errorMsg =
           "PolicyManager cannot run with entity store that does not support policy operations, "
@@ -177,6 +195,7 @@ public class PolicyManager implements PolicyDispatcher {
     NameIdentifier metalakeIdent = NameIdentifierUtil.ofMetalake(metalake);
     checkMetalake(metalakeIdent, entityStore);
     content.validate();
+    validateNoMaskedOptionPlaceholders(content);
     validateReadRestrictionContent(type, content);
 
     PolicyEntity policyEntity =
@@ -286,6 +305,7 @@ public class PolicyManager implements PolicyDispatcher {
   @Override
   public PolicyEntity[] listPolicyInfosForMetadataObject(
       String metalake, MetadataObject metadataObject) {
+    MetadataObjectUtil.checkTagLookupTarget(metadataObject);
     MetadataObjectUtil.checkMetadataObject(metalake, metadataObject);
     checkMetalake(NameIdentifier.of(metalake), entityStore);
 
@@ -296,9 +316,11 @@ public class PolicyManager implements PolicyDispatcher {
   @Override
   public Map<MetadataObject, PolicyEntity[]> listPolicyInfosForMetadataObjects(
       String metalake, List<MetadataObject> metadataObjects) {
+    Preconditions.checkArgument(metadataObjects != null, "Metadata objects cannot be null");
     if (metadataObjects.isEmpty()) {
       return new LinkedHashMap<>();
     }
+    metadataObjects.forEach(MetadataObjectUtil::checkTagLookupTarget);
     checkMetalake(NameIdentifier.of(metalake), entityStore);
     return objectPolicyResolver.resolve(metalake, metadataObjects);
   }
@@ -413,6 +435,7 @@ public class PolicyManager implements PolicyDispatcher {
     // Rename/comment must not re-validate legacy stored content that would fail new checks.
     if (contentUpdated) {
       newContent.validate();
+      validateNoMaskedOptionPlaceholders(newContent);
     }
 
     PolicyEntity.Builder builder = newPolicyBuilder(policyEntity);
@@ -423,15 +446,41 @@ public class PolicyManager implements PolicyDispatcher {
     return contentUpdated ? builder.build() : builder.buildSkippingContentValidation();
   }
 
-  private static void validateReadRestrictionContent(
+  private static void validateNoMaskedOptionPlaceholders(PolicyContent content) {
+    if (!(content instanceof ExecutablePolicyContent)) {
+      return;
+    }
+    PolicyExecutionSpec spec = ((ExecutablePolicyContent) content).executionSpec();
+    HiddenPropertyMaskUtils.validateNoMaskedPlaceholders(spec.jobOptions());
+    HiddenPropertyMaskUtils.validateNoMaskedPlaceholders(spec.updaterOptions());
+  }
+
+  private void validateReadRestrictionContent(
       Policy.BuiltInType policyType, PolicyContent content) {
     if (policyType == Policy.BuiltInType.ROW_FILTER && content instanceof RowFilterContent) {
-      RestrictedSqlExpressionParserFacade.validateRowFilter(
-          ((RowFilterContent) content).expression());
+      SqlDefinition definition =
+          RestrictedSqlExpressionParserFacade.parseRowFilter(
+              ((RowFilterContent) content).expression());
+      attributeAllowlists.validate(definition.body());
+      Set<String> referenced = new HashSet<>();
+      collectInputReferences(definition.body(), referenced);
+      for (String parameter : definition.parameters().keySet()) {
+        Preconditions.checkArgument(
+            referenced.contains(parameter), "Unused row-filter parameter: %s", parameter);
+      }
     } else if (policyType == Policy.BuiltInType.COLUMN_MASK
         && content instanceof ColumnMaskContent) {
-      RestrictedSqlExpressionParserFacade.validateColumnMask(
-          ((ColumnMaskContent) content).expression());
+      attributeAllowlists.validate(
+          RestrictedSqlExpressionParserFacade.parseColumnMask(
+                  ((ColumnMaskContent) content).expression())
+              .body());
     }
+  }
+
+  private static void collectInputReferences(SqlExpression expression, Set<String> referenced) {
+    if (expression instanceof InputReference) {
+      referenced.add(((InputReference) expression).name());
+    }
+    expression.children().forEach(child -> collectInputReferences(child, referenced));
   }
 }

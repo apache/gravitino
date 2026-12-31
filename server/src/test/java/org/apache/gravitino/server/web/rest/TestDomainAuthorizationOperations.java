@@ -475,7 +475,12 @@ public class TestDomainAuthorizationOperations extends BaseOperationsTest {
   @Test
   void backingTagRequiresTagOwnershipAndRemovalOnlyNeedsManagement() {
     allows.add("Finance:MANAGE_DOMAIN");
-    expect("PUT", BASE + "/Trading/backingTag", "{\"backingTag\":{\"name\":\"tag\"}}", 403);
+    expectForbidden(
+        "PUT",
+        BASE + "/Trading/backingTag",
+        "{\"backingTag\":{\"name\":\"tag\"}}",
+        "Failed to execute domain operation [ALTER] on [Trading] under metalake [lake], reason"
+            + " [Using tag tag as a backing tag requires ownership of the tag or metalake lake]");
     expect("PUT", BASE + "/Trading/backingTag", "{\"backingTag\":null}", 200);
   }
 
@@ -484,13 +489,26 @@ public class TestDomainAuthorizationOperations extends BaseOperationsTest {
     String topLevel = "{\"name\":\"New\",\"backingTag\":{\"name\":\"tag\",\"create\":true}}";
     String subdomain =
         "{\"name\":\"New\",\"parent\":\"Finance\",\"backingTag\":{\"name\":\"tag\",\"create\":true}}";
-    expect("POST", BASE, topLevel, 403);
+    String refused = "Failed to execute domain operation [CREATE] on [New] under metalake [lake]";
+    expectForbidden(
+        "POST",
+        BASE,
+        topLevel,
+        refused + ", reason [Creating a domain requires MANAGE_DOMAIN on metalake lake]");
     allows.add("lake:MANAGE_DOMAIN");
-    expect("POST", BASE, topLevel, 403);
+    expectForbidden(
+        "POST",
+        BASE,
+        topLevel,
+        refused + ", reason [Creating backing tag tag requires CREATE_TAG on metalake lake]");
     allows.add("lake:CREATE_TAG");
     expect("POST", BASE, topLevel, 200);
     denies.add("Finance:MANAGE_DOMAIN");
-    expect("POST", BASE, subdomain, 403);
+    expectForbidden(
+        "POST",
+        BASE,
+        subdomain,
+        refused + ", reason [Managing domain Finance requires MANAGE_DOMAIN or ownership]");
     denies.clear();
     expect("POST", BASE, subdomain, 200);
   }
@@ -719,6 +737,19 @@ public class TestDomainAuthorizationOperations extends BaseOperationsTest {
                     : status == 409 ? "DomainAlreadyExistsException" : "ForbiddenException",
             response.readEntity(ErrorResponse.class).getType());
       }
+    }
+  }
+
+  private void expectForbidden(String method, String path, String body, String message) {
+    try (Response response =
+        target(path)
+            .property(HttpUrlConnectorProvider.SET_METHOD_WORKAROUND, true)
+            .request()
+            .method(method, Entity.entity(body, MediaType.APPLICATION_JSON_TYPE))) {
+      assertEquals(403, response.getStatus());
+      ErrorResponse error = response.readEntity(ErrorResponse.class);
+      assertEquals("ForbiddenException", error.getType());
+      assertEquals(message, error.getMessage());
     }
   }
 

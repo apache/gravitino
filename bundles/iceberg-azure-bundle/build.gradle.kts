@@ -33,12 +33,20 @@ dependencies {
   implementation(libs.iceberg.azure.bundle)
   // Include Gravitino Azure credential providers (AzureAccountKeyProvider, etc.) for credential vending
   implementation(project(":bundles:azure"))
+  testImplementation(libs.junit.jupiter.api)
+  testImplementation(libs.slf4j.api)
+  testRuntimeOnly(libs.junit.jupiter.engine)
 }
 
 tasks.withType(ShadowJar::class.java) {
   isZip64 = true
+  includeEmptyDirs = false
   configurations = listOf(project.configurations.runtimeClasspath.get())
   archiveClassifier.set("")
+  // Exclude multi-release classes (the Azure bundle has Java 11, 17 and 21 classes there, and Java
+  // 21 classes fail shadow's ASM reader). The manifest of the shaded jar does not set
+  // Multi-Release: true, so nothing under META-INF/versions/ is ever loaded.
+  exclude("META-INF/versions/**")
 
   dependencies {
     exclude(dependency("org.slf4j:slf4j-api"))
@@ -55,4 +63,10 @@ tasks.withType(ShadowJar::class.java) {
 tasks.jar {
   dependsOn(tasks.named("shadowJar"))
   archiveClassifier.set("empty")
+}
+tasks.test {
+  val bundle = tasks.named<ShadowJar>("shadowJar")
+  dependsOn(bundle)
+  inputs.file(bundle.flatMap { it.archiveFile })
+  doFirst { systemProperty("shadowJarPath", bundle.get().archiveFile.get().asFile.absolutePath) }
 }

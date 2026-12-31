@@ -34,7 +34,7 @@ The versions that the job executor supports, and the ones it was tested with:
 |----------------------------------|---------------------------------------------------------|--------------------------------------------|
 | Apache Spark Kubernetes Operator | 0.9.x                                                   | 0.9.0, installed with the Helm chart 1.7.0 |
 | Spark                            | 3.5                                                     | 3.5.9 (`apache/spark:3.5.9-java17`)        |
-| Iceberg Spark runtime            | 1.11, which the built-in Iceberg jobs are built against | 1.11.0                                     |
+| Iceberg Spark runtime            | 1.12, which the built-in Iceberg jobs are built against | 1.11.0                                     |
 | Kubernetes                       | The versions that operator 0.9.x runs on                | 1.35.6 (OrbStack)                          |
 | Apache YuniKorn                  | Optional, see [YuniKorn](#yunikorn)                     | 1.10.0                                     |
 
@@ -121,7 +121,7 @@ the Iceberg Spark runtime to a Spark image without it:
 
 ```json
 {
-  "spark_conf": "{\"spark.jars\":\"https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/1.11.0/iceberg-spark-runtime-3.5_2.12-1.11.0.jar\"}"
+  "spark_conf": "{\"spark.jars\":\"https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/1.12.0/iceberg-spark-runtime-3.5_2.12-1.12.0.jar\"}"
 }
 ```
 
@@ -319,7 +319,7 @@ The image of the driver and the executors, `spark.image`, needs:
   job templates. It is the `auxlib/gravitino-jobs-<version>.jar` file of the Gravitino distribution,
   and must come from the same version as the Gravitino server.
 - The Iceberg Spark runtime for Spark 3.5 and Scala 2.12, to run the built-in Iceberg jobs. Iceberg
-  1.11 needs Java 17, so build the image from a Java 17 Spark image.
+  1.12 needs Java 17, so build the image from a Java 17 Spark image.
 
 For example:
 
@@ -327,8 +327,8 @@ For example:
 FROM apache/spark:3.5.9-java17
 USER root
 COPY gravitino-jobs-*.jar /opt/gravitino/jobs/gravitino-jobs.jar
-ADD --checksum=sha256:94b8e36fc329f0293d44ba9e01b784a56e9501affec1842d898144c51f6e486a https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/1.11.0/iceberg-spark-runtime-3.5_2.12-1.11.0.jar /opt/spark/jars/
-RUN chmod 644 /opt/gravitino/jobs/gravitino-jobs.jar /opt/spark/jars/iceberg-spark-runtime-3.5_2.12-1.11.0.jar
+ADD --checksum=sha256:8dd8c90e54ed1a20f2461309d047a255ee56382eb7c0a46162b27a4936fd86dc https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/1.12.0/iceberg-spark-runtime-3.5_2.12-1.12.0.jar /opt/spark/jars/
+RUN chmod 644 /opt/gravitino/jobs/gravitino-jobs.jar /opt/spark/jars/iceberg-spark-runtime-3.5_2.12-1.12.0.jar
 USER spark
 ```
 
@@ -342,7 +342,7 @@ server-level default, or through the `spark_conf` of a built-in Iceberg job, see
 For example:
 
 ```text
-gravitino.jobExecutor.k8s.spark.conf.spark.jars = https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/1.11.0/iceberg-spark-runtime-3.5_2.12-1.11.0.jar
+gravitino.jobExecutor.k8s.spark.conf.spark.jars = https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/1.12.0/iceberg-spark-runtime-3.5_2.12-1.12.0.jar
 ```
 
 ### Cluster Connection
@@ -677,8 +677,8 @@ cat > spark-image/Dockerfile <<'EOF'
 FROM apache/spark:3.5.9-java17
 USER root
 COPY gravitino-jobs-*.jar /opt/gravitino/jobs/gravitino-jobs.jar
-ADD --checksum=sha256:94b8e36fc329f0293d44ba9e01b784a56e9501affec1842d898144c51f6e486a https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/1.11.0/iceberg-spark-runtime-3.5_2.12-1.11.0.jar /opt/spark/jars/
-RUN chmod 644 /opt/gravitino/jobs/gravitino-jobs.jar /opt/spark/jars/iceberg-spark-runtime-3.5_2.12-1.11.0.jar
+ADD --checksum=sha256:8dd8c90e54ed1a20f2461309d047a255ee56382eb7c0a46162b27a4936fd86dc https://repo1.maven.org/maven2/org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/1.12.0/iceberg-spark-runtime-3.5_2.12-1.12.0.jar /opt/spark/jars/
+RUN chmod 644 /opt/gravitino/jobs/gravitino-jobs.jar /opt/spark/jars/iceberg-spark-runtime-3.5_2.12-1.12.0.jar
 USER spark
 EOF
 docker build -t gravitino-spark:3.5.9 spark-image

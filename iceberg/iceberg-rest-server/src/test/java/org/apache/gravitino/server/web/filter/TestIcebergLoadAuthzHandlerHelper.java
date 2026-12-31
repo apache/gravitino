@@ -60,7 +60,7 @@ public class TestIcebergLoadAuthzHandlerHelper {
 
   // Models the loadView probe Spark issues before falling back to loadTable: the primary
   // expression requires view ownership, while allowCheckExistence lets a table owner probe. The
-  // three branches of authorizeLoadEntity decide whether such a caller sees the entity, a 404, or
+  // three branches of authorizeEntity decide whether such a caller sees the entity, a 404, or
   // a 403.
   private static final String PRIMARY_EXPRESSION = "VIEW::OWNER";
   private static final String ALLOW_CHECK_EXISTENCE_EXPRESSION = "TABLE::OWNER";
@@ -130,13 +130,13 @@ public class TestIcebergLoadAuthzHandlerHelper {
           Entity.EntityType.TABLE, NameIdentifierUtil.ofTable(METALAKE, CATALOG, SCHEMA, NAME));
 
       BooleanSupplier existsSupplier = () -> exists;
-      IcebergLoadAuthzHandlerHelper.authorizeLoadEntity(
+      IcebergLoadAuthzHandlerHelper.authorizeEntity(
           nameIdentifierMap,
           PRIMARY_EXPRESSION,
           ALLOW_CHECK_EXISTENCE_EXPRESSION,
           existsSupplier,
           () -> new NoSuchViewException("View %s not found", NAME),
-          "view",
+          "load view",
           NameIdentifierUtil.ofView(METALAKE, CATALOG, SCHEMA, NAME));
     }
   }

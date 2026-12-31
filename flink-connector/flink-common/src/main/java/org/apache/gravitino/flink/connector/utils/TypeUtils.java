@@ -21,6 +21,7 @@ package org.apache.gravitino.flink.connector.utils;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.apache.flink.table.api.DataTypes;
 import org.apache.flink.table.api.ValidationException;
@@ -44,6 +45,8 @@ import org.slf4j.LoggerFactory;
 public class TypeUtils {
 
   private static final Logger LOG = LoggerFactory.getLogger(TypeUtils.class);
+  // MySQL-compatible catalogs retain BINARY(n) as an external type to preserve its DDL width.
+  private static final Pattern NATIVE_BINARY = Pattern.compile("(?i)binary\\([0-9]+\\)");
 
   // Flink supports time/timestamp precision from 0 to 9 (nanosecond precision).
   // @see
@@ -161,13 +164,15 @@ public class TypeUtils {
       case STRING:
         return DataTypes.STRING();
       case INTEGER:
-        return DataTypes.INT();
+        return ((Types.IntegerType) gravitinoType).signed() ? DataTypes.INT() : DataTypes.BIGINT();
       case LONG:
-        return DataTypes.BIGINT();
+        return ((Types.LongType) gravitinoType).signed()
+            ? DataTypes.BIGINT()
+            : DataTypes.DECIMAL(20, 0);
       case FLOAT:
         return DataTypes.FLOAT();
       case SHORT:
-        return DataTypes.SMALLINT();
+        return ((Types.ShortType) gravitinoType).signed() ? DataTypes.SMALLINT() : DataTypes.INT();
       case DECIMAL:
         Types.DecimalType decimalType = (Types.DecimalType) gravitinoType;
         return DataTypes.DECIMAL(decimalType.precision(), decimalType.scale());
@@ -183,7 +188,9 @@ public class TypeUtils {
       case BINARY:
         return DataTypes.BYTES();
       case BYTE:
-        return DataTypes.TINYINT();
+        return ((Types.ByteType) gravitinoType).signed()
+            ? DataTypes.TINYINT()
+            : DataTypes.SMALLINT();
       case BOOLEAN:
         return DataTypes.BOOLEAN();
       case DATE:
@@ -252,11 +259,15 @@ public class TypeUtils {
       case EXTERNAL:
         Types.ExternalType externalType = (Types.ExternalType) gravitinoType;
         String catalogString = externalType.catalogString();
-        // MULTISET is the only Flink type carried as an external type, written here by
-        // toGravitinoType and by the Paimon catalog. Every other catalog string is a type name of
-        // some other data source, and some of those parse as a Flink type by accident, a
-        // PostgreSQL numeric parses as DECIMAL(10, 0). Only a parsed MULTISET is therefore
-        // restored, and any other type is read as a string to keep the rest of the table usable.
+        // MySQL reports MEDIUMINT as an external type. Its unsigned range fits in a Flink INT.
+        if ("mediumint unsigned".equalsIgnoreCase(catalogString)) {
+          return DataTypes.INT();
+        }
+        if (NATIVE_BINARY.matcher(catalogString).matches()) {
+          return DataTypes.BYTES();
+        }
+        // Only restore MULTISET through the Flink parser. Other source types can parse as a
+        // different Flink type, e.g. PostgreSQL numeric becomes DECIMAL(10, 0).
         try {
           LogicalType parsedType =
               LogicalTypeParser.parse(catalogString, TypeUtils.class.getClassLoader());

@@ -293,11 +293,19 @@ Overview for Data Compliance Tags in the Web V2.
 
 Click **Create Tag** to open the create form. Fill in the required fields and submit to create a tag.
 
+Under **Values**, choose which values the tag accepts when it is assigned: **Any value**,
+**No value**, or **Only these values**. This choice cannot be changed after the tag is created. To let
+an object carry several values of the tag, add the property `multiValue` with the value `true`.
+
 ![tags-create](./assets/webui-v2/tags-create.png)
+
+#### Associate Tags
+
+Use **Associate Tag** in the **Tags** column of a list to tag a catalog, schema, table, column, fileset, topic, model, or semantic model. If the tag accepts values, choose or enter one as you assign it. Views and functions can only be tagged through the API. See [Working With Tags in the UI](./tags.md#working-with-tags-in-the-ui) for details.
 
 #### Tag Metadata Objects
 
-Click a tag to navigate to the **Metadata Objects** page, which lists all metadata objects associated with the selected tag.
+Click a tag to navigate to the **Metadata Objects** page, which lists the metadata objects the selected tag is attached to directly. Objects that only inherit the tag are not listed.
 
 ![tag-metadata-objects](./assets/webui-v2/tag-metadata-objects.png)
 
