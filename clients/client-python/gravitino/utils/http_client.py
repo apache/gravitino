@@ -22,6 +22,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
+<<<<<<< HEAD
 from typing import Tuple
 from http.client import IncompleteRead
 from urllib.request import Request, build_opener
@@ -29,6 +30,23 @@ from urllib.parse import urlencode, urlsplit
 
 from urllib.error import HTTPError
 import json as _json
+=======
+import json as _json
+import re
+from contextlib import nullcontext, suppress
+from dataclasses import dataclass
+from datetime import timezone
+from email.utils import parsedate_to_datetime
+from http.client import IncompleteRead, RemoteDisconnected
+from importlib import import_module
+from math import isfinite
+from random import uniform
+from threading import Lock
+from time import monotonic, sleep, time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+>>>>>>> a703c605a ([#16231] fix(client-python): Do not follow redirects in the non-pooled HTTP client (#16232))
 
 from gravitino.auth.auth_constants import AuthConstants
 from gravitino.auth.auth_data_provider import AuthDataProvider
@@ -43,6 +61,19 @@ from gravitino.exceptions.base import (
     UnknownError,
 )
 from gravitino.exceptions.handlers.error_handler import ErrorHandler
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    """Refuse redirects so credentials are never forwarded to another origin."""
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        # Returning None lets the default HTTP error handler raise HTTPError
+        # for the original request, without parsing the Location header
+        # first. Parsing it here could raise ValueError for a malformed
+        # target, leaking it and bypassing the HTTPError cleanup.
+        return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
 class Response:
@@ -134,13 +165,94 @@ class HTTPClient:
                 _headers[key] = value
         return _headers
 
+<<<<<<< HEAD
     def _make_request(self, opener, request, timeout=None) -> Tuple[bool, Response]:
         timeout = timeout or self.timeout
+=======
+    def _build_request(self, method, url, data, headers):
+        request = Request(url, data=data, headers=headers, method=method)
+        if self.auth_data_provider is not None:
+            request.add_header(
+                AuthConstants.HTTP_HEADER_AUTHORIZATION,
+                self.auth_data_provider.get_token_data().decode("utf-8"),
+            )
+        return request
+
+    def _make_request(
+        self, method, url, data, headers, timeout, attempts
+    ) -> tuple[bool, Response | ErrorResponse]:
+        if self._resources.pool is not None:
+            request = self._build_request(method, url, data, headers)
+            if self._resources.closed:
+                raise RuntimeError("HTTP client is closed")
+            return self._make_pooled_request(request, timeout)
+
+        deadline = None
+        if attempts > 1:
+            _check_retry_timeout(timeout)
+            deadline = monotonic() + (self._config.retry_timeout or timeout)
+
+        opener = build_opener(_NoRedirectHandler())
+        backoff = 0.1
+        result = None
+        while attempts:
+            if deadline is not None and monotonic() >= deadline:
+                break
+            # Provider errors are terminal, even when the token request timed out.
+            request = self._build_request(method, url, data, headers)
+            attempt_timeout = timeout
+            if deadline is not None:
+                attempt_timeout = min(timeout, deadline - monotonic())
+                if attempt_timeout <= 0:
+                    break
+
+            result = self._send(opener, request, attempt_timeout)
+            if isinstance(result, Response):
+                return True, result
+            attempts -= 1
+            if deadline is None or not attempts or not result.retryable:
+                break
+            delay = max(uniform(0, backoff), _retry_after_seconds(result.retry_after))
+            if delay >= deadline - monotonic():
+                break
+            sleep(delay)
+            backoff = min(2.0, backoff * 2)
+
+        if result is None:
+            raise TimeoutError("Retry budget expired before sending request")
+        if isinstance(result.error, ErrorResponse):
+            return False, result.error
+        raise result.error
+
+    def _send(self, opener, request, timeout) -> Response | _Failure:
+        """Perform one exchange, releasing the response before any backoff."""
+        host = request.host
+        response = None
+>>>>>>> a703c605a ([#16231] fix(client-python): Do not follow redirects in the non-pooled HTTP client (#16232))
         try:
             return (True, Response(opener.open(request, timeout=timeout)))
         except HTTPError as err:
             try:
+<<<<<<< HEAD
                 return (False, self._read_error_response(err, request))
+=======
+                if 300 <= err.code < 400:
+                    return _Failure(
+                        self._http_response_exception(
+                            err.code, request, "Redirects are disabled"
+                        )
+                    )
+                hint = (err.headers or {}).get("Retry-After")
+                try:
+                    error = self._read_error_response(err, request)
+                except HTTPResponseException as fallback:
+                    return _Failure(fallback, err.code in (429, 502, 503, 504), hint)
+                retryable = (
+                    err.code == 503
+                    and error.code() == ErrorConstants.SERVICE_UNAVAILABLE_CODE
+                )
+                return _Failure(error, retryable, hint)
+>>>>>>> a703c605a ([#16231] fix(client-python): Do not follow redirects in the non-pooled HTTP client (#16232))
             finally:
                 try:
                     err.close()
