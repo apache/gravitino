@@ -135,6 +135,58 @@ class TestOssieOntologyDocuments {
   }
 
   @Test
+  void testValueTypesUseExpressionsInsteadOfIdentifiers() {
+    String ontology =
+        """
+        version: dev
+        name: Sales
+        ontology:
+          - concept: Code
+            type: ValueType
+            extends: [String]
+            %s
+            relationships:
+              - {name: id, roles: [{concept: Integer}], verbalizes: [id]}
+          - concept: Order
+            type: EntityType
+            identify_by: [code]
+            relationships:
+              - {name: code, roles: [{concept: Code}], verbalizes: [code]}
+        """;
+    OntologyMappingDefinition direct = mappingFor("Code", Map.of("expression", "orders.code"));
+    OntologyReferences.of(
+            OssieOntologyDocuments.importOntology(OssieDocument.yaml(ontology.formatted("")))
+                .definition())
+        .validateMapping(direct);
+    for (String ids : List.of("[]", "[id]")) {
+      OntologyDefinition legacy =
+          OssieOntologyDocuments.importOntology(
+                  OssieDocument.yaml(ontology.formatted("identify_by: " + ids)))
+              .definition();
+      IllegalOntologyException error =
+          Assertions.assertThrows(
+              IllegalOntologyException.class, () -> OntologyReferences.of(legacy));
+      Assertions.assertTrue(error.getMessage().contains("$.ontology[0].identifyBy"));
+      OntologyReferences.validateMappingReplacement(legacy, direct);
+      List<Map<String, String>> identifier =
+          List.of(Map.of("relationship", "id", "expression", "orders.id"));
+      Map<String, Object> nested = Map.of("relationship", "code", "referentMappings", identifier);
+      assertInvalidCodeReferents(
+          legacy,
+          mappingFor("Code", Map.of("referentMappings", identifier)),
+          "$.conceptMappings[0].objectMappings[0].referentMappings");
+      assertInvalidCodeReferents(
+          legacy,
+          mappingFor("Order", Map.of("referentMappings", List.of(nested))),
+          "$.conceptMappings[0].objectMappings[0].referentMappings[0].referentMappings");
+
+      Map<String, String> repaired = Map.of("relationship", "code", "expression", "orders.code");
+      OntologyReferences.validateMappingReplacement(
+          legacy, mappingFor("Order", Map.of("referentMappings", List.of(repaired))));
+    }
+  }
+
+  @Test
   void testInvalidDocumentShape() {
     IllegalOntologyException badRole =
         Assertions.assertThrows(
@@ -797,6 +849,16 @@ class TestOssieOntologyDocuments {
     return OssieOntologyDocuments.importMapping(
             OssieDocument.yaml(mapping.formatted(root, relationship, role, children)), "shop")
         .definition();
+  }
+
+  private static void assertInvalidCodeReferents(
+      OntologyDefinition legacy, OntologyMappingDefinition mapping, String path) {
+    IllegalOntologyMappingException error =
+        Assertions.assertThrows(
+            IllegalOntologyMappingException.class,
+            () -> OntologyReferences.validateMappingReplacement(legacy, mapping));
+    Assertions.assertTrue(
+        error.getMessage().contains(path + ": value type 'Code'"), error::getMessage);
   }
 
   private static OntologyMappingDefinition mappingFor(
