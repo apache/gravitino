@@ -128,7 +128,8 @@ public class AuthorizationUtils {
           Privilege.Name.CREATE_TABLE,
           Privilege.Name.MODIFY_TABLE,
           Privilege.Name.SELECT_TABLE,
-          Privilege.Name.PROBE_TABLE_LIKE);
+          Privilege.Name.PROBE_TABLE_LIKE,
+          Privilege.Name.BROWSE);
   private static final Set<Privilege.Name> TOPIC_PRIVILEGES =
       Sets.immutableEnumSet(
           Privilege.Name.CREATE_TOPIC, Privilege.Name.PRODUCE_TOPIC, Privilege.Name.CONSUME_TOPIC);
@@ -157,7 +158,8 @@ public class AuthorizationUtils {
           Privilege.Name.MODIFY_ONTOLOGY,
           Privilege.Name.VIEW_DEFINITION,
           Privilege.Name.CREATE_DEFINITION,
-          Privilege.Name.MANAGE_DEFINITIONS);
+          Privilege.Name.MANAGE_DEFINITIONS,
+          Privilege.Name.BROWSE);
 
   private AuthorizationUtils() {}
 

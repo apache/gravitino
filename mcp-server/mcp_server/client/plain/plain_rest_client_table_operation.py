@@ -40,6 +40,26 @@ class PlainRESTClientTableOperation(TableOperation):
         )
         return extract_content_from_response(response, "identifiers", [])
 
+    async def search_table_summaries(
+        self,
+        query: str = None,
+        catalog_name: str = None,
+        schema_name: str = None,
+        limit: int = 50,
+    ) -> str:
+        params = {"limit": limit}
+        if query:
+            params["query"] = query
+        if catalog_name:
+            params["catalog"] = catalog_name
+        if schema_name:
+            params["schema"] = schema_name
+        response = await self.rest_client.get(
+            f"/api/metalakes/{encode_path_segment(self.metalake_name)}/discovery/tables",
+            params=params,
+        )
+        return extract_content_from_response(response, "tables", [])
+
     async def load_table(
         self, catalog_name: str, schema_name: str, table_name: str
     ) -> str:

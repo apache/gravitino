@@ -78,6 +78,28 @@ def load_table_tools(mcp: FastMCP):
             catalog_name, schema_name
         )
 
+    @mcp.tool(tags={"table", "discovery"}, annotations=READ_ONLY)
+    async def search_table_summaries(
+        ctx: Context,
+        query: str = None,
+        catalog_name: str = None,
+        schema_name: str = None,
+        limit: int = 50,
+    ):
+        """
+        Discover approved table summaries visible via BROWSE or read access.
+
+        Returns only qualified table identifiers and explicitly approved descriptions.
+        Hidden columns, tags, and raw comments are excluded.
+        """
+        client = ctx.request_context.lifespan_context.rest_client()
+        return await client.as_table_operation().search_table_summaries(
+            query=query,
+            catalog_name=catalog_name,
+            schema_name=schema_name,
+            limit=limit,
+        )
+
     @mcp.tool(tags={"table"}, annotations=READ_ONLY)
     async def get_table_metadata_details(
         ctx: Context, catalog_name: str, schema_name: str, table_name: str

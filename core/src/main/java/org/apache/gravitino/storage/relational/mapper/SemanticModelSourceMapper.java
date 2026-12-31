@@ -112,4 +112,17 @@ public interface SemanticModelSourceMapper {
       @Param("metalakeId") long metalakeId,
       @Param("sourceType") String sourceType,
       @Param("sourceId") long sourceId);
+
+  /** Lists the saved source associations active for a specific published Semantic Model. */
+  @Select(
+      """
+      SELECT rel.dataset_name AS datasetName, rel.source_type AS sourceType, rel.source_id AS sourceId
+      FROM semantic_model_source_rel rel
+      JOIN semantic_model_meta model ON model.semantic_model_id = rel.semantic_model_id AND model.deleted_at = 0
+      WHERE rel.semantic_model_id = #{modelId}
+        AND rel.from_version <= model.active_version
+        AND (rel.to_version = 0 OR rel.to_version > model.active_version)
+        AND rel.deleted_at = 0
+      """)
+  List<SemanticModelSource> listForPublishedModel(@Param("modelId") long modelId);
 }

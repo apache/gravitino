@@ -53,6 +53,8 @@ import org.apache.gravitino.dto.responses.DropResponse;
 import org.apache.gravitino.dto.responses.EntityListResponse;
 import org.apache.gravitino.dto.responses.SemanticModelResponse;
 import org.apache.gravitino.dto.responses.SemanticModelRevisionListResponse;
+import org.apache.gravitino.dto.responses.SemanticModelSourceCheckResponse;
+import org.apache.gravitino.dto.semantic.DatasetSourceCheckDTO;
 import org.apache.gravitino.dto.semantic.SemanticModelRevisionDTO;
 import org.apache.gravitino.dto.util.DTOConverters;
 import org.apache.gravitino.exceptions.NoSuchSemanticModelException;
@@ -66,6 +68,7 @@ import org.apache.gravitino.semantic.SemanticModelChange;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
+import org.apache.gravitino.semantic.SemanticModelSourceCheckResult;
 import org.apache.gravitino.semantic.SemanticModelSourceUpdate;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
 import org.apache.gravitino.server.authorization.SemanticModelDraftAccess;
@@ -92,6 +95,7 @@ public class SemanticModelOperations {
 
   private final SemanticModelDispatcher dispatcher;
   private final SemanticModelSourceValidator sourceValidator;
+  private final SemanticModelSourceChecker sourceChecker;
 
   @Context private HttpServletRequest httpRequest;
 
@@ -101,11 +105,26 @@ public class SemanticModelOperations {
    * @param dispatcher The Semantic Model dispatcher.
    * @param sourceValidator The caller-facing source validator.
    */
-  @Inject
   public SemanticModelOperations(
       SemanticModelDispatcher dispatcher, SemanticModelSourceValidator sourceValidator) {
+    this(dispatcher, sourceValidator, null);
+  }
+
+  /**
+   * Creates Semantic Model REST operations.
+   *
+   * @param dispatcher The Semantic Model dispatcher.
+   * @param sourceValidator The caller-facing source validator.
+   * @param sourceChecker The read-only published source checker.
+   */
+  @Inject
+  public SemanticModelOperations(
+      SemanticModelDispatcher dispatcher,
+      SemanticModelSourceValidator sourceValidator,
+      SemanticModelSourceChecker sourceChecker) {
     this.dispatcher = dispatcher;
     this.sourceValidator = sourceValidator;
+    this.sourceChecker = sourceChecker;
   }
 
   /**
@@ -619,6 +638,66 @@ public class SemanticModelOperations {
               : Integer.toString(selector.getNumber());
       throw new NoSuchSemanticModelRevisionException(
           "Revision %s of Semantic Model %s does not exist", requested, ident);
+    }
+  }
+
+  /**
+   * Performs a read-only check of whether a published Semantic Model's direct datasets still
+   * reference their originally bound tables or views.
+   *
+   * @param metalake The metalake name.
+   * @param catalog The catalog name.
+   * @param schema The schema name.
+   * @param semanticModel The Semantic Model name.
+   * @return A response containing the per-dataset source check results.
+   */
+  @GET
+  @Path("{semanticModel}/source-check")
+  @Produces(VND_GRAVITINO_V1_JSON)
+  @Timed(
+      name = "check-semantic-model-sources." + MetricNames.HTTP_PROCESS_DURATION,
+      absolute = true)
+  @ResponseMetered(name = "check-semantic-model-sources", absolute = true)
+  @AuthorizationExpression(
+      expression = AuthorizationExpressionConstants.LOAD_SEMANTIC_MODEL_AUTHORIZATION_EXPRESSION,
+      accessMetadataType = MetadataObject.Type.SEMANTIC_MODEL)
+  public Response checkPublishedSources(
+      @PathParam("metalake") @AuthorizationMetadata(type = Entity.EntityType.METALAKE)
+          String metalake,
+      @PathParam("catalog") @AuthorizationMetadata(type = Entity.EntityType.CATALOG) String catalog,
+      @PathParam("schema") @AuthorizationMetadata(type = Entity.EntityType.SCHEMA) String schema,
+      @PathParam("semanticModel") @AuthorizationMetadata(type = Entity.EntityType.SEMANTIC_MODEL)
+          String semanticModel) {
+    try {
+      return Utils.doAs(
+          httpRequest,
+          () -> {
+            NameIdentifier ident =
+                NameIdentifierUtil.ofSemanticModel(metalake, catalog, schema, semanticModel);
+            SemanticModel model = dispatcher.loadSemanticModel(ident);
+            SemanticModelSourceCheckResult result = sourceChecker.check(metalake, ident, model);
+            return Utils.ok(
+                new SemanticModelSourceCheckResponse(
+                    semanticModel,
+                    result.revision(),
+                    result.healthy(),
+                    result.datasetResults().stream()
+                        .map(
+                            r ->
+                                new DatasetSourceCheckDTO(
+                                    r.datasetName(),
+                                    r.declaredSource().toString(),
+                                    r.sourceType().map(Enum::name).orElse(null),
+                                    r.status(),
+                                    r.currentResolvedName()
+                                        .map(NameIdentifier::toString)
+                                        .orElse(null),
+                                    r.message()))
+                        .toList()));
+          });
+    } catch (Exception e) {
+      return ExceptionHandlers.handleSemanticModelException(
+          OperationType.LOAD, semanticModel, schema, e);
     }
   }
 

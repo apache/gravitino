@@ -90,6 +90,18 @@ public interface Table extends Auditable {
   String PROPERTY_LOCATION = "location";
 
   /**
+   * The property name for an administrator-approved table summary description exposed through
+   * {@code BROWSE} discovery.
+   */
+  String PROPERTY_APPROVED_DESCRIPTION = "approved-description";
+
+  /**
+   * The property name for a table-level approval destination URL template for access requests,
+   * overriding any catalog-level template.
+   */
+  String PROPERTY_ACCESS_REQUEST_URL_TEMPLATE = "access-request-url-template";
+
+  /**
    * @return Name of the table.
    */
   String name();
