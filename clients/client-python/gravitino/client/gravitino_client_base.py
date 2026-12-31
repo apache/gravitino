@@ -113,6 +113,7 @@ class GravitinoClientBase:
         response = self._rest_client.get(
             GravitinoClientBase.API_METALAKES_IDENTIFIER_PATH + encode_string(name),
             error_handler=METALAKE_ERROR_HANDLER,
+            retry_safe=True,
         )
         metalake_response = MetalakeResponse.from_json(
             response.body, infer_missing=True
@@ -163,7 +164,9 @@ class GravitinoClientBase:
         Returns:
             A GravitinoVersion instance representing the version of the Gravitino API.
         """
-        resp = self._rest_client.get("api/version", error_handler=REST_ERROR_HANDLER)
+        resp = self._rest_client.get(
+            "api/version", error_handler=REST_ERROR_HANDLER, retry_safe=True
+        )
         version_response = VersionResponse.from_json(resp.body, infer_missing=True)
         version_response.validate()
 

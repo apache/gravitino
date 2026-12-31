@@ -34,9 +34,15 @@ class FunctionResources:
             files: The file resources.
             archives: The archive resources.
         """
-        self._jars = list(jars) if jars else []
-        self._files = list(files) if files else []
-        self._archives = list(archives) if archives else []
+        self._jars = self._to_resource_list("jars", jars)
+        self._files = self._to_resource_list("files", files)
+        self._archives = self._to_resource_list("archives", archives)
+
+    @staticmethod
+    def _to_resource_list(name: str, resources: Optional[List[str]]) -> List[str]:
+        if isinstance(resources, (str, bytes, bytearray)):
+            raise TypeError(f"{name} must be a list of strings")
+        return list(resources) if resources else []
 
     @classmethod
     def empty(cls) -> "FunctionResources":

@@ -45,6 +45,7 @@ public class ModelVersionUpdatesRequest implements RESTRequest {
       throw new IllegalArgumentException("updates cannot be null");
     }
 
+    RequestValidation.elements(updates.toArray(), "updates");
     updates.forEach(ModelVersionUpdateRequest::validate);
   }
 }
