@@ -208,6 +208,46 @@ public class TableMaintenanceActionRESTIT extends BaseIT {
   }
 
   @Test
+  void testFinishStoresReportedResult() throws Exception {
+    assumeTrue(
+        ITUtils.EMBEDDED_TEST_MODE.equals(testMode),
+        "Seeds table_maintenance_action via MetaService in the server JVM");
+
+    long tableId = seedTableUnderMetalake(metalake);
+    long policyId = RandomIdGenerator.INSTANCE.nextId();
+    long jobId = 88003L;
+    TableMaintenanceActionTestUtils.insertJobRun(jobId, "STARTED");
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    OccupancyClaim claim =
+        actions
+            .tryAcquireInFlight(
+                tableId,
+                policyId,
+                "system_iceberg_compaction",
+                TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10).claimTimeoutMs())
+            .orElseThrow();
+    actions.bindJobId(claim, jobId);
+    long actionId = claim.actionId();
+    String ids = "{\"tableId\":" + tableId + ",\"policyId\":" + policyId;
+
+    HttpResponse<String> invalid =
+        postJson(
+            actionPath(actionId, "finish"), ids + ",\"status\":\"SUCCEEDED\",\"error\":\"x\"}");
+    assertEquals(400, invalid.statusCode(), invalid.body());
+    assertEquals(0L, actions.getById(actionId).finishedAt());
+
+    HttpResponse<String> finish =
+        postJson(
+            actionPath(actionId, "finish"),
+            ids + ",\"status\":\"FAILED\",\"error\":\"Snapshot drifted\"}");
+    assertEquals(200, finish.statusCode(), finish.body());
+    TableMaintenanceActionPO finished = actions.getById(actionId);
+    assertTrue(finished.finishedAt() > 0L);
+    assertEquals("FAILED", finished.status());
+    assertEquals("Snapshot drifted", finished.error());
+  }
+
+  @Test
   void testCancellingJobRefusesMetricsAndFinish() throws Exception {
     assumeTrue(
         ITUtils.EMBEDDED_TEST_MODE.equals(testMode),

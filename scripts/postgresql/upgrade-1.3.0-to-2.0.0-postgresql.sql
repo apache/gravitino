@@ -1015,3 +1015,9 @@ WHERE m.policy_id = p.policy_id
   AND m.policy_type = '';
 
 CREATE UNIQUE INDEX IF NOT EXISTS uk_tma_table_type_finished ON table_maintenance_action (table_id, policy_type, finished_at);
+
+-- Record the result of each maintenance action, separate from the result of its job.
+ALTER TABLE table_maintenance_action ADD COLUMN IF NOT EXISTS status VARCHAR(64);
+ALTER TABLE table_maintenance_action ADD COLUMN IF NOT EXISTS error VARCHAR(2048);
+COMMENT ON COLUMN table_maintenance_action.status IS 'maintenance result, SUCCEEDED, FAILED or SKIPPED, NULL if not reported';
+COMMENT ON COLUMN table_maintenance_action.error IS 'truncated one-line failure reason, NULL unless status is FAILED';

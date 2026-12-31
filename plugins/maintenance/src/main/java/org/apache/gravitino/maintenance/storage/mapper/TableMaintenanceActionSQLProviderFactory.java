@@ -21,6 +21,7 @@ package org.apache.gravitino.maintenance.storage.mapper;
 import com.google.common.collect.ImmutableMap;
 import java.util.List;
 import java.util.Map;
+import javax.annotation.Nullable;
 import org.apache.gravitino.maintenance.storage.mapper.provider.base.TableMaintenanceActionBaseSQLProvider;
 import org.apache.gravitino.maintenance.storage.mapper.provider.h2.TableMaintenanceActionH2Provider;
 import org.apache.gravitino.maintenance.storage.mapper.provider.postgresql.TableMaintenanceActionPostgreSQLProvider;
@@ -219,10 +220,15 @@ public class TableMaintenanceActionSQLProviderFactory {
 
   /**
    * @param actionId action id
+   * @param status result of the action, or null if not reported
+   * @param error failure reason, or null
    * @return UPDATE statement
    */
-  public static String markFinished(@Param("actionId") long actionId) {
-    return getProvider().markFinished(actionId);
+  public static String markFinished(
+      @Param("actionId") long actionId,
+      @Param("status") @Nullable String status,
+      @Param("error") @Nullable String error) {
+    return getProvider().markFinished(actionId, status, error);
   }
 
   /**

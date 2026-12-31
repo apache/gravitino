@@ -30,6 +30,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import org.apache.gravitino.maintenance.dto.MaintenanceActionStatus;
 import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionFinishRequest;
 import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionMetricsRequest;
 import org.junit.jupiter.api.AfterEach;
@@ -93,8 +94,11 @@ public class TestMaintenanceActionHttpClient {
       assertEquals("/api/metalakes/demo/maintenance/actions/7/metrics/before", path.get());
       assertTrue(body.get().contains("\"tableId\":1"));
       assertTrue(body.get().contains("\"policyId\":20"));
-      client.finish(7L, new MaintenanceActionFinishRequest(1L, 20L));
+      client.finish(
+          7L, new MaintenanceActionFinishRequest(1L, 20L, MaintenanceActionStatus.FAILED, "boom"));
       assertEquals("/api/metalakes/demo/maintenance/actions/7/finish", path.get());
+      assertTrue(body.get().contains("\"status\":\"failed\""));
+      assertTrue(body.get().contains("\"error\":\"boom\""));
     }
     assertEquals(basic("alice", "dummy"), auth.get());
   }

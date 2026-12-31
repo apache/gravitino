@@ -112,8 +112,9 @@ rewrite, **the commit fails** — inconsistency is caught at submit time, after 
 run.
 
 **Chosen:** TMS gates **before** continuing maintenance — after the in-job sample at `S0`, if HEAD
-has moved, **do not continue** that type / cron job (end early; no re-sample loop). The next cron /
-commit wake-up evaluates the fresher HEAD. Commit-time rewrite conflicts still use Iceberg OCC.
+has moved, **do not continue** that type / cron job (end early; no re-sample loop). The table was not
+maintained, so that action is recorded as `FAILED`, while the Spark job still succeeds. The next
+cron / commit wake-up evaluates the fresher HEAD. Commit-time rewrite conflicts still use Iceberg OCC.
 
 ---
 
@@ -431,7 +432,8 @@ flowchart TD
 ```
 
 If the snapshot drifts after the in-job sample, end this job early — do not re-sample in a loop.
-A later wake-up sees the fresher state.
+A later wake-up sees the fresher state. The table was not maintained, so the action is recorded as
+`FAILED` with the drift as its `error`. The Spark Job itself still succeeds.
 
 #### 5.2.3 `commit-job`
 

@@ -1331,3 +1331,20 @@ SET @ddl = IF(EXISTS(SELECT 1 FROM information_schema.statistics
 PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
+
+-- Record the result of each maintenance action, separate from the result of its job.
+SET @ddl = IF(EXISTS(SELECT 1 FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'table_maintenance_action' AND column_name = 'status'),
+    'SELECT 1',
+    'ALTER TABLE `table_maintenance_action` ADD COLUMN `status` VARCHAR(64) NULL COMMENT ''maintenance result, SUCCEEDED, FAILED or SKIPPED, NULL if not reported'' AFTER `finished_at`');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @ddl = IF(EXISTS(SELECT 1 FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'table_maintenance_action' AND column_name = 'error'),
+    'SELECT 1',
+    'ALTER TABLE `table_maintenance_action` ADD COLUMN `error` VARCHAR(2048) NULL COMMENT ''truncated one-line failure reason, NULL unless status is FAILED'' AFTER `status`');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;

@@ -23,6 +23,7 @@ import static org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceAc
 import static org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper.TABLE_NAME;
 
 import java.util.List;
+import javax.annotation.Nullable;
 import org.apache.gravitino.maintenance.storage.po.TableMaintenanceActionPO;
 import org.apache.gravitino.storage.relational.mapper.JobMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.provider.DatabaseTimeSQL;
@@ -296,21 +297,28 @@ public class TableMaintenanceActionBaseSQLProvider {
 
   /**
    * Releases the soft slot for one bound action row, setting {@code finished_at} to the database
-   * clock, but only while the bound job still accepts callback writes. Does not write metrics
-   * pointers; S0/S1 use {@link #updateBeforeMetrics} / {@link #updateAfterMetrics}.
+   * clock and recording the result, but only while the bound job still accepts callback writes.
+   * Does not write metrics pointers; S0/S1 use {@link #updateBeforeMetrics} / {@link
+   * #updateAfterMetrics}.
    *
    * <p>Only one in-flight row exists per {@code (table_id, policy_type)} ({@code finished_at = 0}),
    * so a policy change cannot start a second job of the same type. Finish timestamps can still
    * collide across two completed rows of that pair in the same millisecond.
    *
    * @param actionId action row id
+   * @param status result of the action, or null if not reported
+   * @param error failure reason, or null
    * @return UPDATE statement
    */
-  public String markFinished(@Param("actionId") long actionId) {
+  public String markFinished(
+      @Param("actionId") long actionId,
+      @Param("status") @Nullable String status,
+      @Param("error") @Nullable String error) {
     return "UPDATE "
         + TABLE_NAME
         + " SET finished_at = "
         + currentTimeMillisExpr()
+        + ", status = #{status,jdbcType=VARCHAR}, error = #{error,jdbcType=VARCHAR}"
         + " WHERE action_id = #{actionId} AND job_id IS NOT NULL AND finished_at = 0 AND "
         + boundJobAcceptsCallback();
   }
@@ -456,7 +464,8 @@ public class TableMaintenanceActionBaseSQLProvider {
   private static String selectColumns() {
     return "SELECT action_id AS actionId, job_id AS jobId, table_id AS tableId, policy_id AS policyId,"
         + " policy_type AS policyType, before_metrics_id AS beforeMetricsId,"
-        + " after_metrics_id AS afterMetricsId, created_at AS createdAt, finished_at AS finishedAt"
+        + " after_metrics_id AS afterMetricsId, created_at AS createdAt, finished_at AS finishedAt,"
+        + " status, error"
         + " FROM "
         + TABLE_NAME;
   }

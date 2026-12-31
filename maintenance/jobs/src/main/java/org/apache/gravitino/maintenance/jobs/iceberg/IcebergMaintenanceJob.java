@@ -20,6 +20,7 @@ package org.apache.gravitino.maintenance.jobs.iceberg;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -36,6 +37,7 @@ import javax.annotation.Nullable;
 import org.apache.gravitino.job.JobTemplateProvider;
 import org.apache.gravitino.job.SparkJobTemplate;
 import org.apache.gravitino.json.JsonUtils;
+import org.apache.gravitino.maintenance.dto.MaintenanceActionStatus;
 import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionFinishRequest;
 import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionMetricsRequest;
 import org.apache.gravitino.maintenance.jobs.BuiltInJob;
@@ -61,8 +63,9 @@ import org.slf4j.LoggerFactory;
  * rules}. Cron snapshot-expiry batches and commit chains share this shape.
  *
  * <p>{@code metricsJson} carries only metric fields (no policy type / {@code snapshotId}; those
- * live on the action/policy and {@code table_snapshot_metrics.snapshot_id}). Snapshot drift skips
- * only compaction and manifest rewrite. Orphan cleanup reports after-metrics only.
+ * live on the action/policy and {@code table_snapshot_metrics.snapshot_id}). Snapshot drift stops
+ * only compaction and manifest rewrite, and their action is reported as failed. Orphan cleanup
+ * reports after-metrics only.
  */
 public class IcebergMaintenanceJob implements BuiltInJob {
 
@@ -182,12 +185,16 @@ public class IcebergMaintenanceJob implements BuiltInJob {
                 runMaintenanceForTask(spark, client, task, control);
               } catch (Exception e) {
                 anyFailed = true;
+                control.fail(errorOf(e));
                 LOG.error(
                     "TMS Iceberg maintenance failed for action_id {} table {} policy {}",
                     task.actionId,
                     task.tableId,
                     task.policyId,
                     e);
+              } catch (Error e) {
+                control.fail(errorOf(e));
+                throw e;
               }
             } finally {
               if (control.refused) {
@@ -196,7 +203,8 @@ public class IcebergMaintenanceJob implements BuiltInJob {
                 try {
                   if (!client.finish(
                       task.actionId,
-                      new MaintenanceActionFinishRequest(task.tableId, task.policyId))) {
+                      new MaintenanceActionFinishRequest(
+                          task.tableId, task.policyId, control.status, control.error))) {
                     control.refused = true;
                     jobStopped = true;
                     LOG.info(
@@ -224,7 +232,11 @@ public class IcebergMaintenanceJob implements BuiltInJob {
               try {
                 if (!client.finish(
                     task.actionId,
-                    new MaintenanceActionFinishRequest(task.tableId, task.policyId))) {
+                    new MaintenanceActionFinishRequest(
+                        task.tableId,
+                        task.policyId,
+                        MaintenanceActionStatus.FAILED,
+                        "The job stopped before it maintained this table"))) {
                   jobStopped = true;
                   LOG.info(
                       "TMS finish refused for action_id {} table {} policy {}: job no longer accepts writes",
@@ -277,9 +289,10 @@ public class IcebergMaintenanceJob implements BuiltInJob {
    * half; expiry / orphan always pass the in-job gate, then report after-metrics when the procedure
    * runs.
    *
-   * <p>Early returns (no current snapshot, before-metrics failure, snapshot drift, trigger skip)
-   * still {@code finish} the soft-slot in the caller {@code finally} so the action does not stay
-   * in-flight; after-metrics are only reported when the procedure actually runs. Types with
+   * <p>Each return sets the action result on {@code control}: no current snapshot and trigger skip
+   * are {@code SKIPPED}, before-metrics failure and snapshot drift are {@code FAILED}. These early
+   * returns still {@code finish} the soft-slot in the caller {@code finally} so the action does not
+   * stay in-flight; after-metrics are only reported when the procedure actually runs. Types with
    * before-metrics skip when HEAD is empty before the procedure. After the procedure, a missing
    * snapshot fails snapshot-dependent types. When a metrics callback is refused with 404, this
    * method returns without finishing so occupancy can follow the job system's terminal result.
@@ -320,6 +333,7 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         if (missingCurrentSnapshot(
             IcebergJobUtils.currentSnapshotId(spark, task.catalogName, task.tableIdentifier),
             task)) {
+          control.skip();
           return;
         }
         beforeMetrics =
@@ -328,9 +342,11 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         // HEAD can disappear between the first check and S0, for example if snapshots were
         // expired concurrently. Skip while the procedure has not started.
         if (missingCurrentSnapshot(beforeMetrics.snapshotId(), task)) {
+          control.skip();
           return;
         }
         if (beforeMetrics.metricsJson() == null || beforeMetrics.metricsJson().trim().isEmpty()) {
+          control.fail("Failed to collect metrics before maintenance");
           LOG.info(
               "TMS type {} stopped for action_id {} table {} policy {}: before-metrics failed"
                   + " (abandoned or unbound)",
@@ -359,6 +375,7 @@ public class IcebergMaintenanceJob implements BuiltInJob {
             return;
           }
         } catch (Exception e) {
+          control.fail("Failed to report metrics before maintenance: " + errorOf(e));
           LOG.warn(
               "TMS before metrics failed for action_id {} table {} policy {} snapshot {}: {}",
               task.actionId,
@@ -379,12 +396,19 @@ public class IcebergMaintenanceJob implements BuiltInJob {
             IcebergJobUtils.currentSnapshotId(spark, task.catalogName, task.tableIdentifier);
         // HEAD can become empty after S0 (for example if snapshots were expired concurrently).
         if (missingCurrentSnapshot(headSnapshotId, task)) {
+          control.skip();
           return;
         }
         if (action.shouldCheckSnapshotDrift()
             && !Objects.equals(beforeMetrics.snapshotId(), headSnapshotId)) {
+          // The table still needs maintenance, so this is a failed action and not a skipped one.
+          control.fail(
+              String.format(
+                  "Snapshot drifted: the table changed from snapshot %s to %s before maintenance"
+                      + " started",
+                  beforeMetrics.snapshotId(), headSnapshotId));
           LOG.info(
-              "TMS type {} skipped for action_id {} table {} policy {}: snapshot drifted"
+              "TMS type {} stopped for action_id {} table {} policy {}: snapshot drifted"
                   + " (sampled={} head={})",
               task.policyType.policyType(),
               task.actionId,
@@ -397,6 +421,7 @@ public class IcebergMaintenanceJob implements BuiltInJob {
       }
 
       if (!shouldMaintainTask(spark, task, beforeMetrics)) {
+        control.skip();
         LOG.info(
             "TMS type {} skipped for action_id {} table {} policy {}: trigger-expr skip",
             task.policyType.policyType(),
@@ -409,6 +434,8 @@ public class IcebergMaintenanceJob implements BuiltInJob {
       TableSnapshotMetrics afterMetrics =
           action.executeAndCollectAfter(
               spark, task.catalogName, task.tableIdentifier, task.procedureArgs, beforeMetrics);
+      // The procedure ran. A failure to report after-metrics does not change that.
+      control.succeed();
       if (afterMetrics.metricsJson() == null || afterMetrics.metricsJson().trim().isEmpty()) {
         LOG.warn(
             "TMS after metrics skipped for action_id {} table {} policy {}: empty metrics JSON",
@@ -468,6 +495,23 @@ public class IcebergMaintenanceJob implements BuiltInJob {
         task.procedureArgs.put("spec-id", priorSpecId);
       }
     }
+  }
+
+  /**
+   * Returns the first non-blank line of the throwable's message, or its class name when it has
+   * none.
+   */
+  @VisibleForTesting
+  static String errorOf(Throwable throwable) {
+    String message = throwable.getMessage();
+    if (message != null) {
+      for (String line : message.split("\\R")) {
+        if (!line.trim().isEmpty()) {
+          return line.trim();
+        }
+      }
+    }
+    return throwable.getClass().getSimpleName();
   }
 
   private static boolean missingCurrentSnapshot(@Nullable Long snapshotId, MaintenanceTask task) {
@@ -656,6 +700,24 @@ public class IcebergMaintenanceJob implements BuiltInJob {
   /** Tracks whether TMS refused further work because the bound job no longer accepts writes. */
   private static final class JobControl {
     private boolean refused;
+    // A task that ends without setting a result did not complete.
+    private MaintenanceActionStatus status = MaintenanceActionStatus.FAILED;
+    @Nullable private String error = "Maintenance stopped before it completed";
+
+    private void succeed() {
+      status = MaintenanceActionStatus.SUCCEEDED;
+      error = null;
+    }
+
+    private void skip() {
+      status = MaintenanceActionStatus.SKIPPED;
+      error = null;
+    }
+
+    private void fail(String reason) {
+      status = MaintenanceActionStatus.FAILED;
+      error = reason;
+    }
   }
 
   /** One ordered maintenance work item inside this Spark job. */

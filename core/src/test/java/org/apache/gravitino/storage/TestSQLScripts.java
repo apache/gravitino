@@ -761,6 +761,26 @@ public class TestSQLScripts extends TestJDBCBackend {
         "table_snapshot_metrics.policy_type");
   }
 
+  /** Verifies an earlier 2.0 maintenance action table gets the result columns, also on a retry. */
+  @TestTemplate
+  public void testUpgradeToTwoZeroAddsMaintenanceActionResult() throws SQLException, IOException {
+    Path scriptDir = upgradeScriptDirectory();
+    String suffix = "-" + backendType.toLowerCase() + ".sql";
+    File upgrade = scriptDir.resolve("upgrade-1.3.0-to-2.0.0" + suffix).toFile();
+    dropAllTables();
+    executeScript(scriptDir.resolve("schema-2.0.0" + suffix).toFile());
+    executeStatements(
+        List.of(
+            "ALTER TABLE table_maintenance_action DROP COLUMN status",
+            "ALTER TABLE table_maintenance_action DROP COLUMN error"),
+        "simulate earlier 2.0 maintenance action table");
+    executeScript(upgrade);
+    executeScript(upgrade);
+    Map<String, Set<String>> upgradedColumns = readSchemaColumns();
+    Assertions.assertTrue(hasColumn(upgradedColumns, "table_maintenance_action", "status"));
+    Assertions.assertTrue(hasColumn(upgradedColumns, "table_maintenance_action", "error"));
+  }
+
   private static boolean hasColumn(Map<String, Set<String>> columns, String table, String column) {
     return columns.entrySet().stream()
         .filter(entry -> entry.getKey().equalsIgnoreCase(table))

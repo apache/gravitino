@@ -29,6 +29,7 @@ import java.util.Map;
 import java.util.Optional;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.maintenance.TableMaintenanceConfig;
+import org.apache.gravitino.maintenance.dto.MaintenanceActionStatus;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
 import org.junit.jupiter.api.Assertions;
@@ -134,6 +135,54 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     // Idempotent finish for already closed A keeps its first finish time.
     actions.markFinished(claimA.actionId());
     Assertions.assertEquals(finishedAtA, actions.getByJobIdAndTableId(jobId, 101L).finishedAt());
+  }
+
+  @TestTemplate
+  void testMarkFinishedRecordsFirstResult() {
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    long jobId = 778L;
+    insertStartedJob(jobId);
+    long failed = claimAndBind(111L, jobId);
+    long succeeded = claimAndBind(112L, jobId);
+    long skipped = claimAndBind(113L, jobId);
+    long unreported = claimAndBind(114L, jobId);
+    Assertions.assertNull(actions.getById(failed).status());
+
+    actions.markFinished(failed, MaintenanceActionStatus.FAILED, "Snapshot drifted");
+    // A repeated finish keeps the first result.
+    actions.markFinished(failed, MaintenanceActionStatus.SUCCEEDED, null);
+    Assertions.assertEquals("FAILED", actions.getById(failed).status());
+    Assertions.assertEquals("Snapshot drifted", actions.getById(failed).error());
+
+    actions.markFinished(succeeded, MaintenanceActionStatus.SUCCEEDED, null);
+    Assertions.assertEquals("SUCCEEDED", actions.getById(succeeded).status());
+    Assertions.assertNull(actions.getById(succeeded).error());
+
+    actions.markFinished(skipped, MaintenanceActionStatus.SKIPPED, null);
+    Assertions.assertEquals("SKIPPED", actions.getById(skipped).status());
+
+    actions.markFinished(unreported);
+    Assertions.assertTrue(actions.getById(unreported).finishedAt() > 0L);
+    Assertions.assertNull(actions.getById(unreported).status());
+    Assertions.assertNull(actions.getById(unreported).error());
+  }
+
+  @TestTemplate
+  void testMarkFinishedTruncatesLongError() {
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    int max = TableMaintenanceActionMetaService.MAX_ERROR_LENGTH;
+    long jobId = 779L;
+    insertStartedJob(jobId);
+
+    long plain = claimAndBind(121L, jobId);
+    actions.markFinished(plain, MaintenanceActionStatus.FAILED, "x".repeat(max + 1));
+    Assertions.assertEquals("x".repeat(max), actions.getById(plain).error());
+
+    // The limit falls in the middle of a surrogate pair, so the whole pair is dropped.
+    long surrogate = claimAndBind(122L, jobId);
+    actions.markFinished(
+        surrogate, MaintenanceActionStatus.FAILED, "x".repeat(max - 1) + "\uD83D\uDE00");
+    Assertions.assertEquals("x".repeat(max - 1), actions.getById(surrogate).error());
   }
 
   @TestTemplate
@@ -462,5 +511,19 @@ class TestTableMaintenanceActionMetaService extends TestJDBCBackend {
     } catch (Exception e) {
       throw new RuntimeException(e);
     }
+  }
+
+  private static long claimAndBind(long tableId, long jobId) {
+    TableMaintenanceActionMetaService actions = TableMaintenanceActionMetaService.getInstance();
+    OccupancyClaim claim =
+        actions
+            .tryAcquireInFlight(
+                tableId,
+                201L,
+                "system_iceberg_compaction",
+                TableMaintenanceConfig.forTest(1, 1, 1, 500L, 1_000L, 4, 10).claimTimeoutMs())
+            .orElseThrow();
+    actions.bindJobId(claim, jobId);
+    return claim.actionId();
   }
 }

@@ -20,8 +20,10 @@ package org.apache.gravitino.maintenance.dto.requests;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.google.common.base.Preconditions;
+import javax.annotation.Nullable;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
+import org.apache.gravitino.maintenance.dto.MaintenanceActionStatus;
 import org.apache.gravitino.rest.RESTRequest;
 
 /**
@@ -31,6 +33,9 @@ import org.apache.gravitino.rest.RESTRequest;
  * <p>Use when a maintenance type does not sample metrics, or when metrics were already reported and
  * only occupancy release remains. Iceberg snapshot ids stay on {@code table_snapshot_metrics}; this
  * request does not carry them.
+ *
+ * <p>{@code status} is the result of this action. It is optional, so a request without it closes
+ * the slot and leaves the result unreported.
  */
 @Getter
 @EqualsAndHashCode
@@ -42,20 +47,46 @@ public class MaintenanceActionFinishRequest implements RESTRequest {
   @JsonProperty("policyId")
   private final Long policyId;
 
+  @Nullable
+  @JsonProperty("status")
+  private final MaintenanceActionStatus status;
+
+  @Nullable
+  @JsonProperty("error")
+  private final String error;
+
   /** Default constructor for Jackson. */
   public MaintenanceActionFinishRequest() {
     this(null, null);
   }
 
   /**
-   * Creates a finish request.
+   * Creates a finish request that does not report a result.
    *
    * @param tableId table entity id bound to the job
    * @param policyId policy entity id bound to the job
    */
   public MaintenanceActionFinishRequest(Long tableId, Long policyId) {
+    this(tableId, policyId, null, null);
+  }
+
+  /**
+   * Creates a finish request that reports the result of the action.
+   *
+   * @param tableId table entity id bound to the job
+   * @param policyId policy entity id bound to the job
+   * @param status result of the action, or null if unknown
+   * @param error one-line failure reason, allowed only when {@code status} is {@code FAILED}
+   */
+  public MaintenanceActionFinishRequest(
+      Long tableId,
+      Long policyId,
+      @Nullable MaintenanceActionStatus status,
+      @Nullable String error) {
     this.tableId = tableId;
     this.policyId = policyId;
+    this.status = status;
+    this.error = error;
   }
 
   @Override
@@ -63,5 +94,8 @@ public class MaintenanceActionFinishRequest implements RESTRequest {
     Preconditions.checkArgument(tableId != null && tableId > 0, "tableId must be a positive long");
     Preconditions.checkArgument(
         policyId != null && policyId > 0, "policyId must be a positive long");
+    Preconditions.checkArgument(
+        error == null || status == MaintenanceActionStatus.FAILED,
+        "error can only be set when status is FAILED");
   }
 }
