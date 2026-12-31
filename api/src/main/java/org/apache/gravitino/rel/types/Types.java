@@ -51,6 +51,11 @@ public class Types {
     public String simpleString() {
       return "null";
     }
+
+    @Override
+    public String toString() {
+      return simpleString();
+    }
   }
 
   /** The boolean type in Gravitino. */

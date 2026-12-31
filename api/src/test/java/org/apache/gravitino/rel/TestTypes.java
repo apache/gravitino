@@ -269,6 +269,15 @@ public class TestTypes {
   }
 
   @Test
+  public void testToStringIsReadable() {
+    Assertions.assertEquals("varchar(5)", Types.VarCharType.of(5).toString());
+    Assertions.assertEquals("decimal(10,2)", Types.DecimalType.of(10, 2).toString());
+    Assertions.assertEquals(
+        "list<string>", Types.ListType.nullable(Types.StringType.get()).toString());
+    Assertions.assertEquals("null", Types.NullType.get().toString());
+  }
+
+  @Test
   public void testUnparsedType() {
     Types.UnparsedType unparsedType = Types.UnparsedType.of("bit");
     Assertions.assertEquals(Type.Name.UNPARSED, unparsedType.name());
