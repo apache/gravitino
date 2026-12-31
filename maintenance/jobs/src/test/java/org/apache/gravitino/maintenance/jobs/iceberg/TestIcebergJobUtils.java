@@ -145,6 +145,66 @@ public class TestIcebergJobUtils {
   }
 
   @Test
+  public void testToSparkTableIdentifierExpandsHierarchicalSchema() {
+    assertEquals("db.t", IcebergJobUtils.toSparkTableIdentifier("db.t"));
+    assertEquals("db.x-y", IcebergJobUtils.toSparkTableIdentifier("db.x-y"));
+    assertEquals(
+        "finance.reporting.daily.t_nested",
+        IcebergJobUtils.toSparkTableIdentifier("finance:reporting:daily.t_nested"));
+    assertEquals("a.b.c.events", IcebergJobUtils.toSparkTableIdentifier("a.b.c.events"));
+  }
+
+  @Test
+  public void testQualifyCatalogTableSqlQuotesHyphenAndNestedSchema() {
+    assertEquals(
+        "`lake_local`.`tm10`.`x-y`",
+        IcebergJobUtils.qualifyCatalogTableSql("lake_local", "tm10.x-y"));
+    assertEquals(
+        "`lake`.`finance`.`reporting`.`daily`.`t_nested`",
+        IcebergJobUtils.qualifyCatalogTableSql("lake", "finance:reporting:daily.t_nested"));
+  }
+
+  @Test
+  public void testQualifyCatalogTableSqlDoesNotQuoteQuotedLevelsAgain() {
+    assertEquals("`lake`.`db`.`x-y`", IcebergJobUtils.qualifyCatalogTableSql("lake", "db.`x-y`"));
+    assertEquals(
+        "`lake`.`db`.`quo'te`", IcebergJobUtils.qualifyCatalogTableSql("lake", "`db`.`quo'te`"));
+    assertEquals("`lake`.`db`.`a``b`", IcebergJobUtils.qualifyCatalogTableSql("lake", "db.`a``b`"));
+    // Separators inside the quotes belong to the name.
+    assertEquals(
+        "`lake`.`a`.`b.c:d`.`x.y`",
+        IcebergJobUtils.qualifyCatalogTableSql("lake", "a:`b.c:d`.`x.y`"));
+    // An unbalanced backtick is part of a raw name.
+    assertEquals("`lake`.`db`.```x`", IcebergJobUtils.qualifyCatalogTableSql("lake", "db.`x"));
+  }
+
+  @Test
+  public void testToProcedureTableIdentifierQuotesOnlyWhenNeeded() {
+    assertEquals("db.t_1", IcebergJobUtils.toProcedureTableIdentifier("db.t_1"));
+    assertEquals("db.`x-y`", IcebergJobUtils.toProcedureTableIdentifier("db.x-y"));
+    assertEquals("db.`x-y`", IcebergJobUtils.toProcedureTableIdentifier("db.`x-y`"));
+    assertEquals("db.`quo'te`", IcebergJobUtils.toProcedureTableIdentifier("db.`quo'te`"));
+    assertEquals("db.`a``b`", IcebergJobUtils.toProcedureTableIdentifier("db.a`b"));
+    assertEquals(
+        "finance.`re-port`.t", IcebergJobUtils.toProcedureTableIdentifier("finance:re-port.t"));
+  }
+
+  @Test
+  public void testTableIdentifierRejectsMissingOrEmptyLevels() {
+    for (String invalid :
+        new String[] {null, " ", "t", "`db.t`", "db.", ".t", "a::b.t", "db.``", "db.` `"}) {
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> IcebergJobUtils.requireSparkTableIdentifier(invalid),
+          invalid);
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> IcebergJobUtils.toProcedureTableIdentifier(invalid),
+          invalid);
+    }
+  }
+
+  @Test
   public void testParseAndResolveSharedRewriteOptions() {
     Map<String, String> parsed =
         IcebergJobUtils.parseOptionsJson(

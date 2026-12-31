@@ -18,6 +18,10 @@
  */
 package org.apache.gravitino.maintenance.scheduler;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
 import com.github.kagkarlsson.scheduler.serializer.JacksonSerializer;
 import com.github.kagkarlsson.scheduler.serializer.Serializer;
 import java.nio.charset.StandardCharsets;
@@ -26,15 +30,20 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.Config;
+import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.catalog.TableDispatcher;
+import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.maintenance.model.TableCandidate;
 import org.apache.gravitino.maintenance.policy.MaintenanceAuthConfigs;
+import org.apache.gravitino.maintenance.scheduler.MaintenanceJobSpec.Task;
 import org.apache.gravitino.maintenance.scheduler.job.MaintenanceJobTemplates;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyContents;
+import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.utils.NamespaceUtil;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -42,6 +51,22 @@ import org.junit.jupiter.api.Test;
 class TestMaintenanceJobSpecFactory {
 
   private static final String GRAVITINO_URI = "http://localhost:8090";
+
+  @Test
+  void testSparkTableIdentifierKeepsHyphenAndExpandsNestedSchema() {
+    Assertions.assertEquals(
+        "tm10.x-y",
+        MaintenanceJobSpecFactory.sparkTableIdentifier(
+            NameIdentifier.of("ml", "lake_local", "tm10", "x-y")));
+    Assertions.assertEquals(
+        "finance.reporting.daily.t_nested",
+        MaintenanceJobSpecFactory.sparkTableIdentifier(
+            NameIdentifier.of("ml", "lake", "finance:reporting:daily", "t_nested")));
+    Assertions.assertEquals(
+        "finance.reporting.daily.t_nested",
+        MaintenanceJobSpecFactory.sparkTableIdentifierFromFullName(
+            "lake.finance:reporting:daily.t_nested"));
+  }
 
   @Test
   void testForCronBuildsTasksAndSharedBags() {
@@ -183,12 +208,175 @@ class TestMaintenanceJobSpecFactory {
   void testMergeSparkConfJsonTakesMaxMemory() {
     String merged =
         MaintenanceJobSpecFactory.mergeSparkConfJson(
-            "{\"spark.executor.memory\":\"4g\",\"shared\":\"first\"}",
-            "{\"spark.executor.memory\":\"8g\",\"shared\":\"later\",\"spark.executor.cores\":\"2\"}");
+            "{\"spark.executor.memory\":\"4g\",\"shared\":\"same\"}",
+            "{\"spark.executor.memory\":\"8g\",\"shared\":\"same\",\"spark.executor.cores\":\"2\"}");
     Assertions.assertNotNull(merged);
     Assertions.assertTrue(merged.contains("\"spark.executor.memory\":\"8g\""));
-    Assertions.assertTrue(merged.contains("\"shared\":\"first\""));
+    Assertions.assertTrue(merged.contains("\"shared\":\"same\""));
     Assertions.assertTrue(merged.contains("\"spark.executor.cores\":\"2\""));
+  }
+
+  @Test
+  void testCompatibleSparkConfIgnoresResourceKeys() {
+    Assertions.assertTrue(
+        MaintenanceJobSpecFactory.compatibleSparkConf(
+            "{\"spark.executor.memory\":\"4g\",\"spark.sql.shuffle.partitions\":\"7\"}",
+            "{\"spark.executor.memory\":\"8g\",\"spark.executor.cores\":\"2\",\"spark.sql.shuffle.partitions\":\"7\"}"));
+    Assertions.assertFalse(
+        MaintenanceJobSpecFactory.compatibleSparkConf(
+            "{\"spark.sql.shuffle.partitions\":\"7\"}",
+            "{\"spark.sql.shuffle.partitions\":\"11\"}"));
+    Assertions.assertFalse(
+        MaintenanceJobSpecFactory.compatibleSparkConf(
+            "{\"spark.sql.shuffle.partitions\":\"7\"}",
+            "{\"spark.sql.shuffle.partitions\":\"7\",\"spark.sql.adaptive.enabled\":\"true\"}"));
+    Assertions.assertFalse(
+        MaintenanceJobSpecFactory.compatibleSparkConf(
+            "{\"spark.memory.fraction\":\"0.6\",\"spark.sql.shuffle.partitions\":\"7\"}",
+            "{\"spark.memory.fraction\":\"0.4\",\"spark.sql.shuffle.partitions\":\"7\"}"));
+    Assertions.assertTrue(
+        MaintenanceJobSpecFactory.compatibleSparkConf(
+            "{\"spark.memory.fraction\":\"0.6\",\"spark.executor.memory\":\"4g\"}",
+            "{\"spark.memory.fraction\":\"0.6\",\"spark.executor.memory\":\"8g\"}"));
+  }
+
+  @Test
+  void testMergeSparkConfJsonRejectsMismatchedNonResourceKeys() {
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            MaintenanceJobSpecFactory.mergeSparkConfJson(
+                "{\"spark.executor.memory\":\"4g\",\"spark.sql.shuffle.partitions\":\"7\"}",
+                "{\"spark.executor.memory\":\"8g\",\"spark.sql.shuffle.partitions\":\"11\"}"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            MaintenanceJobSpecFactory.mergeSparkConfJson(
+                "{\"shared\":\"same\"}",
+                "{\"shared\":\"same\",\"spark.sql.adaptive.enabled\":\"true\"}"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            MaintenanceJobSpecFactory.mergeSparkConfJson(
+                "{\"spark.memory.fraction\":\"0.6\"}", "{\"spark.memory.fraction\":\"0.4\"}"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            MaintenanceJobSpecFactory.mergeSparkConfJson(
+                "{}", "{\"spark.sql.shuffle.partitions\":\"7\"}"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            MaintenanceJobSpecFactory.mergeSparkConfJson(
+                "{\"spark.sql.shuffle.partitions\":\"7\"}", "{}"));
+  }
+
+  @Test
+  void testForCommitRejectsMismatchedNonResourceSparkConf() {
+    MaintenanceJobSpecFactory factory = new MaintenanceJobSpecFactory(configWithUri());
+    PolicyEntity compaction =
+        compaction(
+            201L,
+            Map.of(
+                "spark_executor_memory",
+                "4g",
+                "catalog_type",
+                "rest",
+                "catalog_uri",
+                "http://localhost:9001/iceberg",
+                "warehouse_location",
+                "iceberg",
+                "spark.sql.shuffle.partitions",
+                "7"));
+    PolicyEntity expire =
+        expire(
+            303L,
+            Map.of(
+                "spark_executor_memory",
+                "2g",
+                "catalog_type",
+                "rest",
+                "catalog_uri",
+                "http://localhost:9001/iceberg",
+                "warehouse_location",
+                "iceberg",
+                "spark.sql.shuffle.partitions",
+                "11"));
+    Assertions.assertFalse(factory.hasCompatibleSparkConf(List.of(compaction, expire), "iceberg"));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            factory.forCommit(
+                List.of(new TableCandidate(101L, "iceberg", "db.t", List.of(compaction, expire)))));
+  }
+
+  @Test
+  void testForCommitAllowsDifferentResourceSparkConf() {
+    MaintenanceJobSpecFactory factory = new MaintenanceJobSpecFactory(configWithUri());
+    PolicyEntity compaction =
+        compaction(
+            201L,
+            Map.of(
+                "spark_executor_memory",
+                "4g",
+                "catalog_type",
+                "rest",
+                "catalog_uri",
+                "http://localhost:9001/iceberg",
+                "warehouse_location",
+                "iceberg",
+                "spark.sql.shuffle.partitions",
+                "7"));
+    PolicyEntity expire =
+        expire(
+            303L,
+            Map.of(
+                "spark_executor_memory",
+                "8g",
+                "catalog_type",
+                "rest",
+                "catalog_uri",
+                "http://localhost:9001/iceberg",
+                "warehouse_location",
+                "iceberg",
+                "spark.sql.shuffle.partitions",
+                "7"));
+    Assertions.assertTrue(factory.hasCompatibleSparkConf(List.of(compaction, expire), "iceberg"));
+    MaintenanceJobSpec spec =
+        factory.forCommit(
+            List.of(new TableCandidate(101L, "iceberg", "db.t", List.of(compaction, expire))));
+    Assertions.assertTrue(spec.getSparkConf().contains("\"spark.executor.memory\":\"8g\""));
+    Assertions.assertTrue(spec.getSparkConf().contains("\"spark.sql.shuffle.partitions\":\"7\""));
+  }
+
+  @Test
+  void testForCommitRejectsMismatchedSparkMemoryFraction() {
+    MaintenanceJobSpecFactory factory = new MaintenanceJobSpecFactory(configWithUri());
+    PolicyEntity compaction =
+        compaction(
+            201L,
+            Map.of(
+                "catalog_type",
+                "rest",
+                "catalog_uri",
+                "http://localhost:9001/iceberg",
+                "warehouse_location",
+                "iceberg",
+                "spark.memory.fraction",
+                "0.6"));
+    PolicyEntity expire =
+        expire(
+            303L,
+            Map.of(
+                "catalog_type",
+                "rest",
+                "catalog_uri",
+                "http://localhost:9001/iceberg",
+                "warehouse_location",
+                "iceberg",
+                "spark.memory.fraction",
+                "0.4"));
+    Assertions.assertFalse(factory.hasCompatibleSparkConf(List.of(compaction, expire), "iceberg"));
   }
 
   @Test
@@ -237,6 +425,20 @@ class TestMaintenanceJobSpecFactory {
   }
 
   private static PolicyEntity compaction(long id) {
+    return compaction(
+        id,
+        Map.of(
+            "spark_executor_memory",
+            "4g",
+            "catalog_type",
+            "rest",
+            "catalog_uri",
+            "http://localhost:9001/iceberg",
+            "warehouse_location",
+            "iceberg"));
+  }
+
+  private static PolicyEntity compaction(long id, Map<String, String> jobOptions) {
     return PolicyEntity.builder()
         .withId(id)
         .withName("p-" + id)
@@ -258,18 +460,130 @@ class TestMaintenanceJobSpecFactory {
                 null,
                 true,
                 null,
-                Map.of(
-                    "spark_executor_memory",
-                    "4g",
-                    "catalog_type",
-                    "rest",
-                    "catalog_uri",
-                    "http://localhost:9001/iceberg",
-                    "warehouse_location",
-                    "iceberg"),
+                jobOptions,
                 Map.of()))
         .withAuditInfo(
             AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
         .build();
+  }
+
+  private static PolicyEntity expire(long id, Map<String, String> jobOptions) {
+    return PolicyEntity.builder()
+        .withId(id)
+        .withName("e-" + id)
+        .withNamespace(NamespaceUtil.ofPolicy("ml"))
+        .withPolicyType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
+        .withEnabled(true)
+        .withContent(
+            PolicyContents.icebergSnapshotExpiration(
+                7L, 10L, true, null, null, true, null, jobOptions, Map.of()))
+        .withAuditInfo(
+            AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
+        .build();
+  }
+
+  @Test
+  void testNeedsCurrentSnapshotOnlyForSnapshotDependentTypes() {
+    Assertions.assertTrue(
+        MaintenanceJobSpecFactory.needsCurrentSnapshot("system_iceberg_compaction"));
+    Assertions.assertTrue(
+        MaintenanceJobSpecFactory.needsCurrentSnapshot("system_iceberg_rewrite_manifests"));
+    Assertions.assertTrue(
+        MaintenanceJobSpecFactory.needsCurrentSnapshot("system_iceberg_snapshot_expiration"));
+    Assertions.assertFalse(
+        MaintenanceJobSpecFactory.needsCurrentSnapshot("system_iceberg_orphan_file_removal"));
+  }
+
+  @Test
+  void testDropsSnapshotDependentTasksWhenLoadTableReportsNone() {
+    TableDispatcher tables = dispatcher("none");
+    MaintenanceJobSpec spec =
+        spec(
+            task(1L, 10L, "system_iceberg_compaction", "db.empty"),
+            task(1L, 11L, "system_iceberg_orphan_file_removal", "db.empty"));
+
+    MaintenanceJobSpec kept = MaintenanceJobSpecFactory.dropEmptySnapshotTasks(spec, tables);
+
+    Assertions.assertEquals(1, kept.getTasks().size());
+    Assertions.assertEquals(
+        "system_iceberg_orphan_file_removal", kept.getTasks().get(0).getPolicyType());
+  }
+
+  @Test
+  void testKeepsTasksWhenTableHasASnapshot() {
+    TableDispatcher tables = dispatcher("42");
+    MaintenanceJobSpec spec = spec(task(1L, 10L, "system_iceberg_compaction", "db.t"));
+
+    Assertions.assertSame(spec, MaintenanceJobSpecFactory.dropEmptySnapshotTasks(spec, tables));
+  }
+
+  @Test
+  void testKeepsTasksWhenLoadTableFails() {
+    TableDispatcher tables = mock(TableDispatcher.class);
+    when(tables.loadTable(any(NameIdentifier.class)))
+        .thenThrow(new NoSuchTableException("missing"));
+    MaintenanceJobSpec spec = spec(task(1L, 10L, "system_iceberg_compaction", "db.t"));
+
+    Assertions.assertSame(spec, MaintenanceJobSpecFactory.dropEmptySnapshotTasks(spec, tables));
+  }
+
+  @Test
+  void testDropsOnlyEmptyTablesInABatch() {
+    TableDispatcher tables = mock(TableDispatcher.class);
+    Table empty = table("none");
+    Table written = table("7");
+    when(tables.loadTable(NameIdentifier.of("ml", "iceberg", "db", "empty"))).thenReturn(empty);
+    when(tables.loadTable(NameIdentifier.of("ml", "iceberg", "db", "written"))).thenReturn(written);
+    MaintenanceJobSpec spec =
+        spec(
+            task(1L, 10L, "system_iceberg_snapshot_expiration", "db.empty"),
+            task(2L, 10L, "system_iceberg_snapshot_expiration", "db.written"));
+
+    MaintenanceJobSpec kept = MaintenanceJobSpecFactory.dropEmptySnapshotTasks(spec, tables);
+
+    Assertions.assertEquals(1, kept.getTasks().size());
+    Assertions.assertEquals(2L, kept.getTasks().get(0).getTableId());
+  }
+
+  @Test
+  void testDropsEmptyTableInNestedSchema() {
+    TableDispatcher tables = mock(TableDispatcher.class);
+    Table empty = table("none");
+    when(tables.loadTable(NameIdentifier.of("ml", "iceberg", "finance:reporting", "empty")))
+        .thenReturn(empty);
+    String identifier =
+        MaintenanceJobSpecFactory.sparkTableIdentifierFromFullName(
+            "iceberg.finance:reporting.empty");
+    Assertions.assertEquals("finance.reporting.empty", identifier);
+    MaintenanceJobSpec spec = spec(task(1L, 10L, "system_iceberg_compaction", identifier));
+
+    MaintenanceJobSpec kept = MaintenanceJobSpecFactory.dropEmptySnapshotTasks(spec, tables);
+
+    Assertions.assertTrue(kept.getTasks().isEmpty());
+  }
+
+  private static TableDispatcher dispatcher(String snapshotId) {
+    TableDispatcher tables = mock(TableDispatcher.class);
+    Table loaded = table(snapshotId);
+    when(tables.loadTable(any(NameIdentifier.class))).thenReturn(loaded);
+    return tables;
+  }
+
+  private static Table table(String snapshotId) {
+    Table table = mock(Table.class);
+    when(table.properties())
+        .thenReturn(Map.of(MaintenanceJobSpecFactory.CURRENT_SNAPSHOT_ID, snapshotId));
+    return table;
+  }
+
+  private static MaintenanceJobSpec spec(Task... tasks) {
+    return new MaintenanceJobSpec(
+        List.of(tasks), "{\"gravitino_uri\":\"http://localhost:8090\",\"metalake\":\"ml\"}", "{}");
+  }
+
+  private static Task task(long tableId, long policyId, String policyType, String identifier) {
+    Map<String, String> params =
+        new LinkedHashMap<>(Map.of("catalog_name", "iceberg", "table_identifier", identifier));
+    return new Task(tableId, policyId, policyType, null, params);
   }
 }

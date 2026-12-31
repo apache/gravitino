@@ -26,6 +26,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -44,6 +45,7 @@ import org.apache.gravitino.catalog.jdbc.JdbcColumn;
 import org.apache.gravitino.catalog.jdbc.JdbcTable;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcColumnDefaultValueConverter;
 import org.apache.gravitino.catalog.jdbc.operation.MysqlCompatibleTableOperations;
+import org.apache.gravitino.catalog.jdbc.utils.DataSourceUtils;
 import org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils;
 import org.apache.gravitino.exceptions.NoSuchColumnException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
@@ -197,9 +199,26 @@ public class OceanBaseTableOperations extends MysqlCompatibleTableOperations {
   }
 
   @Override
+  protected void purgeTable(String databaseName, String tableName) {
+    try (Connection connection = getConnection(databaseName);
+        Statement statement = connection.createStatement()) {
+      requireNativeTable(connection, tableName, "InnoDB");
+      boolean restore = disableRecycleBin(statement);
+      try {
+        statement.executeUpdate(generatePurgeTableSql(tableName));
+      } finally {
+        if (restore) {
+          restoreRecycleBin(connection, statement);
+        }
+      }
+    } catch (SQLException e) {
+      throw exceptionMapper.toGravitinoException(e);
+    }
+  }
+
+  @Override
   protected String generatePurgeTableSql(String tableName) {
-    throw new UnsupportedOperationException(
-        "OceanBase does not support purge table in Gravitino, please use drop table");
+    return generateDropTableSql(tableName);
   }
 
   /**
@@ -346,6 +365,44 @@ public class OceanBaseTableOperations extends MysqlCompatibleTableOperations {
     String result = "ALTER TABLE `" + tableName + "`\n" + String.join(",\n", alterSql) + ";";
     LOG.info("Generated alter table:{}.{} sql: {}", databaseName, tableName, result);
     return result;
+  }
+
+  // OceanBase MySQL mode controls recovery per session. Only change it for this drop.
+  private static boolean disableRecycleBin(Statement statement) {
+    try {
+      try (ResultSet result = statement.executeQuery("SELECT @@SESSION.recyclebin")) {
+        String state = result.next() ? result.getString(1) : null;
+        if ("0".equals(state)) {
+          return false;
+        }
+        if (!"1".equals(state)) {
+          throw new UnsupportedOperationException("Cannot determine OceanBase recycle bin state");
+        }
+      }
+      statement.executeUpdate("SET SESSION recyclebin = OFF");
+      return true;
+    } catch (SQLException e) {
+      throw new UnsupportedOperationException("Cannot bypass the OceanBase recycle bin", e);
+    }
+  }
+
+  private void restoreRecycleBin(Connection connection, Statement statement) {
+    try {
+      statement.executeUpdate("SET SESSION recyclebin = ON");
+    } catch (SQLException e) {
+      try {
+        connection.abort(Runnable::run);
+      } catch (SQLException | RuntimeException abortFailure) {
+        e.addSuppressed(abortFailure);
+        // A normal close could return a still-open session with recyclebin disabled to DBCP.
+        try {
+          DataSourceUtils.invalidateConnection(dataSource, connection);
+        } catch (SQLException | RuntimeException invalidationFailure) {
+          e.addSuppressed(invalidationFailure);
+        }
+      }
+      LOG.warn("Failed to restore OceanBase recyclebin after purge, discarding session", e);
+    }
   }
 
   private String updateColumnAutoIncrementDefinition(
