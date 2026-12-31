@@ -22,15 +22,15 @@ import com.google.common.base.Objects;
 
 /** A column that holds more live version rows than the configured retention count. */
 public class ColumnRetentionCandidatePO {
-  private Long tableId;
   private Long columnId;
-
-  public Long getTableId() {
-    return tableId;
-  }
+  private Long maxTableVersion;
 
   public Long getColumnId() {
     return columnId;
+  }
+
+  public Long getMaxTableVersion() {
+    return maxTableVersion;
   }
 
   @Override
@@ -42,12 +42,12 @@ public class ColumnRetentionCandidatePO {
       return false;
     }
     ColumnRetentionCandidatePO that = (ColumnRetentionCandidatePO) o;
-    return Objects.equal(getTableId(), that.getTableId())
-        && Objects.equal(getColumnId(), that.getColumnId());
+    return Objects.equal(getColumnId(), that.getColumnId())
+        && Objects.equal(getMaxTableVersion(), that.getMaxTableVersion());
   }
 
   @Override
   public int hashCode() {
-    return Objects.hashCode(getTableId(), getColumnId());
+    return Objects.hashCode(getColumnId(), getMaxTableVersion());
   }
 }

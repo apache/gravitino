@@ -44,6 +44,7 @@ import org.apache.gravitino.storage.relational.mapper.TableColumnMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper;
 import org.apache.gravitino.storage.relational.po.ColumnPO;
 import org.apache.gravitino.storage.relational.po.ColumnRetentionCandidatePO;
+import org.apache.gravitino.storage.relational.po.ColumnRetentionLinePO;
 import org.apache.gravitino.storage.relational.po.OwnerRelForDeletion;
 import org.apache.gravitino.storage.relational.po.TablePO;
 import org.apache.gravitino.storage.relational.utils.POConverters;
@@ -243,39 +244,70 @@ public class TableColumnMetaService {
         "The version retention count must be positive: %s",
         versionRetentionCount);
 
-    List<ColumnRetentionCandidatePO> candidates =
-        SessionUtils.getWithoutCommit(
-            TableColumnMapper.class,
-            mapper -> mapper.selectColumnsByRetentionCount(versionRetentionCount));
-
     int totalDeletedCount = 0;
-    for (ColumnRetentionCandidatePO candidate : candidates) {
-      Long versionRetentionLine =
+    int retiredColumnCount = 0;
+    Long lastTableId = null;
+    while (true) {
+      // Walk the tables one bounded page at a time, so the sweep never holds more than one page of
+      // table ids and one page of columns in memory, and no lookup has to aggregate the whole
+      // table.
+      Long cursor = lastTableId;
+      List<Long> tableIds =
           SessionUtils.getWithoutCommit(
-              TableColumnMapper.class,
-              mapper ->
-                  mapper.selectColumnRetentionLine(
-                      candidate.getTableId(), candidate.getColumnId(), versionRetentionCount));
-      if (versionRetentionLine == null) {
-        continue;
+              TableColumnMapper.class, mapper -> mapper.selectTableIdsAfter(cursor, limit));
+      if (tableIds.isEmpty()) {
+        break;
       }
 
-      // Drain the column here rather than leaving the rest to the next GC round. The candidate
-      // lookup is a full-table GROUP BY, so leaving one batch per call would re-run it once per
-      // batch instead of once per call.
-      int deletedCount;
-      do {
-        deletedCount =
-            SessionUtils.doWithCommitAndFetchResult(
-                TableColumnMapper.class,
-                mapper ->
-                    mapper.softDeleteColumnsByRetentionLine(
-                        candidate.getTableId(),
-                        candidate.getColumnId(),
-                        versionRetentionLine,
-                        limit));
-        totalDeletedCount += deletedCount;
-      } while (deletedCount >= limit);
+      for (Long tableId : tableIds) {
+        while (true) {
+          // A column leaves the candidate set once its live rows are down to the retention count,
+          // so re-running the lookup walks this table's backlog without an offset.
+          List<ColumnRetentionCandidatePO> candidates =
+              SessionUtils.getWithoutCommit(
+                  TableColumnMapper.class,
+                  mapper ->
+                      mapper.selectColumnsByRetentionCount(tableId, versionRetentionCount, limit));
+          if (candidates.isEmpty()) {
+            break;
+          }
+
+          List<ColumnRetentionLinePO> lines = Lists.newArrayListWithCapacity(candidates.size());
+          for (ColumnRetentionCandidatePO candidate : candidates) {
+            // The candidate lookup already carries MAX(table_version), which is the retention line
+            // itself at the default retention count of 1. A larger count needs the N-th newest
+            // row, which needs ranking, and MySQL 5.7 has no window functions, so it falls back
+            // to a per-column lookup.
+            Long versionRetentionLine =
+                versionRetentionCount == 1
+                    ? candidate.getMaxTableVersion()
+                    : SessionUtils.getWithoutCommit(
+                        TableColumnMapper.class,
+                        mapper ->
+                            mapper.selectColumnRetentionLine(
+                                tableId, candidate.getColumnId(), versionRetentionCount));
+            if (versionRetentionLine != null) {
+              lines.add(
+                  new ColumnRetentionLinePO(
+                      tableId, candidate.getColumnId(), versionRetentionLine));
+            }
+          }
+          if (lines.isEmpty()) {
+            break;
+          }
+
+          int deletedCount;
+          do {
+            deletedCount =
+                SessionUtils.doWithCommitAndFetchResult(
+                    TableColumnMapper.class,
+                    mapper -> mapper.softDeleteColumnsByRetentionLines(lines, limit));
+            totalDeletedCount += deletedCount;
+          } while (deletedCount >= limit);
+          retiredColumnCount += lines.size();
+        }
+      }
+      lastTableId = tableIds.get(tableIds.size() - 1);
     }
 
     if (totalDeletedCount > 0) {
@@ -283,7 +315,7 @@ public class TableColumnMetaService {
           "Soft delete column version rows count: {} for {} columns exceeding the version"
               + " retention count: {}.",
           totalDeletedCount,
-          candidates.size(),
+          retiredColumnCount,
           versionRetentionCount);
     }
     return totalDeletedCount;

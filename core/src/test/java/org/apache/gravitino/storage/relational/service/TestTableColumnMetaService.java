@@ -28,6 +28,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.apache.gravitino.Entity;
@@ -44,6 +45,14 @@ import org.apache.gravitino.storage.relational.mapper.TableColumnMapper;
 import org.apache.gravitino.storage.relational.po.ColumnPO;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.storage.relational.session.SqlSessions;
+import org.apache.ibatis.executor.Executor;
+import org.apache.ibatis.mapping.MappedStatement;
+import org.apache.ibatis.plugin.Interceptor;
+import org.apache.ibatis.plugin.Intercepts;
+import org.apache.ibatis.plugin.Invocation;
+import org.apache.ibatis.plugin.Signature;
+import org.apache.ibatis.session.ResultHandler;
+import org.apache.ibatis.session.RowBounds;
 import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
@@ -629,6 +638,78 @@ public class TestTableColumnMetaService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  public void testBacklogSpreadAcrossManyColumnsIsRetiredInBoundedBatches() throws IOException {
+    String catalogName = "catalog1";
+    String schemaName = "schema1";
+    createParentEntities(METALAKE_NAME, catalogName, schemaName, AUDIT_INFO);
+    TableEntity table = insertBacklogTable("retention_backlog_table", 250);
+    installRetentionProbe();
+
+    List<String> statements = new ArrayList<>();
+    List<Integer> candidatePages = new ArrayList<>();
+    RetentionProbe.OBSERVER.set(
+        (id, result) -> {
+          statements.add(id);
+          if (id.endsWith("selectColumnsByRetentionCount") && result instanceof List) {
+            candidatePages.add(((List<?>) result).size());
+          }
+        });
+    int deleted;
+    try {
+      deleted = TableColumnMetaService.getInstance().deleteColumnVersionsByRetentionCount(1L, 50);
+    } finally {
+      RetentionProbe.OBSERVER.remove();
+    }
+
+    Assertions.assertEquals(250, deleted, "every column holds exactly one stale row");
+    Assertions.assertFalse(candidatePages.isEmpty(), "the backlog was never looked up");
+    Assertions.assertTrue(
+        candidatePages.stream().allMatch(size -> size <= 50),
+        "no candidate lookup may return more than one batch, whatever the backlog size. Pages: "
+            + candidatePages);
+
+    int pages = (250 + 50 - 1) / 50;
+    long tableQueries =
+        statements.stream().filter(id -> id.endsWith("selectTableIdsAfter")).count();
+    Assertions.assertTrue(
+        tableQueries <= 2,
+        "one table must cost one page of table ids plus the page that proves the walk is over."
+            + " Table queries: "
+            + tableQueries);
+    long candidateQueries =
+        statements.stream().filter(id -> id.endsWith("selectColumnsByRetentionCount")).count();
+    Assertions.assertTrue(
+        candidateQueries <= pages + 1,
+        "the candidate lookup must run once per page, not once per column. Candidate queries: "
+            + candidateQueries);
+    long cutoffQueries =
+        statements.stream().filter(id -> id.endsWith("selectColumnRetentionLine")).count();
+    Assertions.assertEquals(
+        0,
+        cutoffQueries,
+        "the default retention count must not need a per-column cutoff lookup. Cutoff queries: "
+            + cutoffQueries);
+    long updates =
+        statements.stream().filter(id -> id.endsWith("softDeleteColumnsByRetentionLines")).count();
+    Assertions.assertTrue(
+        updates <= 2 * pages,
+        "retiring a batch of columns per statement must not cost one transaction per column."
+            + " Update statements: "
+            + updates);
+    Assertions.assertTrue(
+        updates < 250,
+        "the per-column path would have issued one transaction per column. Update statements: "
+            + updates);
+
+    List<long[]> rows = listColumnDeletedAt(table.id());
+    Assertions.assertEquals(
+        250, rows.stream().filter(row -> row[2] == 0).count(), "every column keeps its newest row");
+
+    Assertions.assertTrue(
+        MetalakeMetaService.getInstance().deleteMetalake(NameIdentifier.of(METALAKE_NAME), true));
+  }
+
+  @TestTemplate
   public void testDeleteColumnVersionsByRetentionCountKeepsUnchangedColumns() throws IOException {
     String catalogName = "catalog1";
     String schemaName = "schema1";
@@ -957,6 +1038,26 @@ public class TestTableColumnMetaService extends TestJDBCBackend {
                     .withColumns(Lists.newArrayList(columns))
                     .withAuditInfo(AUDIT_INFO)
                     .build());
+  }
+
+  private TableEntity insertBacklogTable(String name, int columnCount) throws IOException {
+    ColumnEntity[] columns = new ColumnEntity[columnCount];
+    ColumnEntity[] changed = new ColumnEntity[columnCount];
+    for (int i = 0; i < columnCount; i++) {
+      columns[i] = newIntColumn("column_" + i, i, "v1");
+      changed[i] = changedColumn(columns[i], "column_" + i, "v2");
+    }
+    TableEntity table = insertTable(name, "catalog1", "schema1", columns);
+    updateColumns(table, changed);
+    return table;
+  }
+
+  private void installRetentionProbe() {
+    var configuration =
+        SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().getConfiguration();
+    if (configuration.getInterceptors().stream().noneMatch(i -> i instanceof RetentionProbe)) {
+      configuration.addInterceptor(new RetentionProbe());
+    }
   }
 
   private long countRows(List<long[]> rows, long columnId, long tableVersion, boolean deleted) {
@@ -1654,5 +1755,34 @@ public class TestTableColumnMetaService extends TestJDBCBackend {
       }
     }
     return count;
+  }
+  /** Records the statements a retention sweep issues, without changing production mappers. */
+  @Intercepts({
+    @Signature(
+        type = Executor.class,
+        method = "update",
+        args = {MappedStatement.class, Object.class}),
+    @Signature(
+        type = Executor.class,
+        method = "query",
+        args = {MappedStatement.class, Object.class, RowBounds.class, ResultHandler.class})
+  })
+  public static class RetentionProbe implements Interceptor {
+    private static final ThreadLocal<BiConsumer<String, Object>> OBSERVER = new ThreadLocal<>();
+
+    /** Creates an inactive probe. */
+    public RetentionProbe() {}
+
+    /** {@inheritDoc} */
+    @Override
+    public Object intercept(Invocation invocation) throws Throwable {
+      String id = ((MappedStatement) invocation.getArgs()[0]).getId();
+      Object result = invocation.proceed();
+      BiConsumer<String, Object> observer = OBSERVER.get();
+      if (observer != null) {
+        observer.accept(id, result);
+      }
+      return result;
+    }
   }
 }

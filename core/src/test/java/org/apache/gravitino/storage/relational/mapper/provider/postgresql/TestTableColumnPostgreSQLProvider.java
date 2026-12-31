@@ -18,30 +18,29 @@
  */
 package org.apache.gravitino.storage.relational.mapper.provider.postgresql;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Collections;
+import org.apache.gravitino.storage.relational.mapper.provider.DatabaseTimeSQL;
+import org.apache.gravitino.storage.relational.po.ColumnRetentionLinePO;
 import org.junit.jupiter.api.Test;
 
 class TestTableColumnPostgreSQLProvider {
 
   @Test
-  void testSoftDeleteColumnsByRetentionLineSelectsTheBatchFirst() {
+  void testRetentionUpdateUsesThePostgreSqlClock() {
     TableColumnPostgreSQLProvider provider = new TableColumnPostgreSQLProvider();
 
-    String sql = provider.softDeleteColumnsByRetentionLine(1L, 2L, 3L, 100);
+    String sql =
+        provider.softDeleteColumnsByRetentionLines(
+            Collections.singletonList(new ColumnRetentionLinePO(1L, 2L, 3L)), 100);
 
     assertTrue(
-        sql.contains("WHERE id IN (SELECT id FROM "),
-        "PostgreSQL has no UPDATE ... LIMIT, so the batch has to be selected first. Current SQL: "
-            + sql);
-    assertTrue(
-        sql.contains(
-            "AND table_version < #{versionRetentionLine} AND deleted_at = 0 LIMIT #{limit})"),
-        "The batch must be limited to live rows below the retention line. Current SQL: " + sql);
-    assertTrue(
-        sql.endsWith(") AND deleted_at = 0"),
-        "The outer UPDATE must re-check deleted_at, otherwise a node re-stamps rows another node"
-            + " already soft-deleted and pushes their GC deadline out. Current SQL: "
-            + sql);
+        sql.contains(DatabaseTimeSQL.POSTGRESQL),
+        "The retired rows must be stamped with this backend's database clock. Current SQL: " + sql);
+    assertFalse(
+        sql.contains(DatabaseTimeSQL.MYSQL),
+        "The inherited statement must not keep the MySQL time expression. Current SQL: " + sql);
   }
 }
