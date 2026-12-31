@@ -201,6 +201,10 @@ class MetadataObjects:
             "Cannot create a metadata object with null name",
         )
         Precondition.check_argument(
+            isinstance(name, str) and len(name.strip()) > 0,
+            "Cannot create a metadata object with blank or non-string name",
+        )
+        Precondition.check_argument(
             name != MetadataObjects.METADATA_OBJECT_RESERVED_NAME,
             "Cannot create a metadata object with `*` name.",
         )
