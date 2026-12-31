@@ -80,5 +80,25 @@ public class TestPaimonCatalogPropertiesMetadata {
 
     Map<String, String> commonProps = PaimonPropertiesUtils.toPaimonCatalogProperties(input);
     assertEquals("custom_paimon_backend", commonProps.get(PaimonConstants.PAIMON_CATALOG_KEY));
+
+    Map<String, String> withBypassOverride =
+        Map.of(
+            PaimonConstants.CATALOG_BACKEND,
+            "jdbc",
+            PaimonConstants.WAREHOUSE,
+            "s3://bucket/wh",
+            PaimonConstants.CATALOG_BACKEND_NAME,
+            "custom_paimon_backend",
+            "gravitino.bypass." + PaimonConstants.PAIMON_CATALOG_KEY,
+            "jdbc");
+    assertEquals(
+        "jdbc",
+        PaimonCatalogOperations.toPaimonConfig(withBypassOverride, metadata)
+            .getAllConfig()
+            .get(PaimonConstants.PAIMON_CATALOG_KEY));
+    assertEquals(
+        "jdbc",
+        PaimonPropertiesUtils.toPaimonCatalogProperties(withBypassOverride)
+            .get(PaimonConstants.PAIMON_CATALOG_KEY));
   }
 }

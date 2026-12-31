@@ -28,6 +28,8 @@ import org.apache.gravitino.storage.S3Properties;
 
 public class PaimonPropertiesUtils {
 
+  private static final String CATALOG_BYPASS_PREFIX = "gravitino.bypass.";
+
   // Map that maintains the mapping of keys in Gravitino to that in Paimon, for example, users
   // will only need to set the configuration 'catalog-backend' in Gravitino and Gravitino will
   // change it to `catalogType` automatically and pass it to Paimon.
@@ -97,6 +99,11 @@ public class PaimonPropertiesUtils {
             paimonProperties.put(GRAVITINO_CONFIG_TO_PAIMON.get(key), value);
           }
         });
+    String bypassCatalogKey =
+        gravitinoProperties.get(CATALOG_BYPASS_PREFIX + PaimonConstants.PAIMON_CATALOG_KEY);
+    if (bypassCatalogKey != null) {
+      paimonProperties.put(PaimonConstants.PAIMON_CATALOG_KEY, bypassCatalogKey);
+    }
     return paimonProperties;
   }
 

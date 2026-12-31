@@ -132,10 +132,17 @@ public class PaimonCatalogOperations
   static PaimonConfig toPaimonConfig(
       Map<String, String> conf, PaimonCatalogPropertiesMetadata catalogPropertiesMetadata) {
     // Key format like gravitino.bypass.a.b
-    Map<String, String> resultConf =
-        Maps.newHashMap(MapUtils.getPrefixMap(conf, CATALOG_BYPASS_PREFIX));
+    Map<String, String> bypassConf = MapUtils.getPrefixMap(conf, CATALOG_BYPASS_PREFIX);
+    Map<String, String> resultConf = Maps.newHashMap(bypassConf);
     // Hold keys that lie in GRAVITINO_CONFIG_TO_PAIMON
     resultConf.putAll(catalogPropertiesMetadata.transformProperties(conf));
+    // Keep an explicit gravitino.bypass.catalog-key override ahead of catalog-backend-name so
+    // existing JDBC catalogs created under the previous default key ("jdbc") can opt out without
+    // migrating their Paimon JDBC metadata tables.
+    if (bypassConf.containsKey(PaimonConstants.PAIMON_CATALOG_KEY)) {
+      resultConf.put(
+          PaimonConstants.PAIMON_CATALOG_KEY, bypassConf.get(PaimonConstants.PAIMON_CATALOG_KEY));
+    }
     return new PaimonConfig(resultConf);
   }
 

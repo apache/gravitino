@@ -76,6 +76,7 @@ Builds with Apache Paimon `1.2`.
 ```
 connect to Aliyun DLF, more information can be found in the [Paimon REST Catalog](https://paimon.apache.org/docs/master/concepts/rest/).
 - The hive backend does not support the kerberos authentication now.
+- For `catalog-backend=jdbc`, `catalog-backend-name` maps to Paimon's `catalog-key`. If an existing JDBC catalog created before this mapping already sets `catalog-backend-name` and stores metadata under Paimon's previous default key (`jdbc`), set `gravitino.bypass.catalog-key=jdbc` to keep reading the existing key or migrate the Paimon JDBC tables as described in the [Migration Guide](./migration-guide.md#paimon-jdbc-catalog-catalog-backend-name-mapping-to-catalog-key).
 :::
 
 Any properties not defined by Gravitino with `gravitino.bypass.` prefix will pass to Paimon catalog properties and HDFS configuration. For example, if specify `gravitino.bypass.table.type`, `table.type` will pass to Paimon catalog properties.
@@ -234,7 +235,9 @@ Refer to [Paimon DDL Create Table](https://paimon.apache.org/docs/0.8/spark/sql-
 
 ### Table Distributions
 
-- Supports `HASH` distribution strategy with a positive bucket number (`bucket` > 0) and optional single-column `bucket-key` expressions, or `Distributions.AUTO` (`-1`) without `bucket-key` expressions.
+- Supports `HASH` distribution strategy with either:
+  - A positive bucket number (`bucket` > 0): for primary-key tables, single-column `bucket-key` expressions are optional because Paimon can derive the bucket key from the primary key; for append-only tables without a primary key, an explicit `bucket-key` is required because Paimon rejects a positive `bucket` count when both primary keys and bucket keys are empty.
+  - `Distributions.AUTO` (`-1`) without `bucket-key` expressions.
 - Specifying `bucket-key` with `Distributions.AUTO` (`-1`) is rejected because Paimon requires an explicit positive bucket number when `bucket-key` is set.
 
 ### Table Indexes

@@ -11,6 +11,28 @@ existing deployments. For database backup, schema scripts, and rollback commands
 
 ## Upgrading from Gravitino 2.0 to 2.1
 
+### Paimon JDBC catalog `catalog-backend-name` mapping to `catalog-key`
+
+- For Paimon catalogs with `catalog-backend=jdbc`, Gravitino now maps `catalog-backend-name` to
+  Paimon's `catalog-key` (both in the Gravitino server and in engine connectors). Earlier versions
+  ignored `catalog-backend-name` when initializing Paimon's JDBC catalog, so Paimon always stored
+  metadata under its default `catalog_key='jdbc'`.
+- Existing Paimon JDBC catalogs that did **not** set `catalog-backend-name` are unaffected.
+- Existing Paimon JDBC catalogs that **did** set `catalog-backend-name` (for example `analytics`)
+  will look under `catalog_key='analytics'` after upgrading while their existing metadata remains
+  under `catalog_key='jdbc'`. Before or during the upgrade, choose one of the following paths:
+  1. **Keep using the existing `jdbc` key (no Paimon DB migration)**: alter the catalog to add
+     `gravitino.bypass.catalog-key=jdbc` (an explicit `gravitino.bypass.catalog-key` takes
+     precedence over `catalog-backend-name`), or remove `catalog-backend-name` if it is not needed.
+  2. **Migrate Paimon JDBC metadata to the new `catalog_key`**: stop writers to the catalog, back
+     up the Paimon JDBC database, verify no rows already exist under the target `catalog_key`, and
+     update both Paimon metadata tables:
+
+     ```sql
+     UPDATE paimon_database_properties SET catalog_key = '<catalog-backend-name>' WHERE catalog_key = 'jdbc';
+     UPDATE paimon_tables SET catalog_key = '<catalog-backend-name>' WHERE catalog_key = 'jdbc';
+     ```
+
 ### Attaching a tag that does not exist fails
 
 - Attaching tags to a metadata object now fails with 404 `NoSuchTagException` when any tag in
