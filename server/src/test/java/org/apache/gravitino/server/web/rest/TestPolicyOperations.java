@@ -28,12 +28,14 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Lists;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.Map;
 import java.util.Optional;
 import javax.servlet.http.HttpServletRequest;
 import javax.ws.rs.client.Entity;
@@ -47,7 +49,9 @@ import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
+import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
 import org.apache.gravitino.dto.policy.PolicyContentDTO;
+import org.apache.gravitino.dto.policy.PolicyDTO;
 import org.apache.gravitino.dto.requests.PolicyCreateRequest;
 import org.apache.gravitino.dto.requests.PolicySetRequest;
 import org.apache.gravitino.dto.requests.PolicyUpdateRequest;
@@ -60,13 +64,16 @@ import org.apache.gravitino.dto.responses.NameListResponse;
 import org.apache.gravitino.dto.responses.PolicyListResponse;
 import org.apache.gravitino.dto.responses.PolicyResponse;
 import org.apache.gravitino.dto.responses.TagForPolicyAssociationListResponse;
+import org.apache.gravitino.dto.util.DTOConverters;
 import org.apache.gravitino.exceptions.NoSuchMetalakeException;
 import org.apache.gravitino.exceptions.NoSuchPolicyException;
 import org.apache.gravitino.exceptions.PolicyAlreadyExistsException;
+import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.policy.AllValuesSelector;
+import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyChange;
 import org.apache.gravitino.policy.PolicyContent;
@@ -74,6 +81,7 @@ import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.policy.PolicyDispatcher;
 import org.apache.gravitino.policy.PolicyManager;
 import org.apache.gravitino.rest.RESTUtils;
+import org.apache.gravitino.utils.NamespaceUtil;
 import org.glassfish.jersey.client.HttpUrlConnectorProvider;
 import org.glassfish.jersey.internal.inject.AbstractBinder;
 import org.glassfish.jersey.server.ResourceConfig;
@@ -421,7 +429,7 @@ public class TestPolicyOperations extends BaseOperationsTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"spec_id,1.5", "manifest_count_threshold,500.5", "use_caching,0", "use_caching,1"})
+  @CsvSource({"specId,1.5", "manifestCountThreshold,500.5", "useCaching,0", "useCaching,1"})
   public void testCreateManifestPolicyRejectsInvalidFieldTypes(String field, String value) {
     PolicyEntity policy =
         PolicyEntity.builder()
@@ -455,9 +463,10 @@ public class TestPolicyOperations extends BaseOperationsTest {
   public void testCreatePolicyWithIcebergCompactionType() {
     PolicyContent content =
         PolicyContents.icebergDataCompaction(
-            1000L,
+            1048576L,
+            IcebergDataCompactionContent.DEFAULT_TOLERANCE,
             1L,
-            ImmutableMap.of("target-file-size-bytes", "1048576", "min-input-files", "1"));
+            ImmutableMap.of("target-file-size-bytes", "1048576", "min-input-files", "2"));
     PolicyEntity policy1 =
         PolicyEntity.builder()
             .withId(1L)
@@ -489,6 +498,120 @@ public class TestPolicyOperations extends BaseOperationsTest {
     PolicyResponse policyResp = resp.readEntity(PolicyResponse.class);
     Assertions.assertEquals(0, policyResp.getCode());
     Assertions.assertEquals("system_iceberg_compaction", policyResp.getPolicy().policyType());
+  }
+
+  @Test
+  public void testCreateAndGetPolicyMasksSensitiveJobOptions() {
+    PolicyContent content = compactionContentWithSecret();
+    PolicyEntity policy =
+        PolicyEntity.builder()
+            .withId(1L)
+            .withName("iceberg-compaction-secret")
+            .withPolicyType(Policy.BuiltInType.ICEBERG_COMPACTION)
+            .withEnabled(true)
+            .withContent(content)
+            .withAuditInfo(testAuditInfo1)
+            .build();
+    when(policyManager.createPolicy(
+            metalake,
+            "iceberg-compaction-secret",
+            Policy.BuiltInType.ICEBERG_COMPACTION,
+            null,
+            true,
+            content))
+        .thenReturn(policy);
+    when(policyManager.getPolicy(metalake, "iceberg-compaction-secret")).thenReturn(policy);
+    when(policyManager.listPolicyInfos(metalake)).thenReturn(new PolicyEntity[] {policy});
+
+    PolicyCreateRequest request =
+        new PolicyCreateRequest(
+            "iceberg-compaction-secret", "system_iceberg_compaction", null, true, toDTO(content));
+    Response createResp =
+        target(policyPath(metalake))
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .post(Entity.entity(request, MediaType.APPLICATION_JSON_TYPE));
+    Assertions.assertEquals(Response.Status.OK.getStatusCode(), createResp.getStatus());
+    assertMaskedSecret(createResp.readEntity(PolicyResponse.class).getPolicy());
+
+    Response getResp =
+        target(policyPath(metalake))
+            .path("iceberg-compaction-secret")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .get();
+    Assertions.assertEquals(Response.Status.OK.getStatusCode(), getResp.getStatus());
+    assertMaskedSecret(getResp.readEntity(PolicyResponse.class).getPolicy());
+
+    Response listResp =
+        target(policyPath(metalake))
+            .queryParam("details", true)
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .get();
+    Assertions.assertEquals(Response.Status.OK.getStatusCode(), listResp.getStatus());
+    assertMaskedSecret(listResp.readEntity(PolicyListResponse.class).getPolicies()[0]);
+  }
+
+  @Test
+  public void testCreateAndUpdateRejectMaskedJobOptionPlaceholder() {
+    IllegalArgumentException maskedPlaceholder =
+        new IllegalArgumentException(
+            "Property 's3.secret-access-key' cannot be set to the masked placeholder value '"
+                + HiddenPropertyMaskUtils.MASKED_VALUE
+                + "'");
+    when(policyManager.createPolicy(any(), any(), any(), any(), anyBoolean(), any()))
+        .thenThrow(maskedPlaceholder);
+    when(policyManager.alterPolicy(any(), any(), any())).thenThrow(maskedPlaceholder);
+
+    PolicyContent createContent =
+        compactionContentWithOptions(
+            ImmutableMap.of(
+                "s3.secret-access-key",
+                HiddenPropertyMaskUtils.MASKED_VALUE,
+                "spark.executor.memory",
+                "1g"));
+    PolicyCreateRequest createRequest =
+        new PolicyCreateRequest(
+            "iceberg-compaction-masked",
+            "system_iceberg_compaction",
+            null,
+            true,
+            toDTO(createContent));
+    Response createResp =
+        target(policyPath(metalake))
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .post(Entity.entity(createRequest, MediaType.APPLICATION_JSON_TYPE));
+    Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), createResp.getStatus());
+    ErrorResponse createError = createResp.readEntity(ErrorResponse.class);
+    Assertions.assertTrue(createError.getMessage().contains("s3.secret-access-key"));
+    Assertions.assertTrue(createError.getMessage().contains(HiddenPropertyMaskUtils.MASKED_VALUE));
+    Mockito.verify(policyManager).createPolicy(any(), any(), any(), any(), anyBoolean(), any());
+
+    PolicyContent updateContent =
+        compactionContentWithOptions(
+            ImmutableMap.of(
+                "s3.secret-access-key",
+                HiddenPropertyMaskUtils.MASKED_VALUE,
+                "spark.executor.memory",
+                "2g"));
+    PolicyUpdatesRequest updateRequest =
+        new PolicyUpdatesRequest(
+            Lists.newArrayList(
+                new PolicyUpdateRequest.UpdatePolicyContentRequest(
+                    "system_iceberg_compaction", toDTO(updateContent))));
+    Response updateResp =
+        target(policyPath(metalake))
+            .path("iceberg-compaction-masked")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .put(Entity.entity(updateRequest, MediaType.APPLICATION_JSON_TYPE));
+    Assertions.assertEquals(Response.Status.BAD_REQUEST.getStatusCode(), updateResp.getStatus());
+    ErrorResponse updateError = updateResp.readEntity(ErrorResponse.class);
+    Assertions.assertTrue(updateError.getMessage().contains("s3.secret-access-key"));
+    Assertions.assertTrue(updateError.getMessage().contains(HiddenPropertyMaskUtils.MASKED_VALUE));
+    Mockito.verify(policyManager).alterPolicy(any(), any(), any());
   }
 
   @Test
@@ -1042,5 +1165,138 @@ public class TestPolicyOperations extends BaseOperationsTest {
 
   private String policyPath(String metalake) {
     return "/metalakes/" + metalake + "/policies";
+  }
+
+  private static PolicyContent compactionContentWithSecret() {
+    return compactionContentWithOptions(
+        ImmutableMap.of(
+            "s3.secret-access-key", "super-secret",
+            "spark.executor.memory", "1g"));
+  }
+
+  private static PolicyContent compactionContentWithOptions(Map<String, String> jobOptions) {
+    IcebergDataCompactionContent defaults =
+        (IcebergDataCompactionContent) PolicyContents.icebergDataCompaction();
+    return PolicyContents.icebergDataCompaction(
+        defaults.targetFileSizeBytes(),
+        defaults.tolerance(),
+        defaults.minDeleteFileNumber(),
+        defaults.dataFileMseWeight(),
+        defaults.deleteFileNumberWeight(),
+        defaults.maxPartitionNum(),
+        defaults.rewriteStrategy(),
+        defaults.sortOrder(),
+        defaults.rewriteOptions(),
+        null,
+        null,
+        null,
+        null,
+        jobOptions,
+        null);
+  }
+
+  private static void assertMaskedSecret(PolicyDTO policy) {
+    PolicyContentDTO.IcebergCompactionContentDTO content =
+        (PolicyContentDTO.IcebergCompactionContentDTO) policy.content();
+    Assertions.assertEquals(
+        HiddenPropertyMaskUtils.MASKED_VALUE, content.jobOptions().get("s3.secret-access-key"));
+    Assertions.assertEquals("1g", content.jobOptions().get("spark.executor.memory"));
+    Assertions.assertFalse(content.jobOptions().containsValue("super-secret"));
+  }
+
+  @Test
+  public void testMaskedPolicyContentKeepsAllOtherFields() {
+    Map<String, String> secret = ImmutableMap.of("s3.secret-access-key", "super-secret");
+    String cron = "0 0 2 * * ?";
+    String zone = "Asia/Shanghai";
+    Map<Policy.BuiltInType, PolicyContent> contents =
+        ImmutableMap.of(
+            Policy.BuiltInType.ICEBERG_COMPACTION,
+            PolicyContents.icebergDataCompaction(
+                268435456L,
+                0.2D,
+                2L,
+                3L,
+                4L,
+                5L,
+                "sort",
+                "id",
+                null,
+                cron,
+                zone,
+                false,
+                null,
+                secret,
+                null),
+            Policy.BuiltInType.ICEBERG_ORPHAN_FILE_REMOVAL,
+            PolicyContents.icebergOrphanFileRemoval(
+                4L, "s3://bucket/t", true, true, cron, zone, false, null, secret, null),
+            Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION,
+            PolicyContents.icebergSnapshotExpiration(
+                7L, 3L, true, cron, zone, false, null, secret, null),
+            Policy.BuiltInType.ICEBERG_REWRITE_MANIFESTS,
+            PolicyContents.icebergRewriteManifests(
+                20L, 1, true, cron, zone, false, null, secret, null));
+
+    contents.forEach(
+        (type, content) -> {
+          PolicyEntity policy =
+              PolicyEntity.builder()
+                  .withId(1L)
+                  .withName("masked")
+                  .withNamespace(NamespaceUtil.ofPolicy("metalake1"))
+                  .withPolicyType(type)
+                  .withEnabled(true)
+                  .withContent(content)
+                  .withAuditInfo(
+                      AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+                  .build();
+          ObjectNode expected = JsonUtils.objectMapper().valueToTree(DTOConverters.toDTO(content));
+          ((ObjectNode) expected.get("jobOptions"))
+              .put("s3.secret-access-key", HiddenPropertyMaskUtils.MASKED_VALUE);
+          Assertions.assertEquals(
+              expected,
+              JsonUtils.objectMapper()
+                  .valueToTree(PolicyOperations.toDTO(policy, Optional.empty()).content()));
+        });
+  }
+
+  @Test
+  public void testGetPolicyKeepsDeclaredNonSecretOptionKeysPlaintext() {
+    PolicyContent content =
+        compactionContentWithOptions(
+            ImmutableMap.of(
+                "s3.path-style-access",
+                "true",
+                "header.X-Iceberg-Access-Delegation",
+                "vended-credentials",
+                "s3.secret-access-key",
+                "super-secret"));
+    PolicyEntity policy =
+        PolicyEntity.builder()
+            .withId(1L)
+            .withName("iceberg-compaction-options")
+            .withPolicyType(Policy.BuiltInType.ICEBERG_COMPACTION)
+            .withEnabled(true)
+            .withContent(content)
+            .withAuditInfo(testAuditInfo1)
+            .build();
+    when(policyManager.getPolicy(metalake, "iceberg-compaction-options")).thenReturn(policy);
+
+    Response getResp =
+        target(policyPath(metalake))
+            .path("iceberg-compaction-options")
+            .request(MediaType.APPLICATION_JSON_TYPE)
+            .accept("application/vnd.gravitino.v1+json")
+            .get();
+    Assertions.assertEquals(Response.Status.OK.getStatusCode(), getResp.getStatus());
+    PolicyContentDTO.IcebergCompactionContentDTO dto =
+        (PolicyContentDTO.IcebergCompactionContentDTO)
+            getResp.readEntity(PolicyResponse.class).getPolicy().content();
+    Assertions.assertEquals("true", dto.jobOptions().get("s3.path-style-access"));
+    Assertions.assertEquals(
+        "vended-credentials", dto.jobOptions().get("header.X-Iceberg-Access-Delegation"));
+    Assertions.assertEquals(
+        HiddenPropertyMaskUtils.MASKED_VALUE, dto.jobOptions().get("s3.secret-access-key"));
   }
 }

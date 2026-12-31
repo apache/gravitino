@@ -47,7 +47,7 @@ public interface IcebergMaintenanceAction {
    * @param catalogName Iceberg catalog name
    * @param tableIdentifier fully qualified table name
    * @param argsByName unresolved job arguments (placeholders already present as raw values)
-   * @return before-metrics sample
+   * @return before-metrics sample, or a sample with a {@code null} snapshot id when HEAD is empty
    */
   TableSnapshotMetrics collectBeforeMetrics(
       SparkSession spark,
@@ -73,8 +73,8 @@ public interface IcebergMaintenanceAction {
    * @param catalogName Iceberg catalog name
    * @param tableIdentifier fully qualified table name
    * @param argsByName unresolved job arguments (placeholders already present as raw values)
-   * @param before S0 sample when {@link #hasBeforeMetrics()} is {@code true}; otherwise {@code
-   *     null}
+   * @param beforeMetrics S0 sample when {@link #hasBeforeMetrics()} is {@code true}; otherwise
+   *     {@code null}
    * @return after-metrics sample
    * @throws Exception if the procedure fails
    */
@@ -83,6 +83,6 @@ public interface IcebergMaintenanceAction {
       String catalogName,
       String tableIdentifier,
       Map<String, String> argsByName,
-      @Nullable TableSnapshotMetrics before)
+      @Nullable TableSnapshotMetrics beforeMetrics)
       throws Exception;
 }

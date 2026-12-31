@@ -67,10 +67,11 @@ public class CronJobClient {
   /**
    * @param tableId table entity id
    * @param policyId policy entity id
-   * @return true when a queued cron-job already covers the table
+   * @param policyType policy type being scheduled
+   * @return true when a queued cron-job already covers the table for this policy or type
    */
-  public boolean isTableAlreadyQueued(long tableId, long policyId) {
-    return planner.isTableAlreadyQueued(scheduler, tableId, policyId);
+  public boolean isTableAlreadyQueued(long tableId, long policyId, String policyType) {
+    return planner.isTableAlreadyQueued(scheduler, tableId, policyId, policyType);
   }
 
   /**
