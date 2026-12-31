@@ -1756,6 +1756,7 @@ public class TestTableColumnMetaService extends TestJDBCBackend {
     }
     return count;
   }
+
   /** Records the statements a retention sweep issues, without changing production mappers. */
   @Intercepts({
     @Signature(
