@@ -671,6 +671,56 @@ class TestOssieOntologyDocuments {
   }
 
   @Test
+  void testBlankMappingExpressions() {
+    OntologyDefinition ontology =
+        OssieOntologyDocuments.importOntology(
+                OssieDocument.yaml(
+                    """
+                    version: dev
+                    name: Sales
+                    ontology:
+                      - concept: Order
+                        type: EntityType
+                        identify_by: [id]
+                        relationships:
+                          - {name: id, roles: [{concept: Integer}], verbalizes: [id]}
+                    """))
+            .definition();
+    OntologyReferences references = OntologyReferences.of(ontology);
+    for (String expression : List.of("orders.id", " orders.id ", "' '")) {
+      references.validateMapping(mappingFor("Order", Map.of("expression", expression)));
+    }
+
+    Map<String, Object> referent = Map.of("relationship", "id", "expression", "\t\n");
+    Map<String, Object> child =
+        Map.of("relationship", "id", "objectMapping", Map.of("expression", "  "));
+    Map<String, Object> root =
+        Map.of("objectMapping", Map.of("expression", "orders.id"), "children", List.of(child));
+    OntologyMappingDefinition link =
+        OntologyMappingDefinition.of(
+            Map.of(
+                "conceptMappings",
+                List.of(Map.of("concept", "Order", "linkMappings", List.of(root)))));
+    Map<String, OntologyMappingDefinition> invalid =
+        Map.of(
+            "objectMappings[0]", mappingFor("Order", Map.of("expression", "  ")),
+            "objectMappings[0].referentMappings[0]",
+                mappingFor("Order", Map.of("referentMappings", List.of(referent))),
+            "linkMappings[0].children[0].objectMapping", link);
+    invalid.forEach(
+        (path, mapping) -> {
+          IllegalOntologyMappingException error =
+              Assertions.assertThrows(
+                  IllegalOntologyMappingException.class, () -> references.validateMapping(mapping));
+          Assertions.assertTrue(
+              error.getMessage().contains("$.conceptMappings[0]." + path + ".expression"));
+          Assertions.assertThrows(
+              IllegalOntologyMappingException.class,
+              () -> OntologyReferences.validateMappingReplacement(ontology, mapping));
+        });
+  }
+
+  @Test
   void testExpressionOnlyEntityMappingsRequireASimpleIdentifier() {
     String ontology =
         """

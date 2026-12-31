@@ -208,6 +208,37 @@ public class TestOntologyMetaService extends TestJDBCBackend {
     assertEquals(3, STORE.purge(true, System.currentTimeMillis() + 1000, 100));
   }
 
+  /**
+   * Rejects blank expressions on creation and preserves the last valid definition on replacement.
+   */
+  @TestTemplate
+  public void testBlankMappingExpression() {
+    createOntology();
+    OntologyMappingDefinition blank = mappingDefinition("  ");
+    assertThrows(
+        IllegalOntologyMappingException.class,
+        () ->
+            STORE.createMapping(
+                RandomIdGenerator.INSTANCE,
+                MODEL,
+                MAPPING,
+                null,
+                ONTOLOGY,
+                blank,
+                Map.of(),
+                ignored -> {}));
+    assertTrue(STORE.listModelMappings(MODEL, ignored -> true).isEmpty());
+
+    createMapping();
+    assertThrows(
+        IllegalOntologyMappingException.class,
+        () ->
+            STORE.alterMapping(
+                MODEL, MAPPING, ignored -> {}, OntologyMappingChange.replaceDefinition(blank)));
+    assertEquals(
+        MAPPING_DEFINITION, STORE.loadMapping(MODEL, MAPPING, ignored -> true).definition());
+  }
+
   /** Verifies that only one live mapping can use a given ontology under the same model. */
   @TestTemplate
   public void testOneLiveMappingPerModelAndOntology() {
