@@ -709,10 +709,10 @@ CREATE TABLE IF NOT EXISTS `table_maintenance_action` (
     `before_metrics_id` BIGINT(20) UNSIGNED NULL COMMENT 'table_snapshot_metrics.metrics_id for S0 sample',
     `after_metrics_id` BIGINT(20) UNSIGNED NULL COMMENT 'table_snapshot_metrics.metrics_id for S1 sample',
     `created_at` BIGINT(20) UNSIGNED NOT NULL COMMENT 'creation timestamp in milliseconds',
-    `finished_at` BIGINT(20) UNSIGNED NOT NULL DEFAULT 0 COMMENT 'finish millis, 0 = soft in-flight slot (one per table/policy)',
+    `finished_at` BIGINT(20) UNSIGNED NOT NULL DEFAULT 0 COMMENT 'finish millis, 0 = soft in-flight slot (one per table/policy type)',
     PRIMARY KEY (`action_id`),
     KEY `idx_tma_job_id` (`job_id`),
-    -- Soft slot: finished_at=0 is exclusive per table/policy (one in-flight finish).
+    -- Soft slot: finished_at=0 is exclusive per table/policy type (one in-flight finish).
     UNIQUE KEY `uk_tma_table_policy_finished` (`table_id`, `policy_id`, `finished_at`),
     KEY `idx_tma_before_metrics` (`before_metrics_id`),
     KEY `idx_tma_after_metrics` (`after_metrics_id`),
@@ -1323,3 +1323,11 @@ UPDATE `table_snapshot_metrics` m
 JOIN `policy_meta` p ON m.`policy_id` = p.`policy_id`
 SET m.`policy_type` = p.`policy_type`
 WHERE m.`policy_type` = '';
+
+SET @ddl = IF(EXISTS(SELECT 1 FROM information_schema.statistics
+    WHERE table_schema = DATABASE() AND table_name = 'table_maintenance_action' AND index_name = 'uk_tma_table_type_finished'),
+    'SELECT 1',
+    'CREATE UNIQUE INDEX `uk_tma_table_type_finished` ON `table_maintenance_action` (`table_id`, `policy_type`, `finished_at`)');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;

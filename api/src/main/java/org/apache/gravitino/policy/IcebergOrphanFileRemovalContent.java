@@ -60,6 +60,15 @@ public class IcebergOrphanFileRemovalContent extends AbstractExecutablePolicyCon
   /** Iceberg {@code prefix_listing} option key shared with the job adapter. */
   public static final String PREFIX_LISTING_KEY = "prefixListing";
 
+  /** Iceberg {@code remove_orphan_files} procedure parameter for file age. */
+  public static final String OLDER_THAN_PROCEDURE_KEY = "older_than";
+
+  /** Iceberg {@code remove_orphan_files} procedure parameter for preview mode. */
+  public static final String DRY_RUN_PROCEDURE_KEY = "dry_run";
+
+  /** Iceberg {@code remove_orphan_files} procedure parameter for prefix listing. */
+  public static final String PREFIX_LISTING_PROCEDURE_KEY = "prefix_listing";
+
   /** Maximum retention, approximately 100 years, to keep cleanup timestamps practical. */
   public static final long MAX_OLDER_THAN_DAYS = 36500;
 
@@ -75,11 +84,19 @@ public class IcebergOrphanFileRemovalContent extends AbstractExecutablePolicyCon
   /** Default execution mode. */
   public static final boolean DEFAULT_DRY_RUN = false;
 
-  /** TMS S1 metric: orphan files removed (or found in dry-run). */
+  /** TMS S1 metric: orphan files removed. Dry-run reports {@code 0}. */
   public static final String REMOVED_FILE_NUMBER_METRIC = "custom-removed-file-number";
 
-  /** TMS S1 metric: bytes of orphan files removed. */
+  /** TMS S1 metric: bytes of orphan files removed. Dry-run reports {@code 0}. */
   public static final String REMOVED_FILE_SIZE_METRIC = "custom-removed-file-size";
+
+  /** TMS S1 metric: orphan files found by a dry-run scan. Omitted when files are deleted. */
+  public static final String FOUND_FILE_NUMBER_METRIC = "custom-found-file-number";
+
+  /**
+   * TMS S1 metric: bytes of orphan files found by a dry-run scan. Omitted when files are deleted.
+   */
+  public static final String FOUND_FILE_SIZE_METRIC = "custom-found-file-size";
 
   private final long olderThanDays;
   @Nullable private final String location;

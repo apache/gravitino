@@ -32,17 +32,120 @@ public class TestCompactionTriggerEvaluator {
   public void testCompactionContentDefaultExpr() {
     IcebergDataCompactionContent content =
         (IcebergDataCompactionContent) PolicyContents.icebergDataCompaction();
-    Map<String, Object> below = new HashMap<>();
-    below.put(IcebergDataCompactionContent.DATA_FILE_MSE_METRIC, 0L);
-    below.put(IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC, 0L);
+    Map<String, Object> below = mseMetrics(0L, 0L, 0L, 0L);
     Assertions.assertFalse(CompactionTriggerEvaluator.shouldMaintain(content, below));
 
-    Map<String, Object> above = new HashMap<>();
-    above.put(
-        IcebergDataCompactionContent.DATA_FILE_MSE_METRIC,
-        IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE);
-    above.put(IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC, 0L);
+    Map<String, Object> above =
+        mseMetrics(
+            IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+            0L,
+            IcebergDataCompactionContent.DEFAULT_MIN_INPUT_FILES,
+            0L);
     Assertions.assertTrue(CompactionTriggerEvaluator.shouldMaintain(content, above));
+  }
+
+  @Test
+  public void testMseTriggerRequiresMinInputFiles() {
+    IcebergDataCompactionContent content =
+        (IcebergDataCompactionContent) PolicyContents.icebergDataCompaction();
+    long highMse = IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE;
+    long belowTarget = IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES;
+
+    Assertions.assertFalse(
+        CompactionTriggerEvaluator.shouldMaintain(
+            content, mseMetrics(highMse, 0L, 1L, belowTarget)));
+    Assertions.assertFalse(
+        CompactionTriggerEvaluator.shouldMaintain(
+            content, mseMetrics(highMse, 0L, 4L, belowTarget)));
+    Assertions.assertTrue(
+        CompactionTriggerEvaluator.shouldMaintain(
+            content, mseMetrics(highMse, 0L, 5L, belowTarget)));
+  }
+
+  @Test
+  public void testMseTriggerIgnoresDeleteFilesInFileCount() {
+    IcebergDataCompactionContent content =
+        (IcebergDataCompactionContent) PolicyContents.icebergDataCompaction();
+    Map<String, Object> metrics =
+        mseMetrics(
+            IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+            0L,
+            4L,
+            IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES);
+    metrics.put(IcebergDataCompactionContent.FILE_NUMBER_METRIC, 5L);
+    Assertions.assertFalse(CompactionTriggerEvaluator.shouldMaintain(content, metrics));
+  }
+
+  @Test
+  public void testMseTriggerIgnoresFilesIcebergWouldSkip() {
+    IcebergDataCompactionContent content =
+        (IcebergDataCompactionContent) PolicyContents.icebergDataCompaction();
+    Map<String, Object> metrics =
+        mseMetrics(
+            IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE,
+            0L,
+            5L,
+            IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES * 5);
+    metrics.put(IcebergDataCompactionContent.REWRITE_FILE_NUMBER_METRIC, 0L);
+    metrics.put(IcebergDataCompactionContent.REWRITE_TOTAL_SIZE_METRIC, 0L);
+    Assertions.assertFalse(CompactionTriggerEvaluator.shouldMaintain(content, metrics));
+  }
+
+  @Test
+  public void testMseTriggerWhenDataFileSizeExceedsTarget() {
+    IcebergDataCompactionContent content =
+        (IcebergDataCompactionContent) PolicyContents.icebergDataCompaction();
+    long highMse = IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE;
+    long target = IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES;
+
+    Assertions.assertFalse(
+        CompactionTriggerEvaluator.shouldMaintain(content, mseMetrics(highMse, 0L, 3L, target)));
+    Assertions.assertTrue(
+        CompactionTriggerEvaluator.shouldMaintain(
+            content, mseMetrics(highMse, 0L, 3L, target + 1)));
+  }
+
+  @Test
+  public void testDeleteTriggerIgnoresFileCount() {
+    IcebergDataCompactionContent content =
+        (IcebergDataCompactionContent) PolicyContents.icebergDataCompaction();
+    Assertions.assertTrue(
+        CompactionTriggerEvaluator.shouldMaintain(content, mseMetrics(0L, 1L, 1L, 0L)));
+  }
+
+  @Test
+  public void testMinInputFilesFollowsRewriteOption() {
+    IcebergDataCompactionContent content =
+        (IcebergDataCompactionContent)
+            PolicyContents.icebergDataCompaction(
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
+                Map.of(IcebergDataCompactionContent.MIN_INPUT_FILES_OPTION, "4"));
+    Assertions.assertEquals(4L, content.minInputFiles());
+
+    long highMse = IcebergDataCompactionContent.DEFAULT_MIN_DATA_FILE_MSE;
+    long belowTarget = IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES;
+    Assertions.assertFalse(
+        CompactionTriggerEvaluator.shouldMaintain(
+            content, mseMetrics(highMse, 0L, 3L, belowTarget)));
+    Assertions.assertTrue(
+        CompactionTriggerEvaluator.shouldMaintain(
+            content, mseMetrics(highMse, 0L, 4L, belowTarget)));
+  }
+
+  @Test
+  public void testRewriteAllForcesTrigger() {
+    IcebergDataCompactionContent content =
+        (IcebergDataCompactionContent)
+            PolicyContents.icebergDataCompaction(
+                IcebergDataCompactionContent.DEFAULT_TARGET_FILE_SIZE_BYTES,
+                IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+                IcebergDataCompactionContent.DEFAULT_MIN_DELETE_FILE_NUMBER,
+                Map.of(IcebergDataCompactionContent.REWRITE_ALL_OPTION, "true"));
+    Assertions.assertEquals("true", content.rules().get("trigger-expr"));
+    Assertions.assertTrue(
+        CompactionTriggerEvaluator.shouldMaintain(content, mseMetrics(0L, 0L, 1L, 0L)));
   }
 
   @Test
@@ -84,5 +187,17 @@ public class TestCompactionTriggerEvaluator {
     metrics.put(IcebergDataCompactionContent.DATA_FILE_MSE_METRIC, 100L);
     metrics.put(IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC, 0L);
     Assertions.assertTrue(CompactionTriggerEvaluator.shouldMaintain(rules, metrics));
+  }
+
+  private static Map<String, Object> mseMetrics(
+      long dataFileMse, long deleteFileNumber, long dataFileNumber, long dataFileSize) {
+    Map<String, Object> metrics = new HashMap<>();
+    metrics.put(IcebergDataCompactionContent.DATA_FILE_MSE_METRIC, dataFileMse);
+    metrics.put(IcebergDataCompactionContent.DELETE_FILE_NUMBER_METRIC, deleteFileNumber);
+    metrics.put(IcebergDataCompactionContent.DATA_FILE_NUMBER_METRIC, dataFileNumber);
+    metrics.put(IcebergDataCompactionContent.DATA_TOTAL_SIZE_METRIC, dataFileSize);
+    metrics.put(IcebergDataCompactionContent.REWRITE_FILE_NUMBER_METRIC, dataFileNumber);
+    metrics.put(IcebergDataCompactionContent.REWRITE_TOTAL_SIZE_METRIC, dataFileSize);
+    return metrics;
   }
 }
