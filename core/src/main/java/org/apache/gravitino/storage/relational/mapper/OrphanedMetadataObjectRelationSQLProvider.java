@@ -24,11 +24,21 @@ import static org.apache.gravitino.storage.relational.mapper.StatisticMetaMapper
 import static org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper.TAG_METADATA_OBJECT_RELATION_TABLE_NAME;
 
 import com.google.common.base.Preconditions;
+import com.google.common.collect.ImmutableMap;
+import java.util.Map;
+import org.apache.gravitino.storage.relational.JDBCBackend.JDBCBackendType;
 import org.apache.gravitino.storage.relational.po.ColumnPO;
+import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.ibatis.annotations.Param;
 
 /** Provides SQL for collecting orphaned metadata-object relations. */
 public class OrphanedMetadataObjectRelationSQLProvider {
+
+  private static final Map<JDBCBackendType, OrphanUpdateProvider> ORPHAN_UPDATE_PROVIDERS =
+      ImmutableMap.of(
+          JDBCBackendType.MYSQL, new OrphanUpdateProvider(),
+          JDBCBackendType.H2, new H2OrphanUpdateProvider(),
+          JDBCBackendType.POSTGRESQL, new OrphanUpdateProvider());
 
   /** Checks target liveness for the next page of binding row IDs. */
   public static String articleBindingCandidates(
@@ -93,24 +103,27 @@ public class OrphanedMetadataObjectRelationSQLProvider {
   private static String softDeleteOrphans(
       String relationTable, String typeColumn, String entityTable, String entityIdColumn) {
     checkEntityTable(entityTable, entityIdColumn);
-    return "UPDATE "
-        + relationTable
-        + " SET deleted_at = #{deletedAt}"
-        + " WHERE deleted_at = 0 AND "
-        + typeColumn
-        + " = #{metadataObjectType} AND metadata_object_id IN ("
-        + "SELECT metadata_object_id FROM (SELECT DISTINCT rel.metadata_object_id FROM "
-        + relationTable
-        + " rel WHERE rel.deleted_at = 0 AND rel."
-        + typeColumn
-        + " = #{metadataObjectType} AND NOT EXISTS (SELECT 1 FROM "
-        + entityTable
-        + " entity WHERE entity."
-        + entityIdColumn
-        + " = rel.metadata_object_id AND entity.deleted_at = 0"
-        + liveEntityCondition(entityTable)
-        + ")"
-        + " LIMIT #{limit}) orphan_ids)";
+    String orphanIds =
+        "SELECT DISTINCT rel.metadata_object_id FROM "
+            + relationTable
+            + " rel WHERE rel.deleted_at = 0 AND rel."
+            + typeColumn
+            + " = #{metadataObjectType} AND NOT EXISTS (SELECT 1 FROM "
+            + entityTable
+            + " entity WHERE entity."
+            + entityIdColumn
+            + " = rel.metadata_object_id AND entity.deleted_at = 0"
+            + liveEntityCondition(entityTable)
+            + ")"
+            + " LIMIT #{limit}";
+    String databaseId =
+        SqlSessionFactoryHelper.getInstance()
+            .getSqlSessionFactory()
+            .getConfiguration()
+            .getDatabaseId();
+    return ORPHAN_UPDATE_PROVIDERS
+        .get(JDBCBackendType.fromString(databaseId))
+        .softDeleteByOrphanIds(relationTable, typeColumn, orphanIds);
   }
 
   private static void checkEntityTable(String entityTable, String entityIdColumn) {
@@ -135,5 +148,37 @@ public class OrphanedMetadataObjectRelationSQLProvider {
         + " newer WHERE newer.table_id = entity.table_id"
         + " AND newer.column_id = entity.column_id AND newer.deleted_at = 0"
         + " AND newer.table_version > entity.table_version)";
+  }
+
+  /** Soft-deletes the relations of the object IDs selected by a subquery. */
+  private static class OrphanUpdateProvider {
+    String softDeleteByOrphanIds(String relationTable, String typeColumn, String orphanIds) {
+      // The derived table lets MySQL select from the table that it updates.
+      return "UPDATE "
+          + relationTable
+          + " SET deleted_at = #{deletedAt}"
+          + " WHERE deleted_at = 0 AND "
+          + typeColumn
+          + " = #{metadataObjectType} AND metadata_object_id IN ("
+          + "SELECT metadata_object_id FROM ("
+          + orphanIds
+          + ") orphan_ids)";
+    }
+  }
+
+  private static class H2OrphanUpdateProvider extends OrphanUpdateProvider {
+    @Override
+    String softDeleteByOrphanIds(String relationTable, String typeColumn, String orphanIds) {
+      // With OPTIMIZE_REUSE_RESULTS=0, H2 reruns an IN subquery for every row that reaches it, even
+      // when the subquery also drives an index lookup. A MERGE source runs only once.
+      return "MERGE INTO "
+          + relationTable
+          + " target USING ("
+          + orphanIds
+          + ") orphan_ids ON target.metadata_object_id = orphan_ids.metadata_object_id"
+          + " WHEN MATCHED AND target.deleted_at = 0 AND target."
+          + typeColumn
+          + " = #{metadataObjectType} THEN UPDATE SET deleted_at = #{deletedAt}";
+    }
   }
 }
