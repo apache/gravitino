@@ -116,6 +116,40 @@ public class TestPostgreSqlTableOperationsSqlGeneration {
     }
   }
 
+  @Test
+  void testRenderQualifiedCharacterCollation() {
+    TestablePostgreSqlTableOperations ops = new TestablePostgreSqlTableOperations();
+    String collation = "\"schema.with.dot\".\"test\"\"collation\"";
+    Type type = Types.VarCharType.of(12, null, collation);
+    JdbcColumn column = JdbcColumn.builder().withName("col1").withType(type).build();
+
+    Assertions.assertTrue(
+        ops.createTableSql("tbl", new JdbcColumn[] {column}).contains("COLLATE " + collation));
+    Assertions.assertTrue(
+        ops.alterTableSql("tbl", TableChange.addColumn(new String[] {"extra"}, type))
+            .contains("COLLATE " + collation));
+    String alterSql =
+        ops.alterTableSql(
+            "tbl",
+            TableChange.updateColumnType(new String[] {"col1"}, type),
+            TableChange.updateColumnType(new String[] {"col1"}, Types.VarCharType.of(24)));
+    Assertions.assertEquals(
+        2, alterSql.lines().filter(line -> line.endsWith("COLLATE " + collation + ";")).count());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"C", "\"pg_catalog\".\"C\" trailing", "\"schema\".\"\""})
+  void testRejectMalformedCollationIdentifier(String collation) {
+    TestablePostgreSqlTableOperations ops = new TestablePostgreSqlTableOperations();
+    JdbcColumn column =
+        JdbcColumn.builder()
+            .withName("value")
+            .withType(Types.StringType.of(null, collation))
+            .build();
+    Assertions.assertThrows(
+        IllegalArgumentException.class, () -> ops.createTableSql("tbl", new JdbcColumn[] {column}));
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void testStandaloneUniqueIndexCannotBeSilentlyIgnored(boolean ifExists) throws SQLException {

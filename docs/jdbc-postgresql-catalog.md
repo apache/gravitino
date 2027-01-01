@@ -119,6 +119,16 @@ Refer to [Manage Catalogs and Schemas](./manage-catalogs-and-schemas.md#schema-o
 | `UUID`            | `Uuid`           |
 | `List`            | `Array`          |
 
+PostgreSQL preserves explicitly assigned collations on `String`, `VarChar`, and
+`FixedChar` columns in the `collation` attribute. Use a schema-qualified name with both
+identifiers quoted, such as `"pg_catalog"."C"`. A column using its type's default collation
+keeps the plain character type. Table creation and column addition use the supplied collation,
+and a character-to-character type change preserves an existing collation when one is omitted.
+The destination database must have the named collation when recreating a table.
+
+PostgreSQL configures character encoding per database and does not apply `charset` to
+individual columns. Character lengths are measured in characters.
+
 :::info
 PostgreSQL doesn't support Gravitino `Fixed` `Struct` `Map` `IntervalDay` `IntervalYear` `Union` type.
 Meanwhile, the data types other than listed above are mapped to Gravitino **[External Type](./tables-and-views.md#external-type)** that represents an unresolvable data type.

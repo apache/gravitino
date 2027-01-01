@@ -95,9 +95,11 @@ provider's page for its type mapping.
 
 Character set and collation are optional, provider-defined metadata. Gravitino compares them
 exactly and preserves them in REST and client serialization. The original string JSON forms remain
-unchanged when both attributes are absent. MySQL preserves character set and collation on round trips. Catalogs without mapped support for
-these attributes, including PostgreSQL, Doris, StarRocks, Hive, Iceberg, and Paimon, map the character
-type and length and ignore charset and collation during native type conversion.
+unchanged when both attributes are absent. MySQL preserves character set and collation on round
+trips. PostgreSQL preserves explicit column collations and uses the database encoding. Catalogs
+without mapped support for these attributes, including Doris, StarRocks, Hive, Iceberg, and
+Paimon, map the character type and length and ignore charset and collation during native type
+conversion.
 
 Decimal precision is in the range 1-38, and scale is in the range 0-precision. The optional
 precision for time and timestamp types is in the range 0-12.
