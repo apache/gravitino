@@ -355,6 +355,44 @@ class TestMetadataObjects(unittest.TestCase):
         ):
             MetadataObjects.parse(None, MetadataObject.Type.CATALOG)
 
+    def test_blank_name_segments_are_rejected(self):
+        cases = [
+            ([""], MetadataObject.Type.CATALOG),
+            (["   "], MetadataObject.Type.CATALOG),
+            (["catalog1", ""], MetadataObject.Type.SCHEMA),
+            (["catalog1", " ", "table1"], MetadataObject.Type.TABLE),
+            ([123], MetadataObject.Type.CATALOG),
+            ([" "], MetadataObject.Type.ROLE),
+            (["catalog1", "schema1", "table1", ""], MetadataObject.Type.COLUMN),
+        ]
+        for names, type_ in cases:
+            with self.subTest(names=names, type=type_):
+                with self.assertRaises(IllegalArgumentException):
+                    MetadataObjects.of(names, type_)
+
+        for full_name, type_ in [
+            ("catalog1..table1", MetadataObject.Type.TABLE),
+            (".schema1", MetadataObject.Type.SCHEMA),
+            ("catalog1.", MetadataObject.Type.SCHEMA),
+            ("catalog1. .table1", MetadataObject.Type.TABLE),
+            ("catalog1.schema1.table1.", MetadataObject.Type.COLUMN),
+        ]:
+            with self.subTest(full_name=full_name, type=type_):
+                with self.assertRaises(IllegalArgumentException):
+                    MetadataObjects.parse(full_name, type_)
+
+        # Names with spaces and dotted single-level names still work.
+        self.assertEqual(
+            " cat ",
+            MetadataObjects.of([" cat "], MetadataObject.Type.CATALOG).name(),
+        )
+        self.assertEqual(
+            "finance.net.revenue",
+            MetadataObjects.parse(
+                "finance.net.revenue", MetadataObject.Type.GLOSSARY_TERM
+            ).name(),
+        )
+
     def test_metadata_object_impl_equal_and_hash(self):
         obj1 = MetadataObjects.of(["catalog1"], MetadataObject.Type.CATALOG)
         obj2 = MetadataObjects.of(["catalog1"], MetadataObject.Type.CATALOG)
