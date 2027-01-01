@@ -102,6 +102,28 @@ public interface OwnerMetaMapper {
   @InsertProvider(type = OwnerMetaSQLProviderFactory.class, method = "batchInsertOwnerRels")
   void batchInsertOwnerRels(@Param("ownerRelPOs") List<OwnerRelPO> ownerRelPOs);
 
+  /**
+   * Returns the newest deleted_at among the owner rows of the given objects that are not older than
+   * the current time, or 0 if there is none.
+   *
+   * @param deletions the objects whose owner rows are read
+   * @return the newest deleted_at
+   */
+  @SelectProvider(type = OwnerMetaSQLProviderFactory.class, method = "selectLatestOwnerRetiredAt")
+  long selectLatestOwnerRetiredAt(@Param("deletions") List<OwnerRelForDeletion> deletions);
+
+  /**
+   * Retires the live owner rows of the given objects with a deleted_at that is not older than the
+   * given value.
+   *
+   * @param deletions the objects whose live owner rows are retired
+   * @param earliestRetiredAt the smallest deleted_at the retired rows may get
+   */
+  @UpdateProvider(type = OwnerMetaSQLProviderFactory.class, method = "retireOwnerRelsNotBefore")
+  void retireOwnerRelsNotBefore(
+      @Param("deletions") List<OwnerRelForDeletion> deletions,
+      @Param("earliestRetiredAt") long earliestRetiredAt);
+
   @UpdateProvider(
       type = OwnerMetaSQLProviderFactory.class,
       method = "batchSoftDeleteOwnerRelByMetadataObjects")

@@ -54,7 +54,6 @@ import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.Assertions;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.TestTemplate;
 import org.junit.jupiter.api.function.Executable;
 
@@ -255,11 +254,6 @@ class TestOwnerAssignmentWrites extends TestJDBCBackend {
 
   @TestTemplate
   void testRetiredOwnerRowsAlwaysGetANewerDeletedAt() throws Exception {
-    // A transaction-start or millisecond-resolution clock lets retired rows repeat a
-    // deleted_at on PostgreSQL and H2.
-    // MySQL cannot read the table it updates in a subquery, so it is not covered yet.
-    Assumptions.assumeTrue(
-        "postgresql".equalsIgnoreCase(backendType) || "h2".equalsIgnoreCase(backendType));
     createAndInsertMakeLake(METALAKE);
     CatalogEntity owned = createAndInsertCatalog(METALAKE, "owned");
     NameIdentifier first = insertPrincipal(false, "first");
@@ -283,6 +277,37 @@ class TestOwnerAssignmentWrites extends TestJDBCBackend {
 
     batchSetOwners(List.of(owned), second, Entity.EntityType.USER);
     assertEquals(future + 2, latestRetiredAt(owned));
+  }
+
+  @TestTemplate
+  void testWaitingAssignmentSeesTheRetirementItWaitedFor() throws Exception {
+    createAndInsertMakeLake(METALAKE);
+    CatalogEntity owned = createAndInsertCatalog(METALAKE, "owned");
+    NameIdentifier first = insertPrincipal(false, "first");
+    NameIdentifier second = insertPrincipal(false, "second");
+    setOwner(owned, first, Entity.EntityType.USER);
+    long future = System.currentTimeMillis() + TimeUnit.HOURS.toMillis(1);
+
+    assertNull(
+        whileTransactionHeld(
+            () -> {
+              setOwner(owned, second, Entity.EntityType.USER);
+              SqlSession session = SqlSessions.getSqlSession();
+              try (Statement statement = session.getConnection().createStatement()) {
+                statement.executeUpdate(
+                    "UPDATE owner_meta SET deleted_at = "
+                        + future
+                        + " WHERE metadata_object_id = "
+                        + owned.id()
+                        + " AND deleted_at > 0");
+              } finally {
+                SqlSessions.closeSqlSession();
+              }
+            },
+            () -> setOwner(owned, first, Entity.EntityType.USER)));
+
+    assertEquals(first.name(), ownerName(owned));
+    assertEquals(future + 1, latestRetiredAt(owned));
   }
 
   private long latestRetiredAt(CatalogEntity owned) throws Exception {

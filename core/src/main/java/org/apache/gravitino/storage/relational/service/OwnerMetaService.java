@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Consumer;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.NameIdentifier;
@@ -43,6 +44,7 @@ import org.apache.gravitino.metrics.Monitored;
 import org.apache.gravitino.storage.relational.mapper.GroupMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.MetalakeMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
+import org.apache.gravitino.storage.relational.mapper.OwnerMetaSQLProviderFactory;
 import org.apache.gravitino.storage.relational.mapper.UserMetaMapper;
 import org.apache.gravitino.storage.relational.po.GroupOwnerRelPO;
 import org.apache.gravitino.storage.relational.po.GroupPO;
@@ -169,8 +171,8 @@ public class OwnerMetaService {
         List.of(entityId),
         entityType,
         () ->
-            SessionUtils.doWithoutCommit(
-                OwnerMetaMapper.class,
+            retireOwners(
+                List.of(new OwnerRelForDeletion(entityId, metadataObjectType)),
                 mapper ->
                     mapper.softDeleteOwnerRelByMetadataObjectIdAndType(
                         entityId, metadataObjectType)),
@@ -231,9 +233,8 @@ public class OwnerMetaService {
         entityIds,
         ownedObjectType,
         () ->
-            SessionUtils.doWithoutCommit(
-                OwnerMetaMapper.class,
-                mapper -> mapper.batchSoftDeleteOwnerRelByMetadataObjects(deletions)),
+            retireOwners(
+                deletions, mapper -> mapper.batchSoftDeleteOwnerRelByMetadataObjects(deletions)),
         () ->
             SessionUtils.doWithoutCommit(
                 OwnerMetaMapper.class, mapper -> mapper.batchInsertOwnerRels(ownerRelPOs)));
@@ -349,6 +350,20 @@ public class OwnerMetaService {
         () -> lockPrincipalForOwnerWrite(owner, ownerType, ownerId, metalakeId),
         retirePreviousOwners,
         insertOwners);
+  }
+
+  private void retireOwners(
+      List<OwnerRelForDeletion> deletions, Consumer<OwnerMetaMapper> retireInOneStatement) {
+    SessionUtils.doWithoutCommit(
+        OwnerMetaMapper.class,
+        mapper -> {
+          if (OwnerMetaSQLProviderFactory.requiresRetiredAtLookup()) {
+            mapper.retireOwnerRelsNotBefore(
+                deletions, mapper.selectLatestOwnerRetiredAt(deletions) + 1);
+          } else {
+            retireInOneStatement.accept(mapper);
+          }
+        });
   }
 
   private void lockMetalakeForOwnerWrite(String metalake, long metalakeId, boolean exclusive) {
