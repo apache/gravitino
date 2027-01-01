@@ -78,6 +78,15 @@ class TestTransforms(unittest.TestCase):
             self.assertEqual(len(trans_dict), 1)
             self.assertEqual(trans_dict[trans_from_str], 2)
 
+    def test_single_field_transforms_of_different_types_are_not_equal(self):
+        transforms = [
+            trans_func(field_name="dummy_field")
+            for trans_func in self._temporal_transforms.values()
+        ]
+        for first, second in combinations(transforms, 2):
+            self.assertNotEqual(first, second)
+        self.assertEqual(len(set(transforms)), len(transforms))
+
     def test_bucket_transform(self):
         field_names = [["dummy_field"], [f"dummy_field_{i}" for i in range(2)]]
         num_buckets = 10
