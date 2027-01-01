@@ -126,6 +126,7 @@ dependencies {
   testImplementation(libs.mockito.core)
   testImplementation(libs.mockito.inline)
   testImplementation(libs.mysql.driver)
+  testImplementation(libs.oceanbase.driver)
   testImplementation(libs.postgresql.driver)
   testImplementation(libs.sqlite.jdbc)
   testImplementation(libs.testcontainers)
@@ -233,6 +234,8 @@ tasks.test {
     dependsOn(":catalogs:catalog-lakehouse-paimon:runtimeJars")
     dependsOn(":catalogs:catalog-jdbc-mysql:jar")
     dependsOn(":catalogs:catalog-jdbc-mysql:runtimeJars")
+    dependsOn(":catalogs-contrib:catalog-jdbc-oceanbase:jar")
+    dependsOn(":catalogs-contrib:catalog-jdbc-oceanbase:runtimeJars")
     dependsOn(":catalogs:catalog-jdbc-postgresql:jar")
     dependsOn(":catalogs:catalog-jdbc-postgresql:runtimeJars")
   }

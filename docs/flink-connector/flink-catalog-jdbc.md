@@ -14,6 +14,7 @@ This document provides a comprehensive guide on configuring and using Apache Gra
 ### JDBC Types
 
 * MYSQL
+* OCEANBASE (MySQL-compatible mode)
 * POSTGRESQL
 
 ## Getting Started
@@ -33,12 +34,12 @@ Place the following JAR files in the lib directory of your Flink installation:
 | 2.1           | `4.1.0-2.1`                  | `gravitino-flink-connector-runtime-2.1-${gravitino-version}.jar`       |
 | 2.2           | `4.1.0-2.2`                  | `gravitino-flink-connector-runtime-2.2-${gravitino-version}.jar`       |
 
-For Flink 2.x, `flink-connector-jdbc` is split into core and per-database artifacts. Place all three JARs from the matching row in the classpath instead of a single combined JAR:
+For Flink 2.x, `flink-connector-jdbc` is split into core and per-database artifacts. Place the matching JARs in the classpath instead of a single combined JAR (add `flink-connector-jdbc-oceanbase` when connecting to OceanBase):
 
-| Flink version | Core artifact                             | MySQL artifact                             | PostgreSQL artifact                           |
-|---------------|-------------------------------------------|--------------------------------------------|-----------------------------------------------|
-| 2.1           | `flink-connector-jdbc-core-4.1.0-2.1.jar` | `flink-connector-jdbc-mysql-4.1.0-2.1.jar` | `flink-connector-jdbc-postgres-4.1.0-2.1.jar` |
-| 2.2           | `flink-connector-jdbc-core-4.1.0-2.2.jar` | `flink-connector-jdbc-mysql-4.1.0-2.2.jar` | `flink-connector-jdbc-postgres-4.1.0-2.2.jar` |
+| Flink version | Core artifact                             | MySQL artifact                             | OceanBase artifact                             | PostgreSQL artifact                           |
+|---------------|-------------------------------------------|--------------------------------------------|------------------------------------------------|-----------------------------------------------|
+| 2.1           | `flink-connector-jdbc-core-4.1.0-2.1.jar` | `flink-connector-jdbc-mysql-4.1.0-2.1.jar` | `flink-connector-jdbc-oceanbase-4.1.0-2.1.jar` | `flink-connector-jdbc-postgres-4.1.0-2.1.jar` |
+| 2.2           | `flink-connector-jdbc-core-4.1.0-2.2.jar` | `flink-connector-jdbc-mysql-4.1.0-2.2.jar` | `flink-connector-jdbc-oceanbase-4.1.0-2.2.jar` | `flink-connector-jdbc-postgres-4.1.0-2.2.jar` |
 
 Next, when you create the JDBC catalog in Gravitino, add the `flink.bypass.default-database` property with the value of the default database name.
 

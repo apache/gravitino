@@ -124,6 +124,7 @@ lz4 = "1.8.0"
 yawk-lz4-java = "1.11.4"
 snappy-java = "1.1.10.12"
 mysql = "8.0.33"
+oceanbase = "2.4.18"
 postgresql = "42.7.14"
 immutables-value = "2.11.7"
 selenium = "4.33.0"
@@ -397,6 +398,7 @@ lz4-java = { group = "org.lz4", name = "lz4-java", version.ref = "lz4" }
 yawk-lz4-java = { group = "at.yawk.lz4", name = "lz4-java", version.ref = "yawk-lz4-java" }
 snappy-java = { group = "org.xerial.snappy", name = "snappy-java", version.ref = "snappy-java" }
 mysql-driver = { group = "mysql", name = "mysql-connector-java", version.ref = "mysql" }
+oceanbase-driver = { group = "com.oceanbase", name = "oceanbase-client", version.ref = "oceanbase" }
 postgresql-driver = { group = "org.postgresql", name = "postgresql", version.ref = "postgresql" }
 minikdc = { group = "org.apache.hadoop", name = "hadoop-minikdc", version.ref = "hadoop-minikdc"}
 immutables-value = { module = "org.immutables:value", version.ref = "immutables-value" }

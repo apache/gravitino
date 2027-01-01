@@ -85,11 +85,12 @@ class TestRuntimeJarDependencies {
               "org.apache.gravitino.flink.connector.paimon.GravitinoPaimonCatalogFactoryFlink22",
               "org.apache.gravitino.flink.connector.iceberg.GravitinoIcebergCatalogFactoryFlink22",
               "org.apache.gravitino.flink.connector.jdbc.mysql.GravitinoMysqlJdbcCatalogFactoryFlink22",
+              "org.apache.gravitino.flink.connector.jdbc.oceanbase.GravitinoOceanBaseJdbcCatalogFactoryFlink22",
               "org.apache.gravitino.flink.connector.jdbc.postgresql.GravitinoPostgresJdbcCatalogFactoryFlink22");
       assertEquals(
           expectedFactories,
           new HashSet<>(gravitinoFactories),
-          "Runtime jar should register exactly the shared catalog store, REST endpoint, and four Flink 2.2 factories");
+          "Runtime jar should register exactly the shared catalog store, REST endpoint, and five Flink 2.2 factories");
       assertEquals(
           expectedFactories.size(),
           gravitinoFactories.size(),

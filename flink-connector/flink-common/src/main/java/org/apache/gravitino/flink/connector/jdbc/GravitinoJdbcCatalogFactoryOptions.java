@@ -30,6 +30,9 @@ public class GravitinoJdbcCatalogFactoryOptions {
   /** Identifier for the {@link GravitinoJdbcCatalog}. */
   public static final String POSTGRESQL_IDENTIFIER = "gravitino-jdbc-postgresql";
 
+  /** Identifier for the OceanBase {@link GravitinoJdbcCatalog}. */
+  public static final String OCEANBASE_IDENTIFIER = "gravitino-jdbc-oceanbase";
+
   public static final ConfigOption<String> DEFAULT_DATABASE =
       ConfigOptions.key(JdbcPropertiesConstants.FLINK_JDBC_DEFAULT_DATABASE)
           .stringType()

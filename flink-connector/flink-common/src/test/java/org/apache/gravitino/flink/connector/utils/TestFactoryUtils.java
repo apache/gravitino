@@ -76,6 +76,7 @@ public class TestFactoryUtils {
   void testBuiltInTypesAreGravitinoManaged() {
     Assertions.assertTrue(FactoryUtils.isGravitinoManagedCatalogType("gravitino-hive"));
     Assertions.assertTrue(FactoryUtils.isGravitinoManagedCatalogType("gravitino-jdbc-mysql"));
+    Assertions.assertTrue(FactoryUtils.isGravitinoManagedCatalogType("gravitino-jdbc-oceanbase"));
   }
 
   @Test
