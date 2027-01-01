@@ -19,8 +19,10 @@
 package org.apache.gravitino.client;
 
 import com.google.common.collect.Lists;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import org.apache.gravitino.Audit;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
@@ -30,9 +32,12 @@ import org.apache.gravitino.domain.SupportsDomains;
 import org.apache.gravitino.dto.rel.ViewDTO;
 import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.exceptions.TagAlreadyAssociatedException;
+import org.apache.gravitino.glossary.SupportsTerms;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Representation;
 import org.apache.gravitino.rel.View;
+import org.apache.gravitino.rel.expressions.Expression;
+import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.secret.SupportsSecrets;
 import org.apache.gravitino.semantic.SupportsSemanticModels;
 import org.apache.gravitino.tag.SupportsTags;
@@ -44,26 +49,32 @@ import org.apache.gravitino.tag.TagValue;
 class GenericView implements View, SupportsTags, SupportsDomains, SupportsSecrets {
 
   private final ViewDTO viewDTO;
+  private final String metalake;
+  private final MetadataObject viewObject;
+  private final RESTClient restClient;
 
   private final MetadataObjectDomainOperations objectDomainOperations;
 
   private final MetadataObjectTagOperations objectTagOperations;
+  private final MetadataObjectTermOperations objectTermOperations;
   private final MetadataObjectSemanticModelOperations objectSemanticModelOperations;
   private final MetadataObjectSecretOperations objectSecretOperations;
 
   GenericView(ViewDTO viewDTO, RESTClient restClient, Namespace viewNs) {
     this.viewDTO = viewDTO;
+    this.metalake = viewNs.level(0);
+    this.restClient = restClient;
     List<String> viewFullName =
         Lists.newArrayList(viewNs.level(1), viewNs.level(2), viewDTO.name());
-    MetadataObject viewObject = MetadataObjects.of(viewFullName, MetadataObject.Type.VIEW);
+    this.viewObject = MetadataObjects.of(viewFullName, MetadataObject.Type.VIEW);
     this.objectSemanticModelOperations =
-        new MetadataObjectSemanticModelOperations(viewNs.level(0), viewObject, restClient);
-    this.objectTagOperations =
-        new MetadataObjectTagOperations(viewNs.level(0), viewObject, restClient);
+        new MetadataObjectSemanticModelOperations(metalake, viewObject, restClient);
+    this.objectTagOperations = new MetadataObjectTagOperations(metalake, viewObject, restClient);
+    this.objectTermOperations = new MetadataObjectTermOperations(metalake, viewObject, restClient);
     this.objectDomainOperations =
-        new MetadataObjectDomainOperations(viewNs.level(0), viewObject, restClient);
+        new MetadataObjectDomainOperations(metalake, viewObject, restClient);
     this.objectSecretOperations =
-        new MetadataObjectSecretOperations(viewNs.level(0), viewObject, restClient);
+        new MetadataObjectSecretOperations(metalake, viewObject, restClient);
   }
 
   @Override
@@ -83,7 +94,13 @@ class GenericView implements View, SupportsTags, SupportsDomains, SupportsSecret
 
   @Override
   public Column[] columns() {
-    return viewDTO.columns();
+    Column[] columns = viewDTO.columns();
+    if (columns == null) {
+      return new Column[0];
+    }
+    return Arrays.stream(columns)
+        .map(c -> new ViewColumn(c, restClient, metalake, viewObject))
+        .toArray(Column[]::new);
   }
 
   @Override
@@ -132,6 +149,12 @@ class GenericView implements View, SupportsTags, SupportsDomains, SupportsSecret
   @Override
   public SupportsTags supportsTags() {
     return this;
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public SupportsTerms supportsTerms() {
+    return objectTermOperations;
   }
 
   @Override
@@ -201,5 +224,84 @@ class GenericView implements View, SupportsTags, SupportsDomains, SupportsSecret
   @Override
   public String toString() {
     return "GenericView{" + "viewDTO=" + viewDTO.toString() + '}';
+  }
+
+  private static final class ViewColumn implements Column {
+    private final Column internalColumn;
+    private final RESTClient restClient;
+    private final String metalake;
+    private final MetadataObject viewObject;
+
+    private ViewColumn(
+        Column internalColumn, RESTClient restClient, String metalake, MetadataObject viewObject) {
+      this.internalColumn = internalColumn;
+      this.restClient = restClient;
+      this.metalake = metalake;
+      this.viewObject = viewObject;
+    }
+
+    @Override
+    public String name() {
+      return internalColumn.name();
+    }
+
+    @Override
+    public Type dataType() {
+      return internalColumn.dataType();
+    }
+
+    @Override
+    public String comment() {
+      return internalColumn.comment();
+    }
+
+    @Override
+    public boolean nullable() {
+      return internalColumn.nullable();
+    }
+
+    @Override
+    public boolean autoIncrement() {
+      return internalColumn.autoIncrement();
+    }
+
+    @Override
+    public boolean generated() {
+      return internalColumn.generated();
+    }
+
+    @Override
+    public Expression defaultValue() {
+      return internalColumn.defaultValue();
+    }
+
+    @Override
+    public Expression initialDefaultValue() {
+      return internalColumn.initialDefaultValue();
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public SupportsTerms supportsTerms() {
+      return MetadataObjectTermOperations.forViewColumn(
+          metalake, viewObject, internalColumn.name(), restClient);
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+      if (this == obj) {
+        return true;
+      }
+      if (!(obj instanceof ViewColumn)) {
+        return false;
+      }
+      ViewColumn that = (ViewColumn) obj;
+      return Objects.equals(internalColumn, that.internalColumn);
+    }
+
+    @Override
+    public int hashCode() {
+      return internalColumn.hashCode();
+    }
   }
 }
