@@ -33,6 +33,7 @@ import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.connector.PropertiesMetadata;
 import org.apache.gravitino.connector.PropertyEntry;
+import org.apache.gravitino.storage.LanceProperties;
 
 /**
  * Helpers for secret-related entity property handling and request validation.
@@ -96,10 +97,10 @@ public final class SecretPropertyUtils {
    *   <li>declared {@code reserved} and {@code hidden} (for example {@code gravitino.identifier}):
    *       never recover — these are internal system properties omitted from API responses, not user
    *       secrets.
-   *   <li>undeclared: recover only when the key name matches {@link #isSensitivePropertyKey}
-   *       (historical fuzzy recovery).
-   *   <li>declared non-hidden: never recover here (for example {@code credential-providers} stays
-   *       in {@code properties()}).
+   *   <li>undeclared and non-hidden Lance storage prefix entries: recover only when the key name
+   *       matches {@link #isSensitivePropertyKey}.
+   *   <li>Other declared non-hidden entries stay in {@code properties()}, including exact
+   *       declarations such as {@code credential-providers}.
    * </ul>
    *
    * <p>Callers that need historical fuzzy recovery without real metadata should pass an empty
@@ -112,15 +113,30 @@ public final class SecretPropertyUtils {
    */
   public static boolean shouldRecoverSensitiveNamedSecret(
       String key, @Nullable PropertiesMetadata metadata) {
-    if (metadata == null) {
+    if (metadata == null || metadata.isReservedProperty(key)) {
       return false;
     }
-    if (metadata.containsProperty(key)) {
-      // Align with HiddenPropertyMaskUtils: reserved+hidden keys are internal (e.g.
-      // gravitino.identifier) and must not appear in getSecrets.
-      return metadata.isHiddenProperty(key) && !metadata.isReservedProperty(key);
+    if (metadata.isHiddenProperty(key)) {
+      return true;
     }
-    return isSensitivePropertyKey(key);
+    return shouldMaskByName(key, metadata);
+  }
+
+  /**
+   * Tests a non-hidden, non-reserved property after the caller has classified its visibility. Exact
+   * declarations take precedence over the Lance storage prefix.
+   *
+   * @param key property name
+   * @param metadata property declarations for this object
+   * @return whether to mask and recover this property based on its name
+   */
+  public static boolean shouldMaskByName(String key, PropertiesMetadata metadata) {
+    if (!isSensitivePropertyKey(key)) {
+      return false;
+    }
+    return key.startsWith(LanceProperties.STORAGE_OPTIONS_PREFIX)
+        ? metadata.getNonPrefixEntry(key).isEmpty()
+        : !metadata.containsProperty(key);
   }
 
   /**
@@ -160,10 +176,9 @@ public final class SecretPropertyUtils {
    *   <li>Include every entry where {@link #isSecretProperty} is true, resolving the secret URN via
    *       {@link SecretManager#readSecret}.
    *   <li>Include every inline entry when {@link #shouldRecoverSensitiveNamedSecret} is true:
-   *       declared {@code hidden} and not {@code reserved} (no keyword gate), or undeclared with a
-   *       sensitive-looking name. Reserved+hidden keys (for example {@code gravitino.identifier})
-   *       and declared non-hidden keys are excluded. When {@code metadata} is {@code null}, inline
-   *       plaintext is not recovered (URN-only).
+   *       declared {@code hidden} and not {@code reserved}, or a sensitive-looking key that is
+   *       undeclared or covered by the Lance storage prefix. When {@code metadata} is {@code null},
+   *       inline plaintext is not recovered (URN-only).
    * </ol>
    *
    * <p>Normal non-sensitive, non-hidden properties are not included. Clients merge this map over
@@ -180,23 +195,34 @@ public final class SecretPropertyUtils {
       @Nullable Map<String, String> rawProperties,
       @Nullable PropertiesMetadata metadata) {
     Preconditions.checkArgument(secretManager != null, "secretManager must not be null");
-    if (rawProperties == null || rawProperties.isEmpty()) {
-      return Map.of();
-    }
+    return resolveSecretProperties(secretManager, secretsForRecovery(rawProperties, metadata));
+  }
+
+  static Map<String, String> secretsForRecovery(
+      @Nullable Map<String, String> rawProperties, @Nullable PropertiesMetadata metadata) {
     Map<String, String> secrets = new HashMap<>();
-    for (Map.Entry<String, String> entry : rawProperties.entrySet()) {
-      String key = entry.getKey();
-      String value = entry.getValue();
-      if (key == null || value == null) {
-        continue;
-      }
-      if (isSecretProperty(key, value)) {
-        secrets.put(key, secretManager.readSecret(SecretUrn.parse(value)));
-      } else if (shouldRecoverSensitiveNamedSecret(key, metadata)) {
-        secrets.put(key, value);
+    if (rawProperties != null) {
+      for (Map.Entry<String, String> entry : rawProperties.entrySet()) {
+        String key = entry.getKey();
+        String value = entry.getValue();
+        if (key != null
+            && value != null
+            && (isSecretProperty(key, value) || shouldRecoverSensitiveNamedSecret(key, metadata))) {
+          secrets.put(key, value);
+        }
       }
     }
     return secrets;
+  }
+
+  static Map<String, String> resolveSecretProperties(
+      SecretManager secretManager, Map<String, String> selectedProperties) {
+    selectedProperties.replaceAll(
+        (key, value) ->
+            isSecretProperty(key, value)
+                ? secretManager.readSecret(SecretUrn.parse(value))
+                : value);
+    return selectedProperties;
   }
 
   /**
@@ -430,7 +456,9 @@ public final class SecretPropertyUtils {
    * raw entity map, so keys for inferred static providers are omitted even when undeclared in
    * {@code metadata}.
    *
-   * @param secrets plaintext secrets
+   * <p>Sensitive-named Lance storage options are also omitted, including unresolved URNs.
+   *
+   * @param secrets raw properties or plaintext secrets
    * @param metadata properties metadata for the object, or null when unavailable
    * @param propertiesWithProviders properties that carry {@code credential-providers} (explicit or
    *     inferred) and/or stored static credential keys, or null
@@ -440,8 +468,8 @@ public final class SecretPropertyUtils {
       @Nullable Map<String, String> secrets,
       @Nullable PropertiesMetadata metadata,
       @Nullable Map<String, String> propertiesWithProviders) {
-    return StaticCredentialSecretKeys.omit(
-        secrets, resolveStaticCredentialKeysToOmit(metadata, propertiesWithProviders));
+    Set<String> keysToOmit = resolveStaticCredentialKeysToOmit(metadata, propertiesWithProviders);
+    return StaticCredentialSecretKeys.omit(secrets, keysToOmit);
   }
 
   private static Set<String> resolveStaticCredentialKeysToOmit(

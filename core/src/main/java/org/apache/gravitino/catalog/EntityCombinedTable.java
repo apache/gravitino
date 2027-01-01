@@ -19,6 +19,7 @@
 package org.apache.gravitino.catalog;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.OptionalLong;
 import java.util.Set;
@@ -35,6 +36,7 @@ import org.apache.gravitino.rel.expressions.distributions.Distribution;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.indexes.Index;
+import org.apache.gravitino.secret.SecretPropertyUtils;
 
 /**
  * A Table class to represent a table metadata object that combines the metadata both from {@link
@@ -151,6 +153,37 @@ public final class EntityCombinedTable implements Table {
   @Override
   public Map<String, String> properties() {
     return HiddenPropertyMaskUtils.maskHiddenProperties(table.properties(), keysToMask, keysToOmit);
+  }
+
+  /**
+   * Recovers selected inline masked properties from this table snapshot without reloading the
+   * table. The caller must authorize secret access before invoking this server-internal method.
+   * Tables do not support typed secret bindings or references, so stored URNs are untrusted.
+   *
+   * @param prefix property key prefix to resolve
+   * @param includeStaticCredentials whether to include static credential properties
+   * @return the resolved properties matching the prefix
+   */
+  public Map<String, String> recoverMaskedProperties(
+      String prefix, boolean includeStaticCredentials) {
+    Map<String, String> raw = table.properties();
+    if (raw == null || raw.isEmpty()) {
+      return Map.of();
+    }
+    Map<String, String> selected = new HashMap<>();
+    for (String key : keysToMask) {
+      String value = raw.get(key);
+      if (key.startsWith(prefix)
+          && !keysToOmit.contains(key)
+          && value != null
+          && !SecretPropertyUtils.isSecretProperty(key, value)) {
+        selected.put(key, value);
+      }
+    }
+    if (!includeStaticCredentials) {
+      selected = SecretPropertyUtils.omitStaticCredentialSecrets(selected, null, raw);
+    }
+    return selected;
   }
 
   @Override

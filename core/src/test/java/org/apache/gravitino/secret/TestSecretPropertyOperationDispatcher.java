@@ -23,12 +23,16 @@ import static org.apache.gravitino.TestCatalog.PROPERTY_KEY1;
 import static org.apache.gravitino.TestCatalog.PROPERTY_KEY2;
 import static org.apache.gravitino.TestCatalog.PROPERTY_KEY5_PREFIX;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 import org.apache.commons.lang3.reflect.FieldUtils;
@@ -36,6 +40,7 @@ import org.apache.gravitino.Catalog;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
+import org.apache.gravitino.EntityStore;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.catalog.CatalogManager;
@@ -47,13 +52,17 @@ import org.apache.gravitino.catalog.TestOperationDispatcher;
 import org.apache.gravitino.catalog.TopicOperationDispatcher;
 import org.apache.gravitino.catalog.ViewOperationDispatcher;
 import org.apache.gravitino.connector.HasPropertyMetadata;
+import org.apache.gravitino.exceptions.ServiceUnavailableException;
 import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.BaseMetalake;
+import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SchemaVersion;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Representation;
 import org.apache.gravitino.rel.SQLRepresentation;
+import org.apache.gravitino.rel.TableCatalog;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.storage.S3Properties;
@@ -127,6 +136,15 @@ public class TestSecretPropertyOperationDispatcher extends TestOperationDispatch
             .build();
     catalogManager.createCatalog(catalogIdent, Catalog.Type.RELATIONAL, "test", "comment", props);
     try {
+      // Provider inference resolves all catalog URNs, including omitted credentials.
+      // The secrets endpoint should classify keys directly from the stored properties.
+      SecretManager providerResolver = mock(SecretManager.class);
+      catalogManager.doWithCatalog(
+          catalogIdent,
+          c -> {
+            c.withSecretManager(providerResolver);
+            return null;
+          });
       Map<String, String> withInclude =
           secretDispatcher.getSecrets(catalogIdent, Entity.EntityType.CATALOG, true);
       Assertions.assertEquals("AKIA", withInclude.get(S3Properties.GRAVITINO_S3_ACCESS_KEY_ID));
@@ -140,6 +158,7 @@ public class TestSecretPropertyOperationDispatcher extends TestOperationDispatch
       Assertions.assertFalse(
           withoutInclude.containsKey(S3Properties.GRAVITINO_S3_SECRET_ACCESS_KEY));
       Assertions.assertEquals("keep-me", withoutInclude.get("custom-token"));
+      verifyNoInteractions(providerResolver);
     } finally {
       catalogManager.dropCatalog(catalogIdent, true);
     }
@@ -177,6 +196,76 @@ public class TestSecretPropertyOperationDispatcher extends TestOperationDispatch
   }
 
   @Test
+  void testOmittedStorageCredentialDoesNotContactProvider() throws Exception {
+    NameIdentifier id = NameIdentifier.of(metalake, catalog, SCHEMA);
+    EntityStore store = mock(EntityStore.class);
+    SchemaEntity schema = mock(SchemaEntity.class);
+    String key = "lance.storage.aws_secret_access_key";
+    String urn = "urn:gravitino-secret:memory:schema:5:" + key;
+    when(schema.properties()).thenReturn(Map.of(key, urn, "custom-token", "keep"));
+    when(store.get(id, Entity.EntityType.SCHEMA, SchemaEntity.class)).thenReturn(schema);
+    SecretManager sm = mock(SecretManager.class);
+    when(sm.readSecret(SecretUrn.parse(urn)))
+        .thenThrow(new IllegalArgumentException("unavailable test provider"));
+    SecretPropertyOperationDispatcher dispatcher =
+        new SecretPropertyOperationDispatcher(catalogManager, store, idGenerator, sm);
+    Assertions.assertEquals(
+        Map.of("custom-token", "keep"), dispatcher.getSecrets(id, Entity.EntityType.SCHEMA, false));
+    verifyNoInteractions(sm);
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () -> dispatcher.getSecrets(id, Entity.EntityType.SCHEMA, true));
+  }
+
+  @Test
+  void testColdCatalogSecretsSkipOmittedCredentialProvider() throws IOException {
+    NameIdentifier id = NameIdentifier.of(metalake, "cold_secret_catalog");
+    String key = "lance.storage.aws_secret_access_key";
+    catalogManager.createCatalog(
+        id,
+        Catalog.Type.RELATIONAL,
+        "test",
+        "comment",
+        Map.of(
+            PROPERTY_KEY1,
+            "value1",
+            PROPERTY_KEY2,
+            "value2",
+            PROPERTY_KEY5_PREFIX + "1",
+            "value3",
+            "custom-token",
+            "keep"));
+    CatalogEntity entity = entityStore.get(id, Entity.EntityType.CATALOG, CatalogEntity.class);
+    String urn = "urn:gravitino-secret:memory:catalog:" + entity.id() + ":" + key;
+    Map<String, String> raw = new HashMap<>(entity.getProperties());
+    raw.put(key, urn);
+    entityStore.put(entity.toBuilder().withProperties(raw).build(), true);
+
+    Config config = new Config(false) {};
+    config.set(Configs.CATALOG_LOAD_ISOLATED, false);
+    SecretManager manager = spy(secretManager);
+    doThrow(new ServiceUnavailableException("Fixture provider unavailable"))
+        .when(manager)
+        .readSecret(SecretUrn.parse(urn));
+    try (CatalogManager cold = new CatalogManager(config, entityStore, idGenerator, manager)) {
+      // Keep the catalog out of the connector cache.
+      cold.setMetalakeInUseStatus(id, true);
+      var dispatcher =
+          new SecretPropertyOperationDispatcher(cold, entityStore, idGenerator, manager);
+      Assertions.assertEquals(
+          Map.of("custom-token", "keep"),
+          dispatcher.getSecrets(id, Entity.EntityType.CATALOG, false));
+      verifyNoInteractions(manager);
+      Assertions.assertThrows(
+          ServiceUnavailableException.class,
+          () -> dispatcher.getSecrets(id, Entity.EntityType.CATALOG, true));
+    } finally {
+      entityStore.put(entity, true);
+      catalogManager.dropCatalog(id, true);
+    }
+  }
+
+  @Test
   public void testGetSecretsForMetalake() throws IOException {
     BaseMetalake stored =
         entityStore.get(
@@ -210,6 +299,31 @@ public class TestSecretPropertyOperationDispatcher extends TestOperationDispatch
         secretDispatcher.getSecrets(tableIdent, Entity.EntityType.TABLE, true);
     Assertions.assertEquals("s3cr3t", secrets.get("custom-token"));
     Assertions.assertFalse(secrets.containsKey("visible"));
+  }
+
+  @Test
+  void testTableSecretsIgnoreLegacyConnectorReferences() {
+    NameIdentifier tableIdent = NameIdentifier.of(metalake, catalog, SCHEMA, "legacy_secret_table");
+    String key = "lance.storage.aws_secret_access_key";
+    String urn = "urn:gravitino-secret:memory:catalog:5:" + key;
+    catalogManager.doWithCatalog(
+        NameIdentifier.of(metalake, catalog),
+        c ->
+            ((TableCatalog) c.ops())
+                .createTable(
+                    tableIdent,
+                    new Column[] {Column.of("id", Types.IntegerType.get())},
+                    "comment",
+                    Map.of(key, urn, "custom-token", "inline-value"),
+                    new Transform[0]));
+    SecretManager manager = mock(SecretManager.class);
+    when(manager.readSecret(SecretUrn.parse(urn))).thenReturn("different-object-value");
+    var dispatcher =
+        new SecretPropertyOperationDispatcher(catalogManager, entityStore, idGenerator, manager);
+    Assertions.assertEquals(
+        Map.of("custom-token", "inline-value"),
+        dispatcher.getSecrets(tableIdent, Entity.EntityType.TABLE, true));
+    verifyNoInteractions(manager);
   }
 
   @Test

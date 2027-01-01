@@ -97,7 +97,9 @@ canonical form.
 **CreateNamespace** supports three modes:
 - `create`: Fails if namespace already exists
 - `exist_ok`: Succeeds even if namespace exists  
-- `overwrite`: Replaces existing namespace
+- `overwrite`: Replaces existing namespace and its entire user-defined property map. Any unspecified
+  properties (such as `location` or `lance.storage.*`) are removed, leaving only system-managed
+  properties (such as `in-use`), so callers must send the full desired property map.
 
 **DropNamespace** behavior:
 - Defaults to `behavior=restrict`; non-empty namespaces cannot be dropped in this mode
@@ -128,7 +130,9 @@ a managed table requires an explicit drop first, which deletes the managed datas
 :::note
 The current `CreateTable` implementation accepts schema-only Arrow streams, including zero-row
 batches. A stream containing rows returns HTTP `406` before any metadata or dataset changes,
-including for `overwrite`. Write records through a Lance client or engine after creation.
+including for `overwrite`. Dictionary-encoded columns in the submitted schema return HTTP `400`
+with the column path before any changes. Send the underlying value type instead. This validation
+applies to the submitted schema. Write records through a Lance client or engine after creation.
 
 The `version` field of `CreateTable` reports the stored Lance dataset version when available.
 `DescribeTable` currently returns the latest metadata even when a historical `version` is requested;
@@ -436,7 +440,9 @@ Schema owners additionally need `USE_CATALOG`, and table owners need `USE_CATALO
 | `DropTable`; `DeregisterTable`                                                   | Ownership of the table or an ancestor                                                                    |
 
 `CREATE_TABLE` and `PROBE_TABLE_LIKE` authorize `TableExists` without authorizing
-`DescribeTable`. `CREATE_TABLE` alone does not authorize overwrite requests. The `DropTable`
+`DescribeTable`. `CREATE_TABLE` alone does not authorize overwrite requests — this also applies when
+the target table does not exist yet, so `mode=overwrite` returns `403` for callers with only
+`CREATE_TABLE`. The `DropTable`
 and `DeregisterTable` endpoints require ownership rather than `MODIFY_TABLE`. Similarly, namespace creation privileges do not authorize
 overwriting or dropping another owner's namespace. Creating a new table assigns ownership to
 the effective caller. `exist_ok` returning an existing table preserves its owner, even if no owner
@@ -454,12 +460,23 @@ the target exists, without returning its stored metadata or location. An authori
 distinguish an existing object from a missing one (`404`). Concealment therefore does not mean that every
 inaccessible object returns `404`.
 
-Authorization governs metadata requests; engines access Lance data files directly. Responses can
-include configured storage credentials: namespace descriptions resolve secret properties, and
-table descriptions, creation and declaration responses return effective `storage_options` from
-catalog defaults and table overrides. These are shared configured credentials, not temporary
-credentials restricted to the caller's table privileges. Access to data files depends on the
-permissions of those credentials. Per-user, scoped credential vending is not implemented.
+Keep `gravitino.catalog.credential.backfillToProperties=false` (the default). Enabling this
+legacy compatibility setting exposes catalog credentials through ordinary catalog properties
+to anyone with access to them, including Lance callers. In standalone mode, use a Gravitino
+backend that masks sensitive Lance storage options and enforces the secrets permissions.
+
+Authorization governs metadata requests. Engines access Lance data files directly. When
+authorization is enabled, secret-backed properties and static storage credentials in namespace
+descriptions and table `storage_options` are resolved only for callers with `USE_SECRETS` (and
+`INCLUDE_CREDENTIAL_SECRETS` for static credentials); callers without those privileges receive
+masked values (`******`). Recovering table-scoped values also requires DescribeTable access to
+the same table registration. The auxiliary service retains masks when the configured authorizer
+cannot evaluate access using the resolved table and ancestor IDs.
+In standalone mode, the backend Gravitino server checks secret privileges for the backend
+identity on catalog and schema requests. Table-scoped values remain masked because standalone
+requests cannot bind a secret lookup to the returned table registration. For authorized callers, these are shared configured credentials, not
+temporary credentials restricted to the caller's table privileges. Access to data files depends on
+the permissions of those credentials. Per-user, scoped credential vending is not implemented.
 
 ### Authorization differences between deployment modes
 

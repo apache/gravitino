@@ -23,24 +23,30 @@ import java.util.Map;
 /**
  * Interface to retrieve plaintext secret properties for a metadata object.
  *
- * <p>Returns:
+ * <p>With authorization enabled, callers with metadata access but without {@code USE_SECRETS}
+ * receive an empty map. Static credential keys and sensitive-named {@code lance.storage.*} options
+ * also require {@code INCLUDE_CREDENTIAL_SECRETS}. Metalake owners pass both checks.
+ *
+ * <p>Subject to these checks, returns:
  *
  * <ul>
- *   <li>Every secret-URN property value, resolved via the secret manager (including keys that may
- *       also be delivered via {@link org.apache.gravitino.credential.SupportsCredentials}).
+ *   <li>Authorized secret-URN properties, resolved via the secret manager (including keys that may
+ *       also be delivered via {@link org.apache.gravitino.credential.SupportsCredentials}). Table
+ *       properties support only inline recovery.
  *   <li>Stored plaintext for every property declared {@code hidden} but not {@code reserved} in
  *       entity metadata (no sensitive-name keyword gate), so shortening the server sensitive-key
  *       keyword list cannot leave a masked property without a recovery path. Reserved+hidden
  *       internal keys such as {@code gravitino.identifier} are never returned.
- *   <li>Stored plaintext for undeclared keys whose names look sensitive (contain {@code secret},
- *       {@code password}, {@code token}, {@code credential}, {@code access}, or {@code account},
- *       case-insensitive), so mistyped / undeclared credential properties remain usable after API
- *       responses mask them as {@code ******}.
+ *   <li>Stored plaintext for sensitive-named undeclared keys and non-reserved keys declared only by
+ *       the Lance storage prefix. The default keywords are {@code secret}, {@code password}, {@code
+ *       token}, {@code credential}, {@code access}, or {@code account}, case-insensitive. The
+ *       server can configure these keywords. Matching properties remain usable after API responses
+ *       mask them as {@code ******}.
  * </ul>
  *
- * <p>Declared non-hidden configuration keys are not returned even when the name looks sensitive
- * (for example {@code credential-providers}). Normal non-sensitive properties are not included;
- * combine with {@code load*().properties()} on the client.
+ * <p>Other declared non-hidden configuration keys are not returned as inline secrets (for example
+ * {@code credential-providers}). Normal non-sensitive properties are not included; combine with
+ * {@code load*().properties()} on the client.
  */
 public interface SupportsSecrets {
 

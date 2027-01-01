@@ -19,22 +19,21 @@
 
 package org.apache.gravitino.audit;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.google.common.collect.ImmutableSet;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import org.apache.gravitino.utils.JsonObjectRedactor;
+import org.apache.gravitino.utils.RequestContext;
 
 /**
  * Utility methods for redacting sensitive values in audit logs.
  *
- * <p>This is the single place redaction happens: {@code customInfo()} entries are captured raw
- * everywhere they originate (dispatcher extras, request query parameters, HTTP headers, etc.) and
- * redacted only here, once, right before a log line is written — by {@link
- * org.apache.gravitino.audit.v2.SimpleAuditLogV2} and {@link JsonAuditFormatter}, the only two
- * renderers that expose {@code customInfo()}. Keeping exactly one redaction pass, applied uniformly
- * to the fully-merged map regardless of which layer contributed which key, avoids the alternative
- * of multiple redaction call sites drifting out of sync with different keyword lists.
+ * <p>The audit formatters apply these rules to the merged {@code customInfo()} map. Request header
+ * capture also applies the same rules before passing values to the logging context. The rules are
+ * safe to apply again when a captured header is included in an audit event.
  */
 public final class AuditLogRedactor {
 
@@ -45,6 +44,17 @@ public final class AuditLogRedactor {
   private static final Set<String> MASKED_CUSTOM_INFO_KEYS =
       ImmutableSet.of(
           "authorization", "cookie", "x-amz-security-token", "s3.access-key-id", "jdbc-password");
+
+  /**
+   * Parameter keys whose values are expected to carry nested key-value maps (such as JSON objects).
+   * If parsing fails on one of these keys, fail closed by redacting the entire value.
+   */
+  private static final Set<String> NESTED_MAP_BAG_KEYS =
+      ImmutableSet.of(
+          "storage_options",
+          "properties",
+          "x-lance-table-properties",
+          RequestContext.REQUEST_HEADER_PREFIX + "x-lance-table-properties");
 
   /**
    * Case-insensitive substrings of a {@code customInfo} key that mark it as sensitive, checked
@@ -64,6 +74,7 @@ public final class AuditLogRedactor {
           "credential",
           "apikey",
           "accesskey",
+          "accountkey",
           "privatekey",
           "auth",
           "signature");
@@ -99,14 +110,33 @@ public final class AuditLogRedactor {
   }
 
   /**
-   * Redacts a value when its key is considered sensitive.
+   * Redacts sensitive values identified by the key or by fields in a nested JSON object.
    *
    * @param key the custom information key
    * @param value the original value
-   * @return the redacted value for sensitive keys, otherwise the original value
+   * @return the sanitized value or the original value when no redaction applies
    */
   public static String redactValue(String key, String value) {
-    return isSensitiveKey(key) ? REDACTED_VALUE : value;
+    if (isSensitiveKey(key)) {
+      return REDACTED_VALUE;
+    }
+    if (value == null) {
+      return null;
+    }
+    boolean isMapBagKey = key != null && NESTED_MAP_BAG_KEYS.contains(key.toLowerCase(Locale.ROOT));
+    String trimmed = value.trim();
+    if (!isMapBagKey && !trimmed.startsWith("{")) {
+      return value;
+    }
+    if (trimmed.isEmpty()) {
+      return value;
+    }
+    try {
+      return JsonObjectRedactor.redact(value, (name, node) -> isSensitiveKey(name), REDACTED_VALUE);
+    } catch (JsonProcessingException | RuntimeException ignored) {
+      // Only known map parameters are required to be JSON. Never log parser input.
+      return isMapBagKey ? REDACTED_VALUE : value;
+    }
   }
 
   private static boolean isSensitiveKey(String key) {

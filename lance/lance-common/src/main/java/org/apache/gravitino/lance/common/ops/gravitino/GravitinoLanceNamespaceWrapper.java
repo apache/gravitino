@@ -20,10 +20,12 @@ package org.apache.gravitino.lance.common.ops.gravitino;
 
 import static org.apache.gravitino.lance.common.config.LanceConfig.METALAKE_NAME;
 import static org.apache.gravitino.lance.common.config.LanceConfig.NAMESPACE_BACKEND_URI;
+import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_STORAGE_OPTIONS_PREFIX;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import java.io.Closeable;
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -37,8 +39,10 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.Schema;
 import org.apache.gravitino.SchemaChange;
+import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.auth.AuthProperties;
 import org.apache.gravitino.catalog.CatalogDispatcher;
+import org.apache.gravitino.catalog.EntityCombinedTable;
 import org.apache.gravitino.catalog.SchemaDispatcher;
 import org.apache.gravitino.catalog.TableDispatcher;
 import org.apache.gravitino.client.DefaultOAuth2TokenProvider;
@@ -54,6 +58,8 @@ import org.apache.gravitino.exceptions.NoSuchTableException;
 import org.apache.gravitino.exceptions.NonEmptyEntityException;
 import org.apache.gravitino.exceptions.TableAlreadyExistsException;
 import org.apache.gravitino.lance.common.config.LanceConfig;
+import org.apache.gravitino.lance.common.ops.LanceMetadataFilter;
+import org.apache.gravitino.lance.common.ops.LanceMetadataFilter.TableSecretAccess;
 import org.apache.gravitino.lance.common.ops.LanceNamespaceOperations;
 import org.apache.gravitino.lance.common.ops.LanceTableOperations;
 import org.apache.gravitino.lance.common.ops.NamespaceWrapper;
@@ -66,6 +72,7 @@ import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.secret.SecretPropertyOperationDispatcher;
+import org.apache.gravitino.secret.SecretPropertyUtils;
 import org.apache.gravitino.utils.NameIdentifierUtil;
 import org.lance.namespace.errors.NamespaceNotFoundException;
 import org.slf4j.Logger;
@@ -133,48 +140,121 @@ public class GravitinoLanceNamespaceWrapper extends NamespaceWrapper {
 
   Map<String, String> propsWithSecrets(Catalog catalog) {
     Map<String, String> props = copyProps(catalog.properties());
-    props.putAll(catalogSecrets(catalog.name()));
+    props.putAll(catalogSecrets(catalog));
     return props;
   }
 
   Map<String, String> schemaPropsWithSecrets(Catalog catalog, String schemaName) {
     Schema schema = loadSchema(catalog, schemaName);
     Map<String, String> props = copyProps(schema.properties());
-    props.putAll(schemaSecrets(catalog.name(), schemaName));
+    props.putAll(schemaSecrets(catalog, schema));
     return props;
   }
 
   /**
-   * Loads catalog secrets for in-process Lance storage config. Passes {@code true} for {@code
-   * includeStaticCredentials}: this is a server-side operational path that must merge the full
-   * secret map (including static credential keys) into properties so Lance can reach object
-   * storage. Caller privilege filtering for static credentials belongs only on the REST {@code
-   * getSecrets} boundary, not here. Lance does not use catalog {@code getCredentials} / credential
-   * vending.
+   * Loads catalog secrets for Lance REST responses when the current caller is authorized via {@code
+   * USE_SECRETS} (and {@code INCLUDE_CREDENTIAL_SECRETS} for static credentials). When
+   * authorization is disabled, {@link LanceMetadataFilter#NOOP} allows full resolution.
    */
-  private Map<String, String> catalogSecrets(String catalogName) {
+  private Map<String, String> catalogSecrets(Catalog catalog) {
+    String catalogName = catalog.name();
+    if (!metadataFilter().canUseSecrets(Entity.EntityType.CATALOG, catalogName)) {
+      return Map.of();
+    }
+    boolean includeStaticCredentials =
+        metadataFilter().canIncludeCredentialSecrets(Entity.EntityType.CATALOG, catalogName);
     SecretPropertyOperationDispatcher dispatcher = secretDispatcher();
     if (dispatcher != null) {
       return dispatcher.getSecrets(
-          NameIdentifierUtil.ofCatalog(metalakeName, catalogName), Entity.EntityType.CATALOG, true);
+          NameIdentifierUtil.ofCatalog(metalakeName, catalogName),
+          Entity.EntityType.CATALOG,
+          includeStaticCredentials);
     }
-    return loadCatalog(catalogName).supportsSecrets().getSecrets();
+    Map<String, String> secrets = catalog.supportsSecrets().getSecrets();
+    return includeStaticCredentials
+        ? secrets
+        : SecretPropertyUtils.omitStaticCredentialSecrets(secrets, null, catalog.properties());
   }
 
   /**
-   * Loads schema secrets for in-process Lance storage config. Same rationale as {@link
-   * #catalogSecrets(String)}: always include static credentials for operational merge.
+   * Loads schema secrets for Lance REST responses when the current caller is authorized via {@code
+   * USE_SECRETS} (and {@code INCLUDE_CREDENTIAL_SECRETS} for static credentials).
    */
-  private Map<String, String> schemaSecrets(String catalogName, String schemaName) {
+  private Map<String, String> schemaSecrets(Catalog catalog, Schema schema) {
+    String catalogName = catalog.name();
+    String schemaName = schema.name();
+    if (!metadataFilter().canUseSecrets(Entity.EntityType.SCHEMA, catalogName, schemaName)) {
+      return Map.of();
+    }
+    boolean includeStaticCredentials =
+        metadataFilter()
+            .canIncludeCredentialSecrets(Entity.EntityType.SCHEMA, catalogName, schemaName);
     SecretPropertyOperationDispatcher dispatcher = secretDispatcher();
     if (dispatcher != null) {
       return dispatcher.getSecrets(
-          schemaIdent(catalogName, schemaName), Entity.EntityType.SCHEMA, true);
+          schemaIdent(catalogName, schemaName), Entity.EntityType.SCHEMA, includeStaticCredentials);
     }
-    return loadSchema(loadCatalog(catalogName), schemaName).supportsSecrets().getSecrets();
+    Map<String, String> secrets = schema.supportsSecrets().getSecrets();
+    return includeStaticCredentials
+        ? secrets
+        : SecretPropertyUtils.omitStaticCredentialSecrets(secrets, null, schema.properties());
+  }
+
+  Map<String, String> tableSecrets(String catalogName, NameIdentifier tableIdent, Table table) {
+    String schemaName = tableIdent.namespace().level(0);
+    String tableName = tableIdent.name();
+    LanceMetadataFilter filter = metadataFilter();
+    // The standalone client can only fetch secrets by name, which cannot identify this snapshot.
+    if (!isAuxMode() || !(table instanceof EntityCombinedTable snapshot)) {
+      return Map.of();
+    }
+    try {
+      if (filter == LanceMetadataFilter.NOOP) {
+        return snapshot.recoverMaskedProperties(LANCE_STORAGE_OPTIONS_PREFIX, true);
+      }
+      StringIdentifier observed =
+          StringIdentifier.fromProperties(snapshot.tableFromCatalog().properties());
+      if (observed == null) {
+        return Map.of();
+      }
+      TableSecretAccess access =
+          filter.tableSecretAccess(catalogName, schemaName, tableName, observed.id());
+      if (access == TableSecretAccess.NONE
+          || !matchesRegistration(observed.id(), tableIdent(catalogName, tableIdent))) {
+        return Map.of();
+      }
+      return snapshot.recoverMaskedProperties(
+          LANCE_STORAGE_OPTIONS_PREFIX, access == TableSecretAccess.ALL);
+    } catch (IOException | RuntimeException e) {
+      // Table creation may already be committed. Preserve the response with masked properties.
+      LOG.warn(
+          "Could not resolve Lance storage secrets for {}.{}.{} ({})",
+          catalogName,
+          schemaName,
+          tableName,
+          e.getClass().getSimpleName());
+      LOG.debug(
+          "Failed to resolve Lance storage secrets for {}.{}.{}",
+          catalogName,
+          schemaName,
+          tableName,
+          e);
+      return Map.of();
+    }
+  }
+
+  private static boolean matchesRegistration(long observedId, NameIdentifier ident)
+      throws IOException {
+    // Confirm the authorized snapshot is still registered without using local caches or
+    // reopening the dataset.
+    long currentId = GravitinoEnv.getInstance().entityStore().getTableForReconciliation(ident).id();
+    return observedId == currentId;
   }
 
   private SecretPropertyOperationDispatcher secretDispatcher() {
+    if (!isAuxMode()) {
+      return null;
+    }
     try {
       return GravitinoEnv.getInstance().secretPropertyOperationDispatcher();
     } catch (Exception e) {

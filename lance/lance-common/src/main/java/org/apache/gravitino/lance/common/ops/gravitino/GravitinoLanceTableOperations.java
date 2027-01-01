@@ -19,9 +19,11 @@
 
 package org.apache.gravitino.lance.common.ops.gravitino;
 
+import static org.apache.gravitino.connector.HiddenPropertyMaskUtils.MASKED_VALUE;
 import static org.apache.gravitino.lance.common.ops.gravitino.LanceDataTypeConverter.CONVERTER;
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_CREATION_MODE;
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_LOCATION;
+import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_STORAGE_OPTIONS_PREFIX;
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_TABLE_DECLARED;
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_TABLE_FORMAT;
 import static org.apache.gravitino.lance.common.utils.LanceConstants.LANCE_TABLE_REGISTER;
@@ -136,23 +138,20 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
       throw new TableNotFoundException("Table not found: " + tableId, "", tableId);
     }
     DescribeTableResponse response = new DescribeTableResponse();
-    response.setMetadata(table.properties());
-    response.setProperties(table.properties());
-    response.setLocation(table.properties().get(LANCE_LOCATION));
+    Map<String, String> properties = table.properties();
+    response.setMetadata(properties);
+    response.setProperties(properties);
+    response.setLocation(properties.get(LANCE_LOCATION));
     if (loadDetailedMetadata) {
       response.setSchema(toJsonArrowSchema(table.columns()));
     }
     response.setVersion(
-        Optional.ofNullable(table.properties().get(LANCE_TABLE_VERSION))
-            .map(Long::valueOf)
-            .orElse(null));
-    response.setStorageOptions(
-        LancePropertiesUtils.resolveLanceStorageOptions(
-            namespaceWrapper.propsWithSecrets(catalog), table.properties()));
+        Optional.ofNullable(properties.get(LANCE_TABLE_VERSION)).map(Long::valueOf).orElse(null));
+    response.setStorageOptions(storageOptions(catalog, tableIdentifier, table, properties));
     response.setManagedVersioning(false);
     if (checkDeclared) {
       response.setIsOnlyDeclared(
-          Boolean.parseBoolean(table.properties().getOrDefault(LANCE_TABLE_DECLARED, "false")));
+          Boolean.parseBoolean(properties.getOrDefault(LANCE_TABLE_DECLARED, "false")));
     }
     return response;
   }
@@ -203,12 +202,8 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
             .createTable(
                 tableIdentifier, columns.toArray(new Column[0]), null, createTableProperties);
     Map<String, String> properties = t.properties();
-    Map<String, String> effectiveStorageOptions =
-        LancePropertiesUtils.resolveLanceStorageOptions(
-            namespaceWrapper.propsWithSecrets(catalog), properties);
-
     CreateTableResponse response = new CreateTableResponse();
-    response.setStorageOptions(effectiveStorageOptions);
+    response.setStorageOptions(storageOptions(catalog, tableIdentifier, t, properties));
     response.setVersion(
         Optional.ofNullable(properties.get(LANCE_TABLE_VERSION)).map(Long::valueOf).orElse(null));
     response.setLocation(properties.get(LANCE_LOCATION));
@@ -408,7 +403,7 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
   private List<Column> extractColumns(org.apache.arrow.vector.types.pojo.Schema arrowSchema) {
     List<Column> columns = new ArrayList<>();
 
-    for (org.apache.arrow.vector.types.pojo.Field field : arrowSchema.getFields()) {
+    for (Field field : arrowSchema.getFields()) {
       columns.add(
           Column.of(
               field.getName(),
@@ -437,6 +432,41 @@ public class GravitinoLanceTableOperations implements LanceTableOperations {
     }
     return CommonUtil.parseEnumToken(CreateMode.class, mode, "Unknown create table mode: ", tableId)
         .name();
+  }
+
+  private Map<String, String> storageOptions(
+      Catalog catalog,
+      NameIdentifier tableIdentifier,
+      Table table,
+      Map<String, String> properties) {
+    Map<String, String> options = LancePropertiesUtils.getLanceStorageOptions(properties);
+    if (options.isEmpty()) {
+      return LancePropertiesUtils.getLanceStorageOptions(catalogPropsForStorageOptions(catalog));
+    }
+    if (options.containsValue(MASKED_VALUE)) {
+      Map<String, String> secrets =
+          namespaceWrapper.tableSecrets(catalog.name(), tableIdentifier, table);
+      options.replaceAll(
+          (key, value) ->
+              MASKED_VALUE.equals(value)
+                  ? secrets.getOrDefault(LANCE_STORAGE_OPTIONS_PREFIX + key, value)
+                  : value);
+    }
+    return options;
+  }
+
+  private Map<String, String> catalogPropsForStorageOptions(Catalog catalog) {
+    try {
+      return namespaceWrapper.propsWithSecrets(catalog);
+    } catch (RuntimeException e) {
+      // Table creation may already be committed. Preserve the response with masked options.
+      LOG.warn(
+          "Could not resolve catalog Lance storage secrets for {} ({})",
+          catalog.name(),
+          e.getClass().getSimpleName());
+      LOG.debug("Failed to resolve catalog Lance storage secrets for {}", catalog.name(), e);
+      return catalog.properties();
+    }
   }
 
   private static String normalizeRegisterMode(String mode, String tableId) {

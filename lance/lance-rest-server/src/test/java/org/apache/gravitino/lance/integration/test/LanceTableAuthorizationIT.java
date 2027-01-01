@@ -135,7 +135,15 @@ public class LanceTableAuthorizationIT extends BaseIT {
     registerTable(VISIBLE_TABLE);
     registerTable(HIDDEN_TABLE);
     createTable(WRITE_SCHEMA, MUTABLE_TABLE);
-    createTable(WRITE_SCHEMA, EXIST_OK_TABLE);
+    assertStatus(
+        200,
+        createTable(
+            ADMIN,
+            WRITE_SCHEMA,
+            EXIST_OK_TABLE,
+            null,
+            location(EXIST_OK_TABLE),
+            Map.of("lance.storage.aws_secret_access_key", "table-value")));
     createTable(WRITE_SCHEMA, CREATE_OVERWRITE_TABLE);
     Catalog catalog = metalake.loadCatalog(CATALOG);
     catalog
@@ -374,8 +382,25 @@ public class LanceTableAuthorizationIT extends BaseIT {
     // The prober may create tables in the write schema but cannot read or remove this one.
     assertStatus(403, table(PROBER, WRITE_SCHEMA, EXIST_OK_TABLE, "describe"));
 
+    GravitinoMetalake metalake = client.loadMetalake(getLanceRESTServerMetalakeName());
+    SecurableObject catalogScope = SecurableObjects.ofCatalog(CATALOG, new ArrayList<>());
+    SecurableObject schemaScope =
+        SecurableObjects.ofSchema(catalogScope, WRITE_SCHEMA, new ArrayList<>());
+    grant(
+        metalake,
+        "exist_ok_secrets",
+        PROBER,
+        List.of(
+            SecurableObjects.ofTable(
+                schemaScope,
+                EXIST_OK_TABLE,
+                new ArrayList<>(
+                    List.of(
+                        Privileges.UseSecrets.allow(),
+                        Privileges.IncludeCredentialSecrets.allow())))));
+
     // The response still carries the existing table's metadata; authorizing that is #12955.
-    assertStatus(200, createTable(PROBER, WRITE_SCHEMA, EXIST_OK_TABLE, "exist_ok"));
+    assertExistOkStorageCredential("******");
 
     // exist_ok returned the existing table without creating it, so its owner is unchanged and the
     // prober still cannot read or remove it.
@@ -390,6 +415,34 @@ public class LanceTableAuthorizationIT extends BaseIT {
     assertStatus(403, table(PROBER, WRITE_SCHEMA, EXIST_OK_TABLE, "describe"));
     assertStatus(403, table(PROBER, WRITE_SCHEMA, EXIST_OK_TABLE, "drop"));
     Assertions.assertTrue(new File(location(EXIST_OK_TABLE)).exists());
+
+    grant(
+        metalake,
+        "exist_ok_read",
+        PROBER,
+        List.of(
+            SecurableObjects.ofTable(
+                schemaScope,
+                EXIST_OK_TABLE,
+                new ArrayList<>(List.of(Privileges.SelectTable.allow())))));
+    try {
+      assertExistOkStorageCredential("table-value");
+    } finally {
+      metalake.deleteRole("exist_ok_read");
+      metalake.deleteRole("exist_ok_secrets");
+    }
+  }
+
+  private void assertExistOkStorageCredential(String expected) throws Exception {
+    HttpResponse<String> response = createTable(PROBER, WRITE_SCHEMA, EXIST_OK_TABLE, "exist_ok");
+    assertStatus(200, response);
+    Assertions.assertEquals(
+        expected,
+        ObjectMapperProvider.objectMapper()
+            .readTree(response.body())
+            .path("storage_options")
+            .path("aws_secret_access_key")
+            .asText());
   }
 
   @Test
@@ -698,6 +751,17 @@ public class LanceTableAuthorizationIT extends BaseIT {
   private HttpResponse<String> createTable(
       String user, String schemaName, String tableName, String mode, String tableLocation)
       throws Exception {
+    return createTable(user, schemaName, tableName, mode, tableLocation, Map.of());
+  }
+
+  private HttpResponse<String> createTable(
+      String user,
+      String schemaName,
+      String tableName,
+      String mode,
+      String tableLocation,
+      Map<String, String> properties)
+      throws Exception {
     Schema schema =
         new Schema(
             List.of(
@@ -710,6 +774,9 @@ public class LanceTableAuthorizationIT extends BaseIT {
                 mode == null ? "" : "&mode=" + mode)
             .setHeader("Content-Type", "application/vnd.apache.arrow.stream")
             .setHeader(LanceConstants.LANCE_TABLE_LOCATION_HEADER, tableLocation)
+            .setHeader(
+                LanceConstants.LANCE_TABLE_PROPERTIES_PREFIX_HEADER,
+                ObjectMapperProvider.objectMapper().writeValueAsString(properties))
             .POST(HttpRequest.BodyPublishers.ofByteArray(ArrowUtils.generateIpcStream(schema)))
             .build();
     return httpClient.send(request, HttpResponse.BodyHandlers.ofString());
@@ -750,6 +817,110 @@ public class LanceTableAuthorizationIT extends BaseIT {
 
   private DescribeTableResponse describe(String user, String tableName) throws Exception {
     return describe(user, SCHEMA, tableName);
+  }
+
+  @Test
+  public void testTableStorageOptionsEnforceSecretPrivileges() throws Exception {
+    String metalakeName = getLanceRESTServerMetalakeName();
+    GravitinoMetalake metalake = client.loadMetalake(metalakeName);
+    String secretTable = "z_secret_options_table";
+    String secretUser = "lance_table_secret_user";
+    String baseRole = "lance_table_secret_base_role";
+    String useSecretsRole = "lance_table_use_secrets_role";
+    String includeCredsRole = "lance_table_include_creds_role";
+    String staticKey = "lance.storage.aws_secret_access_key";
+    String regionKey = "lance.storage.region";
+
+    metalake.addUser(secretUser);
+    try {
+      Catalog catalog = metalake.loadCatalog(CATALOG);
+      catalog
+          .asTableCatalog()
+          .createTable(
+              NameIdentifier.of(WRITE_SCHEMA, secretTable),
+              new Column[] {Column.of("id", Types.IntegerType.get(), "id")},
+              null,
+              Map.of(
+                  Table.PROPERTY_TABLE_FORMAT,
+                  "lance",
+                  Table.PROPERTY_EXTERNAL,
+                  "true",
+                  LanceConstants.LANCE_LOCATION,
+                  location(secretTable),
+                  LanceConstants.LANCE_TABLE_DECLARED,
+                  "true",
+                  staticKey,
+                  "tbl-secret-val",
+                  regionKey,
+                  "us-east-1"));
+
+      SecurableObject catalogScope = SecurableObjects.ofCatalog(CATALOG, new ArrayList<>());
+      SecurableObject writeSchemaScope =
+          SecurableObjects.ofSchema(catalogScope, WRITE_SCHEMA, new ArrayList<>());
+      grant(
+          metalake,
+          baseRole,
+          secretUser,
+          List.of(
+              SecurableObjects.ofCatalog(
+                  CATALOG, new ArrayList<>(List.of(Privileges.UseCatalog.allow()))),
+              SecurableObjects.ofSchema(
+                  catalogScope,
+                  WRITE_SCHEMA,
+                  new ArrayList<>(List.of(Privileges.UseSchema.allow()))),
+              SecurableObjects.ofTable(
+                  writeSchemaScope,
+                  secretTable,
+                  new ArrayList<>(List.of(Privileges.SelectTable.allow())))));
+
+      // Without USE_SECRETS: storage_options keeps static credential masked.
+      DescribeTableResponse withoutSecrets = describe(secretUser, WRITE_SCHEMA, secretTable);
+      Assertions.assertEquals(
+          "******", withoutSecrets.getStorageOptions().get("aws_secret_access_key"));
+      Assertions.assertEquals("us-east-1", withoutSecrets.getStorageOptions().get("region"));
+      Assertions.assertEquals("******", withoutSecrets.getProperties().get(staticKey));
+
+      // With USE_SECRETS only: static storage credential still stays masked.
+      grant(
+          metalake,
+          useSecretsRole,
+          secretUser,
+          List.of(
+              SecurableObjects.ofTable(
+                  writeSchemaScope,
+                  secretTable,
+                  new ArrayList<>(List.of(Privileges.UseSecrets.allow())))));
+      DescribeTableResponse withUseSecrets = describe(secretUser, WRITE_SCHEMA, secretTable);
+      Assertions.assertEquals(
+          "******", withUseSecrets.getStorageOptions().get("aws_secret_access_key"));
+      Assertions.assertEquals("us-east-1", withUseSecrets.getStorageOptions().get("region"));
+
+      // With USE_SECRETS + INCLUDE_CREDENTIAL_SECRETS: storage_options resolves plaintext,
+      // while properties stays masked.
+      grant(
+          metalake,
+          includeCredsRole,
+          secretUser,
+          List.of(
+              SecurableObjects.ofTable(
+                  writeSchemaScope,
+                  secretTable,
+                  new ArrayList<>(List.of(Privileges.IncludeCredentialSecrets.allow())))));
+      DescribeTableResponse withIncludeCreds = describe(secretUser, WRITE_SCHEMA, secretTable);
+      Assertions.assertEquals(
+          "tbl-secret-val", withIncludeCreds.getStorageOptions().get("aws_secret_access_key"));
+      Assertions.assertEquals("us-east-1", withIncludeCreds.getStorageOptions().get("region"));
+      Assertions.assertEquals("******", withIncludeCreds.getProperties().get(staticKey));
+    } finally {
+      metalake
+          .loadCatalog(CATALOG)
+          .asTableCatalog()
+          .dropTable(NameIdentifier.of(WRITE_SCHEMA, secretTable));
+      metalake.deleteRole(includeCredsRole);
+      metalake.deleteRole(useSecretsRole);
+      metalake.deleteRole(baseRole);
+      metalake.removeUser(secretUser);
+    }
   }
 
   private DescribeTableResponse describe(String user, String schemaName, String tableName)

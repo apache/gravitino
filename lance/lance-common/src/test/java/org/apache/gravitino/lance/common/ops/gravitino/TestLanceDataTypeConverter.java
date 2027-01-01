@@ -38,6 +38,7 @@ import org.apache.arrow.vector.types.TimeUnit;
 import org.apache.arrow.vector.types.Types.MinorType;
 import org.apache.arrow.vector.types.UnionMode;
 import org.apache.arrow.vector.types.pojo.ArrowType;
+import org.apache.arrow.vector.types.pojo.DictionaryEncoding;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.FieldType;
 import org.apache.gravitino.rel.types.Type;
@@ -198,6 +199,22 @@ public class TestLanceDataTypeConverter {
     ArrowType.Int intType = (ArrowType.Int) arrowType;
     assertEquals(expectedBitWidth, intType.getBitWidth());
     assertEquals(expectedSigned, intType.getIsSigned());
+  }
+
+  @Test
+  void testRejectDictionaryFieldsWithPath() {
+    var index = new ArrowType.Int(32, true);
+    var encoding = new DictionaryEncoding(0, false, index);
+    var item = new Field("item", new FieldType(true, index, encoding), List.of());
+    var items = new Field("items", FieldType.nullable(ArrowType.List.INSTANCE), List.of(item));
+    assertTrue(
+        assertThrows(IllegalArgumentException.class, () -> CONVERTER.toGravitino(item))
+            .getMessage()
+            .contains("'item'"));
+    assertTrue(
+        assertThrows(IllegalArgumentException.class, () -> CONVERTER.toGravitino(items))
+            .getMessage()
+            .contains("'items.item'"));
   }
 
   @Test

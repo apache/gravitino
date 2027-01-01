@@ -19,6 +19,8 @@
 
 package org.apache.gravitino.lance.common.utils;
 
+import org.apache.gravitino.storage.LanceProperties;
+
 public class LanceConstants {
   public static final String LANCE_HTTP_HEADER_PREFIX = "x-lance-";
 
@@ -33,7 +35,7 @@ public class LanceConstants {
   public static final String LANCE_CREATION_MODE = "lance.creation-mode";
 
   // Prefix for storage options in LanceConfig
-  public static final String LANCE_STORAGE_OPTIONS_PREFIX = "lance.storage.";
+  public static final String LANCE_STORAGE_OPTIONS_PREFIX = LanceProperties.STORAGE_OPTIONS_PREFIX;
 
   public static final String LANCE_TABLE_REGISTER = "lance.register";
 

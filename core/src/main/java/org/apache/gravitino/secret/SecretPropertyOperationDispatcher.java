@@ -19,6 +19,7 @@
 package org.apache.gravitino.secret;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.Map;
 import javax.annotation.Nullable;
 import javax.ws.rs.NotSupportedException;
@@ -61,6 +62,8 @@ import org.apache.gravitino.utils.ThrowableFunction;
  */
 public class SecretPropertyOperationDispatcher extends OperationDispatcher {
 
+  private final CatalogManager catalogManager;
+
   /**
    * Creates a new SecretPropertyOperationDispatcher.
    *
@@ -75,15 +78,15 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
       IdGenerator idGenerator,
       SecretManager secretManager) {
     super(catalogManager, store, idGenerator, secretManager);
+    this.catalogManager = catalogManager;
   }
 
   /**
    * Returns plaintext secret properties for the given metadata object.
    *
    * <p>When {@code includeStaticCredentials} is {@code false}, static credential keys that apply to
-   * this object (declared in its {@link PropertiesMetadata} and/or used by an enabled static {@code
-   * credential-providers} entry, including providers inferred by the catalog) are omitted. Other
-   * secrets remain.
+   * this object and sensitive-named Lance storage options are omitted before resolving secret
+   * references.
    *
    * @param identifier The entity name identifier.
    * @param entityType The entity type.
@@ -92,15 +95,38 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
    */
   public Map<String, String> getSecrets(
       NameIdentifier identifier, Entity.EntityType entityType, boolean includeStaticCredentials) {
-    RawPropertiesAndMetadata loaded = loadRawPropertiesAndMetadata(identifier, entityType);
-    Map<String, String> secrets =
-        SecretPropertyUtils.buildSecrets(secretManager, loaded.rawProperties, loaded.metadata);
-    if (!includeStaticCredentials) {
-      secrets =
-          SecretPropertyUtils.omitStaticCredentialSecrets(
-              secrets, loaded.metadata, loaded.propertiesForStaticCredentialOmit);
+    if (entityType == Entity.EntityType.CATALOG) {
+      Map<String, String> selected =
+          catalogManager.doWithCatalogMetadata(
+              identifier,
+              catalog -> {
+                PropertiesMetadata metadata;
+                try {
+                  metadata = catalog.catalogPropertiesMetadata();
+                } catch (UnsupportedOperationException e) {
+                  metadata = FallbackPropertiesMetadata.INSTANCE;
+                }
+                return SecretPropertyUtils.secretsForRecovery(
+                    allowedProperties(catalog.entity().getProperties(), includeStaticCredentials),
+                    metadata);
+              });
+      // Use the server classloader for provider reads, after leaving the connector's context.
+      return SecretPropertyUtils.resolveSecretProperties(secretManager, selected);
     }
-    return secrets;
+    RawPropertiesAndMetadata loaded = loadRawPropertiesAndMetadata(identifier, entityType);
+    return SecretPropertyUtils.buildSecrets(
+        secretManager,
+        allowedProperties(loaded.rawProperties, includeStaticCredentials),
+        loaded.metadata);
+  }
+
+  private static Map<String, String> allowedProperties(
+      Map<String, String> rawProperties, boolean includeStaticCredentials) {
+    // Filter raw keys before contacting providers. An omitted credential may be unavailable
+    // and must not prevent the caller from reading other secrets.
+    return includeStaticCredentials
+        ? rawProperties
+        : StaticCredentialSecretKeys.omit(rawProperties, StaticCredentialSecretKeys.allKeys());
   }
 
   /**
@@ -117,22 +143,6 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
       case METALAKE:
         return new RawPropertiesAndMetadata(
             loadMetalakeRawProperties(identifier), new MetalakePropertiesMetadata());
-      case CATALOG:
-        return doWithCatalog(
-            identifier,
-            wrapper -> {
-              wrapper.catalog().checkMetalakeInUse();
-              // buildSecrets uses entity raw properties (URNs intact). Omit uses the effective
-              // provider list so inferred static providers (e.g. s3-secret-key when
-              // credential-providers is absent) are covered even if PropertiesMetadata omits
-              // those keys.
-              return new RawPropertiesAndMetadata(
-                  wrapper.catalog().entity().getProperties(),
-                  resolvePropertiesMetadata(
-                      wrapper, HasPropertyMetadata::catalogPropertiesMetadata),
-                  wrapper.catalog().propertiesWithCredentialProviders());
-            },
-            NoSuchCatalogException.class);
       case SCHEMA:
         return loadSchemaRawPropertiesAndMetadata(identifier);
       case FILESET:
@@ -204,7 +214,13 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
           // Load from the connector so we get the same raw property map that EntityCombinedTable
           // masks for API responses (including Flink connector options like flink.password).
           Table table = wrapper.doWithTableOps(ops -> ops.loadTable(identifier));
-          Map<String, String> raw = table.properties() == null ? Map.of() : table.properties();
+          Map<String, String> raw =
+              table.properties() == null ? new HashMap<>() : new HashMap<>(table.properties());
+          // Tables have no typed binding/reference API. Connector properties are not authority
+          // to resolve a provider reference, including values stored before write validation.
+          raw.entrySet()
+              .removeIf(
+                  entry -> SecretPropertyUtils.isSecretProperty(entry.getKey(), entry.getValue()));
           return new RawPropertiesAndMetadata(
               raw,
               resolvePropertiesMetadata(wrapper, HasPropertyMetadata::tablePropertiesMetadata));
@@ -295,26 +311,10 @@ public class SecretPropertyOperationDispatcher extends OperationDispatcher {
     private final Map<String, String> rawProperties;
     private final PropertiesMetadata metadata;
 
-    /**
-     * Properties used to resolve static credential keys to omit (effective providers for catalogs).
-     */
-    private final Map<String, String> propertiesForStaticCredentialOmit;
-
     private RawPropertiesAndMetadata(
         @Nullable Map<String, String> rawProperties, PropertiesMetadata metadata) {
-      this(rawProperties, metadata, rawProperties);
-    }
-
-    private RawPropertiesAndMetadata(
-        @Nullable Map<String, String> rawProperties,
-        PropertiesMetadata metadata,
-        @Nullable Map<String, String> propertiesForStaticCredentialOmit) {
       this.rawProperties = rawProperties == null ? Map.of() : rawProperties;
       this.metadata = metadata;
-      this.propertiesForStaticCredentialOmit =
-          propertiesForStaticCredentialOmit == null
-              ? this.rawProperties
-              : propertiesForStaticCredentialOmit;
     }
   }
 }

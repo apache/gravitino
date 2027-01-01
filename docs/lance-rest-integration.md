@@ -41,8 +41,7 @@ The following table outlines the tested compatibility between Gravitino versions
   when the deprecated `createEmptyTable` API was removed during the
   `lance-namespace-core` 0.7.5 upgrade. Every table-creation flow fails; the
   small set of list/describe-only tests still works. The failure surfaces as
-  `500 Internal Server Error`, not `404 Not Found` — see the note on
-  unimplemented endpoints below, which applies to 1.3.0 as well.
+  `500 Internal Server Error` in 1.3.0.
 - **`lance-ray` 0.1.0 is not supported on Gravitino 1.3.0.** It exposes
   `write_lance(... namespace=<LanceNamespace>)`, whereas the 0.2.0+ test path
   uses the new `write_lance(... namespace_impl="rest",
@@ -68,9 +67,9 @@ The following table outlines the tested compatibility between Gravitino versions
   commit. Reads are unaffected, and so are tables a connector created itself through
   `POST /lance/v1/table/{id}/declare`, which the connector writes at its own version.
   `lance-spark` 0.4.0 and later read the dataset's version before writing and have no such limit.
-- **An unimplemented endpoint answers `500`, not `404`**, because `LanceExceptionMapper` matches
-  only Gravitino's own `NotFoundException`. A call to a removed endpoint therefore looks like an
-  internal error.
+- **In Gravitino 2.0.0 and later, an unimplemented endpoint answers `406`** with Lance error
+  code `0` and `Unsupported Lance REST operation: <METHOD> <path>`. Lance clients can recognize
+  `UnsupportedOperation` and fall back where supported. Domain not-found errors return `404`.
 - Before using in production, test the exact connector versions in your own environment.
 - The Lance ecosystem is changing quickly, so some versions may introduce breaking changes.
 :::
@@ -116,8 +115,8 @@ the normal `test` task.
 ```bash
 # lance-spark — runs LanceSparkRESTServiceIT once per bundle version.
 # The default list intentionally omits 0.1.0 / 0.1.1: those bundles call the
-# removed /create-empty endpoint and will fail against 1.3.0+ (as a 500, see the
-# note on unimplemented endpoints in the Compatibility Matrix section).
+# removed /create-empty endpoint. Gravitino 1.3.0 returns 500 and Gravitino
+# 2.0.0 and later return 406 for this endpoint.
 ./gradlew :lance:lance-rest-server:lanceSparkMatrixTest \
     -PlanceSparkBundleVersions=0.2.0,0.4.0,0.5.1,0.6.1,0.7.1,0.8.0 \
     -PskipDockerTests=true

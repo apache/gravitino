@@ -305,6 +305,40 @@ public class TestTableOperationDispatcher extends TestOperationDispatcher {
         GravitinoEnv.getInstance(), "internalSchemaDispatcher", schemaOperationDispatcher, true);
   }
 
+  @Test
+  void testTableWritesRejectRawSecretUrns() {
+    String schema = "schema_raw_secret";
+    schemaOperationDispatcher.createSchema(
+        NameIdentifier.of(metalake, catalog, schema), "comment", Map.of("k1", "v1"));
+    NameIdentifier table = NameIdentifier.of(metalake, catalog, schema, "table_raw_secret");
+    String key = "lance.storage.aws_secret_access_key";
+    String urn = "urn:gravitino-secret:memory:catalog:5:" + key;
+    Column[] columns = {Column.of("id", Types.IntegerType.get(), "id")};
+
+    IllegalArgumentException createError =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                tableOperationDispatcher.createTable(
+                    table, columns, null, Map.of("k1", "v1", key, urn), new Transform[0]));
+    Assertions.assertTrue(createError.getMessage().contains(key));
+    Assertions.assertFalse(tableOperationDispatcher.tableExists(table));
+
+    tableOperationDispatcher.createTable(
+        table, columns, null, Map.of("k1", "v1", "visible", "initial"), new Transform[0]);
+    IllegalArgumentException alterError =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                tableOperationDispatcher.alterTable(
+                    table,
+                    TableChange.setProperty("visible", "changed"),
+                    TableChange.setProperty(key, urn)));
+    Assertions.assertTrue(alterError.getMessage().contains(key));
+    Assertions.assertEquals(
+        "initial", tableOperationDispatcher.loadTable(table).properties().get("visible"));
+  }
+
   /**
    * Imports write creation audit once and recover safely after competing imports or deletion.
    *

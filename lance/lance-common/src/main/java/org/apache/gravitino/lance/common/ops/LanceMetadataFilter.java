@@ -19,12 +19,30 @@
 package org.apache.gravitino.lance.common.ops;
 
 import java.util.List;
+import org.apache.gravitino.Entity;
 
 /** Filters Lance metadata before pagination; {@link #NOOP} keeps authorization-disabled lists. */
 public interface LanceMetadataFilter {
 
-  /** A filter that returns every listed name unchanged. */
-  LanceMetadataFilter NOOP = new LanceMetadataFilter() {};
+  /** Returns all listed names and allows secret resolution when authorization is disabled. */
+  LanceMetadataFilter NOOP =
+      new LanceMetadataFilter() {
+        @Override
+        public TableSecretAccess tableSecretAccess(
+            String catalogName, String schemaName, String tableName, long registrationId) {
+          return TableSecretAccess.ALL;
+        }
+
+        @Override
+        public boolean canUseSecrets(Entity.EntityType entityType, String... names) {
+          return true;
+        }
+
+        @Override
+        public boolean canIncludeCredentialSecrets(Entity.EntityType entityType, String... names) {
+          return true;
+        }
+      };
 
   /**
    * Filters the catalogs listed for the root namespace.
@@ -58,5 +76,54 @@ public interface LanceMetadataFilter {
   default List<String> filterTables(
       String catalogName, String schemaName, List<String> tableNames) {
     return tableNames;
+  }
+
+  /**
+   * Checks DescribeTable access and the secret privileges for an observed table registration.
+   *
+   * @param catalogName the catalog holding the schema
+   * @param schemaName the schema holding the table
+   * @param tableName the table name
+   * @param registrationId the ID stored with the table snapshot
+   * @return the level of secret access permitted for this registration
+   */
+  default TableSecretAccess tableSecretAccess(
+      String catalogName, String schemaName, String tableName, long registrationId) {
+    return TableSecretAccess.NONE;
+  }
+
+  /** Secret access levels for a table snapshot. */
+  enum TableSecretAccess {
+    /** No table secrets. */
+    NONE,
+    /** Secrets excluding static credentials. */
+    NON_STATIC,
+    /** Secrets including static credentials. */
+    ALL
+  }
+
+  /**
+   * Returns whether the current caller may resolve secrets on the target metadata object.
+   *
+   * @param entityType the entity type (catalog, schema, or table).
+   * @param names the entity name segments below the metalake.
+   * @return true when the caller may resolve secrets; defaults to false. Filters used for
+   *     authorization must override this method.
+   */
+  default boolean canUseSecrets(Entity.EntityType entityType, String... names) {
+    return false;
+  }
+
+  /**
+   * Returns whether the current caller may include static credential secrets when resolving secrets
+   * on the target metadata object.
+   *
+   * @param entityType the entity type (catalog, schema, or table).
+   * @param names the entity name segments below the metalake.
+   * @return true when static credential secrets may be included; defaults to false. Filters used
+   *     for authorization must override this method.
+   */
+  default boolean canIncludeCredentialSecrets(Entity.EntityType entityType, String... names) {
+    return false;
   }
 }
