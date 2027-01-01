@@ -31,6 +31,7 @@ The general structure for running commands with the Gravitino CLI is `gcli.sh en
     --all                on all entities
     --auto <arg>         column value auto-increments (true/false)
  -c,--comment <arg>      entity comment
+    --client             Gravitino client version
     --columnfile <arg>   CSV file describing columns
  -d,--distribution       display distribution information
     --datatype <arg>     column data type
@@ -62,8 +63,8 @@ The general structure for running commands with the Gravitino CLI is `gcli.sh en
  -t,--tag <arg>          tag name
  -u,--url <arg>          Gravitino URL (default: http://localhost:8090)
     --uris <arg>         model version artifact
- -v,--version            Gravitino client version
  -V,--value <arg>        property value
+    --version <arg>      Gravitino client version
  -x,--index              display index information
  -z,--provider <arg>     provider one of hadoop, hive, mysql, postgres,
                          iceberg, kafka
@@ -174,7 +175,7 @@ gcli.sh --help
 To display the client version:
 
 ```bash
-gcli.sh --version
+gcli.sh --client
 ```
 
 ### Display Server Version
