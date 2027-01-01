@@ -40,6 +40,12 @@ dependencies = [
     "fakeredis<2.38.0",
 ]
 
+# Kerberos (SPNEGO/Negotiate) service identity for the hop to Gravitino.
+# Optional: gssapi needs the platform's libkrb5 headers to build, so the default
+# image does not install it. `uv sync --extra kerberos` enables it.
+[project.optional-dependencies]
+kerberos = ["gssapi>=1.9"]
+
 # Development-only dependencies. These are NOT shipped in the MCP server image:
 # the Dockerfile runs `uv sync --no-dev` and start-mcp-server.sh runs `uv run --no-dev`,
 # so pylint (GPL-2.0-or-later) and its transitive dep astroid (LGPL) stay out of the
