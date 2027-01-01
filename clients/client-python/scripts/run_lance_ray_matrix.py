@@ -52,8 +52,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -94,6 +96,34 @@ LANCE_REST_CONF = Path("conf") / "gravitino.conf"
 LANCE_REST_METALAKE_BINDING = (
     "gravitino.lance-rest.gravitino-metalake = lance_ray_test_metalake"
 )
+_SAFE_VERSION_COMPONENT_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9._+!-]*[A-Za-z0-9])?$"
+)
+
+
+def _validate_version_component(version: str) -> None:
+    """Reject versions that are not a single safe path component."""
+    if not _SAFE_VERSION_COMPONENT_RE.fullmatch(version):
+        raise ValueError(
+            f"invalid lance-ray version {version!r}: "
+            "must be a single safe path component"
+        )
+
+
+def venv_dir_for_version(matrix_dir: Path, version: str) -> Path:
+    """Return the per-version venv path constrained directly under ``matrix_dir``."""
+    _validate_version_component(version)
+    resolved_root = matrix_dir.resolve()
+    venv_dir = resolved_root / f".venv-{version}"
+    if venv_dir.is_symlink():
+        raise ValueError(
+            f"refusing to use symlinked venv path {venv_dir} for version {version!r}"
+        )
+    if venv_dir.parent != resolved_root or venv_dir.resolve().parent != resolved_root:
+        raise ValueError(
+            f"lance-ray version {version!r} resolves outside {resolved_root}"
+        )
+    return venv_dir
 
 
 @dataclass
@@ -121,7 +151,7 @@ def parse_version_specs(
     ``<lance-ray-version>=<lance-namespace-version>``. An entry without a
     pairing falls back to ``default_lance_namespace_spec``, so the plain
     ``--versions 0.4.2,0.3.0`` form keeps working. Blank entries are ignored;
-    a malformed or repeated entry raises :class:`ValueError`.
+    a malformed, unsafe, or repeated entry raises :class:`ValueError`.
     """
     specs: List[VersionSpec] = []
     seen = set()
@@ -134,6 +164,7 @@ def parse_version_specs(
         lance_namespace_version = lance_namespace_version.strip()
         if not version:
             raise ValueError(f"missing lance-ray version in entry {entry!r}")
+        _validate_version_component(version)
         if separator and not lance_namespace_version:
             raise ValueError(
                 f"missing lance-namespace version after '=' in entry {entry!r}"
@@ -217,14 +248,148 @@ def run(cmd: List[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, check=False, **kwargs)
 
 
+_PYTHON_PROBE_TIMEOUT_SECONDS = 30
+_PYTHON_PROBE_KEYS = frozenset(
+    {
+        "major",
+        "minor",
+        "micro",
+        "base_prefix",
+        "base_exec_prefix",
+        "abiflags",
+        "implementation",
+    }
+)
+_PYTHON_PROBE_CODE = (
+    "import json, os, sys; "
+    "base_prefix = os.path.realpath(sys.base_prefix) if sys.base_prefix else ''; "
+    "base_exec_prefix = ("
+    "os.path.realpath(sys.base_exec_prefix) if sys.base_exec_prefix else ''"
+    "); "
+    "payload = {"
+    "'major': sys.version_info[0], "
+    "'minor': sys.version_info[1], "
+    "'micro': sys.version_info[2], "
+    "'base_prefix': base_prefix, "
+    "'base_exec_prefix': base_exec_prefix, "
+    "'abiflags': getattr(sys, 'abiflags', ''), "
+    "'implementation': sys.implementation.name"
+    "}; "
+    "sys.stdout.buffer.write("
+    "(json.dumps(payload, ensure_ascii=True) + '\\n').encode('ascii')"
+    "); "
+    "sys.stdout.buffer.flush()"
+)
+
+
+@dataclass(frozen=True)
+class PythonIdentity:
+    """Version and base-installation identity for a Python interpreter."""
+
+    major: int
+    minor: int
+    micro: int
+    base_prefix: str
+    base_exec_prefix: str
+    abiflags: str
+    implementation: str
+
+    def describe(self) -> str:
+        details = [self.base_prefix]
+        if self.base_exec_prefix != self.base_prefix:
+            details.append(f"exec_prefix={self.base_exec_prefix}")
+        if self.implementation != "cpython":
+            details.append(self.implementation)
+        if self.abiflags:
+            details.append(f"abiflags={self.abiflags}")
+        return f"Python {self.major}.{self.minor}.{self.micro} ({', '.join(details)})"
+
+
+def _is_non_negative_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _is_valid_str(
+    value: object, *, allow_empty: bool = False, require_abs_path: bool = False
+) -> bool:
+    return (
+        isinstance(value, str)
+        and (allow_empty or bool(value))
+        and "\x00" not in value
+        and (not require_abs_path or os.path.isabs(value))
+    )
+
+
+def probe_python(python: str) -> PythonIdentity | None:
+    """Return version and installation identity for a Python executable, or ``None``."""
+    try:
+        result = subprocess.run(
+            [python, "-c", _PYTHON_PROBE_CODE],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            timeout=_PYTHON_PROBE_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        stdout = result.stdout.decode("ascii")
+        data = json.loads(stdout)
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict) or set(data.keys()) != _PYTHON_PROBE_KEYS:
+        return None
+    if not (
+        _is_non_negative_int(data["major"])
+        and _is_non_negative_int(data["minor"])
+        and _is_non_negative_int(data["micro"])
+        and _is_valid_str(data["base_prefix"], require_abs_path=True)
+        and _is_valid_str(data["base_exec_prefix"], require_abs_path=True)
+        and _is_valid_str(data["abiflags"], allow_empty=True)
+        and _is_valid_str(data["implementation"])
+    ):
+        return None
+    return PythonIdentity(
+        major=data["major"],
+        minor=data["minor"],
+        micro=data["micro"],
+        base_prefix=data["base_prefix"],
+        base_exec_prefix=data["base_exec_prefix"],
+        abiflags=data["abiflags"],
+        implementation=data["implementation"],
+    )
+
+
 def ensure_venv(python: str, venv_dir: Path) -> Path:
-    """Create the venv if it doesn't already exist. Returns the venv python path."""
+    """Create the venv if missing or built with a different Python installation."""
+    expected_identity = probe_python(python)
+    if expected_identity is None:
+        raise RuntimeError(f"Bootstrap Python interpreter is not runnable: {python}")
+
     venv_python = venv_dir / "bin" / "python"
-    if not venv_python.exists():
-        venv_dir.parent.mkdir(parents=True, exist_ok=True)
-        rc = run([python, "-m", "venv", str(venv_dir)]).returncode
-        if rc != 0:
-            raise RuntimeError(f"Failed to create venv at {venv_dir}")
+    if venv_python.exists():
+        existing_identity = probe_python(str(venv_python))
+        if existing_identity == expected_identity:
+            return venv_python
+        existing_desc = (
+            existing_identity.describe() if existing_identity is not None else "unknown"
+        )
+        print(
+            f"[matrix] recreating {venv_dir}: existing venv "
+            f"{existing_desc} does not match bootstrap "
+            f"{expected_identity.describe()}"
+        )
+        shutil.rmtree(venv_dir)
+    elif venv_dir.exists():
+        print(f"[matrix] recreating {venv_dir}: missing or broken venv python")
+        shutil.rmtree(venv_dir)
+
+    venv_dir.parent.mkdir(parents=True, exist_ok=True)
+    rc = run([python, "-m", "venv", str(venv_dir)]).returncode
+    if rc != 0:
+        raise RuntimeError(f"Failed to create venv at {venv_dir}")
     return venv_python
 
 
@@ -430,6 +595,18 @@ def main() -> int:
         )
         return 2
 
+    bootstrap_identity = probe_python(args.python)
+    if bootstrap_identity is None:
+        print(
+            f"Bootstrap Python interpreter is not runnable: {args.python}",
+            file=sys.stderr,
+        )
+        return 2
+    print(
+        f"[matrix] bootstrap python: {args.python} -> "
+        f"{bootstrap_identity.describe()}"
+    )
+
     conf_path = gravitino_home / LANCE_REST_CONF
     original_binding_count = count_lance_rest_binding(conf_path)
     results: List[VersionResult] = []
@@ -440,8 +617,8 @@ def main() -> int:
                 f"\n========== lance-ray=={version} "
                 f"({spec.lance_namespace_spec}) =========="
             )
-            venv_dir = matrix_dir / f".venv-{version}"
             try:
+                venv_dir = venv_dir_for_version(matrix_dir, version)
                 venv_python = ensure_venv(args.python, venv_dir)
                 install_deps(
                     venv_python,
