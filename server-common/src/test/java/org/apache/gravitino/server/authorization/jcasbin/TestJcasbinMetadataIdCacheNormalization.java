@@ -371,6 +371,42 @@ public class TestJcasbinMetadataIdCacheNormalization {
   }
 
   @Test
+  void testGrantIdentityDoesNotPopulateTargetCaches() throws IOException {
+    MetadataObject table = object(MetadataObject.Type.TABLE, false);
+    AuthorizationRequestContext context = new AuthorizationRequestContext();
+    put(table, 200L);
+    assertEquals(
+        Optional.of(100L),
+        lookups.resolveMetadataIdResult(table, METALAKE, context, 100L).metadataId());
+    verifyNoInteractions(store);
+    assertEquals(0L, metadataCache.size());
+    // A new table under the same name must not inherit the old grant.
+    assertEquals(Optional.of(200L), lookups.resolveTargetId(table, METALAKE, context).metadataId());
+    assertEquals(
+        Optional.of(100L),
+        lookups.resolveMetadataIdResult(table, METALAKE, context, 100L).metadataId());
+    assertEquals(Optional.of(200L), resolve(table));
+  }
+
+  @Test
+  void testGrantIdentityCannotBypassNameNormalization() throws IOException {
+    MetadataObject alias = object(MetadataObject.Type.TABLE, true);
+    put(object(MetadataObject.Type.TABLE, false), 100L);
+    assertEquals(
+        Optional.of(100L),
+        lookups
+            .resolveMetadataIdResult(alias, METALAKE, new AuthorizationRequestContext(), 200L)
+            .metadataId());
+    doThrow(new IllegalStateException("Connector initialization failed"))
+        .when(catalogs)
+        .doWithCatalog(any(), any());
+    JcasbinAuthorizationLookups.MetadataIdResolution failed =
+        lookups.resolveMetadataIdResult(alias, METALAKE, new AuthorizationRequestContext(), 200L);
+    assertEquals(Optional.empty(), failed.metadataId());
+    assertTrue(failed.normalizationFailed());
+  }
+
+  @Test
   void testLoaderUsesTheCanonicalNameOfItsCacheKey() {
     MetadataObject alias = object(MetadataObject.Type.TABLE, true);
     MetadataObject normalized = object(MetadataObject.Type.TABLE, false);

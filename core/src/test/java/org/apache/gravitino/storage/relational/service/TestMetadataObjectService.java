@@ -301,6 +301,12 @@ public class TestMetadataObjectService extends TestJDBCBackend {
             catalogName + "." + schemaName + "." + testTableOne,
             catalogName + "." + schemaName + "." + testTableTwo);
     assertEquals(expected, tableFullNames);
+    long metalakeId = MetalakeMetaService.getInstance().getMetalakeIdByName(METALAKE_NAME);
+    List<Long> tableIds = List.of(table1.id(), table2.id());
+    assertEquals(
+        expected,
+        Set.copyOf(MetadataObjectService.getTableObjectsFullName(tableIds, metalakeId).values()));
+    assertTrue(MetadataObjectService.getTableObjectsFullName(tableIds, metalakeId + 1).isEmpty());
 
     // Verify all are TABLE type
     assertTrue(metadataObjects.stream().allMatch(obj -> obj.type() == MetadataObject.Type.TABLE));

@@ -24,6 +24,7 @@ import lombok.Getter;
 @Getter
 public class TableNamePO {
   private Long tableId;
+  private Long metalakeId;
   private String tableName;
   private String schemaName;
   private String catalogName;

@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.MetadataObjects;
@@ -458,6 +459,10 @@ public class MetadataObjectService {
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "getTableObjectsFullName")
   public static Map<Long, String> getTableObjectsFullName(List<Long> tableIds) {
+    return getTableObjectsFullName(tableIds, null);
+  }
+
+  static Map<Long, String> getTableObjectsFullName(List<Long> tableIds, @Nullable Long metalakeId) {
     if (tableIds == null || tableIds.isEmpty()) {
       return Maps.newHashMap();
     }
@@ -468,6 +473,9 @@ public class MetadataObjectService {
     Map<Long, String> tableIdAndNameMap = new HashMap<>();
     String separator = HierarchicalSchemaUtil.schemaSeparator();
     for (TableNamePO table : tables) {
+      if (metalakeId != null && !metalakeId.equals(table.getMetalakeId())) {
+        continue;
+      }
       String fullName = null;
       if (table.getCatalogName() != null && table.getSchemaName() != null) {
         String schema = HierarchicalSchemaUtil.physicalToLogical(table.getSchemaName(), separator);

@@ -34,12 +34,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.HasIdentifier;
 import org.apache.gravitino.MetadataObject;
@@ -631,9 +631,9 @@ public class RoleMetaService {
         MetalakeMetaService.getInstance().getMetalakeIdByName(identifier.namespace().level(0));
     RolePO rolePO = getRolePOByMetalakeIdAndName(metalakeId, identifier.name(), true);
 
-    List<SecurableObject> securableObjects = listSecurableObjects(rolePO);
-
-    return POConverters.fromRolePO(rolePO, securableObjects, identifier.namespace());
+    RoleEntity.Builder builder = POConverters.roleBuilderFromPO(rolePO, identifier.namespace());
+    List<SecurableObject> grants = listSecurableObjects(rolePO, builder);
+    return builder.withSecurableObjects(grants).build();
   }
 
   @Monitored(metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME, baseMetricName = "deleteRole")
@@ -772,6 +772,11 @@ public class RoleMetaService {
   }
 
   private static List<SecurableObject> listSecurableObjects(RolePO po) {
+    return listSecurableObjects(po, null);
+  }
+
+  private static List<SecurableObject> listSecurableObjects(
+      RolePO po, @Nullable RoleEntity.Builder builder) {
     // Full role conversions must use privileges from the same statement as the role metadata.
     List<SecurableObjectPO> securableObjectPOs = po.requireSecurableObjectPOs();
     List<SecurableObject> securableObjects = Lists.newArrayList();
@@ -785,23 +790,31 @@ public class RoleMetaService {
                       .map(SecurableObjectPO::getMetadataObjectId)
                       .collect(Collectors.toList());
 
-              // dynamically calling getter function based on type
-              Map<Long, String> objectIdAndNameMap =
-                  Optional.of(MetadataObject.Type.valueOf(type))
-                      .map(MetadataObjectService.TYPE_TO_FULLNAME_FUNCTION_MAP::get)
-                      .map(getter -> getter.apply(objectIds))
-                      .orElseThrow(
-                          () ->
-                              // for example: MetadataObject.Type.COLUMN
-                              new IllegalArgumentException(
-                                  "Unsupported metadata object type: " + type));
+              MetadataObject.Type objectType = getType(type);
+              boolean resolveTables = builder != null && objectType == MetadataObject.Type.TABLE;
+              Map<Long, String> objectIdAndNameMap;
+              if (resolveTables) {
+                // The name-based lookup normally scopes the table to the role's metalake.
+                // Check that boundary in the batch before reusing any grant ID.
+                objectIdAndNameMap =
+                    MetadataObjectService.getTableObjectsFullName(objectIds, po.getMetalakeId());
+              } else {
+                Function<List<Long>, Map<Long, String>> getter =
+                    MetadataObjectService.TYPE_TO_FULLNAME_FUNCTION_MAP.get(objectType);
+                Preconditions.checkArgument(
+                    getter != null, "Unsupported metadata object type: %s", type);
+                objectIdAndNameMap = getter.apply(objectIds);
+              }
 
               for (SecurableObjectPO securableObjectPO : objects) {
                 String fullName = objectIdAndNameMap.get(securableObjectPO.getMetadataObjectId());
                 if (fullName != null) {
-                  securableObjects.add(
-                      POConverters.fromSecurableObjectPO(
-                          fullName, securableObjectPO, getType(securableObjectPO.getType())));
+                  SecurableObject grant =
+                      POConverters.fromSecurableObjectPO(fullName, securableObjectPO, objectType);
+                  securableObjects.add(grant);
+                  if (resolveTables) {
+                    builder.withResolvedTableId(grant, securableObjectPO.getMetadataObjectId());
+                  }
                 } else {
                   LOG.warn(
                       "The securable object {} {} may be deleted",
