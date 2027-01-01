@@ -100,3 +100,8 @@ class TestDistributionDTO(unittest.TestCase):
         self.assertListEqual(dto.expressions(), args)
         with self.assertRaises(IllegalArgumentException):
             dto.validate(columns=[column])
+
+    def test_distribution_dto_invalid_strategy_rejected(self):
+        for strategy in ("range", "bogus", 123):
+            with self.assertRaises(IllegalArgumentException):
+                DistributionDTO(strategy, 5, [])

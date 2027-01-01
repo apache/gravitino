@@ -44,7 +44,11 @@ class DistributionDTO(Distribution):
             number >= -1, "bucketNum must be greater than or equal -1"
         )
         Precondition.check_argument(args is not None, "expressions cannot be null")
-        self._strategy = strategy if isinstance(strategy, Strategy) else Strategy.HASH
+        Precondition.check_argument(
+            strategy is None or isinstance(strategy, Strategy),
+            f"strategy must be a Strategy, not {strategy!r}",
+        )
+        self._strategy = strategy if strategy is not None else Strategy.HASH
         self._number = number
         self._args = args
 
