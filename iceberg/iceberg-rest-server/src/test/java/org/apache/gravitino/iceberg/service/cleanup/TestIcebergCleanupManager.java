@@ -69,8 +69,9 @@ import org.mockito.Mockito;
 
 /**
  * Exercises {@link IcebergCleanupManager} against the same relational backend matrix as the cleanup
- * store: {@link TestJDBCBackend} initializes H2 by default, adds MySQL and PostgreSQL when {@code
- * dockerTest=true}, and empties the tables written to before each invocation.
+ * store: {@link TestJDBCBackend} empties the tables written to before each invocation. {@code test}
+ * runs it on H2, and {@code backendMySQLTest} and {@code backendPostgreSQLTest} run it on MySQL and
+ * PostgreSQL.
  */
 class TestIcebergCleanupManager extends TestJDBCBackend {
 
