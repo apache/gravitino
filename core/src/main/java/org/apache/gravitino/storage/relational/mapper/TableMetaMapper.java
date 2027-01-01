@@ -223,4 +223,23 @@ public interface TableMetaMapper {
   @SelectProvider(type = TableMetaSQLProviderFactory.class, method = "batchSelectTableByIdentifier")
   List<TablePO> batchSelectTableByIdentifier(
       @Param("schemaId") Long schemaId, @Param("tableNames") List<String> tableNames);
+
+  /**
+   * Reads several table metadata rows and their columns from one database statement snapshot.
+   *
+   * <p>Overwrite retires the previous column rows, so a batch of metadata followed by a separate
+   * column query cannot reconstruct the columns of a table that changed in between. This read
+   * therefore returns the same complete entity that a point read returns, which is what callers
+   * that cache the result require.
+   *
+   * @param schemaId the parent schema ID
+   * @param tableNames the table names
+   * @return the aggregates of the live tables, each with its column snapshot
+   */
+  @ResultMap("tableWithColumns")
+  @SelectProvider(
+      type = TableMetaSQLProviderFactory.class,
+      method = "batchSelectTableWithColumnsByIdentifier")
+  List<TablePO> batchSelectTableWithColumnsByIdentifier(
+      @Param("schemaId") Long schemaId, @Param("tableNames") List<String> tableNames);
 }

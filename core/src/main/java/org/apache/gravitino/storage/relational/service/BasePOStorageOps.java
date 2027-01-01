@@ -61,6 +61,18 @@ public abstract class BasePOStorageOps<PO, Mapper> {
         "listPOs by namespace and names is not supported by " + getClass().getSimpleName());
   }
 
+  /**
+   * Lists the POs of {@code names} together with the aggregate rows their point read loads.
+   *
+   * <p>Entity types whose point read spans more than one table need this variant whenever the
+   * result is turned into an entity and cached: a metadata-only PO would become an entity that
+   * hides the aggregate rows from every later read.
+   */
+  public List<PO> listPOsWithAggregates(Mapper mapper, Namespace namespace, List<String> names) {
+    throw new UnsupportedOperationException(
+        "listPOsWithAggregates is not supported by " + getClass().getSimpleName());
+  }
+
   public List<PO> listPOs(Mapper mapper, List<Long> entityIds) {
     throw new UnsupportedOperationException(
         "listPOs by entityIds is not supported by " + getClass().getSimpleName());

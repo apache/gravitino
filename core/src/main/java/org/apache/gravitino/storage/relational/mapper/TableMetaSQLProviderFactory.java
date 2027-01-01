@@ -169,6 +169,18 @@ public class TableMetaSQLProviderFactory {
   }
 
   /**
+   * Returns the single-statement table snapshot SQL for several tables of one schema.
+   *
+   * @param schemaId the parent schema ID
+   * @param tableNames the table names
+   * @return the aggregate select SQL
+   */
+  public static String batchSelectTableWithColumnsByIdentifier(
+      @Param("schemaId") Long schemaId, @Param("tableNames") List<String> tableNames) {
+    return getProvider().batchSelectTableWithColumnsByIdentifier(schemaId, tableNames);
+  }
+
+  /**
    * Returns the single-statement table snapshot SQL for a full name.
    *
    * @param metalakeName the metalake name
