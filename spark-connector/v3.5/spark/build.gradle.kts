@@ -17,6 +17,7 @@
  * under the License.
  */
 import com.diffplug.gradle.spotless.SpotlessExtension
+import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 
 plugins {
   `maven-publish`
@@ -41,6 +42,7 @@ val kyuubiVersion: String = libs.versions.kyuubi4spark.get()
 val scalaJava8CompatVersion: String = libs.versions.scala.java.compat.get()
 val scalaCollectionCompatVersion: String = libs.versions.scala.collection.compat.get()
 val artifactName = "${rootProject.name}-spark-${sparkMajorVersion}_$scalaVersion"
+val dorisConnector = "org.apache.doris:spark-doris-connector-spark-3.5:26.1.0"
 
 // The connector's shared sources are compiled here rather than consumed as a jar, so that every
 // supported Spark version builds them against its own API. `spark35` holds the one thing a Spark 4
@@ -119,6 +121,7 @@ dependencies {
   }
   compileOnly("org.apache.spark:spark-core_$scalaVersion:$sparkVersion")
   compileOnly("org.apache.spark:spark-sql_$scalaVersion:$sparkVersion")
+  compileOnly(dorisConnector)
   compileOnly("org.scala-lang.modules:scala-java8-compat_$scalaVersion:$scalaJava8CompatVersion")
   compileOnly(project(":clients:client-java-runtime", configuration = "shadow"))
   compileOnly("org.apache.iceberg:iceberg-spark-runtime-${sparkMajorVersion}_$scalaVersion:$icebergVersion")
@@ -236,6 +239,20 @@ dependencies {
   testImplementation(libs.junit.jupiter.params)
   testImplementation(libs.lance.namespace.apache.client)
   testImplementation(libs.mysql.driver)
+  if (scalaVersion == "2.12") {
+    testImplementation(dorisConnector)
+  } else {
+    // Keep the client classes for unit tests without registering a Scala 2.12 Spark provider.
+    val connector = configurations.detachedConfiguration(project.dependencies.create(dorisConnector))
+    connector.isTransitive = false
+    val testJar = tasks.register<Zip>("scala213DorisTestJar") {
+      archiveFileName.set("doris-spark-test.jar")
+      destinationDirectory.set(layout.buildDirectory.dir("doris-test"))
+      from({ zipTree(connector.singleFile) })
+      exclude("META-INF/services/org.apache.spark.sql.sources.DataSourceRegister")
+    }
+    testImplementation(files(testJar))
+  }
   testImplementation(libs.postgresql.driver)
   testImplementation(libs.testcontainers)
   testImplementation(libs.aws.policy)
@@ -278,6 +295,24 @@ dependencies {
 }
 
 tasks.test {
+  val dorisStandaloneIT = project.hasProperty("dorisStandaloneIT")
+  useJUnitPlatform {
+    if (dorisStandaloneIT) {
+      includeTags("doris-standalone")
+    } else {
+      excludeTags("doris-standalone")
+    }
+  }
+  if (dorisStandaloneIT) {
+    systemProperty("gravitino.test.doris.standalone", "true")
+  }
+  // Standalone executors use uninstrumented JARs. Instrumenting only the test driver changes the
+  // default serialVersionUID of classes without an explicit value and breaks task serialization.
+  if (dorisStandaloneIT && System.getenv("GRAVITINO_TEST_SPARK_MASTER") != null) {
+    extensions.configure<JacocoTaskExtension> {
+      isEnabled = false
+    }
+  }
   val skipITs = project.hasProperty("skipITs")
   val enableSparkSQLITs = project.hasProperty("enableSparkSQLITs")
   if (!enableSparkSQLITs) {

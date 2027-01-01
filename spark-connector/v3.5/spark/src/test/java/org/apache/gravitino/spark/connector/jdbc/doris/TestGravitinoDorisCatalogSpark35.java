@@ -28,6 +28,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -35,10 +36,12 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.sql.Driver;
 import java.sql.SQLException;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import org.apache.doris.spark.client.DorisFrontendClient;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.authorization.Privilege;
@@ -61,8 +64,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.mockito.MockedConstruction;
 
 /** Unit tests for the governed Doris catalog boundary. */
 public class TestGravitinoDorisCatalogSpark35 {
@@ -161,25 +167,24 @@ public class TestGravitinoDorisCatalogSpark35 {
     }
   }
 
-  @Test
-  void testChangedCredentialsRejectLoadBeforeOpeningConnection() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testChangedConnectionRejectsLoadBeforePhysicalAccess(boolean changeEndpoint)
+      throws Exception {
     Driver driver = mock(Driver.class);
     DorisTestDriver.setDelegate(driver);
     TableCatalog tables = mock(TableCatalog.class);
     when(tables.loadTable(NameIdentifier.of("db", "table"), Set.of(Privilege.Name.SELECT_TABLE)))
         .thenReturn(mock(Table.class));
-    GravitinoDorisCatalogSpark35 catalog =
-        initializeCatalog(
-            tables,
-            Map.of(
-                "jdbc-url",
-                "jdbc:doris-validator-test://host/db",
-                "jdbc-driver",
-                DorisTestDriver.class.getName()),
-            Map.of());
-    SupportsCredentials credentials = client.loadCatalog("doris").supportsCredentials();
-    when(credentials.getCredentials())
-        .thenReturn(new Credential[] {new JdbcCredential("vended-user", "rotated")});
+    Map<String, String> properties = catalogProperties(changeEndpoint);
+    GravitinoDorisCatalogSpark35 catalog = initializeCatalog(tables, properties, Map.of());
+    if (changeEndpoint) {
+      properties.put("spark.bypass.doris.fenodes", "other:8030");
+    } else {
+      SupportsCredentials credentials = client.loadCatalog("doris").supportsCredentials();
+      when(credentials.getCredentials())
+          .thenReturn(new Credential[] {new JdbcCredential("vended-user", "rotated")});
+    }
 
     IllegalStateException failure =
         assertThrows(
@@ -213,26 +218,24 @@ public class TestGravitinoDorisCatalogSpark35 {
         jdbcUrl);
   }
 
-  @Test
-  void testAuthorizationDenialPreventsFirstPhysicalConnection() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void testAuthorizationDenialPreventsPhysicalAccess(boolean nativeEnabled) throws Exception {
     Driver driver = mock(Driver.class);
     TableCatalog tables = mock(TableCatalog.class);
     when(tables.loadTable(NameIdentifier.of("db", "table"), Set.of(Privilege.Name.SELECT_TABLE)))
         .thenThrow(new ForbiddenException("denied"));
     DorisTestDriver.setDelegate(driver);
-    GravitinoDorisCatalogSpark35 catalog =
-        initializeCatalog(
-            tables,
-            Map.of(
-                "jdbc-url",
-                "jdbc:doris-validator-test://host/db",
-                "jdbc-driver",
-                DorisTestDriver.class.getName()),
-            Map.of());
-    assertTrue(
-        catalog.loadTable(Identifier.of(new String[] {"db"}, "table"))
-            instanceof AuthorizationTable);
-    verifyNoInteractions(driver);
+    Map<String, String> properties = catalogProperties(nativeEnabled);
+    GravitinoDorisCatalogSpark35 catalog = initializeCatalog(tables, properties, Map.of());
+    try (MockedConstruction<DorisFrontendClient> frontends =
+        mockConstruction(DorisFrontendClient.class)) {
+      assertTrue(
+          catalog.loadTable(Identifier.of(new String[] {"db"}, "table"))
+              instanceof AuthorizationTable);
+      assertTrue(frontends.constructed().isEmpty());
+      verifyNoInteractions(driver);
+    }
   }
 
   @Test
@@ -255,6 +258,16 @@ public class TestGravitinoDorisCatalogSpark35 {
       assertThrows(UnsupportedOperationException.class, operation);
     }
     verifyNoInteractions(client);
+  }
+
+  private static Map<String, String> catalogProperties(boolean nativeEnabled) {
+    Map<String, String> properties = new HashMap<>();
+    properties.put("jdbc-url", "jdbc:doris-validator-test://host/db");
+    properties.put("jdbc-driver", DorisTestDriver.class.getName());
+    if (nativeEnabled) {
+      properties.put("spark.bypass.doris.fenodes", "fe:8030");
+    }
+    return properties;
   }
 
   private GravitinoDorisCatalogSpark35 initializeCatalog(
