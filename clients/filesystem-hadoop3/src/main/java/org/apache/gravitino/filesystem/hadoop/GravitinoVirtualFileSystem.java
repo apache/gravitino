@@ -306,19 +306,50 @@ public class GravitinoVirtualFileSystem extends FileSystem {
 
   @Override
   public synchronized void close() throws IOException {
-    try {
-      hook.close();
-    } catch (IOException e) {
-      LOG.warn("Failed to close hook: {}", hook.getClass().getName(), e);
+    Throwable firstFailure = null;
+    if (hook != null) {
+      try {
+        hook.close();
+      } catch (IOException e) {
+        LOG.warn("Failed to close hook: {}", hook.getClass().getName(), e);
+      } catch (Throwable t) {
+        firstFailure = t;
+      }
+    }
+
+    if (operations != null) {
+      try {
+        operations.close();
+      } catch (IOException e) {
+        LOG.warn("Failed to close operations: {}", operations.getClass().getName(), e);
+      } catch (Throwable t) {
+        if (firstFailure == null) {
+          firstFailure = t;
+        } else if (firstFailure != t) {
+          firstFailure.addSuppressed(t);
+        }
+      }
     }
 
     try {
-      operations.close();
-    } catch (IOException e) {
-      LOG.warn("Failed to close operations: {}", operations.getClass().getName(), e);
+      super.close();
+    } catch (Throwable t) {
+      if (firstFailure == null) {
+        firstFailure = t;
+      } else if (firstFailure != t) {
+        firstFailure.addSuppressed(t);
+      }
     }
 
-    super.close();
+    if (firstFailure instanceof IOException) {
+      throw (IOException) firstFailure;
+    }
+    if (firstFailure instanceof RuntimeException) {
+      throw (RuntimeException) firstFailure;
+    }
+    if (firstFailure instanceof Error) {
+      throw (Error) firstFailure;
+    }
   }
 
   private <R, E extends IOException> R runWithExceptionTranslation(
