@@ -51,7 +51,7 @@ class Partitions:
         Returns:
             The created partition.
         """
-        return RangePartitionImpl(name, upper, lower, properties)
+        return RangePartitionImpl(name, upper, lower, properties or {})
 
     @staticmethod
     def list(
