@@ -109,9 +109,10 @@ public class CatalogWrapperForREST extends IcebergCatalogWrapper {
    * Registry of submitted scan plans keyed by plan id, backing the async scan-plan lifecycle
    * ({@code fetchPlanningResult} and {@code cancelPlanning}). Each {@link #planTableScan} call
    * registers its completed result under a generated plan id so clients can later poll or cancel
-   * it.
+   * it. Entries are keyed by table and plan id, so a plan is only reachable through the table it
+   * was planned for, whose authorization and read restrictions were checked.
    */
-  private final Cache<String, PlanTableScanResponse> planIdRegistry;
+  private final Cache<Map.Entry<TableIdentifier, String>, PlanTableScanResponse> planIdRegistry;
 
   private static final String DATA_ACCESS_VENDED_CREDENTIALS = "vended-credentials";
   private static final String DATA_ACCESS_REMOTE_SIGNING = "remote-signing";
@@ -666,7 +667,7 @@ public class CatalogWrapperForREST extends IcebergCatalogWrapper {
 
       // Register the completed plan under a generated plan id so clients can later poll it via
       // fetchPlanningResult or cancel it via cancelPlanning (Iceberg async scan-plan lifecycle).
-      return registerPlan(response);
+      return registerPlan(tableIdentifier, response);
 
     } catch (IllegalArgumentException | ValidationException | DateTimeParseException e) {
       // A filter is bound to the schema only while files are planned. Unknown columns and wrong
@@ -704,7 +705,7 @@ public class CatalogWrapperForREST extends IcebergCatalogWrapper {
       TableIdentifier tableIdentifier, String planId) {
     // Validate the table exists first (consistent with planTableScan behavior).
     getCatalog().loadTable(tableIdentifier);
-    PlanTableScanResponse plan = planIdRegistry.getIfPresent(planId);
+    PlanTableScanResponse plan = planIdRegistry.getIfPresent(Map.entry(tableIdentifier, planId));
     if (plan == null) {
       throw new NoSuchPlanIdException(
           "Plan %s not found for table %s. It may have expired or already been cancelled.",
@@ -730,23 +731,24 @@ public class CatalogWrapperForREST extends IcebergCatalogWrapper {
   public void cancelPlanning(TableIdentifier tableIdentifier, String planId) {
     // Validate the table exists first (consistent with planTableScan behavior).
     getCatalog().loadTable(tableIdentifier);
-    if (planIdRegistry.getIfPresent(planId) == null) {
+    if (planIdRegistry.getIfPresent(Map.entry(tableIdentifier, planId)) == null) {
       throw new NoSuchPlanIdException(
           "Plan %s not found for table %s. It may have expired or already been cancelled.",
           planId, tableIdentifier);
     }
-    planIdRegistry.invalidate(planId);
+    planIdRegistry.invalidate(Map.entry(tableIdentifier, planId));
   }
 
   /**
    * Registers a completed scan plan under a freshly generated plan id and returns a copy of the
    * response carrying that plan id, enabling the async fetch/cancel lifecycle.
    */
-  private PlanTableScanResponse registerPlan(PlanTableScanResponse response) {
+  private PlanTableScanResponse registerPlan(
+      TableIdentifier tableIdentifier, PlanTableScanResponse response) {
     String planId = UUID.randomUUID().toString();
     PlanTableScanResponse withPlanId =
         IcebergRESTUtils.copyScanPlanResponse(response, planId, response.credentials());
-    planIdRegistry.put(planId, withPlanId);
+    planIdRegistry.put(Map.entry(tableIdentifier, planId), withPlanId);
     return withPlanId;
   }
 

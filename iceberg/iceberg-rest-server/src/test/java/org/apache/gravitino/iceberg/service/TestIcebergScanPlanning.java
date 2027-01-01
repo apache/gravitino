@@ -38,9 +38,11 @@ import org.apache.iceberg.Table;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.SupportsNamespaces;
 import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.exceptions.NoSuchPlanIdException;
 import org.apache.iceberg.exceptions.ServiceFailureException;
 import org.apache.iceberg.expressions.Expression;
 import org.apache.iceberg.expressions.Expressions;
+import org.apache.iceberg.rest.PlanStatus;
 import org.apache.iceberg.rest.requests.PlanTableScanRequest;
 import org.apache.iceberg.rest.responses.PlanTableScanResponse;
 import org.apache.iceberg.types.Conversions;
@@ -80,6 +82,19 @@ public class TestIcebergScanPlanning {
                     Types.NestedField.required(1, "id", Types.LongType.get()),
                     Types.NestedField.optional(2, "a", Types.StringType.get())),
                 PartitionSpec.unpartitioned());
+  }
+
+  @Test
+  public void testPlanIdIsBoundToItsTable() {
+    TableIdentifier other = evolvedTable("other_table").ident;
+    String planId = wrapper.planTableScan(IDENT, PlanTableScanRequest.builder().build()).planId();
+
+    Assertions.assertThrows(
+        NoSuchPlanIdException.class, () -> wrapper.fetchPlanningResult(other, planId));
+    Assertions.assertThrows(
+        NoSuchPlanIdException.class, () -> wrapper.cancelPlanning(other, planId));
+    Assertions.assertEquals(
+        PlanStatus.COMPLETED, wrapper.fetchPlanningResult(IDENT, planId).planStatus());
   }
 
   @Test
