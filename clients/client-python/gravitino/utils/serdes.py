@@ -127,6 +127,7 @@ class SerdesUtilsBase:
                 Types.VariantType.get(),
                 Types.GeometryType.crs84(),
                 Types.GeographyType.crs84(),
+                Types.BinaryType.get(),
             )
         }
     )

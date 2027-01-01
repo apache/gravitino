@@ -202,42 +202,42 @@ class SerdesUtils(SerdesUtilsBase):
                 geography_matched.group(1), geography_matched.group(2)
             )
 
-        decimal_matched = cls.DECIMAL_PATTERN.match(type_string)
+        decimal_matched = cls.DECIMAL_PATTERN.fullmatch(type_string)
         if decimal_matched:
             return Types.DecimalType.of(
                 precision=int(decimal_matched.group(1)),
                 scale=int(decimal_matched.group(2)),
             )
 
-        fixed_matched = cls.FIXED_PATTERN.match(type_string)
+        fixed_matched = cls.FIXED_PATTERN.fullmatch(type_string)
         if fixed_matched:
             return Types.FixedType.of(length=int(fixed_matched.group(1)))
 
-        fixedchar_matched = cls.FIXEDCHAR_PATTERN.match(type_string)
+        fixedchar_matched = cls.FIXEDCHAR_PATTERN.fullmatch(type_string)
         if fixedchar_matched:
             return Types.FixedCharType.of(length=int(fixedchar_matched.group(1)))
 
-        varchar_matched = cls.VARCHAR_PATTERN.match(type_string)
+        varchar_matched = cls.VARCHAR_PATTERN.fullmatch(type_string)
         if varchar_matched:
             return Types.VarCharType.of(length=int(varchar_matched.group(1)))
 
-        time_matched = cls.TIME_PATTERN.match(type_string)
+        time_matched = cls.TIME_PATTERN.fullmatch(type_string)
         if time_matched:
             return Types.TimeType.of(precision=int(time_matched.group(1)))
 
-        timestamp_matched = cls.TIMESTAMP_PATTERN.match(type_string)
+        timestamp_matched = cls.TIMESTAMP_PATTERN.fullmatch(type_string)
         if timestamp_matched:
             return Types.TimestampType.without_time_zone(
                 precision=int(timestamp_matched.group(1))
             )
 
-        timestamp_tz_matched = cls.TIMESTAMP_TZ_PATTERN.match(type_string)
+        timestamp_tz_matched = cls.TIMESTAMP_TZ_PATTERN.fullmatch(type_string)
         if timestamp_tz_matched:
             return Types.TimestampType.with_time_zone(
                 precision=int(timestamp_tz_matched.group(1))
             )
 
-        return Types.UnparsedType.of(type_string)
+        return Types.UnparsedType.of(original)
 
     @classmethod
     def read_struct_type(cls, struct_data: Dict[str, Any]) -> Types.StructType:
