@@ -91,6 +91,61 @@ public final class SqlDefinition {
     return columnMask;
   }
 
+  /**
+   * Returns whether the body can evaluate to NULL, which a required column cannot hold.
+   *
+   * @param inputNullable whether the referenced column is nullable
+   * @return whether the result can be NULL
+   */
+  public boolean mayReturnNull(boolean inputNullable) {
+    return mayReturnNull(body, inputNullable);
+  }
+
+  private static boolean mayReturnNull(SqlExpression expression, boolean inputNullable) {
+    if (expression instanceof Literal) {
+      return ((Literal) expression).literalType() == LiteralType.NULL;
+    }
+    if (expression instanceof InputReference) {
+      return inputNullable;
+    }
+    if (expression instanceof IsNull) {
+      // IS NULL and IS NOT NULL return a non-null Boolean, even for a nullable operand.
+      return false;
+    }
+    if (expression instanceof Not
+        || expression instanceof LogicalExpression
+        || expression instanceof Comparison
+        || expression instanceof In
+        || expression instanceof Between
+        || expression instanceof Like) {
+      return expression.children().stream().anyMatch(child -> mayReturnNull(child, inputNullable));
+    }
+    if (expression instanceof CaseExpression) {
+      CaseExpression choice = (CaseExpression) expression;
+      return choice.fallback() == null
+          || mayReturnNull(choice.fallback(), inputNullable)
+          || choice.branches().stream()
+              .anyMatch(branch -> mayReturnNull(branch.result(), inputNullable));
+    }
+    if (expression instanceof FunctionCall) {
+      FunctionCall call = (FunctionCall) expression;
+      switch (call.function()) {
+        case USER_ATTRIBUTE:
+        case REQUEST_ATTRIBUTE:
+        case CURRENT_USER:
+        case IS_GROUP_MEMBER:
+        case MASK_TO_FIXED_VALUE:
+          return false;
+        case REPLACE_WITH_NULL:
+          return true;
+        default:
+          return call.arguments().stream()
+              .anyMatch(argument -> mayReturnNull(argument, inputNullable));
+      }
+    }
+    return true;
+  }
+
   /** {@inheritDoc} */
   @Override
   public String toString() {
