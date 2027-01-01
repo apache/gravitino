@@ -33,6 +33,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.EntityStore;
@@ -238,8 +239,9 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
    * <p>The schema is removed only if it is still the one that was read before the cascade, compared
    * by ID inside the metadata delete. If another request dropped it and created a schema of the
    * same name in the meantime, the replacement is left in place, the provider is not notified, and
-   * false is returned, as for a schema that no longer exists. Only functions are removed together
-   * with the schema; anything else still in it at that point fails the drop.
+   * false is returned, as for a schema that no longer exists. With cascade, whatever else the
+   * schema still holds, such as functions or semantic models, is removed in the same metadata
+   * transaction; without it, anything left in the schema fails the drop.
    *
    * @param ident the identifier of the schema to drop
    * @param cascade whether to drop the tables contained in the schema
@@ -282,18 +284,19 @@ public class GenericCatalogOperations implements CatalogOperations, SupportsSche
       dropOrPurgeTable(tableIdent, false /* purge */, schema);
     }
 
+    // Runs before the delete commits, so throwing rolls it back.
+    Consumer<SchemaEntity> checkSameSchema =
+        snapshot -> {
+          if (snapshot.id() != context.schemaId()) {
+            throw new SchemaReplacedException(snapshot.id());
+          }
+        };
     Optional<SchemaEntity> deleted;
     try {
       deleted =
-          store.deleteSchemaAndGet(
-              ident,
-              cascade /* cascadeFunctions */,
-              snapshot -> {
-                // Runs before the delete commits, so throwing rolls it back.
-                if (snapshot.id() != context.schemaId()) {
-                  throw new SchemaReplacedException(snapshot.id());
-                }
-              });
+          cascade
+              ? store.deleteSchemaCascadeAndGet(ident, checkSameSchema)
+              : store.deleteSchemaAndGet(ident, false /* cascadeFunctions */, checkSameSchema);
     } catch (SchemaReplacedException e) {
       LOG.info(
           "Schema {} (id {}) was dropped and replaced by schema id {} before this drop removed it, "

@@ -518,6 +518,26 @@ public interface EntityStore extends Closeable {
   }
 
   /**
+   * Deletes a schema together with everything it contains, then runs an action before committing.
+   *
+   * <p>Unlike {@link #deleteSchemaAndGet(NameIdentifier, boolean, Consumer)}, remaining children do
+   * not prevent deletion: they are removed with the schema, as a cascading {@link
+   * #delete(NameIdentifier, Entity.EntityType, boolean)} removes them. The children, the schema and
+   * the action share one metadata transaction, so all of it rolls back if the action fails.
+   *
+   * @param ident the schema identifier
+   * @param postDeleteAction the action to run against the deleted snapshot before commit
+   * @return the deleted schema, or empty when it did not exist
+   * @throws IOException if the delete operation fails
+   * @throws UnsupportedOperationException if the store cannot honor this transaction boundary
+   */
+  default Optional<SchemaEntity> deleteSchemaCascadeAndGet(
+      NameIdentifier ident, Consumer<SchemaEntity> postDeleteAction) throws IOException {
+    throw new UnsupportedOperationException(
+        "This store cannot cascade a schema delete with a pre-commit action");
+  }
+
+  /**
    * Batch delete entities from the underlying storage by the specified list of {@link
    * org.apache.gravitino.NameIdentifier} and {@link EntityType}.
    *

@@ -700,10 +700,24 @@ public class RelationalEntityStore
   public Optional<SchemaEntity> deleteSchemaAndGet(
       NameIdentifier ident, boolean cascadeFunctions, Consumer<SchemaEntity> postDeleteAction)
       throws IOException {
+    return deleteSchemaWithPendingWrite(
+        ident, () -> backend.deleteSchemaAndGet(ident, cascadeFunctions, postDeleteAction));
+  }
+
+  @Override
+  public Optional<SchemaEntity> deleteSchemaCascadeAndGet(
+      NameIdentifier ident, Consumer<SchemaEntity> postDeleteAction) throws IOException {
+    return deleteSchemaWithPendingWrite(
+        ident, () -> backend.deleteSchemaCascadeAndGet(ident, postDeleteAction));
+  }
+
+  private Optional<SchemaEntity> deleteSchemaWithPendingWrite(
+      NameIdentifier ident, Executable<Optional<SchemaEntity>, IOException> delete)
+      throws IOException {
     boolean deferRelease = shouldDeferCacheRelease();
     beginOrDeferWrite(ident, Entity.EntityType.SCHEMA, deferRelease);
     try {
-      return backend.deleteSchemaAndGet(ident, cascadeFunctions, postDeleteAction);
+      return delete.execute();
     } catch (RuntimeException re) {
       throw ExceptionUtils.lockWaitTimeoutAsConflict(re, Entity.EntityType.SCHEMA, ident);
     } finally {

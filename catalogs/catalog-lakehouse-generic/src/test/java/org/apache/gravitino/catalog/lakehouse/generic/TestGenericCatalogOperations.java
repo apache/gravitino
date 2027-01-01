@@ -44,6 +44,7 @@ import static org.apache.gravitino.Configs.STORE_DELETE_AFTER_TIME;
 import static org.apache.gravitino.Configs.STORE_TRANSACTION_MAX_SKEW_TIME;
 import static org.apache.gravitino.Configs.VERSION_RETENTION_COUNT;
 import static org.apache.gravitino.Entity.EntityType.SCHEMA;
+import static org.apache.gravitino.Entity.EntityType.SEMANTIC_MODEL;
 import static org.apache.gravitino.Entity.EntityType.TABLE;
 import static org.mockito.Mockito.when;
 
@@ -58,6 +59,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.arrow.vector.types.pojo.ArrowType;
@@ -78,6 +80,7 @@ import org.apache.gravitino.catalog.lakehouse.lance.LanceTableOperations;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NoSuchTableException;
+import org.apache.gravitino.exceptions.NonEmptySchemaException;
 import org.apache.gravitino.exceptions.SchemaAlreadyExistsException;
 import org.apache.gravitino.lance.common.utils.LanceConstants;
 import org.apache.gravitino.meta.AuditInfo;
@@ -85,6 +88,7 @@ import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.CatalogEntity;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SchemaVersion;
+import org.apache.gravitino.meta.SemanticModelEntity;
 import org.apache.gravitino.meta.TableEntity;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Table;
@@ -92,6 +96,7 @@ import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.expressions.sorts.SortOrder;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.indexes.Index;
+import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.storage.IdGenerator;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.utils.NameIdentifierUtil;
@@ -1176,6 +1181,57 @@ public class TestGenericCatalogOperations {
   }
 
   @Test
+  public void testAStaleCascadeLeavesTheReplacementSchemaInPlace() {
+    EntityStore interceptingStore = failingSchemaDeleteStore();
+    GenericCatalogOperations catalogOps = schemaProviderOps(interceptingStore);
+    try {
+      NameIdentifier schemaIdent = createSchemaWithSchemaProvider(catalogOps, null);
+      beforeNextSchemaDelete(
+          interceptingStore,
+          schemaIdent,
+          () -> {
+            Assertions.assertTrue(opsWithSchemaProvider.dropSchema(schemaIdent, false));
+            createSchemaWithSchemaProvider(schemaIdent, null);
+          });
+
+      Assertions.assertFalse(catalogOps.dropSchema(schemaIdent, true /* cascade */));
+
+      long replacementId = FakeSchemaLocationProvider.provisioned().get(1).schemaId();
+      Assertions.assertEquals(
+          replacementId,
+          StringIdentifier.fromProperties(catalogOps.loadSchema(schemaIdent).properties()).id());
+      Assertions.assertEquals(1, FakeSchemaLocationProvider.unprovisioned().size());
+    } finally {
+      catalogOps.close();
+    }
+  }
+
+  @Test
+  public void testACascadeRemovesTheSemanticModelsOfTheSchema() throws IOException {
+    NameIdentifier schemaIdent = createSchemaWithSchemaProvider(null);
+    NameIdentifier modelIdent = createSemanticModel(schemaIdent, "sales_model");
+
+    Assertions.assertTrue(opsWithSchemaProvider.dropSchema(schemaIdent, true /* cascade */));
+
+    Assertions.assertFalse(opsWithSchemaProvider.schemaExists(schemaIdent));
+    Assertions.assertFalse(store.exists(modelIdent, SEMANTIC_MODEL));
+    Assertions.assertEquals(1, FakeSchemaLocationProvider.unprovisioned().size());
+  }
+
+  @Test
+  public void testANonCascadingDropKeepsASchemaWithASemanticModel() throws IOException {
+    NameIdentifier schemaIdent = createSchemaWithSchemaProvider(null);
+    NameIdentifier modelIdent = createSemanticModel(schemaIdent, "sales_model");
+
+    Assertions.assertThrows(
+        NonEmptySchemaException.class, () -> opsWithSchemaProvider.dropSchema(schemaIdent, false));
+
+    Assertions.assertTrue(opsWithSchemaProvider.schemaExists(schemaIdent));
+    Assertions.assertTrue(store.exists(modelIdent, SEMANTIC_MODEL));
+    Assertions.assertTrue(FakeSchemaLocationProvider.unprovisioned().isEmpty());
+  }
+
+  @Test
   public void testASchemaDroppedBetweenListingAndLoadingReturnsFalse() {
     EntityStore interceptingStore = failingSchemaDeleteStore();
     GenericCatalogOperations catalogOps = schemaProviderOps(interceptingStore);
@@ -1309,6 +1365,32 @@ public class TestGenericCatalogOperations {
     return NameIdentifier.of(METALAKE_NAME, CATALOG_NAME, schemaIdent.name(), tableName);
   }
 
+  private NameIdentifier createSemanticModel(NameIdentifier schemaIdent, String modelName)
+      throws IOException {
+    NameIdentifier modelIdent =
+        NameIdentifier.of(METALAKE_NAME, CATALOG_NAME, schemaIdent.name(), modelName);
+    // Fully qualified: the Lance Dataset is imported in this class.
+    org.apache.gravitino.semantic.Dataset dataset =
+        org.apache.gravitino.semantic.Dataset.builder()
+            .withName("orders")
+            .withSource(NameIdentifier.of(CATALOG_NAME, schemaIdent.name(), "orders"))
+            .build();
+    store.put(
+        SemanticModelEntity.builder()
+            .withId(idGenerator.nextId())
+            .withName(modelName)
+            .withNamespace(modelIdent.namespace())
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+            .withDefinition(
+                SemanticModelDefinition.builder()
+                    .withDatasets(new org.apache.gravitino.semantic.Dataset[] {dataset})
+                    .build())
+            .build(),
+        false);
+    return modelIdent;
+  }
+
   /** Returns a store that delegates to the shared one, so that a schema delete can be failed. */
   private static EntityStore failingSchemaDeleteStore() {
     return Mockito.mock(EntityStore.class, AdditionalAnswers.delegatesTo(store));
@@ -1324,22 +1406,35 @@ public class TestGenericCatalogOperations {
         });
   }
 
-  /** Runs the given action just before the next delete of the given schema reaches the store. */
+  /**
+   * Runs the given action just before the next delete of the given schema reaches the store,
+   * whether the delete cascades or not.
+   */
   private static void beforeNextSchemaDelete(
       EntityStore interceptingStore, NameIdentifier schemaIdent, StoreAction action) {
+    AtomicBoolean pending = new AtomicBoolean(true);
+    StoreAction runOnce =
+        () -> {
+          if (pending.getAndSet(false)) {
+            action.run();
+          }
+        };
     try {
       Mockito.doAnswer(
               invocation -> {
-                action.run();
+                runOnce.run();
                 return store.deleteSchemaAndGet(
                     schemaIdent, invocation.getArgument(1), invocation.getArgument(2));
               })
-          .doAnswer(
-              invocation ->
-                  store.deleteSchemaAndGet(
-                      schemaIdent, invocation.getArgument(1), invocation.getArgument(2)))
           .when(interceptingStore)
           .deleteSchemaAndGet(Mockito.eq(schemaIdent), Mockito.anyBoolean(), Mockito.any());
+      Mockito.doAnswer(
+              invocation -> {
+                runOnce.run();
+                return store.deleteSchemaCascadeAndGet(schemaIdent, invocation.getArgument(1));
+              })
+          .when(interceptingStore)
+          .deleteSchemaCascadeAndGet(Mockito.eq(schemaIdent), Mockito.any());
     } catch (IOException e) {
       throw new RuntimeException(e);
     }

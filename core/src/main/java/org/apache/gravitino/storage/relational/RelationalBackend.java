@@ -370,6 +370,24 @@ public interface RelationalBackend
   }
 
   /**
+   * Deletes a schema and everything it contains, then runs an action before commit.
+   *
+   * <p>Remaining children are removed with the schema rather than preventing deletion. Child
+   * cleanup, schema deletion, and the action share one metadata transaction.
+   *
+   * @param ident the schema identifier
+   * @param postDeleteAction the action to run against the deleted snapshot before commit
+   * @return the deleted schema, or empty when it did not exist
+   * @throws IOException if the store operation fails
+   * @throws UnsupportedOperationException if the backend cannot honor this transaction boundary
+   */
+  default Optional<SchemaEntity> deleteSchemaCascadeAndGet(
+      NameIdentifier ident, Consumer<SchemaEntity> postDeleteAction) throws IOException {
+    throw new UnsupportedOperationException(
+        "This backend cannot cascade a schema delete with a pre-commit action");
+  }
+
+  /**
    * Deletes the entities in the specified namespace and entity type.
    *
    * @param entitiesToDelete The list of identifiers and their entity types to be deleted.
