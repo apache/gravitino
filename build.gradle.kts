@@ -373,7 +373,15 @@ licenseReport {
   renderers = arrayOf<ReportRenderer>(InventoryHtmlReportRenderer("report.html", "Backend"))
   filters = arrayOf<DependencyFilter>(LicenseBundleNormalizer())
 }
-repositories { mavenCentral() }
+val googleMavenCentralMirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2"
+
+repositories {
+  maven {
+    name = "GoogleMavenCentralMirror"
+    url = uri(googleMavenCentralMirrorUrl)
+  }
+  mavenCentral()
+}
 
 // Keep server drivers out of the test JVM classpath. The CI warm-up resolves this configuration too.
 val deployJdbcDrivers by configurations.creating {
@@ -404,6 +412,10 @@ allprojects {
 
   apply(plugin = "com.diffplug.spotless")
   repositories {
+    maven {
+      name = "GoogleMavenCentralMirror"
+      url = uri(googleMavenCentralMirrorUrl)
+    }
     mavenCentral()
     mavenLocal()
   }
@@ -644,6 +656,7 @@ fun excludePackagesForSparkConnector(project: Project) {
 
 val commonsBeanutilsVersion: String = libs.versions.commons.beanutils.get()
 val httpcore5Version: String = libs.versions.httpcore5.get()
+val aliyunTeaVersion: String = libs.versions.aliyun.tea.get()
 val jsr305Dependency = libs.jsr305
 
 subprojects {
@@ -682,12 +695,23 @@ subprojects {
     resolutionStrategy.force("org.xerial.snappy:snappy-java:$snappyJavaVersion")
     resolutionStrategy.force("org.apache.httpcomponents.core5:httpcore5:$httpcore5Version")
     resolutionStrategy.force("org.apache.httpcomponents.core5:httpcore5-h2:$httpcore5Version")
+    // Pin com.aliyun:tea before resolution so credentials-java's [1.1.14, 2.0.0) range does not
+    // trigger Maven Central maven-metadata.xml lookups on cached CI builds.
+    resolutionStrategy.eachDependency {
+      if (requested.group == "com.aliyun" && requested.name == "tea") {
+        useVersion(aliyunTeaVersion)
+      }
+    }
 
     // Exclude log4j 1.x (CVE-2020-9493, CVSS 9.8) pulled transitively by Hive and Hadoop.
     // The safe log4j-1.2-api bridge from Log4j 2.x is already included in the log4j bundle.
     exclude(group = "log4j", module = "log4j")
   }
   repositories {
+    maven {
+      name = "GoogleMavenCentralMirror"
+      url = uri(googleMavenCentralMirrorUrl)
+    }
     mavenCentral()
     mavenLocal()
   }

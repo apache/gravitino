@@ -54,7 +54,12 @@ test('prefer verified exact, setup-java exact, verified prefix, then default bra
   assert.equal(condition(legacy), "steps.legacy-key.outputs.key != ''");
   assert.equal(condition(verified), "steps.warm.outputs.matched-key != '' && " + legacyMiss);
   assert.match(verified, /key: .*steps\.warm\.outputs\.matched-key/);
-  assert.equal(condition(fallback), fork + ' && ' + legacyMiss + " && steps.verified.outputs.cache-hit != 'true'");
+  assert.equal(
+    condition(fallback),
+    "inputs.cache == 'gradle' && ((github.event.repository.fork && " +
+      legacyMiss +
+      " && steps.verified.outputs.cache-hit != 'true') || (!github.event.repository.fork && steps.java.outputs.cache-hit != 'true'))"
+  );
   assert.match(fallback, /uses: .*restore-default-gradle-cache/);
 });
 

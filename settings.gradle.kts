@@ -16,6 +16,19 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+pluginManagement {
+  repositories {
+    // Prefer Google's GCS Maven Central mirror to avoid Maven Central / Plugin Portal
+    // rate-limiting (HTTP 429) and transient 404s on CI runners, with official repos as fallback.
+    maven {
+      name = "GoogleMavenCentralMirror"
+      url = uri("https://maven-central.storage-download.googleapis.com/maven2")
+    }
+    gradlePluginPortal()
+    mavenCentral()
+  }
+}
+
 plugins {
   id("org.gradle.toolchains.foojay-resolver-convention") version("1.0.0")
 }

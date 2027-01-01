@@ -206,6 +206,9 @@ hudi = "0.15.0"
 # Match the Google auth and HTTP clients supplied by Iceberg 1.12.0 in its GCP bundle.
 google-auth = "1.52.0"
 aliyun-credentials = "0.3.12"
+# credentials-java declares a Maven version range [1.1.14, 2.0.0) for com.aliyun:tea, which
+# forces Gradle to query Maven Central maven-metadata.xml even when dependencies are cached.
+aliyun-tea = "1.4.3"
 # Iceberg 1.12.0 expects OSS.deleteObject(String, String) to return VoidResult.
 # SDK 3.10.2 returns void and fails to link on delete.
 aliyun-sdk-oss = "3.13.0"
