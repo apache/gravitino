@@ -51,6 +51,7 @@ import org.apache.gravitino.exceptions.IllegalOntologyMappingException;
 import org.apache.gravitino.semantic.OssieDocument;
 import org.apache.gravitino.semantic.OssieDocumentReader;
 import org.apache.gravitino.semantic.OssieFormat;
+import org.apache.gravitino.semantic.OssieYaml;
 
 /**
  * Converts standalone Ossie ontology and mapping documents using the bundled schema pin.
@@ -359,7 +360,7 @@ public final class OssieOntologyDocuments {
         return OssieDocument.json(
             JSON.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n");
       }
-      return OssieDocument.yaml(YAML.writeValueAsString(root));
+      return OssieDocument.yaml(OssieYaml.write(YAML, root));
     } catch (IOException e) {
       throw invalid(kind, "$: Cannot serialize Ossie document: " + e.getMessage());
     }

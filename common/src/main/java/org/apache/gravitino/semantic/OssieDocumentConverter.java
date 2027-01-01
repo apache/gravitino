@@ -163,10 +163,10 @@ public final class OssieDocumentConverter {
         return OssieDocument.json(
             JSON_MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n");
       }
-      return OssieDocument.yaml(YAML_MAPPER.writeValueAsString(root));
-    } catch (JsonProcessingException e) {
+      return OssieDocument.yaml(OssieYaml.write(YAML_MAPPER, root));
+    } catch (IOException e) {
       throw new IllegalSemanticModelException(
-          e, "Cannot serialize Apache Ossie document: %s", e.getOriginalMessage());
+          e, "Cannot serialize Apache Ossie document: %s", originalMessage(e));
     }
   }
 
