@@ -76,6 +76,7 @@ import org.apache.gravitino.rel.expressions.transforms.Transforms;
 import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.indexes.Indexes;
 import org.apache.gravitino.rel.types.Decimal;
+import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.utils.RandomNameUtils;
 import org.junit.jupiter.api.AfterAll;
@@ -892,6 +893,91 @@ public class CatalogMysqlIT extends BaseIT {
     Assertions.assertEquals(Types.DecimalType.of(38, 30), columns[5].dataType());
     Assertions.assertEquals(
         Types.ExternalType.of("decimal(39,30) unsigned"), columns[6].dataType());
+  }
+
+  @Test
+  void testCharacterMetadataRoundTrip() {
+    mysqlService.executeQuery(
+        String.format(
+            "CREATE TABLE %s.%s ("
+                + "utf8_col VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, "
+                + "latin1_col CHAR(20) CHARACTER SET latin1 COLLATE latin1_bin, "
+                + "text_col TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci, "
+                + "inherited VARCHAR(40), "
+                + "matching CHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci) "
+                + "DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci",
+            schemaName, tableName));
+
+    TableCatalog tables = catalog.asTableCatalog();
+    NameIdentifier tableIdent = NameIdentifier.of(schemaName, tableName);
+    Table loadedTable = tables.loadTable(tableIdent);
+    assertCharacterMetadata(loadedTable);
+
+    tables.alterTable(
+        tableIdent, TableChange.updateColumnComment(new String[] {"utf8_col"}, "updated"));
+    assertCharacterMetadata(tables.loadTable(tableIdent));
+
+    tables.alterTable(
+        tableIdent, TableChange.renameColumn(new String[] {"latin1_col"}, "latin1_renamed"));
+    assertCharacterMetadata(tables.loadTable(tableIdent));
+
+    tables.alterTable(
+        tableIdent, TableChange.updateColumnNullability(new String[] {"text_col"}, false));
+    assertCharacterMetadata(tables.loadTable(tableIdent));
+
+    tables.alterTable(
+        tableIdent,
+        TableChange.updateColumnType(new String[] {"utf8_col"}, Types.VarCharType.of(200)));
+    loadedTable = tables.loadTable(tableIdent);
+    Type varcharType = Types.VarCharType.of(200, "utf8mb4", "utf8mb4_bin");
+    Assertions.assertEquals(varcharType, loadedTable.columns()[0].dataType());
+    tables.alterTable(
+        tableIdent,
+        TableChange.updateColumnDefaultValue(
+            new String[] {"utf8_col"}, Literals.of("default value", varcharType)));
+    loadedTable = tables.loadTable(tableIdent);
+    Assertions.assertEquals(varcharType, loadedTable.columns()[0].dataType());
+    Assertions.assertEquals(
+        Literals.of("default value", varcharType), loadedTable.columns()[0].defaultValue());
+    tables.alterTable(
+        tableIdent,
+        TableChange.updateColumnType(
+            new String[] {"utf8_col"}, Types.VarCharType.of(200, null, "utf8mb4_unicode_ci")));
+    loadedTable = tables.loadTable(tableIdent);
+    Assertions.assertEquals(
+        Types.VarCharType.of(200, "utf8mb4", "utf8mb4_unicode_ci"),
+        loadedTable.columns()[0].dataType());
+
+    String copiedTableName = GravitinoITUtils.genRandomName("character_metadata_copy");
+    NameIdentifier copiedTableIdent = NameIdentifier.of(schemaName, copiedTableName);
+    tables.createTable(
+        copiedTableIdent,
+        loadedTable.columns(),
+        null,
+        ImmutableMap.of(
+            "default-charset", loadedTable.properties().get("default-charset"),
+            "default-collation", loadedTable.properties().get("default-collation")));
+    Table copiedTable = tables.loadTable(copiedTableIdent);
+
+    Assertions.assertEquals("utf8mb4", copiedTable.properties().get("default-charset"));
+    Assertions.assertEquals(
+        "utf8mb4_general_ci", copiedTable.properties().get("default-collation"));
+    Assertions.assertArrayEquals(
+        Arrays.stream(loadedTable.columns()).map(Column::dataType).toArray(Type[]::new),
+        Arrays.stream(copiedTable.columns()).map(Column::dataType).toArray(Type[]::new));
+  }
+
+  private static void assertCharacterMetadata(Table table) {
+    Assertions.assertEquals("utf8mb4", table.properties().get("default-charset"));
+    Assertions.assertEquals("utf8mb4_general_ci", table.properties().get("default-collation"));
+    Assertions.assertEquals(Types.VarCharType.of(40), table.columns()[3].dataType());
+    Assertions.assertEquals(Types.FixedCharType.of(10), table.columns()[4].dataType());
+    Assertions.assertEquals(
+        Types.VarCharType.of(100, "utf8mb4", "utf8mb4_bin"), table.columns()[0].dataType());
+    Assertions.assertEquals(
+        Types.FixedCharType.of(20, "latin1", "latin1_bin"), table.columns()[1].dataType());
+    Assertions.assertEquals(
+        Types.StringType.of("utf8mb4", "utf8mb4_unicode_ci"), table.columns()[2].dataType());
   }
 
   @Test

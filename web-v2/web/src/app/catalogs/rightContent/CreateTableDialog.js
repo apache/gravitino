@@ -40,6 +40,7 @@
 
 import React, { useContext, useEffect, useRef, useState } from 'react'
 
+import { formatColumnType, isCharacterTypeObject, preserveCharacterMetadata } from '@/lib/utils/columnType'
 import { PlusOutlined } from '@ant-design/icons'
 import { Button, Flex, Form, Input, InputNumber, Modal, Pagination, Select, Spin, Switch, Tabs, Typography } from 'antd'
 import { useScrolling } from 'react-use'
@@ -342,8 +343,12 @@ export default function CreateTableDialog({ ...props }) {
                 form.setFieldValue(['columns', key, 'autoIncrement'], table.columns[key].autoIncrement)
               form.setFieldValue(['columns', key, 'comment'], table.columns[key].comment || '')
               form.setFieldValue(['columns', key, 'isEdit'], true)
-              if (typeof table.columns[key].type === 'string') {
-                form.setFieldValue(['columns', key, 'typeObj', 'type'], capitalizeFirstLetter(table.columns[key].type))
+              const columnType = table.columns[key].type
+              if (typeof columnType === 'string' || isCharacterTypeObject(columnType)) {
+                form.setFieldValue(
+                  ['columns', key, 'typeObj', 'type'],
+                  capitalizeFirstLetter(formatColumnType(columnType))
+                )
               } else {
                 const type = table.columns[key].type.type
                 const elementType = table.columns[key].type?.elementType
@@ -631,10 +636,11 @@ export default function CreateTableDialog({ ...props }) {
             columns: (values.columns || [])
               .filter(col => col?.name)
               .map(col => {
+                const originalType = cacheData?.columns.find(original => original.uniqueId === col.uniqueId)?.type
                 const column = {
                   uniqueId: col.uniqueId || col.name,
                   name: col.name,
-                  type: getColumnType(col.typeObj),
+                  type: preserveCharacterMetadata(originalType, getColumnType(col.typeObj)),
                   nullable: !col.required,
                   comment: col.comment || ''
                 }

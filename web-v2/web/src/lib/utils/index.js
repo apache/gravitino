@@ -19,6 +19,7 @@
 
 import _, { intersectionWith, isEqual, mergeWith, unionWith } from 'lodash-es'
 import { isArray, isObject } from './is'
+import { isCharacterTypeObject } from './columnType'
 import { ColumnSpesicalType, ColumnTypeSupportAutoIncrement } from '@/config'
 import dayjs from 'dayjs'
 import { original } from '@reduxjs/toolkit'
@@ -254,10 +255,14 @@ export const genUpdates = (originalData, newData, disableUpdate = false) => {
           newFieldName: newColumnsMap[key].name
         })
       }
-      if (
-        getColumnType(originalColumnsMap[key].type) !== getColumnType(newColumnsMap[key].type).toLowerCase() ||
-        (ColumnSpesicalType.includes(getColumnType(newColumnsMap[key].type).toLowerCase()) && !disableUpdate)
-      ) {
+      const oldType = originalColumnsMap[key].type
+      const newType = newColumnsMap[key].type
+      const typeChanged =
+        isCharacterTypeObject(oldType) || isCharacterTypeObject(newType)
+          ? !isEqual(oldType, newType)
+          : getColumnType(oldType) !== getColumnType(newType).toLowerCase() ||
+            (ColumnSpesicalType.includes(getColumnType(newType).toLowerCase()) && !disableUpdate)
+      if (typeChanged) {
         updates.push({
           '@type': 'updateColumnType',
           fieldName: [newColumnsMap[key].name],

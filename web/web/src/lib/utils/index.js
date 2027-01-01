@@ -146,7 +146,10 @@ export const genUpdates = (originalData, newData) => {
           newFieldName: newColumnsMap[key].name
         })
       }
-      if ((originalColumnsMap[key].type + originalColumnsMap[key].typeSuffix || '') !== newColumnsMap[key].type) {
+      const originalType = originalColumnsMap[key].type
+      const originalSuffix = originalColumnsMap[key].typeSuffix || ''
+      const serializedOriginalType = typeof originalType === 'string' ? originalType + originalSuffix : originalType
+      if (!isEqual(serializedOriginalType, newColumnsMap[key].type)) {
         updates.push({
           '@type': 'updateColumnType',
           fieldName: [newColumnsMap[key].name],
