@@ -67,5 +67,5 @@ class RangePartitionDTO(PartitionDTO, RangePartition):
 
     def __hash__(self) -> int:
         return hash(
-            (self._name, tuple(self._properties.items()), self._upper, self._lower)
+            (self._name, frozenset(self._properties.items()), self._upper, self._lower)
         )

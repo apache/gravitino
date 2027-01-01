@@ -60,7 +60,7 @@ class ListPartitionDTO(PartitionDTO, ListPartition):
         return hash(
             (
                 self._name,
-                tuple(self._properties.items()),
+                frozenset(self._properties.items()),
                 tuple(tuple(item) for item in self._lists),
             )
         )

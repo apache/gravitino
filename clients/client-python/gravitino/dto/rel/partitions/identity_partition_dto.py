@@ -70,6 +70,6 @@ class IdentityPartitionDTO(PartitionDTO, IdentityPartition):
                 self._name,
                 tuple(self._values),
                 tuple(tuple(field) for field in self._field_names),
-                tuple(self._properties.items()),
+                frozenset(self._properties.items()),
             )
         )
