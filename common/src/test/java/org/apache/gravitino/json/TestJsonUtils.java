@@ -69,6 +69,40 @@ public class TestJsonUtils {
   }
 
   @Test
+  void testSqlServerCharacterTypeMetadataRoundTrip() throws JsonProcessingException {
+    String sharedCollation = "Latin1_General_100_CI_AS_SC";
+    Type[] nonNational = {
+      Types.FixedCharType.of(10, "windows-1252", sharedCollation),
+      Types.VarCharType.of(100, "windows-1252", sharedCollation),
+      Types.StringType.of("windows-1252", sharedCollation)
+    };
+    Type[] national = {
+      Types.FixedCharType.of(10, "UTF-16", sharedCollation),
+      Types.VarCharType.of(100, "UTF-16", sharedCollation),
+      Types.StringType.of("UTF-16", sharedCollation)
+    };
+
+    for (int i = 0; i < nonNational.length; i++) {
+      String nonNationalJson = objectMapper.writeValueAsString(nonNational[i]);
+      String nationalJson = objectMapper.writeValueAsString(national[i]);
+      Assertions.assertNotEquals(
+          objectMapper.readValue(nonNationalJson, Type.class),
+          objectMapper.readValue(nationalJson, Type.class));
+      assertEquals(nonNational[i], objectMapper.readValue(nonNationalJson, Type.class));
+      assertEquals(national[i], objectMapper.readValue(nationalJson, Type.class));
+    }
+
+    Type utf8 = Types.VarCharType.of(4, "UTF-8", "Latin1_General_100_BIN2_UTF8");
+    JsonNode utf8Json = objectMapper.readTree(objectMapper.writeValueAsString(utf8));
+    assertEquals("varchar", utf8Json.path("type").asText());
+    assertEquals(4, utf8Json.path("length").asInt());
+    assertEquals("UTF-8", utf8Json.path("charset").asText());
+    assertEquals("Latin1_General_100_BIN2_UTF8", utf8Json.path("collation").asText());
+    assertEquals(utf8, objectMapper.treeToValue(utf8Json, Type.class));
+    assertEquals("\"varchar(100)\"", objectMapper.writeValueAsString(Types.VarCharType.of(100)));
+  }
+
+  @Test
   void testGetString() throws Exception {
     String json = "{\"property\": \"value\"}";
     JsonNode node = objectMapper.readTree(json);
