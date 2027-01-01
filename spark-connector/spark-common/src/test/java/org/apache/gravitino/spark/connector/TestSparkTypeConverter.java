@@ -91,6 +91,19 @@ public class TestSparkTypeConverter {
   }
 
   @Test
+  void testCharacterMetadataKeepsSparkTypeAndLength() {
+    Assertions.assertEquals(
+        DataTypes.StringType,
+        sparkTypeConverter.toSparkType(StringType.of("utf8mb4", "utf8mb4_bin")));
+    Assertions.assertEquals(
+        VarcharType.apply(12),
+        sparkTypeConverter.toSparkType(VarCharType.of(12, "utf8mb4", "utf8mb4_bin")));
+    Assertions.assertEquals(
+        CharType.apply(8),
+        sparkTypeConverter.toSparkType(FixedCharType.of(8, "utf8mb4", "utf8mb4_bin")));
+  }
+
+  @Test
   void testConvertGravitinoTypeToSpark() {
     gravitinoToSparkTypeMapper.forEach(
         (gravitinoType, sparkType) ->

@@ -104,6 +104,7 @@ Gravitino supports the following catalogs:
 * [**MySQL catalog**](./jdbc-mysql-catalog.md)
 * [**Paimon catalog**](./lakehouse-paimon-catalog.md)
 * [**PostgreSQL catalog**](./jdbc-postgresql-catalog.md)
+* [**SQL Server catalog**](./jdbc-sqlserver-catalog.md)\*
 * [**OceanBase catalog**](./jdbc-oceanbase-catalog.md)\*
 * [**StarRocks catalog**](./jdbc-starrocks-catalog.md)
 * [**ClickHouse catalog**](./jdbc-clickhouse-catalog.md)\*

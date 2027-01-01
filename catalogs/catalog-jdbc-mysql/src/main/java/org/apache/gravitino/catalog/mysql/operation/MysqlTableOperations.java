@@ -21,6 +21,8 @@ package org.apache.gravitino.catalog.mysql.operation;
 import static org.apache.gravitino.catalog.jdbc.converter.JdbcColumnDefaultValueConverter.CURRENT_TIMESTAMP;
 import static org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils.escapeSqlLiteral;
 import static org.apache.gravitino.catalog.mysql.MysqlTablePropertiesMetadata.MYSQL_AUTO_INCREMENT_OFFSET_KEY;
+import static org.apache.gravitino.catalog.mysql.MysqlTablePropertiesMetadata.MYSQL_DEFAULT_CHARSET;
+import static org.apache.gravitino.catalog.mysql.MysqlTablePropertiesMetadata.MYSQL_DEFAULT_COLLATION;
 import static org.apache.gravitino.catalog.mysql.MysqlTablePropertiesMetadata.MYSQL_ENGINE_KEY;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -39,6 +41,7 @@ import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.lang3.ArrayUtils;
@@ -57,6 +60,8 @@ import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.expressions.Expression;
 import org.apache.gravitino.rel.expressions.distributions.Distribution;
 import org.apache.gravitino.rel.expressions.distributions.Distributions;
+import org.apache.gravitino.rel.expressions.literals.Literal;
+import org.apache.gravitino.rel.expressions.literals.Literals;
 import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.indexes.Indexes;
@@ -182,6 +187,13 @@ public class MysqlTableOperations extends MysqlCompatibleTableOperations {
                   {
                     put(COMMENT, resultSet.getString(COMMENT));
                     put(MYSQL_ENGINE_KEY, resultSet.getString(MYSQL_ENGINE_KEY));
+                    String collation = resultSet.getString("COLLATION");
+                    if (StringUtils.isNotEmpty(collation)) {
+                      // SHOW TABLE STATUS provides the table collation, whose prefix is its
+                      // charset.
+                      put(MYSQL_DEFAULT_CHARSET, StringUtils.substringBefore(collation, "_"));
+                      put(MYSQL_DEFAULT_COLLATION, collation);
+                    }
                     String autoIncrement = resultSet.getString(MYSQL_AUTO_INCREMENT_OFFSET_KEY);
                     if (StringUtils.isNotEmpty(autoIncrement)) {
                       put(MYSQL_AUTO_INCREMENT_OFFSET_KEY, autoIncrement);
@@ -207,38 +219,42 @@ public class MysqlTableOperations extends MysqlCompatibleTableOperations {
       tableBuilder.withComment(
           tableBuilder.properties().getOrDefault(COMMENT, tableBuilder.comment()));
     }
-    correctLossyTypeColumns(connection, databaseName, tableName, tableBuilder);
+    correctColumnTypes(connection, databaseName, tableName, tableBuilder);
   }
 
   /**
    * Recover VARBINARY lengths, ENUM/SET values and temporal precision missing from older drivers.
-   * Query information_schema.columns once per table only if a column needs correction.
+   * Query information_schema.columns once per table only if a column needs correction. Includes
+   * character set and collation for character columns.
    */
-  private static void correctLossyTypeColumns(
+  private static void correctColumnTypes(
       Connection connection, String databaseName, String tableName, JdbcTable.Builder tableBuilder)
       throws SQLException {
     Column[] columns = tableBuilder.columns();
     if (ArrayUtils.isEmpty(columns)
-        || Arrays.stream(columns).noneMatch(MysqlTableOperations::isLossyTypeCandidate)) {
+        || Arrays.stream(columns).noneMatch(MysqlTableOperations::needsColumnTypeMetadata)) {
       return;
     }
 
-    Map<String, String> fullTypesByColumn =
-        fetchColumnFullTypes(connection, databaseName, tableName);
+    Map<String, MysqlColumnTypeMetadata> metadataByColumn =
+        fetchColumnTypeMetadata(connection, databaseName, tableName);
+    String tableCharset = tableBuilder.properties().get(MYSQL_DEFAULT_CHARSET);
+    String tableCollation = tableBuilder.properties().get(MYSQL_DEFAULT_COLLATION);
     JdbcColumn[] correctedColumns = new JdbcColumn[columns.length];
     for (int i = 0; i < columns.length; i++) {
       JdbcColumn column = (JdbcColumn) columns[i];
       correctedColumns[i] =
-          isLossyTypeCandidate(column)
-              ? correctColumnType(column, fullTypesByColumn.get(column.name()))
+          needsColumnTypeMetadata(column)
+              ? correctColumnType(
+                  column, metadataByColumn.get(column.name()), tableCharset, tableCollation)
               : column;
     }
     tableBuilder.withColumns(correctedColumns);
   }
 
-  private static boolean isLossyTypeCandidate(Column column) {
+  private static boolean needsColumnTypeMetadata(Column column) {
     Type type = column.dataType();
-    if (hasUnknownDatetimePrecision(type)) {
+    if (type instanceof Type.CharacterType || hasUnknownDatetimePrecision(type)) {
       return true;
     }
     if (type instanceof Types.ExternalType) {
@@ -250,16 +266,47 @@ public class MysqlTableOperations extends MysqlCompatibleTableOperations {
     return false;
   }
 
-  private static JdbcColumn correctColumnType(JdbcColumn column, String fullType) {
-    if (StringUtils.isEmpty(fullType)) {
+  private static JdbcColumn correctColumnType(
+      JdbcColumn column,
+      @Nullable MysqlColumnTypeMetadata metadata,
+      @Nullable String tableCharset,
+      @Nullable String tableCollation) {
+    if (metadata == null) {
       return column;
     }
     Type type = column.dataType();
+    if (type instanceof Type.CharacterType) {
+      if (Objects.equals(tableCharset, metadata.charset)
+          && Objects.equals(tableCollation, metadata.collation)) {
+        return column;
+      }
+      return copyWithType(
+          column,
+          withCharacterMetadata((Type.CharacterType) type, metadata.charset, metadata.collation));
+    }
+    String fullType = metadata.fullType;
+    if (StringUtils.isEmpty(fullType)) {
+      return column;
+    }
     if (hasUnknownDatetimePrecision(type)) {
       // MySQL leaves the precision out of the declaration when it is 0, e.g. "datetime".
       return copyWithType(column, withDatetimePrecision(type, parseLength(fullType, 0)));
     }
     return copyWithType(column, Types.ExternalType.of(fullType));
+  }
+
+  private static Type.CharacterType withCharacterMetadata(
+      Type.CharacterType type, @Nullable String charset, @Nullable String collation) {
+    switch (type.name()) {
+      case STRING:
+        return Types.StringType.of(charset, collation);
+      case VARCHAR:
+        return Types.VarCharType.of(((Types.VarCharType) type).length(), charset, collation);
+      case FIXEDCHAR:
+        return Types.FixedCharType.of(((Types.FixedCharType) type).length(), charset, collation);
+      default:
+        throw new IllegalArgumentException("Unsupported character type: " + type.name());
+    }
   }
 
   private static boolean hasUnknownDatetimePrecision(Type type) {
@@ -295,20 +342,30 @@ public class MysqlTableOperations extends MysqlCompatibleTableOperations {
         .withNullable(column.nullable())
         .withGenerated(column.generated())
         .withAutoIncrement(column.autoIncrement())
-        .withDefaultValue(column.defaultValue())
+        .withDefaultValue(defaultValueWithType(column.defaultValue(), type))
         .build();
   }
 
-  private static Map<String, String> fetchColumnFullTypes(
+  private static Expression defaultValueWithType(Expression defaultValue, Type type) {
+    if (type instanceof Type.CharacterType
+        && defaultValue instanceof Literal
+        && ((Literal<?>) defaultValue).dataType() instanceof Type.CharacterType) {
+      return Literals.of(((Literal<?>) defaultValue).value(), type);
+    }
+    return defaultValue;
+  }
+
+  private static Map<String, MysqlColumnTypeMetadata> fetchColumnTypeMetadata(
       Connection connection, String databaseName, String tableName) throws SQLException {
     // TABLE_SCHEMA/TABLE_NAME comparisons in information_schema use a case-insensitive collation.
     // TABLE_NAME is re-checked exactly, matching the pattern used in getColumnBuilder. The rows are
     // grouped by their exact TABLE_SCHEMA: with lower_case_table_names=0 both "a_b" and "A_B" may
     // exist and only the exact one is wanted, while with lower_case_table_names=1 the stored name
     // may differ in case from the requested one and is then the only candidate.
-    Map<String, Map<String, String>> columnTypesBySchema = new HashMap<>();
+    Map<String, Map<String, MysqlColumnTypeMetadata>> columnTypesBySchema = new HashMap<>();
     String query =
-        "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM information_schema.columns "
+        "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, COLUMN_TYPE, CHARACTER_SET_NAME, "
+            + "COLLATION_NAME FROM information_schema.columns "
             + "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?";
     try (PreparedStatement statement = connection.prepareStatement(query)) {
       statement.setString(1, databaseName);
@@ -318,12 +375,17 @@ public class MysqlTableOperations extends MysqlCompatibleTableOperations {
           if (Objects.equals(resultSet.getString("TABLE_NAME"), tableName)) {
             columnTypesBySchema
                 .computeIfAbsent(resultSet.getString("TABLE_SCHEMA"), schema -> new HashMap<>())
-                .put(resultSet.getString("COLUMN_NAME"), resultSet.getString("COLUMN_TYPE"));
+                .put(
+                    resultSet.getString("COLUMN_NAME"),
+                    new MysqlColumnTypeMetadata(
+                        resultSet.getString("COLUMN_TYPE"),
+                        resultSet.getString("CHARACTER_SET_NAME"),
+                        resultSet.getString("COLLATION_NAME")));
           }
         }
       }
     }
-    Map<String, String> exactSchemaTypes = columnTypesBySchema.get(databaseName);
+    Map<String, MysqlColumnTypeMetadata> exactSchemaTypes = columnTypesBySchema.get(databaseName);
     if (exactSchemaTypes != null) {
       return exactSchemaTypes;
     }
@@ -339,6 +401,19 @@ public class MysqlTableOperations extends MysqlCompatibleTableOperations {
           tableName);
     }
     return Collections.emptyMap();
+  }
+
+  private static class MysqlColumnTypeMetadata {
+    private final String fullType;
+    @Nullable private final String charset;
+    @Nullable private final String collation;
+
+    private MysqlColumnTypeMetadata(
+        String fullType, @Nullable String charset, @Nullable String collation) {
+      this.fullType = fullType;
+      this.charset = charset;
+      this.collation = collation;
+    }
   }
 
   @Override
@@ -733,15 +808,17 @@ public class MysqlTableOperations extends MysqlCompatibleTableOperations {
     String col = updateColumnType.fieldName()[0];
     JdbcColumn column = getJdbcColumnFromTable(jdbcTable, col);
     StringBuilder sqlBuilder = new StringBuilder(MODIFY_COLUMN + quote(col));
-    JdbcColumn newColumn =
-        JdbcColumn.builder()
-            .withName(col)
-            .withType(updateColumnType.getNewDataType())
-            .withComment(column.comment())
-            .withDefaultValue(column.defaultValue())
-            .withNullable(column.nullable())
-            .withAutoIncrement(column.autoIncrement())
-            .build();
+    Type newType = updateColumnType.getNewDataType();
+    if (newType instanceof Type.CharacterType requested
+        && requested.charset().isEmpty()
+        && requested.collation().isEmpty()
+        && column.dataType() instanceof Type.CharacterType existing) {
+      newType =
+          withCharacterMetadata(
+              requested, existing.charset().orElse(null), existing.collation().orElse(null));
+    }
+    // The original column definition supplies all attributes unrelated to the type change.
+    JdbcColumn newColumn = copyWithType(column, newType);
     return appendColumnDefinition(newColumn, sqlBuilder).toString();
   }
 

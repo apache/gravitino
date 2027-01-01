@@ -35,6 +35,7 @@ public class TestJdbcDriverProperties {
             .put("jdbc-hologres", "org.postgresql.Driver")
             .put("jdbc-mysql", "com.mysql.cj.jdbc.Driver")
             .put("jdbc-postgresql", "org.postgresql.Driver")
+            .put("jdbc-sqlserver", "com.microsoft.sqlserver.jdbc.SQLServerDriver")
             .put("jdbc-starrocks", "com.mysql.cj.jdbc.Driver")
             .build();
     drivers.forEach(
@@ -89,8 +90,7 @@ public class TestJdbcDriverProperties {
     Assertions.assertSame(
         unknown, JdbcDriverProperties.withDefaultDriver("lakehouse-iceberg", unknown));
     Assertions.assertSame(unknown, JdbcDriverProperties.withDefaultDriver("hive", unknown));
-    Assertions.assertSame(
-        unknown, JdbcDriverProperties.withDefaultDriver("jdbc-sqlserver", unknown));
+    Assertions.assertSame(unknown, JdbcDriverProperties.withDefaultDriver("jdbc-mariadb", unknown));
     Assertions.assertNull(JdbcDriverProperties.withDefaultDriver(null, null));
     Assertions.assertEquals(
         "com.mysql.cj.jdbc.Driver",
