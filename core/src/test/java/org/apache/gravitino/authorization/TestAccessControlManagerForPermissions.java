@@ -32,6 +32,12 @@ import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
@@ -226,6 +232,89 @@ public class TestAccessControlManagerForPermissions {
             IllegalRoleException.class,
             () -> manager.grantRolesToGroup(METALAKE, List.of(roleEntity.name()), GROUP));
     Assertions.assertSame(missing, groupFailure.getCause());
+  }
+
+  /** Verifies that membership callbacks remain ordered while a callback is delayed. */
+  @Test
+  public void testMembershipCallbacksRemainOrdered() throws Exception {
+    String orderedRole = "ordered_membership_role";
+    String orderedUser = "ordered_membership_user";
+    RoleEntity orderedRoleEntity =
+        RoleEntity.builder()
+            .withNamespace(
+                Namespace.of(
+                    METALAKE, Entity.SYSTEM_CATALOG_RESERVED_NAME, Entity.ROLE_SCHEMA_NAME))
+            .withId(200L)
+            .withName(orderedRole)
+            .withProperties(Maps.newHashMap())
+            .withSecurableObjects(
+                Lists.newArrayList(
+                    SecurableObjects.ofCatalog(
+                        CATALOG, Lists.newArrayList(Privileges.UseCatalog.allow()))))
+            .withAuditInfo(auditInfo)
+            .build();
+    UserEntity orderedUserEntity =
+        UserEntity.builder()
+            .withNamespace(
+                Namespace.of(
+                    METALAKE, Entity.SYSTEM_CATALOG_RESERVED_NAME, Entity.USER_SCHEMA_NAME))
+            .withId(200L)
+            .withName(orderedUser)
+            .withRoleNames(List.of(orderedRole))
+            .withRoleIds(List.of(200L))
+            .withAuditInfo(auditInfo)
+            .build();
+    entityStore.put(orderedRoleEntity, true);
+    entityStore.put(orderedUserEntity, true);
+    Mockito.reset(authorizationPlugin);
+
+    CountDownLatch revokeEntered = new CountDownLatch(1);
+    CountDownLatch releaseRevoke = new CountDownLatch(1);
+    CountDownLatch grantEntered = new CountDownLatch(1);
+    List<String> callbackOrder = new CopyOnWriteArrayList<>();
+    Mockito.doAnswer(
+            invocation -> {
+              revokeEntered.countDown();
+              Assertions.assertTrue(releaseRevoke.await(10, TimeUnit.SECONDS));
+              callbackOrder.add("revoke");
+              return true;
+            })
+        .when(authorizationPlugin)
+        .onRevokedRolesFromUser(any(), any());
+    Mockito.doAnswer(
+            invocation -> {
+              grantEntered.countDown();
+              callbackOrder.add("grant");
+              return true;
+            })
+        .when(authorizationPlugin)
+        .onGrantedRolesToUser(any(), any());
+
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<User> revoke =
+          executor.submit(
+              () ->
+                  accessControlManager.revokeRolesFromUser(
+                      METALAKE, List.of(orderedRole), orderedUser));
+      Assertions.assertTrue(revokeEntered.await(10, TimeUnit.SECONDS));
+      Future<User> grant =
+          executor.submit(
+              () ->
+                  accessControlManager.grantRolesToUser(
+                      METALAKE, List.of(orderedRole), orderedUser));
+
+      Assertions.assertFalse(grantEntered.await(200, TimeUnit.MILLISECONDS));
+      releaseRevoke.countDown();
+      revoke.get(10, TimeUnit.SECONDS);
+      grant.get(10, TimeUnit.SECONDS);
+      Assertions.assertEquals(List.of("revoke", "grant"), callbackOrder);
+    } finally {
+      releaseRevoke.countDown();
+      executor.shutdownNow();
+      Assertions.assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
+      Mockito.reset(authorizationPlugin);
+    }
   }
 
   @ParameterizedTest
