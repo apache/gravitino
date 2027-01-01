@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.server;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableList;
 import java.io.File;
 import java.io.IOException;
@@ -26,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicBoolean;
+import javax.annotation.Nullable;
 import javax.inject.Singleton;
 import javax.servlet.Servlet;
 import org.apache.gravitino.Configs;
@@ -324,9 +326,21 @@ public class GravitinoServer extends ResourceConfig {
     stop();
   }
 
+  /**
+   * Resolves the configuration file path from the command-line arguments.
+   *
+   * @param args The command-line arguments.
+   * @param testEnv The value of the GRAVITINO_TEST environment variable, or null if unset.
+   * @return The configuration file path, or an empty string to load the default configuration.
+   */
+  @VisibleForTesting
+  static String resolveConfPath(String[] args, @Nullable String testEnv) {
+    return testEnv == null || args == null || args.length == 0 ? "" : args[0];
+  }
+
   public static void main(String[] args) {
     LOG.info("Starting Gravitino Server");
-    String confPath = System.getenv("GRAVITINO_TEST") == null ? "" : args[0];
+    String confPath = resolveConfPath(args, System.getenv("GRAVITINO_TEST"));
     ServerConfig serverConfig = loadConfig(confPath);
     GravitinoServer server = new GravitinoServer(serverConfig, GravitinoEnv.getInstance());
 
