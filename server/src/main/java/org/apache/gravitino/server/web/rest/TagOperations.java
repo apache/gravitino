@@ -47,6 +47,7 @@ import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.dto.policy.PolicyAssociationSelectorDTO;
 import org.apache.gravitino.dto.policy.PolicyForTagAssociationDTO;
 import org.apache.gravitino.dto.requests.PolicyTagAddRequest;
+import org.apache.gravitino.dto.requests.PolicyTagReplaceRequest;
 import org.apache.gravitino.dto.requests.TagCreateRequest;
 import org.apache.gravitino.dto.requests.TagUpdateRequest;
 import org.apache.gravitino.dto.requests.TagUpdatesRequest;
@@ -439,6 +440,48 @@ public class TagOperations {
           });
     } catch (Exception e) {
       return ExceptionHandlers.handleTagException(OperationType.ASSOCIATE, tagName, metalake, e);
+    }
+  }
+
+  @PUT
+  @Path("{tag}/policies/{policy}")
+  @Produces("application/vnd.gravitino.v1+json")
+  @Timed(name = "replace-policy-selector." + MetricNames.HTTP_PROCESS_DURATION, absolute = true)
+  @ResponseMetered(name = "replace-policy-selector", absolute = true)
+  @AuthorizationExpression(
+      expression =
+          "METALAKE::OWNER || ((TAG::OWNER || ANY_APPLY_TAG) && (POLICY::OWNER || ANY_APPLY_POLICY))")
+  public Response replacePolicySelector(
+      @PathParam("metalake") @AuthorizationMetadata(type = Entity.EntityType.METALAKE)
+          String metalake,
+      @PathParam("tag") @AuthorizationMetadata(type = Entity.EntityType.TAG) String tagName,
+      @PathParam("policy") @AuthorizationMetadata(type = Entity.EntityType.POLICY)
+          String policyName,
+      @AuthorizationRequest(type = AuthorizationRequest.RequestType.REPLACE_TAG_POLICY)
+          PolicyTagReplaceRequest request) {
+    LOG.info(
+        "Received replace selector of policy: {} for tag: {} under metalake: {}",
+        policyName,
+        tagName,
+        metalake);
+    try {
+      return Utils.doAs(
+          httpRequest,
+          () -> {
+            checkVisibleTag(metalake, tagName);
+            if (request == null) {
+              throw new IllegalArgumentException("Request body cannot be null");
+            }
+            request.validate();
+            PolicyAssociationSelector selector = request.selector();
+            tagDispatcher.replacePolicySelector(
+                metalake, tagName, policyName, request.currentSelector(), selector);
+            return Utils.ok(
+                new PolicyTagAssociationResponse(
+                    policyName, tagName, PolicyAssociationSelectorDTO.fromSelector(selector)));
+          });
+    } catch (Exception e) {
+      return ExceptionHandlers.handleTagException(OperationType.UPDATE, tagName, metalake, e);
     }
   }
 

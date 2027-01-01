@@ -25,6 +25,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -47,6 +48,7 @@ import org.apache.gravitino.RelationUpdate;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.SupportsRelationOperations;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.PolicyEntity;
@@ -148,6 +150,139 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
           () -> backend.updateEntityRelations(relationUpdate(endpoints, invalid, true)));
       Assertions.assertNull(getRelation(endpoints));
     }
+  }
+
+  /** Replaces a selector in one update and keeps the old binding whenever it is rejected. */
+  @TestTemplate
+  public void testReplaceSelector() throws IOException {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints endpoints =
+        createEndpoints(METALAKE, "domain", "retention", new String[] {"finance", "risk"});
+    Assertions.assertThrows(
+        NoSuchEntityException.class,
+        () ->
+            backend.updateEntityRelations(replacement(endpoints, FINANCE_SELECTOR, RISK_SELECTOR)));
+    Assertions.assertNull(getRelation(endpoints));
+
+    backend.updateEntityRelations(relationUpdate(endpoints, FINANCE_SELECTOR, true));
+    Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            backend.updateEntityRelations(
+                replacement(
+                    endpoints,
+                    FINANCE_SELECTOR,
+                    "{\"type\":\"TAG_VALUE\",\"value\":\"engineering\"}")));
+    Assertions.assertEquals(FINANCE_SELECTOR, getRelation(endpoints).getSelector());
+
+    backend.updateEntityRelations(replacement(endpoints, FINANCE_SELECTOR, RISK_SELECTOR));
+    Assertions.assertEquals(RISK_SELECTOR, getRelation(endpoints).getSelector());
+
+    Assertions.assertThrows(
+        OptimisticLockException.class,
+        () ->
+            backend.updateEntityRelations(
+                replacement(endpoints, FINANCE_SELECTOR, FINANCE_SELECTOR)));
+    Assertions.assertEquals(RISK_SELECTOR, getRelation(endpoints).getSelector());
+  }
+
+  /** Competing replacements have one winner and readers never see the binding missing. */
+  @TestTemplate
+  public void testConcurrentSelectorReplacements() throws Exception {
+    createAndInsertMakeLake(METALAKE);
+    RelationEndpoints endpoints = createEndpoints(METALAKE, "domain", "retention", null);
+    backend.updateEntityRelations(relationUpdate(endpoints, FINANCE_SELECTOR, true));
+    ExecutorService executor = Executors.newFixedThreadPool(3);
+    try {
+      CyclicBarrier start = new CyclicBarrier(3);
+      Callable<Boolean> writer =
+          () -> {
+            start.await(30, TimeUnit.SECONDS);
+            try {
+              backend.updateEntityRelations(
+                  replacement(endpoints, FINANCE_SELECTOR, RISK_SELECTOR));
+              return true;
+            } catch (OptimisticLockException e) {
+              return false;
+            }
+          };
+      CountDownLatch done = new CountDownLatch(2);
+      Future<?> reader =
+          executor.submit(
+              () -> {
+                start.await(30, TimeUnit.SECONDS);
+                do {
+                  Assertions.assertNotNull(getRelation(endpoints));
+                } while (done.getCount() > 0);
+                return null;
+              });
+      List<Future<Boolean>> writers =
+          Arrays.asList(
+              executor.submit(
+                  () -> {
+                    try {
+                      return writer.call();
+                    } finally {
+                      done.countDown();
+                    }
+                  }),
+              executor.submit(
+                  () -> {
+                    try {
+                      return writer.call();
+                    } finally {
+                      done.countDown();
+                    }
+                  }));
+      int winners = 0;
+      for (Future<Boolean> result : writers) {
+        winners += result.get(30, TimeUnit.SECONDS) ? 1 : 0;
+      }
+      reader.get(30, TimeUnit.SECONDS);
+      Assertions.assertEquals(1, winners);
+      Assertions.assertEquals(Collections.singletonList(RISK_SELECTOR), activeSelectors(endpoints));
+    } finally {
+      executor.shutdownNow();
+    }
+  }
+
+  /**
+   * Reads the stored selectors with SQL the concurrent reader never runs. H2 can keep reusing the
+   * old result of a query that ran while another transaction was committing a change to its rows.
+   */
+  private List<String> activeSelectors(RelationEndpoints endpoints) throws SQLException {
+    String sql =
+        "SELECT selector FROM policy_tag_relation_meta"
+            + " WHERE policy_id = ? AND tag_id = ? AND deleted_at = 0";
+    try (SqlSession session =
+            SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession(true);
+        PreparedStatement statement = session.getConnection().prepareStatement(sql)) {
+      statement.setLong(1, endpoints.policy.id());
+      statement.setLong(2, endpoints.tag.id());
+      try (ResultSet rows = statement.executeQuery()) {
+        List<String> selectors = new ArrayList<>();
+        while (rows.next()) {
+          selectors.add(rows.getString(1));
+        }
+        return selectors;
+      }
+    }
+  }
+
+  private static RelationUpdate replacement(
+      RelationEndpoints endpoints, String currentSelector, String newSelector) {
+    return RelationUpdate.of(
+        SupportsRelationOperations.Type.POLICY_TAG_REL,
+        endpoints.tag.nameIdentifier(),
+        Entity.EntityType.TAG,
+        new RelationEdgeTarget[] {
+          RelationEdgeTarget.of(
+              endpoints.policy.nameIdentifier(), Entity.EntityType.POLICY, newSelector)
+        },
+        new RelationEdgeTarget[] {
+          RelationEdgeTarget.of(
+              endpoints.policy.nameIdentifier(), Entity.EntityType.POLICY, currentSelector)
+        });
   }
 
   /** Verifies selector constraints for direct storage callers and rolls back rejected updates. */
@@ -389,7 +524,9 @@ public class TestPolicyTagRelService extends TestJDBCBackend {
                     tag.nameIdentifier(),
                     Entity.EntityType.TAG,
                     new RelationEdgeTarget[] {riskTarget},
-                    new RelationEdgeTarget[] {financeTarget})));
+                    new RelationEdgeTarget[] {
+                      RelationEdgeTarget.of(policy.nameIdentifier(), Entity.EntityType.POLICY, null)
+                    })));
     List<RelationalEntity<?>> byPolicy =
         backend.batchListEntitiesByRelation(
             SupportsRelationOperations.Type.POLICY_TAG_REL,

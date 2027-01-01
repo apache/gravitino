@@ -383,6 +383,22 @@ as an unknown type. Existing `ALL_VALUES` and `TAG_VALUE` associations remain co
 
 The request fails with a conflict if the policy is already associated with the tag.
 
+### Replace a Selector
+
+To change which values match, replace the selector. The policy stays associated throughout, so
+there is no moment when a lookup misses it. Send the selector you last read as `currentSelector`;
+the request fails with a conflict if someone else changed it first.
+
+```shell
+curl -X PUT -H "Accept: application/vnd.gravitino.v1+json" \
+  -H "Content-Type: application/json" \
+  -d '{"currentSelector": {"type": "TAG_VALUE", "value": "finance"},
+       "selector": {"type": "TAG_VALUES", "values": ["finance", "risk"]}}' \
+  http://localhost:8090/api/metalakes/test/tags/data_domain/policies/retention_30d
+```
+
+The Java and Python clients do not support replacement yet; use the REST API.
+
 ### List Associations
 
 List associations from either side. By default the response contains names. Set `details=true`

@@ -35,10 +35,13 @@ import org.apache.gravitino.listener.api.event.AddPolicyForTagEvent;
 import org.apache.gravitino.listener.api.event.AddPolicyForTagPreEvent;
 import org.apache.gravitino.listener.api.event.RemovePolicyFromTagEvent;
 import org.apache.gravitino.listener.api.event.RemovePolicyFromTagPreEvent;
+import org.apache.gravitino.listener.api.event.ReplacePolicySelectorForTagEvent;
+import org.apache.gravitino.listener.api.event.ReplacePolicySelectorForTagPreEvent;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.policy.AllValuesSelector;
 import org.apache.gravitino.policy.PolicyDispatcher;
+import org.apache.gravitino.policy.TagValueSelector;
 import org.apache.gravitino.tag.TagDispatcher;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -84,7 +87,16 @@ public class TestPolicyTagDispatcherChain {
 
     dispatcher.addPolicyForTag(METALAKE, TAG, POLICY, AllValuesSelector.get());
     dispatcher.removePolicyFromTag(METALAKE, TAG, POLICY);
+    dispatcher.replacePolicySelector(
+        METALAKE, TAG, POLICY, AllValuesSelector.get(), TagValueSelector.of("finance"));
 
+    verify(delegate)
+        .replacePolicySelector(
+            METALAKE, TAG, POLICY, AllValuesSelector.get(), TagValueSelector.of("finance"));
+    Assertions.assertInstanceOf(
+        ReplacePolicySelectorForTagPreEvent.class, listener.getPreEvents().get(2));
+    Assertions.assertInstanceOf(
+        ReplacePolicySelectorForTagEvent.class, listener.getPostEvents().get(2));
     verify(delegate).addPolicyForTag(METALAKE, TAG, POLICY, AllValuesSelector.get());
     verify(delegate).removePolicyFromTag(METALAKE, TAG, POLICY);
     verify(delegate, never()).listPolicyAssociationsForTag(METALAKE, TAG);

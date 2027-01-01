@@ -64,6 +64,7 @@ import org.apache.gravitino.dto.policy.PolicyAssociationSelectorDTO;
 import org.apache.gravitino.dto.requests.PolicyCreateRequest;
 import org.apache.gravitino.dto.requests.PolicySetRequest;
 import org.apache.gravitino.dto.requests.PolicyTagAddRequest;
+import org.apache.gravitino.dto.requests.PolicyTagReplaceRequest;
 import org.apache.gravitino.dto.requests.PolicyUpdateRequest;
 import org.apache.gravitino.dto.requests.PolicyUpdatesRequest;
 import org.apache.gravitino.dto.requests.TagsAssociateRequest;
@@ -80,6 +81,7 @@ import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyContent;
 import org.apache.gravitino.policy.PolicyContents;
 import org.apache.gravitino.policy.PolicyManager;
+import org.apache.gravitino.policy.TagValueSelector;
 import org.apache.gravitino.server.authorization.GravitinoAuthorizerProvider;
 import org.apache.gravitino.server.authorization.jcasbin.JcasbinAuthorizer;
 import org.apache.gravitino.server.web.rest.MetadataObjectTagOperations;
@@ -623,6 +625,31 @@ public class TestPolicyAuthorizationH2 extends TestJDBCBackend {
       current.set(new UserPrincipal("creatorBoth"));
       assertEquals(200, intercept(bindMethod, bindInvocation).getStatus());
       assertTrue(bindingNames(policies, metalake, "policy").contains("fresh"));
+      Method replaceMethod =
+          TagOperations.class.getMethod(
+              "replacePolicySelector",
+              String.class,
+              String.class,
+              String.class,
+              PolicyTagReplaceRequest.class);
+      PolicyTagReplaceRequest replace =
+          new PolicyTagReplaceRequest(
+              PolicyAssociationSelectorDTO.fromSelector(AllValuesSelector.get()),
+              PolicyAssociationSelectorDTO.fromSelector(TagValueSelector.of("finance")));
+      MethodInvocation replaceInvocation =
+          invocation(
+              replaceMethod,
+              new Object[] {metalake, "fresh", "policy", replace},
+              i -> legacy.replacePolicySelector(metalake, "fresh", "policy", replace));
+      // "viewBinder" may bind but not unbind this policy, "association" the reverse.
+      for (String user : List.of("creator", "viewBinder", "association", "associationDenied")) {
+        current.set(new UserPrincipal(user));
+        assertEquals(403, intercept(replaceMethod, replaceInvocation).getStatus(), user);
+      }
+      current.set(new UserPrincipal("creatorBoth"));
+      assertEquals(200, intercept(replaceMethod, replaceInvocation).getStatus());
+      // The same request is now stale.
+      assertEquals(409, intercept(replaceMethod, replaceInvocation).getStatus());
       Method unbindMethod = removePolicyFromTagMethod();
       MethodInvocation unbindInvocation =
           invocation(

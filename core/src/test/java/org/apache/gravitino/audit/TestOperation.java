@@ -112,6 +112,8 @@ import org.apache.gravitino.listener.api.event.PurgePartitionFailureEvent;
 import org.apache.gravitino.listener.api.event.PurgeTableEvent;
 import org.apache.gravitino.listener.api.event.RemovePolicyFromTagEvent;
 import org.apache.gravitino.listener.api.event.RemovePolicyFromTagFailureEvent;
+import org.apache.gravitino.listener.api.event.ReplacePolicySelectorForTagEvent;
+import org.apache.gravitino.listener.api.event.ReplacePolicySelectorForTagFailureEvent;
 import org.apache.gravitino.listener.api.event.TestConnectionEvent;
 import org.apache.gravitino.listener.api.event.TestConnectionFailureEvent;
 import org.apache.gravitino.listener.api.event.semantic.AlterSemanticModelEvent;
@@ -757,6 +759,24 @@ public class TestOperation {
         new RemovePolicyFromTagFailureEvent(
             USER, "metalake", "tag", "policy", new Exception("remove failed"));
 
+    Event replaceEvent =
+        new ReplacePolicySelectorForTagEvent(
+            USER, "metalake", "tag", "policy", AllValuesSelector.get(), AllValuesSelector.get());
+    Event replaceFailureEvent =
+        new ReplacePolicySelectorForTagFailureEvent(
+            USER,
+            "metalake",
+            "tag",
+            "policy",
+            AllValuesSelector.get(),
+            AllValuesSelector.get(),
+            new Exception("replace failed"));
+    Assertions.assertEquals(
+        AuditLog.Operation.REPLACE_POLICY_SELECTOR_FOR_TAG,
+        AuditLog.Operation.fromEvent(replaceEvent));
+    Assertions.assertEquals(
+        AuditLog.Operation.REPLACE_POLICY_SELECTOR_FOR_TAG,
+        AuditLog.Operation.fromEvent(replaceFailureEvent));
     Assertions.assertEquals(
         AuditLog.Operation.ADD_POLICY_FOR_TAG, AuditLog.Operation.fromEvent(addEvent));
     Assertions.assertEquals(

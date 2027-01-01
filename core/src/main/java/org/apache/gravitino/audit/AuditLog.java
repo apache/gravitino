@@ -109,6 +109,8 @@ import org.apache.gravitino.listener.api.event.PurgeTableEvent;
 import org.apache.gravitino.listener.api.event.PurgeTableFailureEvent;
 import org.apache.gravitino.listener.api.event.RemovePolicyFromTagEvent;
 import org.apache.gravitino.listener.api.event.RemovePolicyFromTagFailureEvent;
+import org.apache.gravitino.listener.api.event.ReplacePolicySelectorForTagEvent;
+import org.apache.gravitino.listener.api.event.ReplacePolicySelectorForTagFailureEvent;
 import org.apache.gravitino.listener.api.event.TestConnectionEvent;
 import org.apache.gravitino.listener.api.event.TestConnectionFailureEvent;
 import org.apache.gravitino.listener.api.event.article.ArticleEvent;
@@ -446,6 +448,8 @@ public interface AuditLog {
     LIST_TAGS_INFO,
 
     ADD_POLICY_FOR_TAG,
+
+    REPLACE_POLICY_SELECTOR_FOR_TAG,
 
     REMOVE_POLICY_FROM_TAG,
 
@@ -838,6 +842,9 @@ public interface AuditLog {
       } else if (event instanceof AddPolicyForTagEvent
           || event instanceof AddPolicyForTagFailureEvent) {
         return ADD_POLICY_FOR_TAG;
+      } else if (event instanceof ReplacePolicySelectorForTagEvent
+          || event instanceof ReplacePolicySelectorForTagFailureEvent) {
+        return REPLACE_POLICY_SELECTOR_FOR_TAG;
       } else if (event instanceof RemovePolicyFromTagEvent
           || event instanceof RemovePolicyFromTagFailureEvent) {
         return REMOVE_POLICY_FROM_TAG;

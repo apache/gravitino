@@ -134,6 +134,16 @@ public class TagHookDispatcher implements TagDispatcher {
   }
 
   @Override
+  public void replacePolicySelector(
+      String metalake,
+      String tagName,
+      String policyName,
+      PolicyAssociationSelector currentSelector,
+      PolicyAssociationSelector newSelector) {
+    dispatcher.replacePolicySelector(metalake, tagName, policyName, currentSelector, newSelector);
+  }
+
+  @Override
   public void removePolicyFromTag(String metalake, String tagName, String policyName) {
     dispatcher.removePolicyFromTag(metalake, tagName, policyName);
   }

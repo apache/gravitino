@@ -16,7 +16,9 @@
  */
 package org.apache.gravitino.server.web.filter.authorization;
 
+import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.BIND_ACCESS_POLICY_AUTHORIZATION_EXPRESSION;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -34,6 +36,7 @@ import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.authorization.AuthorizationRequestContext;
 import org.apache.gravitino.dto.requests.PolicyTagAddRequest;
+import org.apache.gravitino.dto.requests.PolicyTagReplaceRequest;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.policy.Policy;
 import org.apache.gravitino.policy.PolicyDispatcher;
@@ -91,6 +94,49 @@ public class TestBindTagPolicyAuthorizationExecutor {
               IllegalStateException.class,
               () -> executor.execute(new AuthorizationRequestContext()));
         });
+  }
+
+  @Test
+  void testDeniedReplacementRecordsAccessPolicyExpression() throws Exception {
+    Method method =
+        TagOperations.class.getMethod(
+            "replacePolicySelector",
+            String.class,
+            String.class,
+            String.class,
+            PolicyTagReplaceRequest.class);
+    GravitinoEnv env = mock(GravitinoEnv.class);
+    PolicyDispatcher dispatcher = mock(PolicyDispatcher.class);
+    PolicyEntity policy = mock(PolicyEntity.class);
+    when(env.policyDispatcher()).thenReturn(dispatcher);
+    when(dispatcher.getPolicy("lake", "policy")).thenReturn(policy);
+    when(policy.policyType()).thenReturn(Policy.BuiltInType.ACCESS_CONTROL);
+    ReplaceTagPolicyAuthorizationExecutor executor =
+        new ReplaceTagPolicyAuthorizationExecutor(
+            "TAG::OWNER",
+            Map.of(
+                Entity.EntityType.METALAKE,
+                NameIdentifier.of("lake"),
+                Entity.EntityType.POLICY,
+                NameIdentifier.of("lake", "policy")),
+            Collections.emptyMap(),
+            Optional.empty(),
+            method.getParameters(),
+            new Object[] {"lake", "tag", "policy", mock(PolicyTagReplaceRequest.class)});
+    executor.authorizationDisabled = false;
+    AuthorizationExpressionEvaluator access = mock(AuthorizationExpressionEvaluator.class);
+    AuthorizationExpressionEvaluator governance = mock(AuthorizationExpressionEvaluator.class);
+    executor.accessPolicyEvaluator = access;
+    executor.authorizationExpressionEvaluator = governance;
+    when(governance.evaluate(anyMap(), anyMap(), any(), any())).thenReturn(true);
+    try (MockedStatic<GravitinoEnv> environments = mockStatic(GravitinoEnv.class)) {
+      environments.when(GravitinoEnv::getInstance).thenReturn(env);
+      AuthorizationRequestContext context = new AuthorizationRequestContext();
+      assertFalse(executor.execute(context));
+      assertEquals(
+          BIND_ACCESS_POLICY_AUTHORIZATION_EXPRESSION,
+          context.getOriginalAuthorizationExpression());
+    }
   }
 
   @Test

@@ -113,6 +113,9 @@ public class CompatibilityUtils {
           .put(OperationType.LIST_METADATA_OBJECTS_FOR_TAG, Operation.LIST_METADATA_OBJECTS_FOR_TAG)
           .put(OperationType.LIST_TAGS_INFO, Operation.LIST_TAGS_INFO)
           .put(OperationType.ADD_POLICY_FOR_TAG, Operation.ADD_POLICY_FOR_TAG)
+          .put(
+              OperationType.REPLACE_POLICY_SELECTOR_FOR_TAG,
+              Operation.REPLACE_POLICY_SELECTOR_FOR_TAG)
           .put(OperationType.REMOVE_POLICY_FROM_TAG, Operation.REMOVE_POLICY_FROM_TAG)
           .put(OperationType.DROP_FILESET, Operation.DROP_FILESET)
           .put(OperationType.ALTER_FILESET, Operation.ALTER_FILESET)

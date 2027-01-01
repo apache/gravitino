@@ -115,7 +115,9 @@ public class PolicyTagRelService {
    * Creates or removes policy-to-tag relations for one tag.
    *
    * <p>An add for an existing policy and tag pair conflicts regardless of its selector. Removing a
-   * missing pair is an idempotent no-op. The same pair cannot be added and removed in one update.
+   * missing pair is an idempotent no-op. The same pair cannot be added and removed in one update,
+   * except to replace its selector atomically: the removal target then carries the expected current
+   * selector, and the pair must exist with it.
    *
    * @param tagIdentifier The source tag identifier.
    * @param targetsToAdd Policy targets to create.
@@ -123,8 +125,10 @@ public class PolicyTagRelService {
    * @return All active policy targets for the tag after the update.
    * @throws IOException If selector audit information cannot be serialized.
    * @throws EntityAlreadyExistsException If a relation to add already exists.
+   * @throws NoSuchEntityException If a relation to replace does not exist.
+   * @throws OptimisticLockException If a relation to replace has another selector.
    * @throws IllegalArgumentException If a selector violates the tag's value constraint or the same
-   *     relation is both added and removed.
+   *     relation is both added and removed without the expected current selector.
    */
   public List<PolicyEntity> updateRelations(
       NameIdentifier tagIdentifier,
@@ -203,11 +207,18 @@ public class PolicyTagRelService {
       validateSelector(tagPO, allowedValueSet, target.relationValue().orElse(null));
     }
 
+    Set<String> policyNamesToAdd = policyNames(targetsToAdd);
     for (RelationEdgeTarget target : targetsToRemove) {
       long policyId = policyIds.get(target.nameIdentifier().name());
       PolicyTagRelPO existing =
           SessionUtils.getWithoutCommit(
               PolicyTagRelMapper.class, mapper -> mapper.getByPolicyIdAndTagId(policyId, tagId));
+      // Also removing a pair that is being added is a replacement, checked against its old
+      // selector.
+      if (policyNamesToAdd.contains(target.nameIdentifier().name())) {
+        checkSelector(
+            tagIdentifier, target.nameIdentifier(), existing, target.relationValue().orElseThrow());
+      }
       if (existing != null) {
         int deleted =
             SessionUtils.getWithoutCommit(
@@ -232,6 +243,22 @@ public class PolicyTagRelService {
     return listRelations(Collections.singletonList(tagIdentifier), Entity.EntityType.TAG).stream()
         .map(relation -> (PolicyEntity) relation.targetEntity())
         .collect(Collectors.toList());
+  }
+
+  private static void checkSelector(
+      NameIdentifier tagIdentifier,
+      NameIdentifier policyIdentifier,
+      @Nullable PolicyTagRelPO existing,
+      String expectedSelector) {
+    if (existing == null) {
+      throw new NoSuchEntityException(
+          "The policy-to-tag relation between tag %s and policy %s does not exist",
+          tagIdentifier, policyIdentifier);
+    }
+    if (!PolicyAssociationSelectorSerde.deserialize(existing.getSelector())
+        .equals(PolicyAssociationSelectorSerde.deserialize(expectedSelector))) {
+      throw relationConflict(tagIdentifier);
+    }
   }
 
   private static void validateSelector(
@@ -405,16 +432,20 @@ public class PolicyTagRelService {
 
   private static void validateNoOverlappingTargets(
       RelationEdgeTarget[] targetsToAdd, RelationEdgeTarget[] targetsToRemove) {
-    Set<String> policyNamesToAdd =
-        Arrays.stream(targetsToAdd)
-            .map(target -> target.nameIdentifier().name())
-            .collect(Collectors.toSet());
+    Set<String> policyNamesToAdd = policyNames(targetsToAdd);
     for (RelationEdgeTarget target : targetsToRemove) {
       Preconditions.checkArgument(
-          !policyNamesToAdd.contains(target.nameIdentifier().name()),
+          target.relationValue().isPresent()
+              || !policyNamesToAdd.contains(target.nameIdentifier().name()),
           "Policy-to-tag relation target %s cannot be both added and removed",
           target.nameIdentifier());
     }
+  }
+
+  private static Set<String> policyNames(RelationEdgeTarget[] targets) {
+    return Arrays.stream(targets)
+        .map(target -> target.nameIdentifier().name())
+        .collect(Collectors.toSet());
   }
 
   private static TagPO lockTag(NameIdentifier tagIdentifier) {
