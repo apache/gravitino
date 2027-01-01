@@ -23,7 +23,9 @@ import static org.apache.gravitino.dto.util.DTOConverters.fromDTO;
 import com.codahale.metrics.annotation.ResponseMetered;
 import com.codahale.metrics.annotation.Timed;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.Optional;
+import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.servlet.http.HttpServletRequest;
 import javax.ws.rs.DELETE;
@@ -41,6 +43,7 @@ import javax.ws.rs.core.Response;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.RelationalEntity;
 import org.apache.gravitino.dto.policy.PolicyAssociationSelectorDTO;
+import org.apache.gravitino.dto.policy.PolicyContentDTO;
 import org.apache.gravitino.dto.policy.PolicyDTO;
 import org.apache.gravitino.dto.requests.PolicyCreateRequest;
 import org.apache.gravitino.dto.requests.PolicySetRequest;
@@ -55,6 +58,7 @@ import org.apache.gravitino.dto.responses.TagForPolicyAssociationListResponse;
 import org.apache.gravitino.dto.tag.TagForPolicyAssociationDTO;
 import org.apache.gravitino.dto.util.DTOConverters;
 import org.apache.gravitino.json.PolicyAssociationSelectorSerde;
+import org.apache.gravitino.maintenance.policy.PolicyOptionMaskUtils;
 import org.apache.gravitino.meta.PolicyEntity;
 import org.apache.gravitino.meta.TagEntity;
 import org.apache.gravitino.metrics.MetricNames;
@@ -400,7 +404,7 @@ public class PolicyOperations {
             .withComment(policy.comment())
             .withPolicyType(policyType)
             .withEnabled(policy.enabled())
-            .withContent(DTOConverters.toDTO(policy.content()))
+            .withContent(maskPolicyContent(DTOConverters.toDTO(policy.content())))
             .withInherited(inherited)
             .withAudit(DTOConverters.toDTO(policy.auditInfo()));
 
@@ -413,5 +417,95 @@ public class PolicyOperations {
             .relationValue()
             .map(PolicyAssociationSelectorSerde::deserialize)
             .orElseGet(AllValuesSelector::get));
+  }
+
+  @Nullable
+  private static PolicyContentDTO maskPolicyContent(@Nullable PolicyContentDTO content) {
+    if (!(content instanceof PolicyContentDTO.ExecutionPeersDTO)) {
+      return content;
+    }
+    PolicyContentDTO.ExecutionPeersDTO peers = (PolicyContentDTO.ExecutionPeersDTO) content;
+    Map<String, String> jobOptions = PolicyOptionMaskUtils.maskOptionMap(peers.jobOptions());
+    Map<String, String> updaterOptions =
+        PolicyOptionMaskUtils.maskOptionMap(peers.updaterOptions());
+    if (jobOptions.equals(peers.jobOptions()) && updaterOptions.equals(peers.updaterOptions())) {
+      return content;
+    }
+    Map<String, String> maskedJobOptions = emptyToNull(jobOptions);
+    Map<String, String> maskedUpdaterOptions = emptyToNull(updaterOptions);
+    if (content instanceof PolicyContentDTO.IcebergCompactionContentDTO) {
+      PolicyContentDTO.IcebergCompactionContentDTO compaction =
+          (PolicyContentDTO.IcebergCompactionContentDTO) content;
+      return PolicyContentDTO.IcebergCompactionContentDTO.builder()
+          .withTargetFileSizeBytes(compaction.targetFileSizeBytes())
+          .withTolerance(compaction.tolerance())
+          .withMinDeleteFileNumber(compaction.minDeleteFileNumber())
+          .withDataFileMseWeight(compaction.dataFileMseWeight())
+          .withDeleteFileNumberWeight(compaction.deleteFileNumberWeight())
+          .withMaxPartitionNum(compaction.maxPartitionNum())
+          .withRewriteStrategy(compaction.rewriteStrategy())
+          .withSortOrder(compaction.sortOrder())
+          .withRewriteOptions(compaction.rewriteOptions())
+          .withTimeTrigger(compaction.timeTrigger())
+          .withTimeZone(compaction.timeZone())
+          .withCommitTrigger(compaction.commitTrigger())
+          .withMinIntervalMs(compaction.minIntervalMs())
+          .withJobOptions(maskedJobOptions)
+          .withUpdaterOptions(maskedUpdaterOptions)
+          .build();
+    }
+    if (content instanceof PolicyContentDTO.IcebergOrphanFileRemovalContentDTO) {
+      PolicyContentDTO.IcebergOrphanFileRemovalContentDTO orphan =
+          (PolicyContentDTO.IcebergOrphanFileRemovalContentDTO) content;
+      return PolicyContentDTO.IcebergOrphanFileRemovalContentDTO.builder()
+          .withOlderThanDays(orphan.olderThanDays())
+          .withLocation(orphan.location())
+          .withDryRun(orphan.dryRun())
+          .withPrefixListing(orphan.prefixListing())
+          .withTimeTrigger(orphan.timeTrigger())
+          .withTimeZone(orphan.timeZone())
+          .withCommitTrigger(orphan.commitTrigger())
+          .withMinIntervalMs(orphan.minIntervalMs())
+          .withJobOptions(maskedJobOptions)
+          .withUpdaterOptions(maskedUpdaterOptions)
+          .build();
+    }
+    if (content instanceof PolicyContentDTO.IcebergSnapshotExpirationContentDTO) {
+      PolicyContentDTO.IcebergSnapshotExpirationContentDTO expiration =
+          (PolicyContentDTO.IcebergSnapshotExpirationContentDTO) content;
+      return PolicyContentDTO.IcebergSnapshotExpirationContentDTO.builder()
+          .withOlderThanDays(expiration.olderThanDays())
+          .withRetainLast(expiration.retainLast())
+          .withStreamResults(expiration.streamResults())
+          .withTimeTrigger(expiration.timeTrigger())
+          .withTimeZone(expiration.timeZone())
+          .withCommitTrigger(expiration.commitTrigger())
+          .withMinIntervalMs(expiration.minIntervalMs())
+          .withJobOptions(maskedJobOptions)
+          .withUpdaterOptions(maskedUpdaterOptions)
+          .build();
+    }
+    if (content instanceof PolicyContentDTO.IcebergRewriteManifestsContentDTO) {
+      PolicyContentDTO.IcebergRewriteManifestsContentDTO rewrite =
+          (PolicyContentDTO.IcebergRewriteManifestsContentDTO) content;
+      return PolicyContentDTO.IcebergRewriteManifestsContentDTO.builder()
+          .withManifestCountThreshold(rewrite.manifestCountThreshold())
+          .withSpecId(rewrite.specId())
+          .withUseCaching(rewrite.useCaching())
+          .withTimeTrigger(rewrite.timeTrigger())
+          .withTimeZone(rewrite.timeZone())
+          .withCommitTrigger(rewrite.commitTrigger())
+          .withMinIntervalMs(rewrite.minIntervalMs())
+          .withJobOptions(maskedJobOptions)
+          .withUpdaterOptions(maskedUpdaterOptions)
+          .build();
+    }
+    throw new IllegalStateException(
+        "Unsupported executable policy content type: " + content.getClass().getName());
+  }
+
+  @Nullable
+  private static Map<String, String> emptyToNull(Map<String, String> options) {
+    return options == null || options.isEmpty() ? null : options;
   }
 }

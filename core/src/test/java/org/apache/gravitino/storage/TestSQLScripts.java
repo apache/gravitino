@@ -734,6 +734,7 @@ public class TestSQLScripts extends TestJDBCBackend {
     executeScript(scriptDir.resolve("schema-2.0.0" + suffix).toFile());
     executeStatements(
         List.of(
+            dropMaintenanceActionPolicyTypeIndexSql(),
             "ALTER TABLE table_maintenance_action DROP COLUMN policy_type",
             "ALTER TABLE table_snapshot_metrics DROP COLUMN policy_type",
             "INSERT INTO policy_meta (policy_id, policy_name, policy_type, metalake_id, audit_info,"
@@ -765,6 +766,13 @@ public class TestSQLScripts extends TestJDBCBackend {
         .filter(entry -> entry.getKey().equalsIgnoreCase(table))
         .flatMap(entry -> entry.getValue().stream())
         .anyMatch(name -> name.equalsIgnoreCase(column));
+  }
+
+  private String dropMaintenanceActionPolicyTypeIndexSql() {
+    if ("mysql".equalsIgnoreCase(backendType)) {
+      return "ALTER TABLE table_maintenance_action DROP INDEX uk_tma_table_type_finished";
+    }
+    return "DROP INDEX IF EXISTS uk_tma_table_type_finished";
   }
 
   private void assertMaintenancePolicyType(long policyId, String expected) throws SQLException {

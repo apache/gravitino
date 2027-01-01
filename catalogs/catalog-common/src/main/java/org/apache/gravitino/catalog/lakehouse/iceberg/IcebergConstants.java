@@ -54,6 +54,10 @@ public class IcebergConstants {
   public static final String ICEBERG_S3_ACCESS_KEY_ID = "s3.access-key-id";
   public static final String ICEBERG_S3_SECRET_ACCESS_KEY = "s3.secret-access-key";
   public static final String ICEBERG_S3_TOKEN = "s3.session-token";
+
+  /** Iceberg S3 session token expiry property (epoch millis). */
+  public static final String ICEBERG_S3_TOKEN_EXPIRES_AT_MS = "s3.session-token-expires-at-ms";
+
   public static final String ICEBERG_S3_PATH_STYLE_ACCESS = "s3.path-style-access";
   public static final String AWS_S3_REGION = "client.region";
 
@@ -61,9 +65,31 @@ public class IcebergConstants {
   public static final String ICEBERG_OSS_ACCESS_KEY_ID = "client.access-key-id";
   public static final String ICEBERG_OSS_ACCESS_KEY_SECRET = "client.access-key-secret";
 
+  /** Iceberg OSS session token property. */
+  public static final String ICEBERG_OSS_SECURITY_TOKEN = "client.security-token";
+
+  /** Iceberg OSS session token expiry property (epoch millis). */
+  public static final String ICEBERG_OSS_SECURITY_TOKEN_EXPIRES_AT_MS =
+      "client.security-token-expires-at-ms";
+
+  /** Iceberg REST credential-vending refresh endpoint. */
+  public static final String ICEBERG_CLIENT_REFRESH_CREDENTIALS_ENDPOINT =
+      "client.refresh-credentials-endpoint";
+
   public static final String ICEBERG_ADLS_STORAGE_ACCOUNT_NAME =
       "adls.auth.shared-key.account.name";
   public static final String ICEBERG_ADLS_STORAGE_ACCOUNT_KEY = "adls.auth.shared-key.account.key";
+
+  /** Iceberg ADLS SAS token property. */
+  public static final String ICEBERG_ADLS_SAS_TOKEN = "adls.sas-token";
+
+  /** Prefix for per-account ADLS SAS token expiry properties. */
+  public static final String ICEBERG_ADLS_SAS_TOKEN_EXPIRES_AT_MS_PREFIX =
+      "adls.sas-token-expires-at-ms.";
+
+  /** Iceberg ADLS credential-vending refresh endpoint. */
+  public static final String ICEBERG_ADLS_REFRESH_CREDENTIALS_ENDPOINT =
+      "adls.refresh-credentials-endpoint";
 
   /** Iceberg property that specifies the ADLS token credential provider implementation. */
   public static final String ICEBERG_ADLS_TOKEN_CREDENTIAL_PROVIDER =
@@ -90,6 +116,10 @@ public class IcebergConstants {
    */
   public static final String ICEBERG_GCS_OAUTH2_REFRESH_CREDENTIALS_ENABLED =
       "gcs.oauth2.refresh-credentials-enabled";
+
+  /** Iceberg GCSFileIO OAuth2 credential refresh endpoint. */
+  public static final String ICEBERG_GCS_OAUTH2_REFRESH_CREDENTIALS_ENDPOINT =
+      "gcs.oauth2.refresh-credentials-endpoint";
 
   // Iceberg Table properties constants
 
@@ -196,6 +226,24 @@ public class IcebergConstants {
 
   /** Iceberg REST client property for the OAuth2 scope. */
   public static final String ICEBERG_REST_SCOPE = "scope";
+
+  /** Iceberg REST client property selecting the REST authentication type. */
+  public static final String ICEBERG_REST_AUTH_TYPE = "rest.auth.type";
+
+  /** Iceberg REST client property for HTTP basic authentication user name. */
+  public static final String ICEBERG_REST_AUTH_BASIC_USERNAME = "rest.auth.basic.username";
+
+  /** Iceberg REST client property for HTTP basic authentication password. */
+  public static final String ICEBERG_REST_AUTH_BASIC_PASSWORD = "rest.auth.basic.password";
+
+  /** Iceberg REST client property for a namespaced OAuth2 bearer token. */
+  public static final String ICEBERG_REST_AUTH_OAUTH2_TOKEN = "rest.auth.oauth2.token";
+
+  /** Iceberg REST client property for a namespaced OAuth2 client credential. */
+  public static final String ICEBERG_REST_AUTH_OAUTH2_CREDENTIAL = "rest.auth.oauth2.credential";
+
+  /** Iceberg REST client property for a namespaced OAuth2 token endpoint. */
+  public static final String ICEBERG_REST_AUTH_OAUTH2_SERVER_URI = "rest.auth.oauth2.server-uri";
 
   /** Gravitino config key for REST catalog backend HTTP connection timeout. */
   public static final String REST_CATALOG_BACKEND_CLIENT_CONNECTION_TIMEOUT_MS =

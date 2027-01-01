@@ -68,7 +68,9 @@ import org.apache.gravitino.connector.capability.Capability;
 import org.apache.gravitino.connector.capability.CapabilityResult;
 import org.apache.gravitino.dto.requests.TagValuesAssociateRequest;
 import org.apache.gravitino.dto.requests.TagsAssociateRequest;
+import org.apache.gravitino.dto.responses.ErrorResponse;
 import org.apache.gravitino.dto.responses.TagResponse;
+import org.apache.gravitino.exceptions.NoSuchTagException;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.meta.ColumnEntity;
 import org.apache.gravitino.meta.GroupEntity;
@@ -904,6 +906,21 @@ public class TestTagAssignmentAuthorizationH2 extends TestJDBCBackend {
                   metalake,
                   new TagsAssociateRequest(new String[0], new String[] {"label"}))
               .getStatus());
+      // An owner passes authorization for a missing tag, so the assignment itself reports it.
+      for (String route : List.of("associateTagsForObject", "associateTagValuesForObject")) {
+        Object labelAndMissing =
+            route.equals("associateTagValuesForObject")
+                ? new TagValuesAssociateRequest(
+                    new TagValue[] {TagValue.noValue("label"), TagValue.noValue("missing")},
+                    new TagValue[0])
+                : new TagsAssociateRequest(new String[] {"label", "missing"}, new String[0]);
+        Response response = invokeRealTagRoute(operations, route, metalake, labelAndMissing);
+        assertEquals(404, response.getStatus());
+        ErrorResponse error = (ErrorResponse) response.getEntity();
+        assertEquals(NoSuchTagException.class.getSimpleName(), error.getType());
+        assertTrue(error.getMessage().contains("[missing]"));
+        assertEquals(0, tags.listMetadataObjectsForTag(metalake, "label").length);
+      }
       assertEquals(
           200,
           invokeRealTagRoute(

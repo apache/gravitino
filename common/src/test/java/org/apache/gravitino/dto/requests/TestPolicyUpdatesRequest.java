@@ -104,6 +104,24 @@ public class TestPolicyUpdatesRequest {
         request.policyChange().toString());
   }
 
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "{\"customRules\":{},\"supportedObjectTypes\":[\"TABLE\",null]}",
+        "{\"customRules\":{},\"supportedObjectTypes\":[null]}"
+      })
+  public void testUpdatePolicyContentRejectsNullSupportedObjectTypes(String content)
+      throws JsonProcessingException {
+    String json =
+        "{\"@type\":\"updateContent\",\"policyType\":\"custom\",\"newContent\":" + content + "}";
+    PolicyUpdateRequest.UpdatePolicyContentRequest request =
+        JsonUtils.objectMapper()
+            .readValue(json, PolicyUpdateRequest.UpdatePolicyContentRequest.class);
+    IllegalArgumentException exception =
+        Assertions.assertThrows(IllegalArgumentException.class, request::validate);
+    Assertions.assertEquals("supportedObjectTypes cannot contain null", exception.getMessage());
+  }
+
   @Test
   public void testUpdatePolicyContentDeserializeRejectsUnknownPolicyType()
       throws JsonProcessingException {

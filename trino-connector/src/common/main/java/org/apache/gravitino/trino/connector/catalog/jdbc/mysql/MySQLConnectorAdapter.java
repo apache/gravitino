@@ -22,6 +22,7 @@ import io.trino.spi.session.PropertyMetadata;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.apache.gravitino.catalog.property.PropertyConverter;
 import org.apache.gravitino.credential.Credential;
 import org.apache.gravitino.trino.connector.catalog.CatalogConnectorAdapter;
@@ -34,6 +35,10 @@ import org.apache.gravitino.trino.connector.metadata.GravitinoCatalog;
 public class MySQLConnectorAdapter implements CatalogConnectorAdapter {
 
   private static final String CONNECTOR_MYSQL = "mysql";
+  // Match the raw Connector/J prefix and database path, leaving query parameters and fragments
+  // intact.
+  private static final Pattern DATABASE_PATH =
+      Pattern.compile("^(jdbc:[^/?#]+(?://[^/?#]*)?/)(?!\\s*/)[^?#]+", Pattern.CASE_INSENSITIVE);
   private final PropertyConverter catalogConverter;
   private final HasPropertyMeta propertyMetadata;
 
@@ -51,7 +56,12 @@ public class MySQLConnectorAdapter implements CatalogConnectorAdapter {
       GravitinoCatalog catalog, Credential[] credentials) throws Exception {
     Map<String, String> gravitinoProps = new HashMap<>(catalog.getProperties());
     JDBCCatalogPropertyConverter.applyJdbcCredential(credentials, gravitinoProps);
-    return catalogConverter.gravitinoToEngineProperties(gravitinoProps);
+    Map<String, String> config = catalogConverter.gravitinoToEngineProperties(gravitinoProps);
+    // Trino selects MySQL databases as schemas and rejects a default database in connection-url.
+    config.computeIfPresent(
+        JDBCCatalogPropertyConverter.JDBC_CONNECTION_URL_KEY,
+        (key, url) -> DATABASE_PATH.matcher(url).replaceFirst("$1"));
+    return config;
   }
 
   @Override

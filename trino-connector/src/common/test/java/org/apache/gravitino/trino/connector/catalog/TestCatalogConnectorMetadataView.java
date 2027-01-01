@@ -30,6 +30,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import io.trino.spi.TrinoException;
@@ -74,6 +75,41 @@ public class TestCatalogConnectorMetadataView {
   public void testSupportsViewsWhenCatalogDoesNotSupport() {
     CatalogConnectorMetadata metadata = createMetadataWithoutViewCatalog();
     assertFalse(metadata.supportsViews());
+  }
+
+  @Test
+  public void testProviderWithoutViewsSendsNoViewRequest() {
+    for (String provider : List.of("jdbc-mysql", "jdbc-postgresql", "glue")) {
+      // The client returns a view catalog even though the server has no views for these providers.
+      ViewCatalog viewCatalog = mock(ViewCatalog.class);
+      CatalogConnectorMetadata metadata = createMetadataWithViewCatalog(viewCatalog, provider);
+
+      assertFalse(metadata.supportsViews());
+      assertTrue(metadata.getViewIfPresent("db", "t1").isEmpty());
+      assertFalse(metadata.viewExists("db", "t1"));
+      assertTrue(metadata.listViews("db").isEmpty());
+      TrinoException e =
+          assertThrows(
+              TrinoException.class,
+              () -> metadata.createView(createGravitinoView("db", "v1", "SELECT 1"), false));
+      assertEquals(
+          GravitinoErrorCode.GRAVITINO_UNSUPPORTED_OPERATION.toErrorCode(), e.getErrorCode());
+      verifyNoInteractions(viewCatalog);
+    }
+  }
+
+  @Test
+  public void testProviderWithViewsLoadsView() {
+    for (String provider : List.of("hive", "lakehouse-iceberg")) {
+      ViewCatalog viewCatalog = mock(ViewCatalog.class);
+      View view = createView(Dialects.TRINO, "SELECT 1");
+      when(viewCatalog.loadView(any())).thenReturn(view);
+      CatalogConnectorMetadata metadata = createMetadataWithViewCatalog(viewCatalog, provider);
+
+      assertTrue(metadata.supportsViews());
+      assertTrue(metadata.getViewIfPresent("db", "v1").isPresent());
+      verify(viewCatalog).loadView(NameIdentifier.of("db", "v1"));
+    }
   }
 
   @Test
@@ -563,12 +599,18 @@ public class TestCatalogConnectorMetadataView {
   }
 
   private CatalogConnectorMetadata createMetadataWithViewCatalog(ViewCatalog viewCatalog) {
+    return createMetadataWithViewCatalog(viewCatalog, null);
+  }
+
+  private CatalogConnectorMetadata createMetadataWithViewCatalog(
+      ViewCatalog viewCatalog, String provider) {
     GravitinoMetalake metalake = mock(GravitinoMetalake.class);
     Catalog catalog = mock(Catalog.class);
     when(catalog.name()).thenReturn("test_catalog");
     when(metalake.loadCatalog(anyString())).thenReturn(catalog);
     when(catalog.asSchemas()).thenReturn(mock(SupportsSchemas.class));
     when(catalog.asTableCatalog()).thenReturn(mock(TableCatalog.class));
+    when(catalog.provider()).thenReturn(provider);
     when(catalog.asViewCatalog()).thenReturn(viewCatalog);
     return new CatalogConnectorMetadata(
         metalake, NameIdentifier.of("metalake", "test_catalog"), mock(GravitinoConfig.class));

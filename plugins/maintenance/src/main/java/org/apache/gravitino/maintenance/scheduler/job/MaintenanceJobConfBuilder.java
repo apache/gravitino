@@ -23,22 +23,22 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.base.Preconditions;
-import com.google.common.collect.ImmutableSet;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeMap;
 import javax.annotation.Nullable;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
 import org.apache.gravitino.maintenance.optimizer.common.util.IcebergSparkConfigUtils;
 import org.apache.gravitino.maintenance.policy.MaintenanceAuthConfigs;
 import org.apache.gravitino.meta.PolicyEntity;
+import org.apache.gravitino.policy.AbstractExecutablePolicyContent;
 import org.apache.gravitino.policy.ExecutablePolicyContent;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.IcebergOrphanFileRemovalContent;
@@ -51,39 +51,29 @@ import org.apache.gravitino.policy.PolicyExecutionSpec;
  * Builds job configuration for TMS Iceberg maintenance cron-job and commit-job rows: per-task
  * procedure {@code parameters} plus shared {@code updater_options} / {@code spark_conf}.
  *
- * <p>Policy {@code jobOptions} (including overlay from {@code gravitino.maintenance.ircAuth.*})
- * keep short IRC keys such as {@code rest.auth.type}; those are expanded to {@code
- * spark.sql.catalog.<catalog>.*} only when writing {@code spark_conf}. Dot-form Spark resource keys
- * ({@code spark.executor.memory}) land in {@code spark_conf} (never as catalog properties).
+ * <p>Policy {@code jobOptions} carries Spark native configuration and Iceberg catalog / REST
+ * connection settings. Keys such as {@code rest.auth.type} (including overlay from {@code
+ * gravitino.maintenance.ircAuth.*}) are expanded to {@code spark.sql.catalog.<catalog>.*} only when
+ * writing {@code spark_conf}. Keys that start with {@code spark.} stay unchanged, except {@code
+ * spark.sql.catalog.<catalog>.*}: only keys whose {@code <catalog>} equals the current task {@code
+ * catalog_name} are written to {@code spark_conf}. Explicit matching keys override expanded short
+ * names. Procedure parameters come from typed policy content.
  *
  * <p>{@link #build} stores cluster {@code gravitinoAuth} / {@code ircAuth} as conf <em>keys</em>
  * (not secret values). Call {@link #resolveForSubmit} immediately before {@code runJob} to expand
  * those keys from the live {@code gravitino.conf}. Call {@link #applyActionIdsFromClaims} to stamp
  * soft-slot {@code action_id} onto {@code tasks[]} right before submit.
  *
- * <p>Spark catalog {@code type}, {@code uri}, and {@code warehouse} are required. TMS does not
- * derive them from Gravitino catalog metadata. Missing values fail closed when a cron-job or
- * commit-job spec is built, and again after conf-key resolution at submit.
+ * <p>Spark catalog {@code type} and {@code uri} are required. For {@code type=rest}, {@code
+ * warehouse} defaults to the current catalog name unless {@code jobOptions} sets {@code
+ * spark.sql.catalog.<catalog>.warehouse}. Short names {@code warehouse} and {@code
+ * warehouse_location} are overridden by that default. Missing {@code type} or {@code uri} fail
+ * closed when a cron-job or commit-job spec is built, and again after conf-key resolution at
+ * submit.
  */
 public final class MaintenanceJobConfBuilder {
 
   private static final String SPARK_SQL_CATALOG_PREFIX = "spark.sql.catalog.";
-
-  /** Procedure / CALL flags for {@code Task.parameters} (later {@code tasks[].params}). */
-  private static final Set<String> PROCEDURE_PARAMETER_KEYS =
-      ImmutableSet.of(
-          "strategy",
-          "sort_order",
-          "where_clause",
-          "options",
-          "use_caching",
-          "spec_id",
-          "older_than",
-          "retain_last",
-          "stream_results",
-          "location",
-          "dry_run",
-          "prefix_listing");
 
   private final Config gravitinoConfig;
 
@@ -114,38 +104,45 @@ public final class MaintenanceJobConfBuilder {
             MaintenanceAuthConfigs.overlayUpdaterOptions(
                 spec.updaterOptions(),
                 MaintenanceAuthConfigs.loadGravitinoAuthAsConfigKeys(gravitinoConfig)));
+    AbstractExecutablePolicyContent.validateOptionBags(jobOptions, updaterOptions);
 
     Map<String, String> parameters = new LinkedHashMap<>();
     Map<String, String> sparkConf = new LinkedHashMap<>();
-
-    String existingSparkConfJson = jobOptions.get("spark_conf");
-    if (existingSparkConfJson != null && !existingSparkConfJson.trim().isEmpty()) {
-      sparkConf.putAll(
-          IcebergSparkConfigUtils.parseFlatJsonMap(existingSparkConfJson, "spark_conf"));
-    }
+    String catalogPrefix = SPARK_SQL_CATALOG_PREFIX + catalogName;
+    String catalogWarehouseKey = catalogPrefix + ".warehouse";
 
     for (Map.Entry<String, String> entry : jobOptions.entrySet()) {
       String key = entry.getKey();
       String value = entry.getValue();
-      if (key == null
-          || value == null
-          || "spark_conf".equals(key)
-          || "updater_options".equals(key)) {
+      if (key == null || value == null || "updater_options".equals(key)) {
         continue;
       }
-      if (IcebergSnapshotExpirationContent.OLDER_THAN_DAYS_KEY.equals(key)) {
-        long days = parsePositiveDays(value, IcebergSnapshotExpirationContent.OLDER_THAN_DAYS_KEY);
-        IcebergSnapshotExpirationContent.validateOlderThanDays(days);
-        parameters.put("older_than", Long.toString(days));
-        continue;
-      }
-      routeJobOption(parameters, sparkConf, catalogName, key, value);
+      routeJobOption(sparkConf, catalogName, key, value);
     }
-    // Same priority as update-stats: flat jobOptions win over nested spark_conf.
     IcebergSparkConfigUtils.overlayFlatResourceAndCatalogKeys(sparkConf, jobOptions, catalogName);
+    for (Map.Entry<String, String> entry : jobOptions.entrySet()) {
+      String key = entry.getKey();
+      String value = entry.getValue();
+      if (key != null
+          && value != null
+          && (key.equals(catalogPrefix) || key.startsWith(catalogPrefix + "."))) {
+        sparkConf.put(key, value);
+      }
+    }
+    if (isRestCatalogType(sparkConf.get(catalogPrefix + ".type"))
+        && StringUtils.isBlank(jobOptions.get(catalogWarehouseKey))) {
+      sparkConf.put(catalogWarehouseKey, catalogName);
+    }
 
     putTypedProcedureParams(parameters, content);
     ensureIcebergCatalogImpl(sparkConf, catalogName);
+    sparkConf
+        .keySet()
+        .removeIf(
+            key ->
+                key.startsWith(SPARK_SQL_CATALOG_PREFIX)
+                    && !key.equals(catalogPrefix)
+                    && !key.startsWith(catalogPrefix + "."));
     requireIcebergCatalogSettings(sparkConf, catalogName);
 
     if (MaintenanceJobTemplates.isIcebergMaintenance(policy.policyType()) && content != null) {
@@ -178,9 +175,10 @@ public final class MaintenanceJobConfBuilder {
    * Require Spark catalog {@code type}/{@code uri}/{@code warehouse} for the catalog named in
    * {@code tasks[0].params}.
    */
-  private static void requireIcebergCatalogSettings(Map<String, String> jobConf) {
+  private void requireIcebergCatalogSettings(Map<String, String> jobConf) {
     Map<String, String> sparkConf =
-        IcebergSparkConfigUtils.parseFlatJsonMap(jobConf.get("spark_conf"), "spark_conf");
+        new LinkedHashMap<>(
+            IcebergSparkConfigUtils.parseFlatJsonMap(jobConf.get("spark_conf"), "spark_conf"));
     String tasksJson = jobConf.get(MaintenanceJobTemplates.TASKS_KEY);
     Preconditions.checkArgument(
         tasksJson != null && !tasksJson.isBlank(),
@@ -198,7 +196,14 @@ public final class MaintenanceJobConfBuilder {
       Preconditions.checkArgument(
           catalogNode != null && catalogNode.isTextual() && !catalogNode.asText().isBlank(),
           "tasks[0].params.catalog_name is required");
-      requireIcebergCatalogSettings(sparkConf, catalogNode.asText());
+      String catalogName = catalogNode.asText();
+      String catalogPrefix = SPARK_SQL_CATALOG_PREFIX + catalogName;
+      if (isRestCatalogType(sparkConf.get(catalogPrefix + ".type"))
+          && StringUtils.isBlank(sparkConf.get(catalogPrefix + ".warehouse"))) {
+        sparkConf.put(catalogPrefix + ".warehouse", catalogName);
+        jobConf.put("spark_conf", writeJson(new TreeMap<>(sparkConf), "spark_conf"));
+      }
+      requireIcebergCatalogSettings(sparkConf, catalogName);
     } catch (IOException e) {
       throw new IllegalArgumentException(
           "Failed to read catalog_name from " + MaintenanceJobTemplates.TASKS_KEY, e);
@@ -206,8 +211,9 @@ public final class MaintenanceJobConfBuilder {
   }
 
   /**
-   * Fail closed when Spark cannot open the Iceberg catalog. Catalog metadata does not supply {@code
-   * type}, REST {@code uri}, or client {@code warehouse}.
+   * Fail closed when Spark cannot open the Iceberg catalog. {@code type} and REST {@code uri} must
+   * be configured. REST {@code warehouse} is filled with the catalog name when no explicit long
+   * name is present.
    */
   private static void requireIcebergCatalogSettings(
       Map<String, String> sparkConf, String catalogName) {
@@ -225,9 +231,10 @@ public final class MaintenanceJobConfBuilder {
     if (!missing.isEmpty()) {
       throw new IllegalArgumentException(
           String.join(", ", missing)
-              + " required for Spark submit; set policy jobOptions type/uri/warehouse"
-              + " (or catalog_type/catalog_uri/warehouse_location) or"
-              + " gravitino.maintenance.ircAuth.type / uri / warehouse");
+              + " required for Spark submit; set policy jobOptions type/uri"
+              + " (or catalog_type/catalog_uri) or gravitino.maintenance.ircAuth.type / uri."
+              + " REST warehouse defaults to the catalog name unless"
+              + " spark.sql.catalog.<catalog>.warehouse is set");
     }
   }
 
@@ -355,28 +362,35 @@ public final class MaintenanceJobConfBuilder {
   }
 
   /**
-   * Routes jobOptions like main: procedure → parameters; other keys → {@code spark_conf}. Resource
-   * / catalog placeholders are applied by {@link
+   * Routes Spark native and Iceberg catalog / REST keys from {@code jobOptions} into {@code
+   * spark_conf}. Resource / catalog placeholders are applied by {@link
    * IcebergSparkConfigUtils#overlayFlatResourceAndCatalogKeys}.
    */
   private static void routeJobOption(
-      Map<String, String> parameters,
-      Map<String, String> sparkConf,
-      String catalogName,
-      String key,
-      String value) {
-    if (PROCEDURE_PARAMETER_KEYS.contains(key)) {
-      parameters.put(key, value);
-      return;
-    }
+      Map<String, String> sparkConf, String catalogName, String key, String value) {
     if (IcebergSparkConfigUtils.isFlatResourceOrCatalogKey(key)) {
       return;
     }
-    if (key.startsWith("spark.") || key.startsWith(SPARK_SQL_CATALOG_PREFIX)) {
+    if (key.startsWith(SPARK_SQL_CATALOG_PREFIX)) {
+      String catalogPrefix = SPARK_SQL_CATALOG_PREFIX + catalogName;
+      if (key.equals(catalogPrefix) || key.startsWith(catalogPrefix + ".")) {
+        sparkConf.put(key, value);
+      }
+      return;
+    }
+    if (key.startsWith("spark.")) {
       sparkConf.put(key, value);
       return;
     }
     sparkConf.put(SPARK_SQL_CATALOG_PREFIX + catalogName + "." + key, value);
+  }
+
+  private boolean isRestCatalogType(@Nullable String typeValue) {
+    String resolved = typeValue;
+    if (typeValue != null && typeValue.startsWith("gravitino.maintenance.")) {
+      resolved = gravitinoConfig.getRawString(typeValue);
+    }
+    return resolved != null && "rest".equalsIgnoreCase(resolved.trim());
   }
 
   private Map<String, String> ensureUpdaterCallbackOptions(
@@ -399,60 +413,62 @@ public final class MaintenanceJobConfBuilder {
       Map<String, String> parameters, @Nullable PolicyContent content) {
     if (content instanceof IcebergDataCompactionContent) {
       IcebergDataCompactionContent compaction = (IcebergDataCompactionContent) content;
-      parameters.put("strategy", compaction.rewriteStrategy());
-      if (compaction.sortOrder() != null && !compaction.sortOrder().isEmpty()) {
-        parameters.put("sort_order", compaction.sortOrder());
+      parameters.put(
+          IcebergDataCompactionContent.STRATEGY_PROCEDURE_KEY, compaction.rewriteStrategy());
+      if (StringUtils.isNotBlank(compaction.sortOrder())) {
+        parameters.put(
+            IcebergDataCompactionContent.SORT_ORDER_PROCEDURE_KEY, compaction.sortOrder());
       }
       if (!compaction.rewriteOptions().isEmpty()) {
-        parameters.put("options", writeJson(new TreeMap<>(compaction.rewriteOptions()), "options"));
+        parameters.put(
+            IcebergDataCompactionContent.OPTIONS_PROCEDURE_KEY,
+            writeJson(
+                new TreeMap<>(compaction.rewriteOptions()),
+                IcebergDataCompactionContent.OPTIONS_PROCEDURE_KEY));
       }
       return;
     }
     if (content instanceof IcebergRewriteManifestsContent) {
       IcebergRewriteManifestsContent rewrite = (IcebergRewriteManifestsContent) content;
       if (rewrite.specId() != null) {
-        parameters.put("spec_id", Integer.toString(rewrite.specId()));
+        parameters.put(IcebergRewriteManifestsContent.SPEC_ID, Integer.toString(rewrite.specId()));
       }
       if (rewrite.useCaching() != null) {
-        parameters.put("use_caching", Boolean.toString(rewrite.useCaching()));
+        parameters.put(
+            IcebergRewriteManifestsContent.USE_CACHING, Boolean.toString(rewrite.useCaching()));
       }
       return;
     }
     if (content instanceof IcebergOrphanFileRemovalContent) {
       IcebergOrphanFileRemovalContent orphan = (IcebergOrphanFileRemovalContent) content;
       IcebergOrphanFileRemovalContent.validateOlderThanDays(orphan.olderThanDays());
-      parameters.put("older_than", Long.toString(orphan.olderThanDays()));
-      parameters.put("dry_run", Boolean.toString(orphan.dryRun()));
-      if (orphan.location() != null) {
-        parameters.put("location", orphan.location());
+      parameters.put(
+          IcebergOrphanFileRemovalContent.OLDER_THAN_PROCEDURE_KEY,
+          Long.toString(orphan.olderThanDays()));
+      parameters.put(
+          IcebergOrphanFileRemovalContent.DRY_RUN_PROCEDURE_KEY, Boolean.toString(orphan.dryRun()));
+      if (StringUtils.isNotBlank(orphan.location())) {
+        parameters.put(IcebergOrphanFileRemovalContent.LOCATION_KEY, orphan.location());
       }
       if (orphan.prefixListing() != null) {
-        parameters.put("prefix_listing", Boolean.toString(orphan.prefixListing()));
+        parameters.put(
+            IcebergOrphanFileRemovalContent.PREFIX_LISTING_PROCEDURE_KEY,
+            Boolean.toString(orphan.prefixListing()));
       }
       return;
     }
     if (content instanceof IcebergSnapshotExpirationContent) {
       IcebergSnapshotExpirationContent expire = (IcebergSnapshotExpirationContent) content;
       IcebergSnapshotExpirationContent.validateOlderThanDays(expire.olderThanDays());
-      if (expire.olderThanDays() == IcebergSnapshotExpirationContent.DEFAULT_OLDER_THAN_DAYS) {
-        parameters.putIfAbsent("older_than", "");
-      } else {
-        parameters.putIfAbsent("older_than", Long.toString(expire.olderThanDays()));
-      }
-      if (expire.retainLast() == IcebergSnapshotExpirationContent.DEFAULT_RETAIN_LAST) {
-        parameters.putIfAbsent("retain_last", "");
-      } else {
-        parameters.putIfAbsent("retain_last", Long.toString(expire.retainLast()));
-      }
-      parameters.putIfAbsent("stream_results", Boolean.toString(expire.streamResults()));
-    }
-  }
-
-  private static long parsePositiveDays(String value, String field) {
-    try {
-      return Long.parseLong(value.trim());
-    } catch (NumberFormatException e) {
-      throw new IllegalArgumentException(field + " must be an integer", e);
+      parameters.put(
+          IcebergSnapshotExpirationContent.OLDER_THAN_PROCEDURE_KEY,
+          Long.toString(expire.olderThanDays()));
+      parameters.put(
+          IcebergSnapshotExpirationContent.RETAIN_LAST_PROCEDURE_KEY,
+          Long.toString(expire.retainLast()));
+      parameters.put(
+          IcebergSnapshotExpirationContent.STREAM_RESULTS_PROCEDURE_KEY,
+          Boolean.toString(expire.streamResults()));
     }
   }
 
