@@ -28,6 +28,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
 import javax.annotation.Nullable;
 import org.apache.gravitino.job.JobTemplateProvider;
 import org.apache.gravitino.job.SparkJobTemplate;
@@ -169,13 +170,7 @@ public class IcebergExpireSnapshotsJob implements BuiltInJob, IcebergMaintenance
       List<Row> results =
           execute(spark, catalogName, tableIdentifier, olderThan, retainLast, streamResults);
       if (!results.isEmpty()) {
-        Row result = results.get(0);
-        System.out.printf(
-            "Expire Snapshots Results:%n"
-                + "  Deleted data files: %d%n"
-                + "  Deleted manifest files: %d%n"
-                + "  Deleted manifest lists: %d%n",
-            result.getLong(0), result.getLong(1), result.getLong(2));
+        System.out.printf("Expire Snapshots Results: %s%n", formatResult(results.get(0)));
       }
 
       System.out.println("Expire snapshots job completed successfully");
@@ -252,11 +247,7 @@ public class IcebergExpireSnapshotsJob implements BuiltInJob, IcebergMaintenance
             parseStreamResults(
                 IcebergJobUtils.nullIfUnresolvedPlaceholder(argsByName.get("stream-results"))));
     if (!results.isEmpty()) {
-      LOG.info(
-          "Expire snapshots deleted data/manifest/manifest-list files: {}/{}/{}",
-          results.get(0).getLong(0),
-          results.get(0).getLong(1),
-          results.get(0).getLong(2));
+      LOG.info("Expire snapshots results: {}", formatResult(results.get(0)));
     }
     PreExpireData after = collectTableData(spark, catalogName, tableIdentifier);
     PreExpireData beforeData = preExpireData == null ? after : preExpireData;
@@ -310,6 +301,23 @@ public class IcebergExpireSnapshotsJob implements BuiltInJob, IcebergMaintenance
 
     sql.append(")");
     return sql.toString();
+  }
+
+  /**
+   * Formats an {@code expire_snapshots} result row as {@code column=value} pairs. The names come
+   * from the row schema, so each count keeps the label Iceberg gave it.
+   *
+   * @param result procedure result row with a schema
+   * @return every column of the row, in the order the procedure returned them
+   */
+  @VisibleForTesting
+  static String formatResult(Row result) {
+    String[] columns = result.schema().fieldNames();
+    StringJoiner joiner = new StringJoiner(", ");
+    for (int i = 0; i < columns.length; i++) {
+      joiner.add(columns[i] + "=" + result.get(i));
+    }
+    return joiner.toString();
   }
 
   /**
