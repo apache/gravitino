@@ -347,7 +347,10 @@ public class TestPolicyOperations extends BaseOperationsTest {
   public void testLegacyPolicyContentPreservedOnReadListAndRename() {
     PolicyContent legacyCompactionContent =
         PolicyContents.icebergDataCompaction(
-            1000L, 1L, ImmutableMap.of("delete-ratio-threshold", "0"));
+            1000L,
+            IcebergDataCompactionContent.DEFAULT_TOLERANCE,
+            1L,
+            ImmutableMap.of("delete-ratio-threshold", "0"));
     PolicyContent legacyExpirationContent =
         PolicyContents.icebergSnapshotExpiration(1L, 3000000000L, false);
     PolicyContent validContent = PolicyContents.icebergDataCompaction();
