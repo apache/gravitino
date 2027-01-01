@@ -32,8 +32,10 @@ import org.apache.gravitino.exceptions.RESTException;
 import org.apache.gravitino.server.web.JettyServer;
 import org.apache.gravitino.server.web.TestTlsServerUtils;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class TestHTTPClientTLS {
   private static final String TEST_SERVLET_PATH = "/tls-test";
@@ -42,7 +44,14 @@ public class TestHTTPClientTLS {
   private static final String TEST_TRUSTED_CLIENT_KEYSTORE = "test-trusted-client-keystore.p12";
   private static final String TEST_UNTRUSTED_CLIENT_KEYSTORE = "test-untrusted-client-keystore.p12";
 
+  @TempDir static Path tlsDirectory;
+
   private JettyServer jettyServer;
+
+  @BeforeAll
+  static void generateTlsMaterial() throws Exception {
+    TestTlsServerUtils.generateTlsMaterial(tlsDirectory);
+  }
 
   @BeforeEach
   public void setUp() {
@@ -60,13 +69,13 @@ public class TestHTTPClientTLS {
   public void testMutualTlsAcceptsTrustedClientCertificate() throws Exception {
     int port =
         TestTlsServerUtils.startHttpsServer(
-            jettyServer, true, createTestServlet(), TEST_SERVLET_PATH);
+            jettyServer, true, createTestServlet(), TEST_SERVLET_PATH, tlsDirectory);
 
     TLSConfigurer tlsConfigurer =
         TLSConfigurers.withMutualTls(
-            TestTlsServerUtils.testResource(TEST_CLIENT_TRUSTSTORE),
+            tlsDirectory.resolve(TEST_CLIENT_TRUSTSTORE),
             TEST_STORE_PASSWORD,
-            TestTlsServerUtils.testResource(TEST_TRUSTED_CLIENT_KEYSTORE),
+            tlsDirectory.resolve(TEST_TRUSTED_CLIENT_KEYSTORE),
             TEST_STORE_PASSWORD);
 
     try (HTTPClient client = createHttpsClient(port, tlsConfigurer)) {
@@ -78,13 +87,13 @@ public class TestHTTPClientTLS {
   public void testMutualTlsRejectsMissingClientCertificate() throws Exception {
     int port =
         TestTlsServerUtils.startHttpsServer(
-            jettyServer, true, createTestServlet(), TEST_SERVLET_PATH);
+            jettyServer, true, createTestServlet(), TEST_SERVLET_PATH, tlsDirectory);
 
     // Creates a TLSConfigurer that only has the trust store, but no client key store, to simulate a
     // client that does not present a certificate.
     TLSConfigurer tlsConfigurer =
         TLSConfigurers.withTrustStore(
-            TestTlsServerUtils.testResource(TEST_CLIENT_TRUSTSTORE), TEST_STORE_PASSWORD);
+            tlsDirectory.resolve(TEST_CLIENT_TRUSTSTORE), TEST_STORE_PASSWORD);
 
     try (HTTPClient client = createHttpsClient(port, tlsConfigurer)) {
       RESTException exception =
@@ -100,13 +109,13 @@ public class TestHTTPClientTLS {
   public void testMutualTlsRejectsUntrustedClientCertificate() throws Exception {
     int port =
         TestTlsServerUtils.startHttpsServer(
-            jettyServer, true, createTestServlet(), TEST_SERVLET_PATH);
+            jettyServer, true, createTestServlet(), TEST_SERVLET_PATH, tlsDirectory);
 
     TLSConfigurer tlsConfigurer =
         TLSConfigurers.withMutualTls(
-            TestTlsServerUtils.testResource(TEST_CLIENT_TRUSTSTORE),
+            tlsDirectory.resolve(TEST_CLIENT_TRUSTSTORE),
             TEST_STORE_PASSWORD,
-            TestTlsServerUtils.testResource(TEST_UNTRUSTED_CLIENT_KEYSTORE),
+            tlsDirectory.resolve(TEST_UNTRUSTED_CLIENT_KEYSTORE),
             TEST_STORE_PASSWORD);
 
     try (HTTPClient client = createHttpsClient(port, tlsConfigurer)) {
@@ -123,11 +132,11 @@ public class TestHTTPClientTLS {
   public void testHttpsWithoutClientAuthentication() throws Exception {
     int port =
         TestTlsServerUtils.startHttpsServer(
-            jettyServer, false, createTestServlet(), TEST_SERVLET_PATH);
+            jettyServer, false, createTestServlet(), TEST_SERVLET_PATH, tlsDirectory);
 
     TLSConfigurer tlsConfigurer =
         TLSConfigurers.withTrustStore(
-            TestTlsServerUtils.testResource(TEST_CLIENT_TRUSTSTORE), TEST_STORE_PASSWORD);
+            tlsDirectory.resolve(TEST_CLIENT_TRUSTSTORE), TEST_STORE_PASSWORD);
 
     try (HTTPClient client = createHttpsClient(port, tlsConfigurer)) {
       client.head(TEST_CLIENT_PATH, ImmutableMap.of(), response -> {});
@@ -138,12 +147,11 @@ public class TestHTTPClientTLS {
   public void testClientRejectsUntrustedServerCertificate() throws Exception {
     int port =
         TestTlsServerUtils.startHttpsServer(
-            jettyServer, false, createTestServlet(), TEST_SERVLET_PATH);
+            jettyServer, false, createTestServlet(), TEST_SERVLET_PATH, tlsDirectory);
 
     TLSConfigurer tlsConfigurer =
         TLSConfigurers.withTrustStore(
-            TestTlsServerUtils.testResource("test-untrusted-server-truststore.p12"),
-            TEST_STORE_PASSWORD);
+            tlsDirectory.resolve("test-untrusted-server-truststore.p12"), TEST_STORE_PASSWORD);
 
     try (HTTPClient client = createHttpsClient(port, tlsConfigurer)) {
       RESTException exception =
@@ -181,7 +189,7 @@ public class TestHTTPClientTLS {
    *
    * TLSConfigurer tlsConfigurer =
    *     TLSConfigurers.withKeyStore(
-   *         TestTlsServerUtils.testResource(TEST_TRUSTED_CLIENT_KEYSTORE),
+   *         tlsDirectory.resolve(TEST_TRUSTED_CLIENT_KEYSTORE),
    *         TEST_STORE_PASSWORD);
    *
    * try (HTTPClient client = createHttpsClient(port, tlsConfigurer)) {
@@ -193,11 +201,11 @@ public class TestHTTPClientTLS {
   public void testMutualTLSWithDefaultTrustStoreRejectsUntrustedServer() throws Exception {
     int port =
         TestTlsServerUtils.startHttpsServer(
-            jettyServer, true, createTestServlet(), TEST_SERVLET_PATH);
+            jettyServer, true, createTestServlet(), TEST_SERVLET_PATH, tlsDirectory);
 
     TLSConfigurer tlsConfigurer =
         TLSConfigurers.withKeyStore(
-            TestTlsServerUtils.testResource(TEST_TRUSTED_CLIENT_KEYSTORE), TEST_STORE_PASSWORD);
+            tlsDirectory.resolve(TEST_TRUSTED_CLIENT_KEYSTORE), TEST_STORE_PASSWORD);
 
     try (HTTPClient client = createHttpsClient(port, tlsConfigurer)) {
       RESTException exception =
@@ -213,7 +221,7 @@ public class TestHTTPClientTLS {
   public void testHttpsWithDefaultTlsRejectsUntrustedServer() throws Exception {
     int port =
         TestTlsServerUtils.startHttpsServer(
-            jettyServer, false, createTestServlet(), TEST_SERVLET_PATH);
+            jettyServer, false, createTestServlet(), TEST_SERVLET_PATH, tlsDirectory);
 
     try (HTTPClient client =
         HTTPClient.builder(ImmutableMap.of()).uri("https://localhost:" + port).build()) {
@@ -249,7 +257,7 @@ public class TestHTTPClientTLS {
 
   @Test
   public void testWrongTrustStorePasswordFailsAtBuild() throws Exception {
-    Path trustStore = TestTlsServerUtils.testResource("test-client-truststore.p12");
+    Path trustStore = tlsDirectory.resolve("test-client-truststore.p12");
 
     assertThrows(
         IllegalArgumentException.class,
@@ -260,12 +268,17 @@ public class TestHTTPClientTLS {
   public void testTlsProtocolRestrictionAllowsMatchingProtocol() throws Exception {
     int port =
         TestTlsServerUtils.startHttpsServer(
-            jettyServer, false, createTestServlet(), TEST_SERVLET_PATH, "TLSv1.2", null);
+            jettyServer,
+            false,
+            createTestServlet(),
+            TEST_SERVLET_PATH,
+            tlsDirectory,
+            "TLSv1.2",
+            null);
 
     TLSConfigurer allowedConfigurer =
         TLSConfigurers.builder()
-            .trustStore(
-                TestTlsServerUtils.testResource(TEST_CLIENT_TRUSTSTORE), TEST_STORE_PASSWORD)
+            .trustStore(tlsDirectory.resolve(TEST_CLIENT_TRUSTSTORE), TEST_STORE_PASSWORD)
             .protocols("TLSv1.2")
             .build();
 
@@ -278,12 +291,17 @@ public class TestHTTPClientTLS {
   public void testTlsProtocolRestrictionRejectsMismatchedProtocol() throws Exception {
     int port =
         TestTlsServerUtils.startHttpsServer(
-            jettyServer, false, createTestServlet(), TEST_SERVLET_PATH, "TLSv1.2", null);
+            jettyServer,
+            false,
+            createTestServlet(),
+            TEST_SERVLET_PATH,
+            tlsDirectory,
+            "TLSv1.2",
+            null);
 
     TLSConfigurer restrictedConfigurer =
         TLSConfigurers.builder()
-            .trustStore(
-                TestTlsServerUtils.testResource(TEST_CLIENT_TRUSTSTORE), TEST_STORE_PASSWORD)
+            .trustStore(tlsDirectory.resolve(TEST_CLIENT_TRUSTSTORE), TEST_STORE_PASSWORD)
             .protocols("TLSv1.3")
             .build();
 
@@ -303,12 +321,17 @@ public class TestHTTPClientTLS {
 
     int port =
         TestTlsServerUtils.startHttpsServer(
-            jettyServer, false, createTestServlet(), TEST_SERVLET_PATH, "TLSv1.3", serverCipher);
+            jettyServer,
+            false,
+            createTestServlet(),
+            TEST_SERVLET_PATH,
+            tlsDirectory,
+            "TLSv1.3",
+            serverCipher);
 
     TLSConfigurer allowedConfigurer =
         TLSConfigurers.builder()
-            .trustStore(
-                TestTlsServerUtils.testResource(TEST_CLIENT_TRUSTSTORE), TEST_STORE_PASSWORD)
+            .trustStore(tlsDirectory.resolve(TEST_CLIENT_TRUSTSTORE), TEST_STORE_PASSWORD)
             .protocols("TLSv1.3")
             .cipherSuites(serverCipher)
             .build();
@@ -325,12 +348,17 @@ public class TestHTTPClientTLS {
 
     int port =
         TestTlsServerUtils.startHttpsServer(
-            jettyServer, false, createTestServlet(), TEST_SERVLET_PATH, "TLSv1.3", serverCipher);
+            jettyServer,
+            false,
+            createTestServlet(),
+            TEST_SERVLET_PATH,
+            tlsDirectory,
+            "TLSv1.3",
+            serverCipher);
 
     TLSConfigurer restrictedConfigurer =
         TLSConfigurers.builder()
-            .trustStore(
-                TestTlsServerUtils.testResource(TEST_CLIENT_TRUSTSTORE), TEST_STORE_PASSWORD)
+            .trustStore(tlsDirectory.resolve(TEST_CLIENT_TRUSTSTORE), TEST_STORE_PASSWORD)
             .protocols("TLSv1.3")
             .cipherSuites(clientCipher)
             .build();
