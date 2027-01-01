@@ -20,6 +20,7 @@ package org.apache.gravitino.trino.connector.security;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -30,6 +31,7 @@ import io.trino.spi.connector.ConnectorSession;
 import io.trino.spi.security.ConnectorIdentity;
 import java.io.File;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.nio.file.Files;
 import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.trino.connector.GravitinoConfig;
@@ -38,6 +40,18 @@ import org.junit.jupiter.api.io.TempDir;
 
 @SuppressWarnings("deprecation")
 public class TestGravitinoAuthProvider {
+
+  @Test
+  public void testResolveHostPlaceholder() throws Exception {
+    String resolved = GravitinoAuthProvider.resolveHostPlaceholder("trino/_HOST@TEST.COM");
+    assertEquals("trino/" + InetAddress.getLocalHost().getHostName() + "@TEST.COM", resolved);
+  }
+
+  @Test
+  public void testResolveHostPlaceholderWithoutPlaceholder() {
+    String principal = "trino/ky2@TEST.COM";
+    assertEquals(principal, GravitinoAuthProvider.resolveHostPlaceholder(principal));
+  }
 
   @Test
   public void testBuildClientNoAuth() {
