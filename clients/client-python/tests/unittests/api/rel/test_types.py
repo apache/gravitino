@@ -250,6 +250,19 @@ class TestTypes(unittest.TestCase):
             "struct<name: string NULL COMMENT 'User's name', age: integer NOT NULL COMMENT 'User's age'>",
         )
 
+    def test_struct_field_rejects_missing_type(self):
+        for create_field in (
+            Types.StructType.Field.nullable_field,
+            Types.StructType.Field.not_null_field,
+        ):
+            with self.subTest(factory=create_field.__name__):
+                with self.assertRaisesRegex(ValueError, "type cannot be null"):
+                    create_field("id", None)
+
+    def test_struct_field_accepts_null_type(self):
+        field = Types.StructType.Field.nullable_field("id", Types.NullType.get())
+        self.assertIs(field.type(), Types.NullType.get())
+
     def test_list_type(self):
         instance: Types.ListType = Types.ListType.of(Types.StringType.get(), True)
         self.assertEqual(instance.name(), Name.LIST)
