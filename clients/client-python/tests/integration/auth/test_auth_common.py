@@ -16,7 +16,6 @@
 # under the License.
 
 import logging
-import os
 from random import randint
 from typing import Dict
 
@@ -107,8 +106,6 @@ class TestCommonAuth:
             )
         except GravitinoRuntimeException:
             logger.warning("Failed to drop metalake %s", self.metalake_name)
-
-        os.environ["GRAVITINO_USER"] = ""
 
     def init_test_env(self):
         catalog = self.gravitino_client.create_catalog(
