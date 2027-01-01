@@ -549,6 +549,7 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
     String catalogName = filesetIdent.namespace().level(1);
     String schemaName = filesetIdent.namespace().level(2);
     String filesetName = filesetIdent.name();
+    String gvfsPath = buildGVFSFilePath(catalogName, schemaName, filesetName, subPath.trim());
 
     try {
       return Arrays.stream(fs.listStatus(formalizedPath))
@@ -559,7 +560,10 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
                       .isDir(status.isDirectory())
                       .size(status.isDirectory() ? 0L : status.getLen())
                       .lastModified(status.getModificationTime())
-                      .path(buildGVFSFilePath(catalogName, schemaName, filesetName, subPath))
+                      .path(
+                          status.getPath().equals(formalizedPath)
+                              ? gvfsPath
+                              : ensureTrailingSlash(gvfsPath) + status.getPath().getName())
                       .build())
           .toArray(FileInfo[]::new);
 
