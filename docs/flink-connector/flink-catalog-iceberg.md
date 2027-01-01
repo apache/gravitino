@@ -116,6 +116,7 @@ The Gravitino Flink connector transforms the following properties in a catalog t
 | `oss-endpoint`                  | `oss.endpoint`                        | The endpoint of Aliyun OSS service.                                                                               |
 | `oss-access-key-id`             | `client.access-key-id`                | The static access key ID used to access OSS data.                                                                 |
 | `oss-secret-access-key`         | `client.access-key-secret`            | The static secret access key used to access OSS data.                                                             |
+| `data-access`                   | `header.X-Iceberg-Access-Delegation`  | Data access mode for the REST catalog backend, such as `vended-credentials`.                                      |
 
 Gravitino catalog property names with the prefix `flink.bypass.` are passed to Flink iceberg connector. For example, using `flink.bypass.clients` to pass the `clients` to the Flink iceberg connector.
 
