@@ -434,7 +434,6 @@ public final class MaintenanceJobConfBuilder {
     if (content instanceof IcebergSnapshotExpirationContent) {
       IcebergSnapshotExpirationContent expire = (IcebergSnapshotExpirationContent) content;
       IcebergSnapshotExpirationContent.validateOlderThanDays(expire.olderThanDays());
-      IcebergSnapshotExpirationContent.validateRetainLast(expire.retainLast());
       if (expire.olderThanDays() == IcebergSnapshotExpirationContent.DEFAULT_OLDER_THAN_DAYS) {
         parameters.putIfAbsent("older_than", "");
       } else {
