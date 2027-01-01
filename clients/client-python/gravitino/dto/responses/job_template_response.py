@@ -56,4 +56,4 @@ class JobTemplateResponse(BaseResponse):
         job_template_data = JobTemplateDTO.from_json(
             json.dumps(data["jobTemplate"]), infer_missing=infer_missing, **kwargs
         )
-        return cls(_job_template=job_template_data, _code=0)
+        return cls(_job_template=job_template_data, _code=data["code"])
