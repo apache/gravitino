@@ -66,6 +66,54 @@ class TestOssieOntologyDocuments {
   }
 
   @Test
+  void testMultiplicityCountsTheDeclaringConcept() {
+    String ontology =
+        """
+        version: dev
+        name: Sales
+        ontology:
+          - concept: Order
+            type: EntityType
+            relationships:
+              - {name: price, verbalizes: [price], %s}
+        """;
+    String binary = "roles: [{concept: String}]";
+    String ternary = "roles: [{concept: String}, {concept: Decimal}]";
+    for (String relationship :
+        List.of(
+            "roles: []",
+            "multiplicity: ManyToOne, " + binary,
+            "multiplicity: OneToOne, " + binary,
+            "multiplicity: ManyToOne, " + ternary)) {
+      OntologyReferences.of(
+          OssieOntologyDocuments.importOntology(
+                  OssieDocument.yaml(ontology.formatted(relationship)))
+              .definition());
+    }
+    for (String relationship :
+        List.of(
+            "multiplicity: ManyToOne",
+            "multiplicity: OneToOne, roles: []",
+            "multiplicity: OneToOne, " + ternary)) {
+      OntologyDefinition invalid =
+          OssieOntologyDocuments.importOntology(
+                  OssieDocument.yaml(ontology.formatted(relationship)))
+              .definition();
+      IllegalOntologyException error =
+          Assertions.assertThrows(
+              IllegalOntologyException.class, () -> OntologyReferences.of(invalid));
+      Assertions.assertTrue(
+          error.getMessage().contains("$.ontology[0].relationships[0].multiplicity"));
+      if (relationship.equals("multiplicity: ManyToOne")) {
+        Assertions.assertTrue(
+            error.getMessage().contains("ManyToOne requires at least one entry in 'roles'"));
+      }
+      OntologyReferences.validateMappingReplacement(
+          invalid, mappingFor("String", Map.of("expression", "orders.code")));
+    }
+  }
+
+  @Test
   void testPinnedFlightsOntologyAndMapping() throws IOException {
     OssieOntologyDocuments.ParsedOntology ontology =
         OssieOntologyDocuments.importOntology(fixture("flights.ontology.yaml"));

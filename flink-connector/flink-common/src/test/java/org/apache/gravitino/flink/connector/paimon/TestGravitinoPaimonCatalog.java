@@ -38,6 +38,7 @@ import org.apache.flink.table.catalog.exceptions.CatalogException;
 import org.apache.flink.table.catalog.exceptions.TableNotExistException;
 import org.apache.flink.table.factories.CatalogFactory;
 import org.apache.gravitino.Catalog;
+import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.catalog.lakehouse.paimon.PaimonConstants;
 import org.apache.gravitino.credential.Credential;
 import org.apache.gravitino.credential.DlfSecretKeyCredential;
@@ -524,6 +525,8 @@ public abstract class TestGravitinoPaimonCatalog {
     cat.dropTable(path, false);
 
     Identifier expected = Identifier.create("mydb", "mytable");
+    verify(mockTableCatalog).purgeTable(NameIdentifier.of("mydb", "mytable"));
+    verify(mockTableCatalog, never()).dropTable(any());
     verify(mockInnerCatalog).invalidateTable(expected);
   }
 

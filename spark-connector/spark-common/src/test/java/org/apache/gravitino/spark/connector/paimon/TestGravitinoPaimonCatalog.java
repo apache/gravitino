@@ -27,7 +27,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -38,6 +42,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import org.apache.gravitino.Catalog;
+import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.catalog.PropertiesMetadataHelpers;
 import org.apache.gravitino.catalog.lakehouse.paimon.GravitinoPaimonTable;
 import org.apache.gravitino.catalog.lakehouse.paimon.PaimonTablePropertiesMetadata;
@@ -76,6 +81,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 
 /** Tests the Paimon-specific Spark create-table request and native metadata round trip. */
 public class TestGravitinoPaimonCatalog {
@@ -98,6 +104,7 @@ public class TestGravitinoPaimonCatalog {
       "source_namespace,source_topic,source_partition,source_offset";
 
   private org.apache.gravitino.rel.TableCatalog tableCatalog;
+  private TableCatalog sparkCatalog;
   private TestCatalog catalog;
   private Column[] columns;
   private String comment;
@@ -143,7 +150,8 @@ public class TestGravitinoPaimonCatalog {
               indexes = invocation.getArgument(7);
               return mock(Table.class);
             });
-    catalog = new TestCatalog();
+    sparkCatalog = mock(TableCatalog.class);
+    catalog = new TestCatalog(sparkCatalog);
     catalog.initialize("paimon", new CaseInsensitiveStringMap(Map.of()));
   }
 
@@ -789,6 +797,21 @@ public class TestGravitinoPaimonCatalog {
     assertEquals(Integer.parseInt(bucket), distribution.number());
   }
 
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void testDropTableUsesPurgeTableAndInvalidatesSparkCache(boolean purged) {
+    Identifier ident = Identifier.of(new String[] {"db"}, "events");
+    NameIdentifier expected = NameIdentifier.of("db", "events");
+    doReturn(purged).when(tableCatalog).purgeTable(expected);
+
+    assertEquals(purged, catalog.dropTable(ident));
+
+    InOrder inOrder = inOrder(sparkCatalog, tableCatalog);
+    inOrder.verify(sparkCatalog).invalidateTable(ident);
+    inOrder.verify(tableCatalog).purgeTable(expected);
+    verify(tableCatalog, never()).dropTable(any());
+  }
+
   private SparkPaimonTable sparkTableWithDistribution(Distribution value) {
     Table metadata = mock(Table.class);
     when(metadata.distribution()).thenReturn(value);
@@ -803,6 +826,12 @@ public class TestGravitinoPaimonCatalog {
 
   private static class TestCatalog extends GravitinoPaimonCatalog {
 
+    private final TableCatalog mockSparkCatalog;
+
+    private TestCatalog(TableCatalog mockSparkCatalog) {
+      this.mockSparkCatalog = mockSparkCatalog;
+    }
+
     private void create(
         StructType schema,
         org.apache.spark.sql.connector.expressions.Transform[] transforms,
@@ -814,7 +843,7 @@ public class TestGravitinoPaimonCatalog {
     @Override
     protected TableCatalog createAndInitSparkCatalog(
         String name, CaseInsensitiveStringMap options, Map<String, String> properties) {
-      return mock(TableCatalog.class);
+      return mockSparkCatalog;
     }
   }
 }

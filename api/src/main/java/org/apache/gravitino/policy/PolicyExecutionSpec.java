@@ -58,6 +58,24 @@ public final class PolicyExecutionSpec {
   public static final PolicyExecutionSpec EMPTY =
       new PolicyExecutionSpec(null, null, null, null, ImmutableMap.of(), ImmutableMap.of());
 
+  /** JSON / persistence key for the cron trigger peer. */
+  public static final String TIME_TRIGGER_KEY = "timeTrigger";
+
+  /** JSON / persistence key for the IANA time zone peer. */
+  public static final String TIME_ZONE_KEY = "timeZone";
+
+  /** JSON / persistence key for the commit trigger peer. */
+  public static final String COMMIT_TRIGGER_KEY = "commitTrigger";
+
+  /** JSON / persistence key for the minimum interval peer. */
+  public static final String MIN_INTERVAL_MS_KEY = "minIntervalMs";
+
+  /** JSON / persistence key for the job options bag. */
+  public static final String JOB_OPTIONS_KEY = "jobOptions";
+
+  /** JSON / persistence key for the updater options bag. */
+  public static final String UPDATER_OPTIONS_KEY = "updaterOptions";
+
   @Nullable private final String timeTrigger;
   @Nullable private final String timeZone;
   @Nullable private final Boolean commitTrigger;
@@ -95,7 +113,7 @@ public final class PolicyExecutionSpec {
    *     commitTrigger=true} are set, if {@code timeTrigger} omits {@code timeZone}, if {@code
    *     timeZone} is set without {@code timeTrigger}, if {@code timeZone} is not an IANA zone id,
    *     if {@code minIntervalMs} is set without {@code commitTrigger=true}, if {@code
-   *     minIntervalMs} is negative, or if an option map has a blank key or value
+   *     minIntervalMs} is negative, or if an option map has a blank or {@code null} key or value
    */
   public static PolicyExecutionSpec of(
       @Nullable String timeTrigger,
@@ -106,6 +124,9 @@ public final class PolicyExecutionSpec {
       @Nullable Map<String, String> updaterOptions) {
     String normalizedTimeTrigger = StringUtils.isBlank(timeTrigger) ? null : timeTrigger;
     String normalizedTimeZone = StringUtils.isBlank(timeZone) ? null : timeZone;
+    // Validate before ImmutableMap.copyOf: a null entry would otherwise throw NullPointerException.
+    validateOptionMap(jobOptions, "jobOptions");
+    validateOptionMap(updaterOptions, "updaterOptions");
     Map<String, String> normalizedJobOptions = copyOptions(jobOptions);
     Map<String, String> normalizedUpdaterOptions = copyOptions(updaterOptions);
     boolean commitTriggered = Boolean.TRUE.equals(commitTrigger);
@@ -134,8 +155,6 @@ public final class PolicyExecutionSpec {
       Preconditions.checkArgument(
           commitTriggered, "minIntervalMs is only allowed when commitTrigger is true");
     }
-    validateOptionMap(normalizedJobOptions, "jobOptions");
-    validateOptionMap(normalizedUpdaterOptions, "updaterOptions");
     if (!hasAny(
         normalizedTimeTrigger,
         normalizedTimeZone,
@@ -298,8 +317,8 @@ public final class PolicyExecutionSpec {
     return ImmutableMap.copyOf(options);
   }
 
-  private static void validateOptionMap(Map<String, String> options, String mapName) {
-    if (options.isEmpty()) {
+  private static void validateOptionMap(@Nullable Map<String, String> options, String mapName) {
+    if (options == null || options.isEmpty()) {
       return;
     }
     options.forEach(

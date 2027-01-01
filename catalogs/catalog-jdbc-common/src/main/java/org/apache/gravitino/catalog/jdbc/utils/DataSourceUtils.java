@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.catalog.jdbc.utils;
 
+import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -265,6 +266,12 @@ public class DataSourceUtils {
         }
       }
     }
+  }
+
+  /** Removes a damaged connection from the owning pool instead of returning it for reuse. */
+  public static void invalidateConnection(DataSource source, Connection connection)
+      throws SQLException {
+    source.unwrap(BasicDataSource.class).invalidateConnection(connection);
   }
 
   public static void closeDataSource(DataSource dataSource) {

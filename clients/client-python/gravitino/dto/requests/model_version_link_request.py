@@ -63,6 +63,9 @@ class ModelVersionLinkRequest(RESTRequest):
             if not self._is_not_blank(value):
                 raise IllegalArgumentException("uri must not be null or empty")
 
+        if isinstance(self._aliases, (str, bytes, bytearray)):
+            raise IllegalArgumentException("aliases must be a list of strings")
+
         for alias in self._aliases or []:
             if not self._is_not_blank(alias):
                 raise IllegalArgumentException("Alias must not be null or empty")

@@ -30,6 +30,9 @@ public interface CatalogConnectorAdapterProvider {
   /**
    * The Gravitino catalog provider this adapter serves, for example {@code jdbc-oracle}.
    *
+   * <p>The connector treats every provider whose name starts with {@code jdbc-} as having no views:
+   * it never asks the server for them, so views in such a catalog are not visible in Trino.
+   *
    * @return the provider name
    */
   String provider();
