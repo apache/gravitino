@@ -171,6 +171,15 @@ These endpoints are for the Spark job, not for operators. Schemas are in the [ma
 
 When the bound job is `CANCELLING`, `CANCELLED`, or `FAILED`, metrics and finish callbacks return 404. The Spark job treats that 404 as a stop signal, skips remaining steps, and does not finish the soft slot. `SUCCEEDED` still accepts writes during the occupancy grace period. `CANCELLED` and `FAILED` release occupancy immediately; `CANCELLING` still occupies the table slot for that policy type. Occupancy follows the table and policy type, so replacing the effective policy does not start a second job of the same type while the first is still open. An in-flight Iceberg `CALL` cannot be interrupted.
 
+The finish callback also records the result of the action in the `status` and `error` columns of `table_maintenance_action`. This result is separate from the job status: a job can succeed while one of its actions fails.
+
+| `status`    | Meaning                                                                                                                                                                                           |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SUCCEEDED` | The maintenance procedure ran.                                                                                                                                                                    |
+| `FAILED`    | The table was not maintained. `error` holds the reason in one line. This includes snapshot drift, where the table got a new snapshot before compaction or manifest rewrite started.               |
+| `SKIPPED`   | The table did not need maintenance: it has no snapshot, or the trigger condition was not met.                                                                                                     |
+| `NULL`      | The job stopped before it reported a result, for example because the driver ran out of memory. See the job status and the job log.                                                                |
+
 ### Validation before and after metrics
 
 Cron and commit paths submit `builtin-iceberg-maintenance-task`, which posts before and after

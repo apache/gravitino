@@ -46,4 +46,6 @@ public class TableMaintenanceActionPO {
   private Long afterMetricsId;
   private Long createdAt;
   private Long finishedAt;
+  private String status;
+  private String error;
 }

@@ -265,13 +265,19 @@ public interface TableMaintenanceActionMapper {
       @Param("actionId") long actionId, @Param("afterMetricsId") long afterMetricsId);
 
   /**
-   * Releases the occupancy slot of a bound action row whose job still accepts callback writes.
+   * Releases the occupancy slot of a bound action row whose job still accepts callback writes, and
+   * records its result.
    *
    * @param actionId action row id
+   * @param status result of the action, or null if not reported
+   * @param error failure reason, or null
    * @return number of rows updated
    */
   @UpdateProvider(type = TableMaintenanceActionSQLProviderFactory.class, method = "markFinished")
-  int markFinished(@Param("actionId") long actionId);
+  int markFinished(
+      @Param("actionId") long actionId,
+      @Param("status") @Nullable String status,
+      @Param("error") @Nullable String error);
 
   /**
    * Deletes the action row with the given id.

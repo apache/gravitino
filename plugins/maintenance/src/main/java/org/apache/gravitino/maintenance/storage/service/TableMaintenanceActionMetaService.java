@@ -36,6 +36,7 @@ import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.maintenance.dto.MaintenanceActionStatus;
 import org.apache.gravitino.maintenance.model.OccupancyClaim;
 import org.apache.gravitino.maintenance.storage.mapper.TableMaintenanceActionMapper;
 import org.apache.gravitino.maintenance.storage.po.TableMaintenanceActionPO;
@@ -44,6 +45,9 @@ import org.apache.gravitino.storage.relational.utils.SessionUtils;
 
 /** DAO service for {@code table_maintenance_action}. */
 public class TableMaintenanceActionMetaService {
+
+  /** Maximum stored length of an action error, equal to the length of the {@code error} column. */
+  public static final int MAX_ERROR_LENGTH = 2048;
 
   /**
    * Number of attempts for a finish-time write that collides with an existing completed row on the
@@ -506,6 +510,15 @@ public class TableMaintenanceActionMetaService {
   }
 
   /**
+   * Same as {@link #markFinished(long, MaintenanceActionStatus, String)} without a reported result.
+   *
+   * @param actionId action row id
+   */
+  public void markFinished(long actionId) {
+    markFinished(actionId, null, null);
+  }
+
+  /**
    * Marks one bound in-flight action finished by {@code action_id}, setting {@code finished_at} to
    * the database clock.
    *
@@ -519,17 +532,26 @@ public class TableMaintenanceActionMetaService {
    * Refuses a new finish while the bound job is {@code CANCELLING}, {@code CANCELLED}, or {@code
    * FAILED}.
    *
+   * <p>The first finish keeps its result. An {@code error} longer than {@link #MAX_ERROR_LENGTH} is
+   * truncated.
+   *
    * @param actionId action row id
+   * @param status result of the action, or null if not reported
+   * @param error one-line failure reason, or null
    */
   @Monitored(
       metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
       baseMetricName = "markTableMaintenanceActionFinished")
-  public void markFinished(long actionId) {
+  public void markFinished(
+      long actionId, @Nullable MaintenanceActionStatus status, @Nullable String error) {
+    String statusName = status == null ? null : status.name();
+    String storedError = truncateError(error);
     int updated =
         retryOnFinishedAtCollision(
             () ->
                 SessionUtils.doWithCommitAndFetchResult(
-                    TableMaintenanceActionMapper.class, mapper -> mapper.markFinished(actionId)));
+                    TableMaintenanceActionMapper.class,
+                    mapper -> mapper.markFinished(actionId, statusName, storedError)));
     if (updated == 1) {
       return;
     }
@@ -543,6 +565,19 @@ public class TableMaintenanceActionMetaService {
         "expected finished action for action_id=%s, updated=%s",
         actionId,
         updated);
+  }
+
+  @Nullable
+  private static String truncateError(@Nullable String error) {
+    if (error == null || error.length() <= MAX_ERROR_LENGTH) {
+      return error;
+    }
+    // Do not cut a surrogate pair in half: databases reject the resulting invalid character.
+    int end =
+        Character.isHighSurrogate(error.charAt(MAX_ERROR_LENGTH - 1))
+            ? MAX_ERROR_LENGTH - 1
+            : MAX_ERROR_LENGTH;
+    return error.substring(0, end);
   }
 
   private void refuseIfJobNoLongerAcceptsWrites(

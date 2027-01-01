@@ -754,3 +754,7 @@ WHERE `policy_type` = ''
     WHERE p.`policy_id` = `table_snapshot_metrics`.`policy_id`);
 
 CREATE UNIQUE INDEX IF NOT EXISTS `uk_tma_table_type_finished` ON `table_maintenance_action`(`table_id`, `policy_type`, `finished_at`);
+
+-- Record the result of each maintenance action, separate from the result of its job.
+ALTER TABLE `table_maintenance_action` ADD COLUMN IF NOT EXISTS `status` VARCHAR(64) COMMENT 'maintenance result, SUCCEEDED, FAILED or SKIPPED, NULL if not reported' AFTER `finished_at`;
+ALTER TABLE `table_maintenance_action` ADD COLUMN IF NOT EXISTS `error` VARCHAR(2048) COMMENT 'truncated one-line failure reason, NULL unless status is FAILED' AFTER `status`;

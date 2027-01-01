@@ -1341,7 +1341,9 @@ CREATE TABLE IF NOT EXISTS table_maintenance_action (
     before_metrics_id BIGINT,
     after_metrics_id BIGINT,
     created_at BIGINT NOT NULL,
-    finished_at BIGINT NOT NULL DEFAULT 0
+    finished_at BIGINT NOT NULL DEFAULT 0,
+    status VARCHAR(64),
+    error VARCHAR(2048)
 );
 CREATE INDEX IF NOT EXISTS idx_tma_job_id ON table_maintenance_action (job_id);
 -- Soft slot: finished_at=0 is exclusive per table/policy type (one in-flight finish).
@@ -1360,6 +1362,8 @@ COMMENT ON COLUMN table_maintenance_action.before_metrics_id IS 'table_snapshot_
 COMMENT ON COLUMN table_maintenance_action.after_metrics_id IS 'table_snapshot_metrics.metrics_id for S1 sample';
 COMMENT ON COLUMN table_maintenance_action.created_at IS 'creation timestamp in milliseconds';
 COMMENT ON COLUMN table_maintenance_action.finished_at IS 'finish millis, 0 = soft in-flight slot (one per table/policy type)';
+COMMENT ON COLUMN table_maintenance_action.status IS 'maintenance result, SUCCEEDED, FAILED or SKIPPED, NULL if not reported';
+COMMENT ON COLUMN table_maintenance_action.error IS 'truncated one-line failure reason, NULL unless status is FAILED';
 
 CREATE TABLE IF NOT EXISTS table_snapshot_metrics (
     metrics_id BIGSERIAL PRIMARY KEY,

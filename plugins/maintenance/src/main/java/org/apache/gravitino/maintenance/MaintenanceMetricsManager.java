@@ -73,7 +73,7 @@ public class MaintenanceMetricsManager {
 
   /**
    * S0 report: stores metrics, records {@code before_metrics_id}, optionally closes the soft slot
-   * (for example snapshot drift / skip).
+   * without recording a result.
    *
    * @param metalake metalake name from the request path
    * @param actionId maintenance action id
@@ -155,18 +155,19 @@ public class MaintenanceMetricsManager {
    *
    * @param metalake metalake name from the request path
    * @param actionId maintenance action id
-   * @param request finish payload ({@code tableId}, {@code policyId})
+   * @param request finish payload ({@code tableId}, {@code policyId}, and the optional result)
    */
   public void finishAction(String metalake, long actionId, MaintenanceActionFinishRequest request) {
     TableMaintenanceActionPO action =
         loadInFlight(metalake, actionId, request.getTableId(), request.getPolicyId());
-    ACTION_SERVICE.markFinished(actionId);
+    ACTION_SERVICE.markFinished(actionId, request.getStatus(), request.getError());
     LOG.info(
-        "action finished for action_id {} metalake {} table {} policy {}",
+        "action finished for action_id {} metalake {} table {} policy {} status {}",
         actionId,
         metalake,
         action.tableId(),
-        action.policyId());
+        action.policyId(),
+        request.getStatus());
   }
 
   private static long insertWritableMetrics(

@@ -774,6 +774,8 @@ CREATE TABLE IF NOT EXISTS `table_maintenance_action` (
     `after_metrics_id` BIGINT(20) UNSIGNED NULL COMMENT 'table_snapshot_metrics.metrics_id for S1 sample',
     `created_at` BIGINT(20) UNSIGNED NOT NULL COMMENT 'creation timestamp in milliseconds',
     `finished_at` BIGINT(20) UNSIGNED NOT NULL DEFAULT 0 COMMENT 'finish millis, 0 = soft in-flight slot (one per table/policy type)',
+    `status` VARCHAR(64) NULL COMMENT 'maintenance result, SUCCEEDED, FAILED or SKIPPED, NULL if not reported',
+    `error` VARCHAR(2048) NULL COMMENT 'truncated one-line failure reason, NULL unless status is FAILED',
     PRIMARY KEY (`action_id`),
     KEY `idx_tma_job_id` (`job_id`),
     -- Soft slot: finished_at=0 is exclusive per table/policy type (one in-flight finish).

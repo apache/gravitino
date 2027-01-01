@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -34,13 +35,19 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.gravitino.job.SparkJobTemplate;
 import org.apache.gravitino.json.JsonUtils;
+import org.apache.gravitino.maintenance.dto.MaintenanceActionStatus;
+import org.apache.gravitino.maintenance.dto.requests.MaintenanceActionFinishRequest;
 import org.apache.gravitino.policy.IcebergDataCompactionContent;
 import org.apache.gravitino.policy.Policy;
+import org.apache.hadoop.conf.Configuration;
 import org.apache.iceberg.Snapshot;
+import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.hadoop.HadoopCatalog;
 import org.apache.spark.sql.SparkSession;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -60,6 +67,10 @@ public class TestIcebergMaintenanceJob {
   private HttpServer server;
   private final AtomicInteger finishCount = new AtomicInteger();
   private final AtomicBoolean refuseWrites = new AtomicBoolean(false);
+  private final Map<Long, MaintenanceActionFinishRequest> finished = new ConcurrentHashMap<>();
+  private final AtomicBoolean commitOnBeforeMetrics = new AtomicBoolean(false);
+  private final AtomicBoolean failBeforeMetrics = new AtomicBoolean(false);
+  private final AtomicBoolean failAfterMetrics = new AtomicBoolean(false);
   private String warehousePath;
 
   @BeforeEach
@@ -67,6 +78,10 @@ public class TestIcebergMaintenanceJob {
     warehousePath = tempDir.resolve("warehouse").toAbsolutePath().toString();
     finishCount.set(0);
     refuseWrites.set(false);
+    finished.clear();
+    commitOnBeforeMetrics.set(false);
+    failBeforeMetrics.set(false);
+    failAfterMetrics.set(false);
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext(
         "/",
@@ -78,8 +93,23 @@ public class TestIcebergMaintenanceJob {
             exchange.close();
             return;
           }
-          if (exchange.getRequestURI().getPath().endsWith("/finish")) {
+          String path = exchange.getRequestURI().getPath();
+          if ((failBeforeMetrics.get() && path.endsWith("/metrics/before"))
+              || (failAfterMetrics.get() && path.endsWith("/metrics/after"))) {
+            exchange.sendResponseHeaders(500, -1);
+            exchange.close();
+            return;
+          }
+          if (commitOnBeforeMetrics.get() && path.endsWith("/metrics/before")) {
+            commitSnapshot(WRITTEN_TABLE);
+          }
+          if (path.endsWith("/finish")) {
             finishCount.incrementAndGet();
+            String[] segments = path.split("/");
+            finished.put(
+                Long.parseLong(segments[segments.length - 2]),
+                JsonUtils.objectMapper()
+                    .readValue(exchange.getRequestBody(), MaintenanceActionFinishRequest.class));
           }
           byte[] payload = "{\"code\":0}".getBytes(StandardCharsets.UTF_8);
           exchange.sendResponseHeaders(200, payload.length);
@@ -195,6 +225,9 @@ public class TestIcebergMaintenanceJob {
     assertEquals(0, runMaintenance("system_iceberg_rewrite_manifests", EMPTY_TABLE, 101L));
     assertEquals(0, runMaintenance("system_iceberg_snapshot_expiration", EMPTY_TABLE, 102L));
     assertEquals(3, finishCount.get());
+    assertFinished(100L, MaintenanceActionStatus.SKIPPED, null);
+    assertFinished(101L, MaintenanceActionStatus.SKIPPED, null);
+    assertFinished(102L, MaintenanceActionStatus.SKIPPED, null);
     assertNull(currentSnapshot(EMPTY_TABLE));
   }
 
@@ -265,6 +298,7 @@ public class TestIcebergMaintenanceJob {
     createTables(false);
     assertEquals(1, runMaintenance("system_iceberg_compaction", "db.missing_table", 200L));
     assertEquals(1, finishCount.get());
+    assertFinished(200L, MaintenanceActionStatus.FAILED, "missing_table");
   }
 
   /** Orphan cleanup already tolerates an empty HEAD and should keep succeeding. */
@@ -282,6 +316,7 @@ public class TestIcebergMaintenanceJob {
     }
     assertEquals(0, runMaintenance("system_iceberg_orphan_file_removal", EMPTY_TABLE, 300L));
     assertEquals(1, finishCount.get());
+    assertFinished(300L, MaintenanceActionStatus.SUCCEEDED, null);
   }
 
   /** A 404 from metrics or finish stops the job so occupancy follows the job system. */
@@ -309,7 +344,74 @@ public class TestIcebergMaintenanceJob {
     }
   }
 
+  /** A drift fails the action only: the Spark job itself still succeeds. */
+  @Test
+  public void testSnapshotDriftFailsActionButNotJob() {
+    createTables(true);
+    commitOnBeforeMetrics.set(true);
+    assertEquals(0, runMaintenance("system_iceberg_rewrite_manifests", WRITTEN_TABLE, 500L));
+    assertFinished(500L, MaintenanceActionStatus.FAILED, "Snapshot drifted");
+  }
+
+  @Test
+  public void testTriggerNotMetIsSkipped() {
+    createTables(true);
+    assertEquals(
+        0,
+        runMaintenance(
+            "system_iceberg_compaction", WRITTEN_TABLE, 600L, "{\"trigger-expr\":\"false\"}"));
+    assertFinished(600L, MaintenanceActionStatus.SKIPPED, null);
+  }
+
+  @Test
+  public void testBeforeMetricsReportFailureFailsAction() {
+    createTables(true);
+    failBeforeMetrics.set(true);
+    assertEquals(0, runMaintenance("system_iceberg_snapshot_expiration", WRITTEN_TABLE, 700L));
+    assertFinished(
+        700L, MaintenanceActionStatus.FAILED, "Failed to report metrics before maintenance");
+  }
+
+  @Test
+  public void testAfterMetricsReportFailureKeepsActionSucceeded() {
+    createTables(true);
+    failAfterMetrics.set(true);
+    runMaintenance("system_iceberg_orphan_file_removal", WRITTEN_TABLE, 800L);
+    assertFinished(800L, MaintenanceActionStatus.SUCCEEDED, null);
+  }
+
+  @Test
+  public void testErrorOfKeepsFirstLine() {
+    assertEquals("first", IcebergMaintenanceJob.errorOf(new RuntimeException("\n first \nsecond")));
+    assertEquals(
+        "IllegalStateException", IcebergMaintenanceJob.errorOf(new IllegalStateException()));
+    assertEquals("RuntimeException", IcebergMaintenanceJob.errorOf(new RuntimeException(" \n")));
+  }
+
+  private void assertFinished(
+      long actionId, MaintenanceActionStatus status, String expectedErrorPart) {
+    MaintenanceActionFinishRequest request = finished.get(actionId);
+    assertNotNull(request, "action " + actionId + " was not finished");
+    assertEquals(status, request.getStatus(), request.getError());
+    if (expectedErrorPart == null) {
+      assertNull(request.getError());
+    } else {
+      assertTrue(request.getError().contains(expectedErrorPart), request.getError());
+    }
+  }
+
+  private void commitSnapshot(String tableIdentifier) throws IOException {
+    try (HadoopCatalog catalog = new HadoopCatalog(new Configuration(), warehousePath)) {
+      catalog.loadTable(TableIdentifier.parse(tableIdentifier)).newAppend().commit();
+    }
+  }
+
   private int runMaintenance(String policyType, String tableIdentifier, long actionId) {
+    return runMaintenance(policyType, tableIdentifier, actionId, "{}");
+  }
+
+  private int runMaintenance(
+      String policyType, String tableIdentifier, long actionId, String rules) {
     String tasks =
         "[{\"table_id\":1,\"policy_type\":\""
             + policyType
@@ -319,7 +421,9 @@ public class TestIcebergMaintenanceJob {
             + CATALOG
             + "\",\"table_identifier\":\""
             + tableIdentifier
-            + "\"}}]";
+            + "\"},\"rules\":"
+            + rules
+            + "}]";
     String updaterOptions =
         "{\"gravitino_uri\":\"http://127.0.0.1:"
             + server.getAddress().getPort()
@@ -335,6 +439,11 @@ public class TestIcebergMaintenanceJob {
             + "\"spark.sql.catalog."
             + CATALOG
             + ".type\":\"hadoop\","
+            // Without this, the job reads its cached table and misses a commit made by another
+            // client.
+            + "\"spark.sql.catalog."
+            + CATALOG
+            + ".cache-enabled\":\"false\","
             + "\"spark.sql.catalog."
             + CATALOG
             + ".warehouse\":\""
