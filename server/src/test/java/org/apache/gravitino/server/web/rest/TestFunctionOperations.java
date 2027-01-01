@@ -149,6 +149,31 @@ public class TestFunctionOperations extends BaseOperationsTest {
   }
 
   @Test
+  void testFunctionCandidatesPreferExactSpelling() {
+    NameIdentifier exact = NameIdentifierUtil.ofFunction(metalake, catalog, schema, "foo");
+    NameIdentifier other = NameIdentifierUtil.ofFunction(metalake, catalog, schema, "Foo");
+    NameIdentifier unrelated = NameIdentifierUtil.ofFunction(metalake, catalog, schema, "bar");
+    when(functionDispatcher.listFunctions(functionNs))
+        .thenReturn(new NameIdentifier[] {other, unrelated, exact});
+    try (Response response =
+        target(functionPath() + "/foo/candidates")
+            .request("application/vnd.gravitino.v1+json")
+            .get()) {
+      Assertions.assertArrayEquals(
+          new NameIdentifier[] {exact},
+          response.readEntity(EntityListResponse.class).identifiers());
+    }
+    try (Response response =
+        target(functionPath() + "/FOO/candidates")
+            .request("application/vnd.gravitino.v1+json")
+            .get()) {
+      Assertions.assertArrayEquals(
+          new NameIdentifier[] {other, exact},
+          response.readEntity(EntityListResponse.class).identifiers());
+    }
+  }
+
+  @Test
   public void testListFunctions() {
     NameIdentifier funcId1 = NameIdentifierUtil.ofFunction(metalake, catalog, schema, "func1");
     NameIdentifier funcId2 = NameIdentifierUtil.ofFunction(metalake, catalog, schema, "func2");

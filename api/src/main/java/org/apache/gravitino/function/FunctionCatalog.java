@@ -40,6 +40,18 @@ public interface FunctionCatalog {
   NameIdentifier[] listFunctions(Namespace namespace) throws NoSuchSchemaException;
 
   /**
+   * Lists visible case-insensitive matches, giving an exact name precedence even if it is hidden. A
+   * filtered listing alone cannot distinguish a hidden exact name from a missing one.
+   *
+   * @param ident the requested function identifier
+   * @return visible candidates, or an empty array when the exact name is inaccessible
+   * @throws UnsupportedOperationException if the catalog cannot resolve candidates
+   */
+  default NameIdentifier[] listFunctionCandidates(NameIdentifier ident) {
+    throw new UnsupportedOperationException("Function candidate lookup is not supported");
+  }
+
+  /**
    * List the functions with details in a namespace from the catalog.
    *
    * @param namespace A namespace.

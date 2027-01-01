@@ -115,6 +115,18 @@ public class TestFunctionCatalog extends TestBase {
   }
 
   @Test
+  void testListFunctionCandidates() throws JsonProcessingException {
+    Namespace namespace = Namespace.of(metalakeName, catalogName, "schema1");
+    String path = withSlash(formatFunctionRequestPath(namespace) + "/foo/candidates");
+    EntityListResponse response =
+        new EntityListResponse(new NameIdentifier[] {NameIdentifier.of(namespace, "Foo")});
+    buildMockResource(Method.GET, path, null, response, SC_OK);
+    Assertions.assertArrayEquals(
+        new NameIdentifier[] {NameIdentifier.of("schema1", "Foo")},
+        catalog.asFunctionCatalog().listFunctionCandidates(NameIdentifier.of("schema1", "foo")));
+  }
+
+  @Test
   public void testListFunctions() throws JsonProcessingException {
     NameIdentifier func1 = NameIdentifier.of("schema1", "func1");
     NameIdentifier func2 = NameIdentifier.of("schema1", "func2");
