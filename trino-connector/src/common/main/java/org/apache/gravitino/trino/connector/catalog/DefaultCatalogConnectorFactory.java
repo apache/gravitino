@@ -129,6 +129,16 @@ public class DefaultCatalogConnectorFactory implements CatalogConnectorFactory {
    *
    * @return catalog providers
    */
+  @Override
+  public void updateConfig(GravitinoConfig config) {
+    // The adapter is bound to the config of the first connector that created this factory.
+    // Rebuild the Iceberg adapter with the authoritative config so connector-level settings
+    // (e.g. Iceberg REST routing) are honored regardless of catalog load order.
+    catalogBuilders.put(
+        ICEBERG_CONNECTOR_PROVIDER_NAME,
+        new CatalogConnectorContext.Builder(new IcebergConnectorAdapter(config)));
+  }
+
   public Set<String> getSupportedCatalogProviders() {
     return catalogBuilders.keySet();
   }
