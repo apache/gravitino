@@ -40,6 +40,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import javax.sql.DataSource;
@@ -101,6 +102,11 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
           + "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c "
           + "WHERE c.conindid = i.indexrelid AND c.conrelid = i.indrelid "
           + "AND c.contype IN ('p', 'u'))";
+
+  // The wire format is a pair of PostgreSQL quoted identifiers, including doubled quotes.
+  private static final String QUOTED_COLLATION_IDENTIFIER = "\"(?:[^\"]|\"\")++\"";
+  private static final Pattern QUALIFIED_COLLATION =
+      Pattern.compile(QUOTED_COLLATION_IDENTIFIER + "\\." + QUOTED_COLLATION_IDENTIFIER);
 
   private static final String POSTGRESQL_NOT_SUPPORT_NESTED_COLUMN_MSG =
       "PostgreSQL does not support nested column names.";
@@ -221,6 +227,89 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
       builder = getBasicJdbcColumnInfo(columnsResult);
     }
     return builder;
+  }
+
+  @Override
+  protected void correctJdbcTableFields(
+      Connection connection, String schemaName, String tableName, JdbcTable.Builder tableBuilder)
+      throws SQLException {
+    Column[] columns = tableBuilder.columns();
+    if (Arrays.stream(columns)
+        .noneMatch(column -> column.dataType() instanceof Type.CharacterType)) {
+      return;
+    }
+
+    Map<String, String> collations = new HashMap<>();
+    // A null collation_name in information_schema means the type's default collation.
+    String query =
+        "SELECT column_name, collation_schema, collation_name FROM information_schema.columns "
+            + "WHERE table_schema = ? AND table_name = ? AND collation_name IS NOT NULL";
+    try (PreparedStatement statement = connection.prepareStatement(query)) {
+      statement.setString(1, schemaName);
+      statement.setString(2, tableName);
+      try (ResultSet rows = statement.executeQuery()) {
+        while (rows.next()) {
+          collations.put(
+              rows.getString("column_name"),
+              quotedIdentifier(rows.getString("collation_schema"))
+                  + "."
+                  + quotedIdentifier(rows.getString("collation_name")));
+        }
+      }
+    }
+    JdbcColumn[] enrichedColumns = new JdbcColumn[columns.length];
+    for (int i = 0; i < columns.length; i++) {
+      JdbcColumn column = (JdbcColumn) columns[i];
+      String collation = collations.get(column.name());
+      if (column.dataType() instanceof Type.CharacterType characterType && collation != null) {
+        Type type = withCollation(characterType, collation);
+        Expression defaultValue = column.defaultValue();
+        if (defaultValue instanceof Literal<?> literal
+            && literal.dataType() instanceof Type.CharacterType) {
+          defaultValue = Literals.of(literal.value(), type);
+        }
+        enrichedColumns[i] =
+            JdbcColumn.builder()
+                .withName(column.name())
+                .withType(type)
+                .withComment(column.comment())
+                .withNullable(column.nullable())
+                .withAutoIncrement(column.autoIncrement())
+                .withGenerated(column.generated())
+                .withDefaultValue(defaultValue)
+                .build();
+      } else {
+        enrichedColumns[i] = column;
+      }
+    }
+    tableBuilder.withColumns(enrichedColumns);
+  }
+
+  private static Type.CharacterType withCollation(Type.CharacterType type, String collation) {
+    String charset = type.charset().orElse(null);
+    if (type instanceof Types.VarCharType varchar) {
+      return Types.VarCharType.of(varchar.length(), charset, collation);
+    }
+    if (type instanceof Types.FixedCharType fixedChar) {
+      return Types.FixedCharType.of(fixedChar.length(), charset, collation);
+    }
+    if (type instanceof Types.StringType) {
+      return Types.StringType.of(charset, collation);
+    }
+    throw new IllegalArgumentException("Unsupported PostgreSQL character type: " + type.name());
+  }
+
+  private String renderColumnType(Type type) {
+    String sql = typeConverter.fromGravitino(type);
+    if (type instanceof Type.CharacterType characterType && characterType.collation().isPresent()) {
+      String collation = validateText(characterType.collation().get(), "collation");
+      Preconditions.checkArgument(
+          QUALIFIED_COLLATION.matcher(collation).matches(),
+          "PostgreSQL collation must be a schema-qualified pair of quoted identifiers: %s",
+          collation);
+      return sql + " COLLATE " + collation;
+    }
+    return sql;
   }
 
   /** Checks the target integer range before PostgreSQL can defer a failing cast until INSERT. */
@@ -390,7 +479,7 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
     }
 
     // Add data type
-    sqlBuilder.append(SPACE).append(typeConverter.fromGravitino(column.dataType())).append(SPACE);
+    sqlBuilder.append(SPACE).append(renderColumnType(column.dataType())).append(SPACE);
 
     if (column.autoIncrement()) {
       sqlBuilder.append("GENERATED BY DEFAULT AS IDENTITY ");
@@ -458,6 +547,7 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
         .anyMatch(
             change ->
                 change instanceof TableChange.UpdateColumnDefaultValue
+                    || change instanceof TableChange.UpdateColumnType
                     || change instanceof TableChange.DeleteColumn)) {
       lazyLoadTable = getOrCreateTable(schemaName, tableName, lazyLoadTable);
       for (Column column : lazyLoadTable.columns()) {
@@ -493,8 +583,23 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
       } else if (change instanceof TableChange.UpdateColumnType) {
         lazyLoadTable = getOrCreateTable(schemaName, tableName, lazyLoadTable);
         TableChange.UpdateColumnType updateColumnType = (TableChange.UpdateColumnType) change;
-        alterSql.add(updateColumnTypeFieldDefinition(schemaName, updateColumnType, lazyLoadTable));
-        columnTypes.put(updateColumnType.fieldName()[0], updateColumnType.getNewDataType());
+        if (updateColumnType.fieldName().length > 1) {
+          throw new UnsupportedOperationException(POSTGRESQL_NOT_SUPPORT_NESTED_COLUMN_MSG);
+        }
+        String columnName = updateColumnType.fieldName()[0];
+        Type existing = columnTypes.get(columnName);
+        if (existing == null) {
+          throw new NoSuchColumnException("Column %s does not exist.", columnName);
+        }
+        Type newType = updateColumnType.getNewDataType();
+        if (newType instanceof Type.CharacterType requested
+            && requested.collation().isEmpty()
+            && existing instanceof Type.CharacterType previous
+            && previous.collation().isPresent()) {
+          newType = withCollation(requested, previous.collation().get());
+        }
+        alterSql.add(updateColumnTypeFieldDefinition(tableName, columnName, newType));
+        columnTypes.put(columnName, newType);
       } else if (change instanceof TableChange.UpdateColumnComment) {
         alterSql.add(
             updateColumnCommentFieldDefinition(
@@ -709,98 +814,15 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
         + ";";
   }
 
-  private String updateColumnTypeFieldDefinition(
-      String schemaName, TableChange.UpdateColumnType updateColumnType, JdbcTable jdbcTable) {
-    if (updateColumnType.fieldName().length > 1) {
-      throw new UnsupportedOperationException(POSTGRESQL_NOT_SUPPORT_NESTED_COLUMN_MSG);
-    }
-    String col = updateColumnType.fieldName()[0];
-    JdbcColumn column =
-        (JdbcColumn)
-            Arrays.stream(jdbcTable.columns())
-                .filter(c -> c.name().equals(col))
-                .findFirst()
-                .orElse(null);
-    if (null == column) {
-      throw new NoSuchColumnException("Column %s does not exist.", col);
-    }
-    Type newType = updateColumnType.getNewDataType();
-    StringBuilder sqlBuilder = new StringBuilder(ALTER_TABLE + quotedIdentifier(jdbcTable.name()));
-    sqlBuilder
-        .append("\n")
-        .append(ALTER_COLUMN)
-        .append(quotedIdentifier(col))
-        .append(" SET DATA TYPE ")
-        .append(typeConverter.fromGravitino(newType));
-    // SET DATA TYPE resets the column to the new type's default collation. When the column has an
-    // explicit non-default collation and the new type is still collatable text, re-apply it so a
-    // type change does not silently drop the collation. Non-text targets must not carry COLLATE;
-    // PostgreSQL rejects it.
-    if (isCollatableTextType(newType)) {
-      String collation = explicitColumnCollation(schemaName, jdbcTable.name(), col);
-      if (collation != null) {
-        sqlBuilder.append(" COLLATE ").append(collation);
-      }
-    }
-    if (!column.nullable()) {
-      sqlBuilder
-          .append(",\n")
-          .append(ALTER_COLUMN)
-          .append(quotedIdentifier(col))
-          .append(" SET NOT NULL");
-    }
-    return sqlBuilder.append(";").toString();
-  }
-
-  private static boolean isCollatableTextType(Type type) {
-    return type instanceof Types.StringType
-        || type instanceof Types.VarCharType
-        || type instanceof Types.FixedCharType;
-  }
-
-  /**
-   * Returns the explicit collation of a column as a schema-qualified, quoted identifier (for
-   * example {@code "pg_catalog"."C"}), or null when the column uses the type's default collation.
-   *
-   * <p>A collation is a schema object, so both its schema and name are read and quoted separately.
-   * An unqualified name would fail when the collation's schema is not on the connection's search
-   * path, and would silently rebind the column to a same-named collation in another schema. {@code
-   * information_schema.columns.collation_name} is null for the type default, so a non-null value is
-   * always an explicit collation worth preserving across a type change.
-   */
-  @Nullable
-  private String explicitColumnCollation(String schemaName, String tableName, String columnName) {
-    // No data source means SQL generation without a live connection (for example unit tests that
-    // only assert the generated statement); there is nothing to look up.
-    if (dataSource == null) {
-      return null;
-    }
-    String sql =
-        "SELECT collation_schema, collation_name FROM information_schema.columns "
-            + "WHERE table_schema = ? AND table_name = ? AND column_name = ?";
-    try (Connection connection = dataSource.getConnection();
-        PreparedStatement statement = connection.prepareStatement(sql)) {
-      statement.setString(1, schemaName);
-      statement.setString(2, tableName);
-      statement.setString(3, columnName);
-      try (ResultSet rows = statement.executeQuery()) {
-        if (!rows.next()) {
-          return null;
-        }
-        String collationName = rows.getString("collation_name");
-        if (collationName == null) {
-          return null;
-        }
-        String collationSchema = rows.getString("collation_schema");
-        // collation_schema is non-null whenever collation_name is, but quote defensively and fall
-        // back to the bare name if it is ever absent.
-        return collationSchema == null
-            ? quotedIdentifier(collationName)
-            : quotedIdentifier(collationSchema) + "." + quotedIdentifier(collationName);
-      }
-    } catch (SQLException e) {
-      throw exceptionMapper.toGravitinoException(e);
-    }
+  private String updateColumnTypeFieldDefinition(String tableName, String columnName, Type type) {
+    return ALTER_TABLE
+        + quotedIdentifier(tableName)
+        + NEW_LINE
+        + ALTER_COLUMN
+        + quotedIdentifier(columnName)
+        + " SET DATA TYPE "
+        + renderColumnType(type)
+        + ";";
   }
 
   private String renameColumnFieldDefinition(
@@ -839,7 +861,7 @@ public class PostgreSqlTableOperations extends JdbcTableOperations
         .append("ADD COLUMN ")
         .append(quotedIdentifier(col))
         .append(SPACE)
-        .append(typeConverter.fromGravitino(addColumn.getDataType()))
+        .append(renderColumnType(addColumn.getDataType()))
         .append(SPACE);
 
     if (addColumn.isAutoIncrement()) {

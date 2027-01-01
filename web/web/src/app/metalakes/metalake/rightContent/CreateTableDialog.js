@@ -83,6 +83,7 @@ import { yupResolver } from '@hookform/resolvers/yup'
 // Import utility functions and constants
 import { groupBy } from 'lodash-es'
 import { genUpdates } from '@/lib/utils'
+import { formatColumnType, isCharacterTypeObject, preserveCharacterMetadata } from '@/lib/utils/columnType'
 import { nameRegex, nameRegexDesc, keyRegex } from '@/lib/utils/regex'
 import { useSearchParams } from 'next/navigation'
 import { getRelationalColumnType, getParameterizedColumnType, getRelationalTablePropInfo } from '@/lib/utils/initial'
@@ -372,9 +373,11 @@ const CreateTableDialog = props => {
 
           // remove redundant fields
           columns: formData.columns.map(({ hasDuplicateName, paramErrors, typeSuffix, ...rest }) => {
+            const originalType = initialTableData?.columns.find(column => column.uniqueId === rest.uniqueId)?.type
+            const editedType = typeof rest.type === 'string' ? rest.type + (typeSuffix || '') : rest.type
             return {
               ...rest,
-              type: rest.type + typeSuffix || '' // combine type and type suffix, like decimal(10,2)
+              type: preserveCharacterMetadata(originalType, editedType)
             }
           }),
           properties
@@ -522,28 +525,20 @@ const CreateTableDialog = props => {
     if (open && JSON.stringify(data) !== '{}') {
       const { properties = {}, columns = [] } = data
 
-      setInitialTableData(data)
+      const originalColumns = columns.map(column => ({ ...column, uniqueId: column.name }))
+      setInitialTableData({ ...data, columns: originalColumns })
       setValue('name', data.name)
       setValue('comment', data.comment)
 
-      const columnsData = columns.map(column => {
-        // Set uniqueId to the column name to detect changes
-        column.uniqueId = column.name
+      const columnsData = originalColumns.map(column => {
+        const editorType = isCharacterTypeObject(column.type) ? formatColumnType(column.type) : column.type
+        const match = typeof editorType === 'string' && editorType.match(/^(\w+)(\([\d,]+\))$/)
 
-        // Extract type suffix for types with parameters
-        const match = typeof column.type === 'string' && column.type.match(/(\w+)(\([\d,]+\))/)
-        if (match && match.length === 3) {
-          column.typeSuffix = match[2]
-          column.type = match[1]
-        }
-
-        return {
-          ...column
-        }
+        return match ? { ...column, type: match[1], typeSuffix: match[2] } : { ...column, type: editorType }
       })
 
       setTableColumns(columnsData)
-      setValue('columns', columns)
+      setValue('columns', columnsData)
 
       const propertyItems = Object.entries(properties).map(([key, value]) => {
         return {

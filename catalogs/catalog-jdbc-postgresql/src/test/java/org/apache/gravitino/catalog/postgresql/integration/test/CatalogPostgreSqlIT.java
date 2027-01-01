@@ -579,6 +579,27 @@ public class CatalogPostgreSqlIT extends BaseIT {
   }
 
   @Test
+  void testCharacterColumnCollationThroughCatalog() {
+    NameIdentifier table = NameIdentifier.of(schemaName, tableName);
+    TableCatalog tables = catalog.asTableCatalog();
+    String collation = "\"pg_catalog\".\"C\"";
+    Types.VarCharType attributed = Types.VarCharType.of(10, null, collation);
+    Column[] columns = {
+      Column.of("name", attributed), Column.of("ordinary", Types.VarCharType.of(10))
+    };
+    tables.createTable(table, columns, null, Map.of());
+
+    Table loaded = tables.loadTable(table);
+    Assertions.assertEquals(attributed, loaded.columns()[0].dataType());
+    Assertions.assertEquals(Types.VarCharType.of(10), loaded.columns()[1].dataType());
+
+    tables.alterTable(
+        table, TableChange.updateColumnType(new String[] {"name"}, Types.VarCharType.of(20)));
+    Assertions.assertEquals(
+        Types.VarCharType.of(20, null, collation), tables.loadTable(table).columns()[0].dataType());
+  }
+
+  @Test
   void testAlterAndDropPostgreSqlTable() {
     Column[] columns = createColumns();
     Table table =

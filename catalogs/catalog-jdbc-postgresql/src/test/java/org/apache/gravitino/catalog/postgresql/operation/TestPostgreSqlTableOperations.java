@@ -924,6 +924,78 @@ public class TestPostgreSqlTableOperations extends TestPostgreSql {
   }
 
   @Test
+  void testCharacterCollationRoundTripsThroughTableOperations() throws SQLException {
+    String table = RandomNameUtils.genRandomName("character_collations");
+    String copy = RandomNameUtils.genRandomName("character_collations_copy");
+    String c = "\"pg_catalog\".\"C\"";
+    String posix = "\"pg_catalog\".\"POSIX\"";
+    Type name = Types.VarCharType.of(10, null, c);
+    Type description = Types.StringType.of(null, c);
+    JdbcColumn[] columns = {
+      JdbcColumn.builder()
+          .withName("name")
+          .withType(name)
+          .withNullable(false)
+          .withDefaultValue(Literals.of("hello", name))
+          .build(),
+      JdbcColumn.builder().withName("description").withType(description).build(),
+      JdbcColumn.builder().withName("ordinary").withType(Types.VarCharType.of(10)).build()
+    };
+
+    TABLE_OPERATIONS.create(
+        TEST_DB_NAME,
+        table,
+        columns,
+        null,
+        Map.of(),
+        Transforms.EMPTY_TRANSFORM,
+        Distributions.NONE,
+        Indexes.EMPTY_INDEXES);
+    try (Connection connection = DATA_SOURCE.getConnection()) {
+      Column[] loaded = TABLE_OPERATIONS.load(TEST_DB_NAME, table).columns();
+      Assertions.assertEquals(name, loaded[0].dataType());
+      Assertions.assertEquals(Literals.of("hello", name), loaded[0].defaultValue());
+      Assertions.assertEquals(description, loaded[1].dataType());
+      Assertions.assertEquals(Types.VarCharType.of(10), loaded[2].dataType());
+      Assertions.assertNull(readCollation(connection, table, "ordinary"));
+
+      Type added = Types.FixedCharType.of(3, null, posix);
+      TABLE_OPERATIONS.alterTable(
+          TEST_DB_NAME,
+          table,
+          TableChange.addColumn(new String[] {"added"}, added),
+          TableChange.updateColumnType(new String[] {"name"}, Types.VarCharType.of(20)),
+          TableChange.updateColumnType(
+              new String[] {"description"}, Types.StringType.of(null, posix)));
+      JdbcColumn[] altered = (JdbcColumn[]) TABLE_OPERATIONS.load(TEST_DB_NAME, table).columns();
+      Assertions.assertEquals(Types.VarCharType.of(20, null, c), altered[0].dataType());
+      Assertions.assertFalse(altered[0].nullable());
+      Assertions.assertEquals(Types.StringType.of(null, posix), altered[1].dataType());
+      Assertions.assertEquals(added, altered[3].dataType());
+      Assertions.assertArrayEquals(
+          new String[] {"pg_catalog", "POSIX"}, readCollation(connection, table, "description"));
+
+      TABLE_OPERATIONS.create(
+          TEST_DB_NAME,
+          copy,
+          altered,
+          null,
+          Map.of(),
+          Transforms.EMPTY_TRANSFORM,
+          Distributions.NONE,
+          Indexes.EMPTY_INDEXES);
+      Assertions.assertArrayEquals(
+          Arrays.stream(altered).map(Column::dataType).toArray(Type[]::new),
+          Arrays.stream(TABLE_OPERATIONS.load(TEST_DB_NAME, copy).columns())
+              .map(Column::dataType)
+              .toArray(Type[]::new));
+    } finally {
+      TABLE_OPERATIONS.drop(TEST_DB_NAME, copy);
+      TABLE_OPERATIONS.drop(TEST_DB_NAME, table);
+    }
+  }
+
+  @Test
   void testUpdateColumnTypeKeepsExplicitCollation() throws SQLException {
     String table = RandomNameUtils.genRandomName("collation_type_change");
     try (Connection connection = DATA_SOURCE.getConnection()) {
