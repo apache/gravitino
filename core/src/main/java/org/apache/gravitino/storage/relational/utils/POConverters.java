@@ -694,6 +694,7 @@ public class POConverters {
           .withFilesetId(filesetEntity.id())
           .withFilesetName(filesetEntity.name())
           .withType(filesetEntity.filesetType().name())
+          .withState(filesetEntity.state().name())
           .withAuditInfo(JsonUtils.anyFieldMapper().writeValueAsString(filesetEntity.auditInfo()))
           .withCurrentVersion(INIT_VERSION)
           .withLastVersion(INIT_VERSION)
@@ -783,6 +784,7 @@ public class POConverters {
         .withCatalogId(oldFilesetPO.getCatalogId())
         .withSchemaId(oldFilesetPO.getSchemaId())
         .withType(newFileset.filesetType().name())
+        .withState(newFileset.state().name())
         .withAuditInfo(JsonUtils.anyFieldMapper().writeValueAsString(newFileset.auditInfo()))
         .withDeletedAt(DEFAULT_DELETED_AT);
   }
@@ -912,6 +914,10 @@ public class POConverters {
           .withNamespace(namespace)
           .withComment(filesetPO.getFilesetVersionPOs().get(0).getFilesetComment())
           .withFilesetType(Fileset.Type.valueOf(filesetPO.getType()))
+          .withState(
+              filesetPO.getState() == null
+                  ? FilesetEntity.State.ACTIVE
+                  : FilesetEntity.State.valueOf(filesetPO.getState()))
           .withStorageLocations(storageLocations)
           .withProperties(
               JsonUtils.anyFieldMapper()

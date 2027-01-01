@@ -118,6 +118,7 @@ CREATE TABLE IF NOT EXISTS `fileset_meta` (
     `catalog_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'catalog id',
     `schema_id` BIGINT(20) UNSIGNED NOT NULL COMMENT 'schema id',
     `type` VARCHAR(64) NOT NULL COMMENT 'fileset type',
+    `state` VARCHAR(32) NOT NULL DEFAULT 'ACTIVE' COMMENT 'fileset lifecycle state',
     `audit_info` CLOB NOT NULL COMMENT 'fileset audit info',
     `current_version` INT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'fileset current version',
     `last_version` INT UNSIGNED NOT NULL DEFAULT 1 COMMENT 'fileset last version',

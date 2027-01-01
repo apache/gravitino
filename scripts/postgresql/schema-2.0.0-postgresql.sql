@@ -192,6 +192,7 @@ CREATE TABLE IF NOT EXISTS fileset_meta (
     catalog_id BIGINT NOT NULL,
     schema_id BIGINT NOT NULL,
     type VARCHAR(64) NOT NULL,
+    state VARCHAR(32) NOT NULL DEFAULT 'ACTIVE',
     audit_info TEXT NOT NULL,
     current_version INT NOT NULL DEFAULT 1,
     last_version INT NOT NULL DEFAULT 1,
@@ -211,6 +212,7 @@ COMMENT ON COLUMN fileset_meta.metalake_id IS 'metalake id';
 COMMENT ON COLUMN fileset_meta.catalog_id IS 'catalog id';
 COMMENT ON COLUMN fileset_meta.schema_id IS 'schema id';
 COMMENT ON COLUMN fileset_meta.type IS 'fileset type';
+COMMENT ON COLUMN fileset_meta.state IS 'fileset lifecycle state';
 COMMENT ON COLUMN fileset_meta.audit_info IS 'fileset audit info';
 COMMENT ON COLUMN fileset_meta.current_version IS 'fileset current version';
 COMMENT ON COLUMN fileset_meta.last_version IS 'fileset last version';
