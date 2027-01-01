@@ -615,9 +615,9 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
 
   /**
    * Loads a Gravitino view as a Spark Table when {@link #loadTable(Identifier)} fails because the
-   * object is a view. Subclasses can override {@link #createSparkView} to enable view support. When
-   * {@link #supportsSparkViews} is true, a view the caller is denied from loading returns the
-   * authorization placeholder instead, as a denied table does.
+   * object is a view. Subclasses can override {@link #createSparkView(Identifier, View)} to enable
+   * view support. When {@link #supportsSparkViews} is true, a view the caller is denied from
+   * loading returns the authorization placeholder instead, as a denied table does.
    *
    * @param ident the identifier to load
    * @return Spark Table wrapping the view, or the authorization placeholder of a denied view
@@ -644,16 +644,26 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
     } catch (NoSuchViewException | NoSuchSchemaException | UnsupportedOperationException e) {
       throw new NoSuchTableException(ident);
     }
-    // Call sparkCatalog.loadTable directly to surface NoSuchTableException as checked,
-    // avoiding the RuntimeException wrapping in loadSparkTable.
-    Table sparkTable = sparkCatalog.loadTable(ident);
-    return createSparkView(ident, gravitinoView, sparkTable);
+    return createSparkView(ident, gravitinoView);
+  }
+
+  /**
+   * Creates a Spark relation from authorized Gravitino view metadata. The default adapter loads the
+   * backing Spark table, for example to obtain Hive metastore view properties.
+   *
+   * @param ident the identifier
+   * @param gravitinoView the authorized view metadata
+   * @return a Spark Table representing the view
+   * @throws NoSuchTableException if the required backing relation is missing
+   */
+  protected Table createSparkView(Identifier ident, View gravitinoView)
+      throws NoSuchTableException {
+    return createSparkView(ident, gravitinoView, sparkCatalog.loadTable(ident));
   }
 
   /**
    * Returns whether this catalog reads Gravitino views, so that a denied view lookup is reported as
-   * denied rather than as not found. Subclasses that override {@link #createSparkView} must return
-   * true.
+   * denied rather than as not found. Subclasses that implement view support must return true.
    *
    * @return true if this catalog reads views
    */
@@ -662,8 +672,7 @@ public abstract class BaseCatalog implements TableCatalog, SupportsNamespaces, F
   }
 
   /**
-   * Creates a catalog-specific Spark Table wrapping a Gravitino view. Subclasses that support views
-   * must override this method.
+   * Creates a Spark Table for a view whose adapter requires a backing table.
    *
    * @param ident the identifier
    * @param gravitinoView the Gravitino view metadata

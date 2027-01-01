@@ -29,7 +29,7 @@ classes.
 - `DROP NAMESPACE`
 - `LIST NAMESPACE`
 - `LOAD NAMESPACE`
-  - Returning user-specified configs is not supported; the spark-connector currently only supports FilesystemCatalog.
+  - Returning user-specified configs is not supported.
 - `CREATE TABLE`
   - Supports primary keys and bucket options through `TBLPROPERTIES`.
   - Supports fixed buckets through `CLUSTERED BY ... INTO ... BUCKETS`.
@@ -44,7 +44,8 @@ classes.
 - `PARTITION MANAGEMENT`, such as `LIST PARTITIONS`, `ALTER TABLE ... DROP PARTITION ...`
 
 :::info
-Only supports Paimon FilesystemCatalog on HDFS now.
+The connector supports Paimon FilesystemCatalog on HDFS and the Hive backend. Reading existing
+views requires the Hive backend.
 :::
 
 #### Unsupported Operations
@@ -55,9 +56,9 @@ Only supports Paimon FilesystemCatalog on HDFS now.
 - Metadata tables, such as `{paimon_catalog}.{paimon_database}.{paimon_table}$snapshots`
 - Other Paimon extension SQLs, such as `Tag`
 - Call Statements
-- View
+- View DDL
 - Time Travel
-- Hive and Jdbc backend, and Object Storage for FilesystemCatalog
+- JDBC backend and object storage for FilesystemCatalog
 
 ## SQL Example
 
@@ -89,6 +90,32 @@ SELECT * FROM employee WHERE name = 'Alice';
 SHOW PARTITIONS employee;
 ALTER TABLE employee DROP PARTITION (`name`='Alice');
 ```
+
+## Querying existing views
+
+On Spark 3.5, use a Gravitino `lakehouse-paimon` catalog backed by Hive Metastore to query
+existing Paimon views. Paimon 1.2.0's filesystem backend cannot load view metadata.
+
+Set these properties on the Gravitino catalog. Use the Hive Metastore URI and Paimon warehouse
+where the view already exists.
+
+```json
+{
+  "catalog-backend": "hive",
+  "uri": "thrift://hive-metastore:9083",
+  "warehouse": "hdfs://namenode:8020/paimon"
+}
+```
+
+Query the view by its catalog, namespace, and name:
+
+```sql
+SELECT * FROM paimon_catalog.mydatabase.employee_view;
+```
+
+The connector uses the Spark SQL representation when available, otherwise it uses the Paimon
+query if Spark can parse it. Unqualified table names resolve in the view's default catalog and
+schema, or in the catalog and schema containing the view when no defaults are recorded.
 
 ## Creating primary-key tables
 
