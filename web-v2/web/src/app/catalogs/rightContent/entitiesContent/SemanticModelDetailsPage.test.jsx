@@ -33,9 +33,9 @@ import reducer, {
 import SemanticModelDetailsPage from './SemanticModelDetailsPage'
 import SemanticMetadataEditor from '../SemanticMetadataEditor'
 
-const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), name: 'sales model' }))
+const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), name: 'sales model', tab: null }))
 
-vi.mock('@/lib/utils/axios', () => ({ defHttp: { get: vi.fn(), put: vi.fn() } }))
+vi.mock('@/lib/utils/axios', () => ({ defHttp: { get: vi.fn(), put: vi.fn(), post: vi.fn() } }))
 vi.mock('react-hot-toast', () => ({ default: { error: vi.fn() } }))
 vi.mock('next/navigation', () => ({
   useRouter: () => navigation,
@@ -45,7 +45,8 @@ vi.mock('next/navigation', () => ({
       catalog: 'sales',
       schema: 'mart',
       semanticModel: navigation.name,
-      catalogType: 'relational'
+      catalogType: 'relational',
+      ...(navigation.tab && { semanticModelTab: navigation.tab })
     })
 }))
 vi.mock('@/components/GetOwner', () => ({ default: () => null }))
@@ -59,6 +60,7 @@ let downloads
 beforeEach(() => {
   vi.clearAllMocks()
   navigation.name = 'sales model'
+  navigation.tab = null
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const getComputedStyle = window.getComputedStyle
 
@@ -94,6 +96,7 @@ beforeEach(() => {
       Promise.resolve({ semanticModel: store.getState().metalakes.activatedDetails, identifiers: [] })
     )
   defHttp.put.mockReset()
+  defHttp.post.mockReset()
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -1120,3 +1123,134 @@ it.each([true, false])('shows inherited=%s policies without editing or navigatio
   expect(link.textContent).toBe('1')
   expect(document.querySelector('.ant-popover').textContent).toContain('retention')
 })
+
+it.each([false, true])('shows mapping fields and ontology links (deep link: %s)', async deepLink => {
+  if (deepLink) navigation.tab = 'Mappings'
+  const identifier = { namespace: ['demo', 'sales', 'mart', 'sales model'], name: 'customer map' }
+  defHttp.get.mockImplementation(async ({ url }) => {
+    if (url.endsWith('/ontology-mappings')) return { identifiers: [identifier] }
+    if (url.endsWith('/ontology-mappings/customer%20map'))
+      return {
+        ontologyMapping: {
+          name: 'customer map',
+          ontology: 'Business concepts',
+          definition: {
+            conceptMappings: [
+              {
+                concept: 'Customer',
+                objectMappings: [{ referentMappings: [{ relationship: 'identity', expression: 'CUSTOMER.id' }] }],
+                linkMappings: [
+                  {
+                    objectMapping: { expression: 'CUSTOMER.id' },
+                    children: [
+                      { relationship: 'locates', objectMapping: { concept: 'Address', expression: 'CUSTOMER.address' } }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+
+    return {}
+  })
+  await renderDetails(definitionWith(() => null))
+  if (!deepLink) {
+    expect(defHttp.get.mock.calls.some(([request]) => request.url.endsWith('/ontology-mappings'))).toBe(false)
+    await selectTab('Mappings')
+  }
+  expect(findText('[role="tab"]', 'Mappings').getAttribute('aria-selected')).toBe('true')
+  expect(findText('code', 'CUSTOMER.id')).toBeTruthy()
+  expect(findText('code', 'CUSTOMER.address')).toBeTruthy()
+  expect(findText('a', 'Customer').getAttribute('href')).toBe(
+    '/ontologies?metalake=demo&ontology=Business+concepts&concept=Customer'
+  )
+  expect(findText('a', 'Address').getAttribute('href')).toContain('concept=Address')
+})
+
+it.each(['create', 'append', 'append after concurrent creation'])(
+  'saves a picked concept and field (%s)',
+  async mode => {
+    const modelPath = '/api/metalakes/demo/catalogs/sales/schemas/mart/semantic-models/sales%20model/ontology-mappings'
+    const identifier = { namespace: ['demo', 'sales', 'mart', 'sales model'], name: 'orders map' }
+
+    const existing = {
+      name: identifier.name,
+      ontology: 'Commerce',
+      definition: { conceptMappings: [{ concept: 'Other', objectMappings: [{ expression: 'ORDERS.id' }] }] }
+    }
+    let hasMapping = mode === 'append'
+    defHttp.get.mockImplementation(async ({ url }) => {
+      if (url.endsWith('/ontologies')) return { names: ['Commerce'] }
+      if (url.endsWith('/ontologies/Commerce'))
+        return {
+          ontology: {
+            name: 'Commerce',
+            definition: {
+              ontology: [
+                { concept: 'Customer Code', type: 'ValueType' },
+                { concept: 'Customer', type: 'EntityType' }
+              ]
+            }
+          }
+        }
+      if (url === modelPath) return { identifiers: hasMapping ? [identifier] : [] }
+      if (url === modelPath + '/orders%20map') return { ontologyMapping: existing }
+
+      return {}
+    })
+    defHttp.post.mockResolvedValue({})
+    defHttp.put.mockResolvedValue({})
+    await renderDetails({ datasets: [{ name: 'Customer Data', fields: [{ name: 'id' }] }] })
+    await selectTab('Mappings')
+    await click(findText('button', 'Map field'))
+
+    const choose = async (field, label) => {
+      const select = document.getElementById('map-ontology-field_' + field).closest('.ant-select')
+      await act(async () => Simulate.mouseDown(select.querySelector('.ant-select-selector')))
+      await click(
+        findText('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content', label)
+      )
+    }
+    await choose('ontology', 'Commerce')
+    await choose('concept', 'Customer Code')
+    expect(document.querySelector('.ant-select-item-option-disabled')?.textContent).toBe('Customer')
+    await choose('field', 'Customer Data / id')
+    expect(findText('code', '"Customer Data".id')).toBeTruthy()
+    if (hasMapping) {
+      expect(document.querySelector('.ant-modal').textContent).toContain('Existing mapping orders map')
+      expect(document.getElementById('map-ontology-field_name')).toBeNull()
+    } else {
+      await act(async () => {
+        const input = document.getElementById('map-ontology-field_name')
+        input.value = 'customer code'
+        Simulate.change(input)
+      })
+    }
+    if (mode === 'append after concurrent creation') hasMapping = true
+    await click(findText('.ant-modal button', 'Save mapping'))
+    const row = { concept: 'Customer Code', objectMappings: [{ expression: '"Customer Data".id' }] }
+    if (hasMapping) {
+      expect(defHttp.put.mock.lastCall[0]).toMatchObject({
+        url: modelPath + '/orders%20map',
+        data: {
+          updates: [
+            {
+              '@type': 'replaceDefinition',
+              definition: {
+                conceptMappings: [...existing.definition.conceptMappings, row]
+              }
+            }
+          ]
+        }
+      })
+      expect(defHttp.post).not.toHaveBeenCalled()
+    } else {
+      expect(defHttp.post.mock.lastCall[0]).toMatchObject({
+        url: modelPath,
+        data: { name: 'customer code', ontology: 'Commerce', definition: { conceptMappings: [row] } }
+      })
+    }
+  }
+)
