@@ -357,6 +357,8 @@ class GenericModelCatalog(BaseSchemaCatalog):  # pylint: disable=R0901
             changes: The changes to apply to the model version.
         Raises:
             NoSuchModelVersionException: If the model version does not exist.
+            ModelVersionAliasesAlreadyExistException: If an alias to add is already
+                used by another version of the model.
             IllegalArgumentException: If the changes are invalid.
         Returns:
             The updated model version object.
@@ -396,6 +398,8 @@ class GenericModelCatalog(BaseSchemaCatalog):  # pylint: disable=R0901
             changes: The changes to apply to the model version.
         Raises:
             NoSuchModelVersionException: If the model version does not exist.
+            ModelVersionAliasesAlreadyExistException: If an alias to add is already
+                used by another version of the model.
             IllegalArgumentException: If the changes are invalid.
         Returns:
             The updated model version object.

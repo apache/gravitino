@@ -437,6 +437,8 @@ def load_model_tools(mcp: FastMCP):
                   {"@type": "updateAliases", "aliasesToAdd": ["prod"],
                    "aliasesToRemove": ["staging"]}
                 ]
+                An alias used by another version of the model must be removed
+                from that version before it can be added to this one.
 
         Returns:
             str: JSON-formatted string containing the altered model version.

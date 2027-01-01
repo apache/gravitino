@@ -361,10 +361,15 @@ public interface ModelCatalog {
    * @param changes one or more {@link ModelVersionChange} instances to apply
    * @return the updated {@link ModelVersion} instance
    * @throws NoSuchModelVersionException if the specified model version does not exist
+   * @throws ModelVersionAliasesAlreadyExistException if an alias to add is already used by another
+   *     version of the model
    * @throws IllegalArgumentException if any change is rejected by the implementation
    */
   ModelVersion alterModelVersion(NameIdentifier ident, int version, ModelVersionChange... changes)
-      throws NoSuchModelException, NoSuchModelVersionException, IllegalArgumentException;
+      throws NoSuchModelException,
+          NoSuchModelVersionException,
+          ModelVersionAliasesAlreadyExistException,
+          IllegalArgumentException;
 
   /**
    * Applies the specified {@link ModelVersionChange changes} to a model version identified by its
@@ -377,8 +382,13 @@ public interface ModelCatalog {
    * @param changes one or more {@link ModelVersionChange} instances to apply
    * @return the updated {@link ModelVersion} instance
    * @throws NoSuchModelVersionException if the specified model version does not exist
+   * @throws ModelVersionAliasesAlreadyExistException if an alias to add is already used by another
+   *     version of the model
    * @throws IllegalArgumentException if any change is rejected by the implementation
    */
   ModelVersion alterModelVersion(NameIdentifier ident, String alias, ModelVersionChange... changes)
-      throws NoSuchModelException, IllegalArgumentException;
+      throws NoSuchModelException,
+          NoSuchModelVersionException,
+          ModelVersionAliasesAlreadyExistException,
+          IllegalArgumentException;
 }

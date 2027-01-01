@@ -265,8 +265,8 @@ by_alias = models.get_model_version_by_alias(
 
 ### Alter a Version
 
-Aliases move between versions with `updateAliases`, which adds and removes in one call. URIs are
-added, updated, and removed by name.
+`updateAliases` adds and removes aliases of the version being altered in one call. URIs are added,
+updated, and removed by name.
 
 | Change             | JSON                                                                        | Java                                                       |
 |--------------------|-----------------------------------------------------------------------------|------------------------------------------------------------|
@@ -276,12 +276,23 @@ added, updated, and removed by name.
 | Update the URI     | `{"@type":"updateUri","newUri":"s3a://models/churn/v1"}`                    | `ModelVersionChange.updateUri(...)`                        |
 | Add a named URI    | `{"@type":"addUri","uriName":"eu","uri":"s3a://models-eu/churn/v0"}`        | `ModelVersionChange.addUri("eu", ...)`                     |
 | Remove a named URI | `{"@type":"removeUri","uriName":"eu"}`                                      | `ModelVersionChange.removeUri("eu")`                       |
-| Move aliases       | `{"@type":"updateAliases","aliasesToAdd":["production"],"aliasesToRemove":[]}` | `ModelVersionChange.updateAliases(...)`                  |
+| Update aliases     | `{"@type":"updateAliases","aliasesToAdd":["production"],"aliasesToRemove":[]}` | `ModelVersionChange.updateAliases(...)`                  |
+
+The following example moves the `production` alias from version 0 to version 1:
 
 <Tabs groupId='language' queryString>
 <TabItem value="shell" label="REST">
 
 ```shell
+# Remove the alias from the version that holds it.
+curl -X PUT -H "Accept: application/vnd.gravitino.v1+json" \
+  -H "Content-Type: application/json" -d '{
+  "updates": [
+    {"@type": "updateAliases", "aliasesToAdd": [], "aliasesToRemove": ["production"]}
+  ]
+}' http://localhost:8090/api/metalakes/example/catalogs/models/schemas/customer/models/churn_predictor/versions/0
+
+# Add the alias to the new version.
 curl -X PUT -H "Accept: application/vnd.gravitino.v1+json" \
   -H "Content-Type: application/json" -d '{
   "updates": [
@@ -294,6 +305,13 @@ curl -X PUT -H "Accept: application/vnd.gravitino.v1+json" \
 <TabItem value="java" label="Java">
 
 ```java
+// Remove the alias from the version that holds it.
+models.alterModelVersion(
+    NameIdentifier.of("customer", "churn_predictor"),
+    0,
+    ModelVersionChange.updateAliases(new String[] {}, new String[] {"production"}));
+
+// Add the alias to the new version.
 models.alterModelVersion(
     NameIdentifier.of("customer", "churn_predictor"),
     1,
@@ -303,8 +321,9 @@ models.alterModelVersion(
 </TabItem>
 </Tabs>
 
-Moving an alias onto a new version removes it from the version that held it, since an alias belongs
-to one version at a time.
+An alias belongs to one version at a time, so moving it takes the two calls above. Adding an alias
+that another version still holds fails with `409 Conflict`, and neither version changes. Between the
+two calls the alias resolves to no version, so readers that use it get a not-found error.
 
 ### List and Delete Versions
 

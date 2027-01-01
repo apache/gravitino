@@ -24,11 +24,14 @@ import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
 import java.io.IOException;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.EntityStore;
@@ -341,7 +344,10 @@ public class ModelCatalogOperations extends ManagedSchemaOperations
   @Override
   public ModelVersion alterModelVersion(
       NameIdentifier ident, int version, ModelVersionChange... changes)
-      throws NoSuchModelException, IllegalArgumentException {
+      throws NoSuchModelException,
+          NoSuchModelVersionException,
+          ModelVersionAliasesAlreadyExistException,
+          IllegalArgumentException {
     NameIdentifierUtil.checkModel(ident);
     NameIdentifier modelVersionIdent = NameIdentifierUtil.toModelVersionIdentifier(ident, version);
 
@@ -352,7 +358,10 @@ public class ModelCatalogOperations extends ManagedSchemaOperations
   @Override
   public ModelVersion alterModelVersion(
       NameIdentifier ident, String alias, ModelVersionChange... changes)
-      throws NoSuchModelException, IllegalArgumentException {
+      throws NoSuchModelException,
+          NoSuchModelVersionException,
+          ModelVersionAliasesAlreadyExistException,
+          IllegalArgumentException {
     NameIdentifierUtil.checkModel(ident);
     NameIdentifier modelVersionIdent = NameIdentifierUtil.toModelVersionIdentifier(ident, alias);
 
@@ -441,7 +450,21 @@ public class ModelCatalogOperations extends ManagedSchemaOperations
       throw ExceptionMessages.wrap("Failed to load model version " + ident, ioe);
     } catch (NoSuchEntityException nsee) {
       throw new NoSuchModelVersionException(nsee, "Model Version %s does not exist", ident);
+    } catch (EntityAlreadyExistsException e) {
+      throw new ModelVersionAliasesAlreadyExistException(
+          e,
+          "Cannot update model version %s, at least one of the aliases to add %s is already used by "
+              + "another version of the model",
+          ident,
+          aliasesToAdd(changes));
     }
+  }
+
+  private static Set<String> aliasesToAdd(ModelVersionChange... changes) {
+    return Arrays.stream(changes)
+        .filter(ModelVersionChange.UpdateAliases.class::isInstance)
+        .flatMap(change -> ((ModelVersionChange.UpdateAliases) change).aliasesToAdd().stream())
+        .collect(Collectors.toCollection(TreeSet::new));
   }
 
   private ModelVersionEntity updateModelVersionEntity(

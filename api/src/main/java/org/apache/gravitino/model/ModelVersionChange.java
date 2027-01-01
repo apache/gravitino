@@ -115,6 +115,9 @@ public interface ModelVersionChange {
   /**
    * Create a ModelVersionChange for updating the aliases of a model version.
    *
+   * <p>This only changes the aliases of the altered model version. An alias that is used by another
+   * version of the same model must be removed from that version before it can be added.
+   *
    * @param aliasesToAdd The new aliases to be added for the model version.
    * @param aliasesToRemove The aliases to be removed from the model version.
    * @return A new ModelVersionChange instance for updating the aliases of a model version.
