@@ -97,6 +97,27 @@ class TestCommitJobSpecFactory {
   }
 
   @Test
+  void testForCommitSchedulesCompactionWithLegacyExpireRetainLast() {
+    MaintenanceJobSpecFactory factory = new MaintenanceJobSpecFactory(configWithUri());
+    MaintenanceJobSpec spec =
+        factory.forCommit(
+            List.of(
+                new TableCandidate(
+                    101L,
+                    "iceberg",
+                    "db.t",
+                    List.of(compaction(202L), expire(303L, 3_000_000_000L, true)))));
+
+    Assertions.assertTrue(spec.isValid());
+    Assertions.assertEquals(2, spec.getTasks().size());
+    Assertions.assertEquals("system_iceberg_compaction", spec.getTasks().get(0).getPolicyType());
+    Assertions.assertEquals(
+        "system_iceberg_snapshot_expiration", spec.getTasks().get(1).getPolicyType());
+    Assertions.assertEquals(
+        "3000000000", spec.getTasks().get(1).getParameters().get("retain_last"));
+  }
+
+  @Test
   void testMergeSparkConfMaps() throws Exception {
     Map<String, String> into = new HashMap<>();
     into.put("spark.executor.memory", "4g");
@@ -176,33 +197,38 @@ class TestCommitJobSpecFactory {
   }
 
   private static PolicyEntity expire(long id) {
-    return PolicyEntity.builder()
-        .withId(id)
-        .withName("e-" + id)
-        .withNamespace(NamespaceUtil.ofPolicy("ml"))
-        .withPolicyType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
-        .withEnabled(true)
-        .withContent(
-            PolicyContents.icebergSnapshotExpiration(
-                7L,
-                10L,
-                true,
-                null,
-                null,
-                true,
-                null,
-                Map.of(
-                    "spark_executor_memory",
-                    "2g",
-                    "catalog_type",
-                    "rest",
-                    "catalog_uri",
-                    "http://localhost:9001/iceberg",
-                    "warehouse_location",
-                    "iceberg"),
-                Map.of()))
-        .withAuditInfo(
-            AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build())
-        .build();
+    return expire(id, 10L, false);
+  }
+
+  private static PolicyEntity expire(long id, long retainLast, boolean skipContentValidation) {
+    PolicyEntity.Builder builder =
+        PolicyEntity.builder()
+            .withId(id)
+            .withName("e-" + id)
+            .withNamespace(NamespaceUtil.ofPolicy("ml"))
+            .withPolicyType(Policy.BuiltInType.ICEBERG_SNAPSHOT_EXPIRATION)
+            .withEnabled(true)
+            .withContent(
+                PolicyContents.icebergSnapshotExpiration(
+                    7L,
+                    retainLast,
+                    true,
+                    null,
+                    null,
+                    true,
+                    null,
+                    Map.of(
+                        "spark_executor_memory",
+                        "2g",
+                        "catalog_type",
+                        "rest",
+                        "catalog_uri",
+                        "http://localhost:9001/iceberg",
+                        "warehouse_location",
+                        "iceberg"),
+                    Map.of()))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.EPOCH).build());
+    return skipContentValidation ? builder.buildSkippingContentValidation() : builder.build();
   }
 }

@@ -98,11 +98,12 @@ class PolicyListResponse(BaseResponse):
         if self._policies is None:
             raise IllegalArgumentException("Policies must not be null in response")
         for policy in self._policies:
+            if policy is None:
+                raise IllegalArgumentException("Policy must not be null in response")
             if policy.content() is None:
                 raise IllegalArgumentException(
                     "Policy content must not be null in response"
                 )
-            policy.content().validate()
 
 
 @dataclass_json
