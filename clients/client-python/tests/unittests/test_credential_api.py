@@ -23,6 +23,8 @@ from unittest.mock import Mock, patch
 from gravitino import GravitinoClient, NameIdentifier
 from gravitino.api.catalog import Catalog
 from gravitino.api.credential.credential import Credential
+from gravitino.api.credential.jdbc_credential import JdbcCredential
+from gravitino.api.credential.s3_secret_key_credential import S3SecretKeyCredential
 from gravitino.api.credential.s3_token_credential import S3TokenCredential
 from gravitino.client.generic_fileset import GenericFileset
 from gravitino.client.relational_catalog import RelationalCatalog
@@ -148,6 +150,65 @@ class TestCredentialApi(unittest.TestCase):
 
             with self.assertRaises(NoSuchCredentialException):
                 catalog.supports_credentials().get_credential("non_existent")
+
+    def test_relational_catalog_jdbc_and_s3_credentials(self, *mock_method):
+        json_data = {
+            "code": 0,
+            "credentials": [
+                {
+                    "credentialType": "jdbc-user-password",
+                    "expireTimeInMs": 0,
+                    "credentialInfo": {
+                        "jdbc-user": "db_user",
+                        "jdbc-password": "db_password",
+                    },
+                },
+                {
+                    "credentialType": "s3-secret-key",
+                    "expireTimeInMs": 0,
+                    "credentialInfo": {
+                        "s3-access-key-id": "access_id",
+                        "s3-secret-access-key": "secret_key",
+                    },
+                },
+            ],
+        }
+        mock_resp = self._get_mock_http_resp(json.dumps(json_data))
+
+        catalog = RelationalCatalog(
+            catalog_namespace=Namespace.of("metalake_demo"),
+            name="iceberg_jdbc_catalog",
+            catalog_type=Catalog.Type.RELATIONAL,
+            provider="lakehouse-iceberg",
+            audit=AuditDTO("test"),
+            rest_client=HTTPClient("http://localhost:8090"),
+        )
+
+        with patch(
+            "gravitino.utils.http_client.HTTPClient.get",
+            return_value=mock_resp,
+        ):
+            credentials = catalog.supports_credentials().get_credentials()
+            self.assertEqual(2, len(credentials))
+            self.assertIsInstance(credentials[0], JdbcCredential)
+            self.assertEqual("db_user", credentials[0].jdbc_user())
+            self.assertEqual("db_password", credentials[0].jdbc_password())
+            self.assertEqual(0, credentials[0].expire_time_in_ms())
+            self.assertIsInstance(credentials[1], S3SecretKeyCredential)
+
+            jdbc_cred = catalog.supports_credentials().get_credential(
+                JdbcCredential.JDBC_CREDENTIAL_TYPE
+            )
+            self.assertIsInstance(jdbc_cred, JdbcCredential)
+            self.assertEqual("db_user", jdbc_cred.jdbc_user())
+            self.assertEqual("db_password", jdbc_cred.jdbc_password())
+
+            s3_cred = catalog.supports_credentials().get_credential(
+                S3SecretKeyCredential.S3_SECRET_KEY_CREDENTIAL_TYPE
+            )
+            self.assertIsInstance(s3_cred, S3SecretKeyCredential)
+            self.assertEqual("access_id", s3_cred.access_key_id())
+            self.assertEqual("secret_key", s3_cred.secret_access_key())
 
     def test_default_catalog_supports_credentials_raises(self, *mock_method):
         class DefaultCatalog(Catalog):

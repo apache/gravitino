@@ -22,9 +22,11 @@ import unittest
 from gravitino.api.credential.aws_secret_key_credential import AwsSecretKeyCredential
 from gravitino.api.credential.dlf_secret_key_credential import DlfSecretKeyCredential
 from gravitino.api.credential.gcs_token_credential import GCSTokenCredential
+from gravitino.api.credential.jdbc_credential import JdbcCredential
 from gravitino.api.credential.oss_token_credential import OSSTokenCredential
 from gravitino.api.credential.s3_secret_key_credential import S3SecretKeyCredential
 from gravitino.api.credential.s3_token_credential import S3TokenCredential
+from gravitino.exceptions.base import IllegalArgumentException
 from gravitino.utils.credential_factory import CredentialFactory
 from gravitino.api.credential.oss_secret_key_credential import OSSSecretKeyCredential
 from gravitino.api.credential.adls_token_credential import ADLSTokenCredential
@@ -229,3 +231,70 @@ class TestCredentialFactory(unittest.TestCase):
         self.assertEqual("dlf_sk", check_credential.access_key_secret())
         self.assertEqual("dlf_token", check_credential.security_token())
         self.assertEqual(0, check_credential.expire_time_in_ms())
+
+    def test_jdbc_credential(self):
+        jdbc_credential_info = {
+            JdbcCredential._JDBC_USER: "jdbc_user",
+            JdbcCredential._JDBC_PASSWORD: "jdbc_password",
+        }
+        jdbc_credential = JdbcCredential(jdbc_credential_info, 0)
+        check_credential = CredentialFactory.create(
+            jdbc_credential.credential_type(),
+            jdbc_credential.credential_info(),
+            jdbc_credential.expire_time_in_ms(),
+        )
+        self.assertEqual(
+            JdbcCredential.JDBC_CREDENTIAL_TYPE,
+            check_credential.credential_type(),
+        )
+        self.assertIsInstance(check_credential, JdbcCredential)
+        self.assertEqual("jdbc_user", check_credential.jdbc_user())
+        self.assertEqual("jdbc_password", check_credential.jdbc_password())
+        self.assertEqual(jdbc_credential_info, check_credential.credential_info())
+        self.assertEqual(0, check_credential.expire_time_in_ms())
+        self.assertIn("jdbc_user", repr(check_credential))
+        self.assertNotIn("jdbc_password", repr(check_credential))
+        self.assertNotIn("jdbc_password", str(check_credential))
+
+    def test_jdbc_credential_allows_empty_password(self):
+        jdbc_credential_info = {
+            JdbcCredential._JDBC_USER: "jdbc_user",
+            JdbcCredential._JDBC_PASSWORD: "",
+        }
+        check_credential = CredentialFactory.create(
+            JdbcCredential.JDBC_CREDENTIAL_TYPE,
+            jdbc_credential_info,
+            0,
+        )
+        self.assertIsInstance(check_credential, JdbcCredential)
+        self.assertEqual("jdbc_user", check_credential.jdbc_user())
+        self.assertEqual("", check_credential.jdbc_password())
+        self.assertEqual(jdbc_credential_info, check_credential.credential_info())
+
+    def test_jdbc_credential_validation(self):
+        for invalid_user_info in (
+            {JdbcCredential._JDBC_PASSWORD: "pwd"},
+            {JdbcCredential._JDBC_USER: "", JdbcCredential._JDBC_PASSWORD: "pwd"},
+            {JdbcCredential._JDBC_USER: "   ", JdbcCredential._JDBC_PASSWORD: "pwd"},
+        ):
+            with self.assertRaises(IllegalArgumentException):
+                JdbcCredential(invalid_user_info, 0)
+
+        for invalid_password_info in (
+            {JdbcCredential._JDBC_USER: "user"},
+            {JdbcCredential._JDBC_USER: "user", JdbcCredential._JDBC_PASSWORD: None},
+        ):
+            with self.assertRaises(IllegalArgumentException):
+                JdbcCredential(invalid_password_info, 0)
+
+        valid_info = {
+            JdbcCredential._JDBC_USER: "user",
+            JdbcCredential._JDBC_PASSWORD: "pwd",
+        }
+        for invalid_expire_time in (1000, -1):
+            with self.assertRaises(IllegalArgumentException):
+                JdbcCredential(valid_info, invalid_expire_time)
+
+    def test_unsupported_credential_type(self):
+        with self.assertRaises(NotImplementedError):
+            CredentialFactory.create("unsupported-credential", {}, 0)
