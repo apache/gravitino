@@ -18,6 +18,7 @@
 from gravitino.constants.error import ErrorConstants
 from gravitino.exceptions.base import (
     CatalogNotInUseException,
+    InUseException,
     NoSuchCatalogException,
     NoSuchSchemaException,
     NonEmptySchemaException,
@@ -34,6 +35,7 @@ class SchemaErrorHandler(CodeMappingErrorHandler):
         },
         ErrorConstants.ALREADY_EXISTS_CODE: SchemaAlreadyExistsException,
         ErrorConstants.NON_EMPTY_CODE: NonEmptySchemaException,
+        ErrorConstants.IN_USE_CODE: InUseException,
         ErrorConstants.NOT_IN_USE_CODE: CatalogNotInUseException,
     }
 

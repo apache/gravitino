@@ -18,6 +18,7 @@
 from gravitino.constants.error import ErrorConstants
 from gravitino.exceptions.base import (
     CatalogNotInUseException,
+    InUseException,
     NoSuchFilesetException,
     NoSuchLocationNameException,
     NoSuchSchemaException,
@@ -32,6 +33,7 @@ class FilesetErrorHandler(CodeMappingErrorHandler):
             NoSuchFilesetException.__name__: NoSuchFilesetException,
             NoSuchLocationNameException.__name__: NoSuchLocationNameException,
         },
+        ErrorConstants.IN_USE_CODE: InUseException,
         ErrorConstants.NOT_IN_USE_CODE: CatalogNotInUseException,
     }
 

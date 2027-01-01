@@ -45,6 +45,7 @@ import org.apache.gravitino.dto.responses.FilesetResponse;
 import org.apache.gravitino.dto.secret.SecretBindingDTO;
 import org.apache.gravitino.dto.secret.SecretReferenceDTO;
 import org.apache.gravitino.exceptions.FilesetAlreadyExistsException;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchFilesetException;
 import org.apache.gravitino.exceptions.NoSuchLocationNameException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
@@ -255,6 +256,8 @@ class FilesetCatalog extends BaseSchemaCatalog
    *
    * @param ident A fileset identifier, which should be "schema.fileset" format.
    * @return true If the fileset is dropped, false the fileset did not exist.
+   * @throws InUseException If the fileset is managed and deleting its files would delete data of
+   *     another fileset.
    */
   @Override
   public boolean dropFileset(NameIdentifier ident) {

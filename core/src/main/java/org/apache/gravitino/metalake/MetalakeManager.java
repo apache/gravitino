@@ -42,6 +42,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.catalog.CatalogDispatcher;
 import org.apache.gravitino.catalog.CatalogManager;
+import org.apache.gravitino.catalog.FilesetDropScope;
 import org.apache.gravitino.connector.HiddenPropertyMaskUtils;
 import org.apache.gravitino.exceptions.AlreadyExistsException;
 import org.apache.gravitino.exceptions.MetalakeAlreadyExistsException;
@@ -390,7 +391,10 @@ public class MetalakeManager implements MetalakeDispatcher, Closeable {
     // managed storage). Do this before the metalake root lock to avoid nesting tree locks.
     boolean temporarilyEnabled = false;
     if (force) {
-      temporarilyEnabled = dropCatalogsUnderMetalake(ident);
+      // Every fileset of the metalake is dropped, so none of them blocks the drop.
+      try (FilesetDropScope ignored = FilesetDropScope.enter(ident)) {
+        temporarilyEnabled = dropCatalogsUnderMetalake(ident);
+      }
     }
 
     try {

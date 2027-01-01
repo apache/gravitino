@@ -34,6 +34,7 @@ import org.apache.gravitino.Entity.EntityType;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.meta.FilesetLocation;
 import org.apache.gravitino.meta.SchemaEntity;
 import org.apache.gravitino.meta.SemanticModelEntity;
 import org.apache.gravitino.meta.TableEntity;
@@ -41,6 +42,7 @@ import org.apache.gravitino.semantic.SemanticModelMetric;
 import org.apache.gravitino.semantic.SemanticModelRevision;
 import org.apache.gravitino.semantic.SemanticModelRevisionSelector;
 import org.apache.gravitino.utils.Executable;
+import org.apache.gravitino.utils.StorageLocationPath;
 
 public interface EntityStore extends Closeable {
 
@@ -200,6 +202,56 @@ public interface EntityStore extends Closeable {
    * @throws IOException if the check operation fails
    */
   boolean exists(NameIdentifier ident, EntityType entityType) throws IOException;
+
+  /**
+   * Returns one page of the storage locations of the current fileset versions in a metalake, read
+   * from the underlying storage.
+   *
+   * @param metalake the metalake name
+   * @param catalog the catalog to restrict to, or {@code null} for the whole metalake
+   * @param schema the schema of that catalog to restrict to, or {@code null}
+   * @param afterRowId only locations with a greater row ID are returned
+   * @param limit the maximum number of locations
+   * @return the locations in ascending row ID order
+   * @throws IOException if the read fails
+   * @throws UnsupportedOperationException if this store cannot list fileset locations
+   */
+  default List<FilesetLocation> listFilesetLocations(
+      String metalake,
+      @Nullable String catalog,
+      @Nullable String schema,
+      long afterRowId,
+      int limit)
+      throws IOException {
+    throw new UnsupportedOperationException("This store cannot list fileset locations");
+  }
+
+  /**
+   * Returns the fileset storage locations in a metalake that may overlap one of the given paths.
+   * The result contains every overlapping location and possibly others.
+   *
+   * @param metalake the metalake name
+   * @param paths the paths to look for
+   * @return the candidate locations
+   * @throws IOException if the read fails
+   * @throws UnsupportedOperationException if this store cannot list fileset locations
+   */
+  default List<FilesetLocation> listFilesetLocationsByPath(
+      String metalake, List<StorageLocationPath> paths) throws IOException {
+    throw new UnsupportedOperationException("This store cannot list fileset locations");
+  }
+
+  /**
+   * Returns the greatest row ID of any stored fileset location, so that a later {@link
+   * #listFilesetLocations} can read only the locations stored after this call.
+   *
+   * @return the greatest row ID, or 0 if no location is stored
+   * @throws IOException if the read fails
+   * @throws UnsupportedOperationException if this store cannot list fileset locations
+   */
+  default long getMaxFilesetLocationRowId() throws IOException {
+    throw new UnsupportedOperationException("This store cannot list fileset locations");
+  }
 
   /**
    * Store the entity into the underlying storage. If the entity already exists, it will overwrite

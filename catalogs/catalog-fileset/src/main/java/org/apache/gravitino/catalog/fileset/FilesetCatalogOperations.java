@@ -36,6 +36,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Scheduler;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
+import com.google.common.collect.Collections2;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Maps;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
@@ -45,6 +46,7 @@ import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -79,6 +81,8 @@ import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
+import org.apache.gravitino.Config;
+import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.EntityAlreadyExistsException;
 import org.apache.gravitino.EntityFieldLimits;
@@ -92,7 +96,9 @@ import org.apache.gravitino.StringIdentifier;
 import org.apache.gravitino.audit.CallerContext;
 import org.apache.gravitino.audit.FilesetAuditConstants;
 import org.apache.gravitino.audit.FilesetDataOperation;
+import org.apache.gravitino.catalog.FilesetDropScope;
 import org.apache.gravitino.catalog.FilesetFileOps;
+import org.apache.gravitino.catalog.FilesetLocationOverlapChecker;
 import org.apache.gravitino.catalog.ManagedSchemaOperations;
 import org.apache.gravitino.catalog.hadoop.fs.FileSystemProvider;
 import org.apache.gravitino.catalog.hadoop.fs.FileSystemUtils;
@@ -103,6 +109,7 @@ import org.apache.gravitino.catalog.hadoop.fs.SupportsCredentialVending;
 import org.apache.gravitino.connector.CatalogInfo;
 import org.apache.gravitino.connector.CatalogOperations;
 import org.apache.gravitino.connector.HasPropertyMetadata;
+import org.apache.gravitino.connector.SupportsCascadeDropCheck;
 import org.apache.gravitino.connector.credential.PathContext;
 import org.apache.gravitino.connector.credential.SupportsPathBasedCredentials;
 import org.apache.gravitino.credential.CatalogCredentialManager;
@@ -150,7 +157,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class FilesetCatalogOperations extends ManagedSchemaOperations
-    implements CatalogOperations, FilesetCatalog, FilesetFileOps, SupportsPathBasedCredentials {
+    implements CatalogOperations,
+        FilesetCatalog,
+        FilesetFileOps,
+        SupportsPathBasedCredentials,
+        SupportsCascadeDropCheck {
   private static final String SCHEMA_DOES_NOT_EXIST_MSG = "Schema %s does not exist";
   private static final String FILESET_DOES_NOT_EXIST_MSG = "Fileset %s does not exist";
   private static final String SLASH = "/";
@@ -183,6 +194,8 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
   private FileSystemProvider defaultFileSystemProvider;
 
   private boolean disableFSOps;
+
+  private boolean rejectOverlappingLocations;
 
   private FilesetCatalogMetricsSource catalogMetricsSource;
 
@@ -398,6 +411,11 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
             propertiesMetadata
                 .catalogPropertiesMetadata()
                 .getOrDefault(config, FilesetCatalogPropertiesMetadata.DISABLE_FILESYSTEM_OPS);
+    Config serverConfig = GravitinoEnv.getInstance().config();
+    this.rejectOverlappingLocations =
+        serverConfig != null
+            && Boolean.TRUE.equals(
+                serverConfig.get(Configs.FILESET_REJECT_OVERLAPPING_STORAGE_LOCATIONS));
 
     MetricsSystem metricsSystem = GravitinoEnv.getInstance().metricsSystem();
     // Metrics System could be null in UT.
@@ -660,6 +678,8 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
                     "storage location name",
                     Entity.EntityType.FILESET));
     properties = setDefaultLocationIfAbsent(properties, filesetPaths);
+    StringIdentifier stringId = StringIdentifier.fromProperties(properties);
+    Preconditions.checkArgument(stringId != null, "Property String identifier should not be null");
 
     ImmutableMap.Builder<String, Path> filesetPathsBuilder = ImmutableMap.builder();
     if (disableFSOps) {
@@ -729,6 +749,17 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           }
         }
 
+        // Before any directory is created. The locations of a catalog that leaves the storage alone
+        // are not checked.
+        FilesetLocationOverlapChecker overlapChecker = new FilesetLocationOverlapChecker(store);
+        Collection<String> requestedLocations =
+            Collections2.transform(filesetPathsBuilder.build().values(), Path::toString);
+        if (rejectOverlappingLocations) {
+          overlapChecker.checkNewLocations(ident, stringId.id(), type, requestedLocations);
+        } else {
+          overlapChecker.warnIfOverlapping(ident, stringId.id(), type, requestedLocations);
+        }
+
         for (Map.Entry<String, Path> entry : filesetPathsBuilder.build().entrySet()) {
           Path formalizePath = entry.getValue();
           FileSystem fs =
@@ -767,9 +798,6 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
         Maps.transformValues(filesetPathsBuilder.build(), Path::toString);
     validateLocationHierarchy(
         Maps.transformValues(schemaPaths, Path::toString), formattedStorageLocations);
-
-    StringIdentifier stringId = StringIdentifier.fromProperties(properties);
-    Preconditions.checkArgument(stringId != null, "Property String identifier should not be null");
 
     FilesetEntity filesetEntity =
         FilesetEntity.builder()
@@ -812,6 +840,26 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
         .withProperties(filesetEntity.properties())
         .withAuditInfo(filesetEntity.auditInfo())
         .build();
+  }
+
+  private void checkConversion(NameIdentifier ident, FilesetEntity fileset) {
+    try {
+      new FilesetLocationOverlapChecker(store)
+          .checkNewLocations(
+              ident, fileset.id(), Fileset.Type.MANAGED, fileset.storageLocations().values());
+    } catch (IOException ioe) {
+      throw new UncheckedIOException(ioe);
+    }
+  }
+
+  // The last type change of a request wins.
+  private static boolean requestsManagedType(FilesetChange... changes) {
+    return Arrays.stream(changes)
+        .filter(change -> change instanceof FilesetChange.UpdateFilesetType)
+        .map(change -> ((FilesetChange.UpdateFilesetType) change).getNewType())
+        .reduce((first, second) -> second)
+        .map(type -> type == Fileset.Type.MANAGED)
+        .orElse(false);
   }
 
   private Map<String, String> setDefaultLocationIfAbsent(
@@ -867,6 +915,9 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       throw ExceptionMessages.wrap("Failed to load fileset " + ident, ioe);
     }
 
+    boolean requestsManaged = !disableFSOps && requestsManagedType(changes);
+    boolean rejectOverlap = requestsManaged && rejectOverlappingLocations;
+    AtomicBoolean convertsToManaged = new AtomicBoolean();
     SecretVersionChangesHolder stagedSecrets = new SecretVersionChangesHolder();
     boolean alterCommitted = false;
     try {
@@ -876,6 +927,12 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
               FilesetEntity.class,
               Entity.EntityType.FILESET,
               existing -> {
+                convertsToManaged.set(
+                    requestsManaged && existing.filesetType() == Fileset.Type.EXTERNAL);
+                if (rejectOverlap && convertsToManaged.get()) {
+                  // Before any secret is staged.
+                  checkConversion(ident, existing);
+                }
                 Map<String, String> currentProperties =
                     existing.properties() == null
                         ? new HashMap<>()
@@ -888,6 +945,14 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
               });
       alterCommitted = true;
       secretManager.commitSecrets(stagedSecrets.get());
+      if (convertsToManaged.get() && !rejectOverlap) {
+        new FilesetLocationOverlapChecker(store)
+            .warnIfOverlapping(
+                updatedFilesetEntity.nameIdentifier(),
+                updatedFilesetEntity.id(),
+                Fileset.Type.MANAGED,
+                updatedFilesetEntity.storageLocations().values());
+      }
       return FilesetImpl.builder()
           .withName(updatedFilesetEntity.name())
           .withComment(updatedFilesetEntity.comment())
@@ -898,6 +963,8 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           .build();
     } catch (IOException ioe) {
       throw ExceptionMessages.wrap("Failed to update fileset " + ident, ioe);
+    } catch (UncheckedIOException uioe) {
+      throw ExceptionMessages.wrap("Failed to update fileset " + ident, uioe.getCause());
     } catch (NoSuchEntityException nsee) {
       throw new NoSuchFilesetException(nsee, FILESET_DOES_NOT_EXIST_MSG, ident);
     } catch (EntityAlreadyExistsException e) {
@@ -1079,10 +1146,14 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
       // cleanup. Drop each fileset before its schema so a storage failure preserves the failed
       // fileset and its parent for retry. Stop at the first failure; earlier drops stay committed.
       if (cascade) {
-        for (FilesetEntity fileset : filesets) {
-          dropFilesetAndGet(fileset.nameIdentifier())
-              .ifPresent(
-                  deleted -> secretManager.deleteSecretsFromProperties(deleted.properties()));
+        // The MANAGED filesets of this schema, or of a larger drop that reached it, do not block
+        // each other.
+        try (FilesetDropScope ignored = FilesetDropScope.enter(ident)) {
+          for (FilesetEntity fileset : filesets) {
+            dropFilesetAndGet(fileset.nameIdentifier())
+                .ifPresent(
+                    deleted -> secretManager.deleteSecretsFromProperties(deleted.properties()));
+          }
         }
       }
 
@@ -1118,6 +1189,19 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           "Failed to delete schema " + ident + " location", uioe.getCause());
     } catch (IOException ioe) {
       throw ExceptionMessages.wrap("Failed to delete schema " + ident + " location", ioe);
+    }
+  }
+
+  @Override
+  public void checkCascadeDrop(NameIdentifier container) {
+    // A catalog that never deletes data has nothing to check.
+    if (disableFSOps) {
+      return;
+    }
+    try {
+      new FilesetLocationOverlapChecker(store).checkCascadeDrop(container);
+    } catch (IOException ioe) {
+      throw ExceptionMessages.wrap("Failed to check the drop of " + container, ioe);
     }
   }
 
@@ -1238,6 +1322,9 @@ public class FilesetCatalogOperations extends ManagedSchemaOperations
           filesetEntity -> {
             if (!disableFSOps && filesetEntity.filesetType() == Fileset.Type.MANAGED) {
               try {
+                // Checked here, after anything registered so far and right before the files go, so
+                // that a refusal restores the metadata.
+                new FilesetLocationOverlapChecker(store).checkDrop(ident, filesetEntity);
                 deleteManagedFilesetStorage(ident, filesetEntity);
               } catch (IOException ioe) {
                 throw new UncheckedIOException(ioe);

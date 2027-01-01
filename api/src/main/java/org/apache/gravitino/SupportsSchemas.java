@@ -23,6 +23,7 @@ package org.apache.gravitino;
 import java.util.Collections;
 import java.util.Map;
 import org.apache.gravitino.annotation.Evolving;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchCatalogException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
 import org.apache.gravitino.exceptions.NonEmptySchemaException;
@@ -190,6 +191,9 @@ public interface SupportsSchemas {
    *     exist.
    * @throws NonEmptySchemaException If the schema is non-empty and cascade is false, or the catalog
    *     cannot safely cascade within the schema.
+   * @throws InUseException If the drop would delete data of a fileset outside the schema, or of an
+   *     {@code EXTERNAL} fileset in it. A refusal during deletion can leave some filesets already
+   *     dropped.
    */
   boolean dropSchema(String schemaName, boolean cascade) throws NonEmptySchemaException;
 }

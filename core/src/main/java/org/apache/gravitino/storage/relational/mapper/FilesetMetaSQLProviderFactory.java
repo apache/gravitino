@@ -22,6 +22,7 @@ package org.apache.gravitino.storage.relational.mapper;
 import com.google.common.collect.ImmutableMap;
 import java.util.List;
 import java.util.Map;
+import javax.annotation.Nullable;
 import org.apache.gravitino.storage.relational.JDBCBackend.JDBCBackendType;
 import org.apache.gravitino.storage.relational.mapper.provider.base.FilesetMetaBaseSQLProvider;
 import org.apache.gravitino.storage.relational.mapper.provider.postgresql.FilesetMetaPostgreSQLProvider;
@@ -148,5 +149,47 @@ public class FilesetMetaSQLProviderFactory {
       @Param("filesetNames") List<String> filesetNames) {
     return getProvider()
         .batchSelectFilesetByIdentifier(metalakeName, catalogName, schemaName, filesetNames);
+  }
+
+  /**
+   * Returns SQL that selects one page of fileset storage locations.
+   *
+   * @param metalakeName the metalake name
+   * @param catalogName the catalog to restrict to, or {@code null}
+   * @param schemaName the schema to restrict to, or {@code null}
+   * @param afterRowId the exclusive lower bound of the row ID
+   * @param limit the maximum number of rows
+   * @return the select SQL
+   */
+  public static String listFilesetLocations(
+      @Param("metalakeName") String metalakeName,
+      @Param("catalogName") @Nullable String catalogName,
+      @Param("schemaName") @Nullable String schemaName,
+      @Param("afterRowId") long afterRowId,
+      @Param("limit") int limit) {
+    return getProvider()
+        .listFilesetLocations(metalakeName, catalogName, schemaName, afterRowId, limit);
+  }
+
+  /**
+   * Returns SQL that selects the fileset storage locations matching any of the path patterns.
+   *
+   * @param metalakeName the metalake name
+   * @param pathPatterns the escaped LIKE patterns
+   * @return the select SQL
+   */
+  public static String listFilesetLocationsByPath(
+      @Param("metalakeName") String metalakeName,
+      @Param("pathPatterns") List<String> pathPatterns) {
+    return getProvider().listFilesetLocationsByPath(metalakeName, pathPatterns);
+  }
+
+  /**
+   * Returns SQL that selects the greatest row ID of the fileset version table.
+   *
+   * @return the select SQL
+   */
+  public static String selectMaxFilesetLocationRowId() {
+    return getProvider().selectMaxFilesetLocationRowId();
   }
 }

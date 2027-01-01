@@ -96,6 +96,9 @@ public final class ConfigConstants {
   /** The version number for the 2.0.0 release. */
   public static final String VERSION_2_0_0 = "2.0.0";
 
+  /** The version number for the 2.0.1 release. */
+  public static final String VERSION_2_0_1 = "2.0.1";
+
   /** The version number for the 2.1.0 release. */
   public static final String VERSION_2_1_0 = "2.1.0";
 

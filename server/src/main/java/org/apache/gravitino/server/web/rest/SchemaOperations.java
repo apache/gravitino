@@ -272,7 +272,8 @@ public class SchemaOperations {
           httpRequest,
           () -> {
             NameIdentifier ident = NameIdentifierUtil.ofSchema(metalake, catalog, schema);
-            boolean dropped = dispatcher.dropSchema(ident, cascade);
+            boolean dropped =
+                FilesetOverlapRefusals.run(metalake, () -> dispatcher.dropSchema(ident, cascade));
 
             if (dropped) {
               LOG.info("Schema dropped: {}.{}.{}", metalake, catalog, schema);

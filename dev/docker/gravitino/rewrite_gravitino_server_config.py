@@ -37,6 +37,7 @@ env_map = {
     "GRAVITINO_ENTITY_STORE_RELATIONAL_JDBC_USER": "entity.store.relational.jdbcUser",
     "GRAVITINO_ENTITY_STORE_RELATIONAL_JDBC_PASSWORD": "entity.store.relational.jdbcPassword",
     "GRAVITINO_CATALOG_CACHE_EVICTION_INTERVAL_MS": "catalog.cache.evictionIntervalMs",
+    "GRAVITINO_FILESET_REJECT_OVERLAPPING_STORAGE_LOCATIONS": "fileset.rejectOverlappingStorageLocations",
     "GRAVITINO_AUTHORIZATION_ENABLE": "authorization.enable",
     "GRAVITINO_AUTHORIZATION_SERVICE_ADMINS": "authorization.serviceAdmins",
     "GRAVITINO_AUX_SERVICE_NAMES": "auxService.names",

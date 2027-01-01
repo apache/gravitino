@@ -27,6 +27,7 @@ import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.Namespace;
 import org.apache.gravitino.annotation.Evolving;
 import org.apache.gravitino.exceptions.FilesetAlreadyExistsException;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchFilesetException;
 import org.apache.gravitino.exceptions.NoSuchLocationNameException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
@@ -229,6 +230,8 @@ public interface FilesetCatalog {
    *
    * @param ident A fileset identifier.
    * @return true If the fileset is dropped, false the fileset did not exist.
+   * @throws InUseException If the fileset is managed and deleting its files would delete data of
+   *     another fileset.
    */
   boolean dropFileset(NameIdentifier ident);
 

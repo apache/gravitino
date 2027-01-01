@@ -586,6 +586,9 @@ public class ErrorHandlers {
         case ErrorConstants.FORBIDDEN_CODE:
           throw new ForbiddenException(errorMessage);
 
+        case ErrorConstants.IN_USE_CODE:
+          throw new InUseException("%s", errorMessage);
+
         case ErrorConstants.NOT_IN_USE_CODE:
           if (errorResponse.getType().equals(CatalogNotInUseException.class.getSimpleName())) {
             throw new CatalogNotInUseException(errorMessage);
@@ -806,6 +809,9 @@ public class ErrorHandlers {
 
         case ErrorConstants.INTERNAL_ERROR_CODE:
           throw new RuntimeException(errorMessage);
+
+        case ErrorConstants.IN_USE_CODE:
+          throw new InUseException("%s", errorMessage);
 
         case ErrorConstants.NOT_IN_USE_CODE:
           if (errorResponse.getType().equals(CatalogNotInUseException.class.getSimpleName())) {

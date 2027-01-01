@@ -157,6 +157,7 @@ import org.apache.gravitino.credential.CredentialConstants;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
 import org.apache.gravitino.exceptions.FilesetAlreadyExistsException;
 import org.apache.gravitino.exceptions.GravitinoRuntimeException;
+import org.apache.gravitino.exceptions.InUseException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
 import org.apache.gravitino.exceptions.NoSuchFilesetException;
 import org.apache.gravitino.exceptions.NoSuchSchemaException;
@@ -277,6 +278,7 @@ public class TestFilesetCatalogOperations {
 
   private static IdGenerator idGenerator;
   private static SchemaMetaService spySchemaMetaService;
+  private static final List<MockedStatic<?>> META_SERVICE_MOCKS = new ArrayList<>();
 
   private static CatalogInfo randomCatalogInfo() {
     return new CatalogInfo(
@@ -449,6 +451,10 @@ public class TestFilesetCatalogOperations {
     MockedStatic<SchemaMetaService> schemaMetaServiceMockedStatic =
         Mockito.mockStatic(SchemaMetaService.class, Mockito.CALLS_REAL_METHODS);
 
+    META_SERVICE_MOCKS.add(metalakeMetaServiceMockedStatic);
+    META_SERVICE_MOCKS.add(catalogMetaServiceMockedStatic);
+    META_SERVICE_MOCKS.add(schemaMetaServiceMockedStatic);
+
     metalakeMetaServiceMockedStatic
         .when(MetalakeMetaService::getInstance)
         .thenReturn(spyMetaService);
@@ -476,6 +482,9 @@ public class TestFilesetCatalogOperations {
 
   @AfterAll
   public static void tearDown() throws IOException, IllegalAccessException {
+    // Static mocks stay on the test thread, later test classes would get the stubbed IDs.
+    META_SERVICE_MOCKS.forEach(MockedStatic::close);
+    META_SERVICE_MOCKS.clear();
     store.close();
     if (secretManager != null) {
       secretManager.close();
@@ -7164,6 +7173,38 @@ public class TestFilesetCatalogOperations {
       Assertions.assertTrue(ops.dropFileset(filesetIdent));
       Assertions.assertFalse(ops.dropFileset(filesetIdent), "fileset should be non-existent");
     }
+  }
+
+  @Test
+  public void testDropManagedFilesetKeepsDataOfFilesetNestedInside() throws IOException {
+    String schemaName = "schema_drop_overlap";
+    String catalogPath = TEST_ROOT_PATH + "/catalog_drop_overlap";
+    createSchema(schemaName, "comment", catalogPath, null);
+    Fileset images =
+        createFileset("images", schemaName, "comment", Fileset.Type.MANAGED, catalogPath, null);
+    createFileset(
+        "labeled",
+        schemaName,
+        "comment",
+        Fileset.Type.EXTERNAL,
+        catalogPath,
+        images.storageLocation() + "/labeled");
+
+    Path data = new Path(images.storageLocation() + "/labeled/data.txt");
+    FileSystem fs = data.getFileSystem(new Configuration());
+    fs.create(data).close();
+
+    NameIdentifier imagesIdent = NameIdentifier.of("m1", "c1", schemaName, "images");
+    try (FilesetCatalogOperations ops = new FilesetCatalogOperations(store, secretManager)) {
+      ops.initialize(
+          ImmutableMap.of(LOCATION, catalogPath),
+          randomCatalogInfo("m1", "c1"),
+          FILESET_PROPERTIES_METADATA);
+      Assertions.assertThrows(InUseException.class, () -> ops.dropFileset(imagesIdent));
+    }
+
+    Assertions.assertTrue(fs.exists(data));
+    Assertions.assertTrue(store.exists(imagesIdent, Entity.EntityType.FILESET));
   }
 
   private Schema createSchema(String name, String comment, String catalogPath, String schemaPath)

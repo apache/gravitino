@@ -430,7 +430,9 @@ public class CatalogOperations {
           httpRequest,
           () -> {
             NameIdentifier ident = NameIdentifierUtil.ofCatalog(metalakeName, catalogName);
-            boolean dropped = catalogDispatcher.dropCatalog(ident, force);
+            boolean dropped =
+                FilesetOverlapRefusals.run(
+                    metalakeName, () -> catalogDispatcher.dropCatalog(ident, force));
             if (!dropped) {
               LOG.warn("Failed to drop catalog {} under metalake {}", catalogName, metalakeName);
             } else {
