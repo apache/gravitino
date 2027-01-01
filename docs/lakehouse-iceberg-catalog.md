@@ -339,7 +339,8 @@ Sensitive catalog properties such as `jdbc-password` and cloud credential keys a
 
 ### Schema Capabilities
 
-- doesn't support cascade drop schema.
+- A cascading schema drop removes the schema's Iceberg views and tables using ordinary table drops.
+  Drop child schemas first. If the operation fails partway through, retry it to remove the remaining objects.
 - supports hierarchical (multi-level) schemas, mapping each level to an Iceberg namespace level. See [Hierarchical schema](#hierarchical-schema).
 
 ### Schema Properties

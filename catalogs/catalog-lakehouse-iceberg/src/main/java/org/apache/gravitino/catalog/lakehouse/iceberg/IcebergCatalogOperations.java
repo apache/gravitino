@@ -353,22 +353,21 @@ public class IcebergCatalogOperations
    * Drops the schema with the provided identifier.
    *
    * @param ident The identifier of the schema to drop.
-   * @param cascade If set to true, drops all the tables in the schema as well.
+   * @param cascade If set to true, drops the schema's Iceberg views and tables first.
    * @return true if the schema was dropped successfully, false if the schema does not exist.
-   * @throws NonEmptySchemaException If the schema is not empty and 'cascade' is set to false.
+   * @throws NonEmptySchemaException If objects remain or the schema contains child namespaces.
    */
   @Override
   public boolean dropSchema(NameIdentifier ident, boolean cascade) throws NonEmptySchemaException {
-    Preconditions.checkArgument(!cascade, "Iceberg does not support cascading delete operations.");
     try {
       backend
           .wrapper()
-          .dropNamespace(IcebergCatalogWrapperHelper.getIcebergNamespace(ident.name()));
+          .dropNamespace(IcebergCatalogWrapperHelper.getIcebergNamespace(ident.name()), cascade);
       LOG.info("Dropped Iceberg schema (database) {}", ident.name());
       return true;
     } catch (NamespaceNotEmptyException e) {
       throw new NonEmptySchemaException(
-          e, "Iceberg schema (database) %s is not empty. One or more tables exist.", ident.name());
+          e, "Iceberg schema (database) %s is not empty: %s", ident.name(), e.getMessage());
     } catch (NoSuchNamespaceException e) {
       LOG.warn("Iceberg schema (database) {} does not exist", ident.name());
       return false;

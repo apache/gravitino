@@ -22,6 +22,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Maps;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -64,10 +65,12 @@ import org.apache.iceberg.catalog.SupportsNamespaces;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.catalog.ViewCatalog;
 import org.apache.iceberg.exceptions.BadRequestException;
+import org.apache.iceberg.exceptions.NamespaceNotEmptyException;
 import org.apache.iceberg.exceptions.NoSuchTableException;
 import org.apache.iceberg.exceptions.NoSuchViewException;
 import org.apache.iceberg.exceptions.NotFoundException;
 import org.apache.iceberg.exceptions.RuntimeIOException;
+import org.apache.iceberg.hive.HiveCatalog;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.io.ResolvingFileIO;
 import org.apache.iceberg.jdbc.JdbcCatalog;
@@ -222,7 +225,40 @@ public class IcebergCatalogWrapper implements AutoCloseable {
   }
 
   public void dropNamespace(Namespace namespace) {
+    dropNamespace(namespace, false);
+  }
+
+  /**
+   * Drops a namespace, optionally removing its direct Iceberg views and tables first.
+   *
+   * @param namespace namespace to remove
+   * @param cascade whether to drop its contents using ordinary, non-purge table drops
+   */
+  public void dropNamespace(Namespace namespace, boolean cascade) {
     validateNamespace(Optional.of(namespace));
+    if (cascade) {
+      if (!listNamespace(namespace).namespaces().isEmpty()) {
+        throw new NamespaceNotEmptyException(
+            "Drop child namespaces of %s before dropping their parent", namespace);
+      }
+      // Listing tables requires an existing namespace, even if it contains only a view.
+      List<TableIdentifier> tables = listTable(namespace).identifiers();
+      if (supportsViewOperations()) {
+        for (TableIdentifier view : listView(namespace).identifiers()) {
+          dropView(view);
+        }
+      }
+      for (TableIdentifier table : tables) {
+        // Hive can list non-Iceberg tables when list-all-tables is enabled.
+        if (!(getCatalog() instanceof HiveCatalog) || tableExists(table)) {
+          dropTable(table);
+        }
+      }
+      // A JDBC namespace created implicitly disappears with its last table or view.
+      if (getCatalog() instanceof JdbcCatalog && !namespaceExists(namespace)) {
+        return;
+      }
+    }
     CatalogHandlers.dropNamespace(getNamespaceCatalog(), namespace);
   }
 
