@@ -27,8 +27,12 @@ import com.google.common.collect.Maps;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.Statement;
 import java.time.Instant;
 import java.util.Map;
+import java.util.UUID;
 import org.apache.commons.io.FileUtils;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.NameIdentifier;
@@ -47,8 +51,17 @@ import org.apache.gravitino.credential.OSSSecretKeyCredential;
 import org.apache.gravitino.credential.S3SecretKeyCredential;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.CatalogEntity;
+import org.apache.gravitino.rel.Column;
+import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.TableChange;
 import org.apache.gravitino.rel.ViewCatalog;
+import org.apache.gravitino.rel.expressions.NamedReference;
+import org.apache.gravitino.rel.expressions.distributions.Distributions;
+import org.apache.gravitino.rel.expressions.sorts.SortOrders;
+import org.apache.gravitino.rel.expressions.transforms.Transforms;
+import org.apache.gravitino.rel.indexes.Index;
+import org.apache.gravitino.rel.indexes.Indexes;
+import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.storage.AzureProperties;
 import org.apache.gravitino.storage.OSSProperties;
 import org.apache.gravitino.storage.S3Properties;
@@ -245,6 +258,35 @@ public class TestPaimonCatalog {
     ViewCatalog viewCatalog = paimonCatalog.asViewCatalog();
     Assertions.assertNotNull(viewCatalog);
     Assertions.assertSame(paimonCatalog.ops(), viewCatalog);
+  }
+
+  @Test
+  void testCreateTableRejectsAutoBucketWithBucketKey() {
+    PaimonCatalog paimonCatalog = newPaimonCatalog("catalog_dist_validation");
+    PaimonCatalogOperations ops = (PaimonCatalogOperations) paimonCatalog.ops();
+    String schemaName = "dist_schema";
+    ops.createSchema(
+        NameIdentifier.of("metalake", "catalog_dist_validation", schemaName), "", Map.of());
+
+    Column[] columns =
+        new Column[] {
+          Column.of("id", Types.LongType.get(), "id", false, false, null),
+          Column.of("name", Types.StringType.get(), "name", true, false, null)
+        };
+    IllegalArgumentException error =
+        Assertions.assertThrows(
+            IllegalArgumentException.class,
+            () ->
+                ops.createTable(
+                    NameIdentifier.of("metalake", "catalog_dist_validation", schemaName, "t_auto"),
+                    columns,
+                    "comment",
+                    Map.of(),
+                    Transforms.EMPTY_TRANSFORM,
+                    Distributions.hash(Distributions.AUTO, NamedReference.field("id")),
+                    SortOrders.NONE,
+                    new Index[] {Indexes.primary("pk", new String[][] {{"id"}})}));
+    Assertions.assertTrue(error.getMessage().contains("bucket-key"), error.getMessage());
   }
 
   @Test
@@ -634,6 +676,95 @@ public class TestPaimonCatalog {
             + ","
             + DlfSecretKeyCredential.DLF_SECRET_KEY_CREDENTIAL_TYPE,
         properties.get(CredentialConstants.CREDENTIAL_PROVIDERS));
+  }
+
+  @Test
+  void testJdbcCatalogKeyUpgradePathsPreserveExistingMetadata() throws Exception {
+    String dbName = "paimon_upgrade_" + UUID.randomUUID().toString().replace("-", "");
+    String jdbcUri =
+        "jdbc:h2:mem:" + dbName + ";DB_CLOSE_DELAY=-1;MODE=MYSQL;DATABASE_TO_LOWER=TRUE";
+    String warehouse = tempDir + File.separator + dbName;
+    Namespace schemaNs = Namespace.of("metalake", "paimon_jdbc");
+    NameIdentifier schemaIdent = NameIdentifier.of(schemaNs, "legacy_db");
+    NameIdentifier tableIdent =
+        NameIdentifier.of("metalake", "paimon_jdbc", "legacy_db", "legacy_tbl");
+
+    Map<String, String> baseProps = Maps.newHashMap();
+    baseProps.put(PaimonConstants.CATALOG_BACKEND, "jdbc");
+    baseProps.put(PaimonConstants.URI, jdbcUri);
+    baseProps.put(PaimonConstants.WAREHOUSE, warehouse);
+    baseProps.put(PaimonConstants.GRAVITINO_JDBC_DRIVER, "org.h2.Driver");
+    baseProps.put(PaimonConstants.GRAVITINO_JDBC_USER, "sa");
+    baseProps.put(PaimonConstants.GRAVITINO_JDBC_PASSWORD, "");
+
+    // 1. Create metadata under Paimon's previous default catalog_key ("jdbc").
+    try (PaimonCatalog legacyCatalog = newPaimonCatalogWithProps("paimon_jdbc", baseProps)) {
+      PaimonCatalogOperations ops = (PaimonCatalogOperations) legacyCatalog.ops();
+      ops.createSchema(schemaIdent, "legacy schema", Map.of());
+      ops.createTable(
+          tableIdent,
+          new Column[] {Column.of("id", Types.IntegerType.get(), "id", false, false, null)},
+          "legacy table",
+          Map.of(),
+          Transforms.EMPTY_TRANSFORM,
+          Distributions.NONE,
+          SortOrders.NONE,
+          new Index[] {Indexes.primary("pk", new String[][] {{"id"}})});
+    }
+
+    // 2. After upgrade, catalog-backend-name=analytics isolates under catalog_key='analytics'.
+    Map<String, String> analyticsProps = Maps.newHashMap(baseProps);
+    analyticsProps.put(PaimonConstants.CATALOG_BACKEND_NAME, "analytics");
+    try (PaimonCatalog isolatedCatalog = newPaimonCatalogWithProps("paimon_jdbc", analyticsProps)) {
+      PaimonCatalogOperations ops = (PaimonCatalogOperations) isolatedCatalog.ops();
+      Assertions.assertFalse(ops.schemaExists(schemaIdent));
+    }
+
+    // 3. Upgrade path A: explicit gravitino.bypass.catalog-key=jdbc keeps legacy metadata readable.
+    Map<String, String> bypassProps = Maps.newHashMap(analyticsProps);
+    bypassProps.put("gravitino.bypass." + PaimonConstants.PAIMON_CATALOG_KEY, "jdbc");
+    try (PaimonCatalog bypassCatalog = newPaimonCatalogWithProps("paimon_jdbc", bypassProps)) {
+      PaimonCatalogOperations ops = (PaimonCatalogOperations) bypassCatalog.ops();
+      Assertions.assertTrue(ops.schemaExists(schemaIdent));
+      Table loaded = ops.loadTable(tableIdent);
+      Assertions.assertEquals("legacy_tbl", loaded.name());
+      Assertions.assertEquals(1, loaded.columns().length);
+    }
+
+    // 4. Upgrade path B: migrating catalog_key in Paimon's JDBC tables makes metadata accessible
+    // under catalog-backend-name=analytics without the bypass override.
+    try (Connection conn = DriverManager.getConnection(jdbcUri, "sa", "");
+        Statement stmt = conn.createStatement()) {
+      stmt.executeUpdate(
+          "UPDATE paimon_database_properties SET catalog_key = 'analytics' "
+              + "WHERE catalog_key = 'jdbc'");
+      stmt.executeUpdate(
+          "UPDATE paimon_tables SET catalog_key = 'analytics' WHERE catalog_key = 'jdbc'");
+    }
+
+    try (PaimonCatalog migratedCatalog = newPaimonCatalogWithProps("paimon_jdbc", analyticsProps)) {
+      PaimonCatalogOperations ops = (PaimonCatalogOperations) migratedCatalog.ops();
+      Assertions.assertTrue(ops.schemaExists(schemaIdent));
+      Table loaded = ops.loadTable(tableIdent);
+      Assertions.assertEquals("legacy_tbl", loaded.name());
+      Assertions.assertEquals(1, loaded.columns().length);
+    }
+  }
+
+  private PaimonCatalog newPaimonCatalogWithProps(String catalogName, Map<String, String> conf) {
+    AuditInfo auditInfo =
+        AuditInfo.builder().withCreator("creator").withCreateTime(Instant.now()).build();
+    CatalogEntity entity =
+        CatalogEntity.builder()
+            .withId(10L)
+            .withName(catalogName)
+            .withNamespace(Namespace.of("metalake"))
+            .withType(PaimonCatalog.Type.RELATIONAL)
+            .withProvider("lakehouse-paimon")
+            .withAuditInfo(auditInfo)
+            .withProperties(conf)
+            .build();
+    return new PaimonCatalog().withCatalogConf(conf).withCatalogEntity(entity);
   }
 
   private PaimonCatalog newPaimonCatalog(String catalogName) {

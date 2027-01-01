@@ -11,6 +11,68 @@ existing deployments. For database backup, schema scripts, and rollback commands
 
 ## Upgrading from Gravitino 2.0 to 2.1
 
+### Paimon JDBC catalog `catalog-backend-name` mapping to `catalog-key`
+
+- For Paimon catalogs with `catalog-backend=jdbc`, Gravitino now maps `catalog-backend-name` to
+  Paimon's `catalog-key` (both in the Gravitino server and in engine connectors). Earlier versions
+  ignored `catalog-backend-name` when initializing Paimon's JDBC catalog, so Paimon always stored
+  metadata under its default `catalog_key='jdbc'`.
+- Existing Paimon JDBC catalogs that did **not** set `catalog-backend-name` are unaffected.
+- Existing Paimon JDBC catalogs that **did** set `catalog-backend-name` (for example `analytics`)
+  will look under `catalog_key='analytics'` after upgrading while their existing metadata remains
+  under the legacy key.
+- Before upgrading, find the legacy key of each affected catalog. It is `jdbc` unless the catalog
+  sets `catalog-key` through `gravitino.bypass.`, `flink.bypass.`, or `spark.bypass.`. Confirm it by
+  checking that the catalog's schemas and tables are stored under that key:
+
+  ```sql
+  SELECT catalog_key, database_name, table_name FROM paimon_tables;
+  SELECT DISTINCT catalog_key, database_name FROM paimon_database_properties;
+  ```
+
+Then choose one of the following paths.
+
+#### Keep the legacy key (recommended)
+
+Alter the catalog to add `gravitino.bypass.catalog-key=<legacy-key>`, for example
+`gravitino.bypass.catalog-key=jdbc`. It takes precedence over `catalog-backend-name` in the
+Gravitino server and in the Flink and Spark connectors. No change to the Paimon JDBC database is
+needed. If the legacy key is `jdbc` and `catalog-backend-name` is not needed, you can remove
+`catalog-backend-name` instead.
+
+#### Move the metadata to the new key
+
+:::caution
+The SQL below moves **every** schema and table stored under the legacy key. Before this change, all
+Paimon JDBC catalogs that shared a JDBC database also shared the key `jdbc` by default, and the rows
+do not record which catalog they belong to. If any other Gravitino catalog, or any Flink, Spark, or
+other Paimon client, uses the same JDBC database and legacy key, do not run this SQL. Keep the legacy
+key for all of these catalogs until you have a verified migration plan for each catalog.
+:::
+
+1. Verify that this catalog is the only user of the rows under the legacy key. Check the
+   configuration of every catalog and engine that connects to this JDBC database, and check that
+   every schema and table returned by the queries above for the legacy key belongs to this catalog.
+2. Stop every writer that uses the legacy key, including the Gravitino server and Flink and Spark
+   jobs. Keep them stopped until the migration is finished.
+3. Back up the Paimon JDBC database, and verify that no rows exist under the new key.
+4. Update all metadata tables in one transaction. Commit only if every statement succeeds and the
+   updated row counts match the number of rows under the legacy key. Otherwise, run `ROLLBACK`. Make
+   sure that your SQL client does not commit each statement separately, and that the tables use a
+   transactional storage engine, such as InnoDB on MySQL.
+
+   ```sql
+   START TRANSACTION;
+   UPDATE paimon_database_properties SET catalog_key = '<catalog-backend-name>' WHERE catalog_key = '<legacy-key>';
+   UPDATE paimon_tables SET catalog_key = '<catalog-backend-name>' WHERE catalog_key = '<legacy-key>';
+   -- Only if this table exists. Newer Paimon versions, such as 1.4, create it.
+   UPDATE paimon_table_properties SET catalog_key = '<catalog-backend-name>' WHERE catalog_key = '<legacy-key>';
+   COMMIT;
+   ```
+
+5. Remove any `catalog-key` bypass property that still points to the legacy key, start the upgraded
+   server, and check that the schemas and tables are visible before you restart the writers.
+
 ### Attaching a tag that does not exist fails
 
 - Attaching tags to a metadata object now fails with 404 `NoSuchTagException` when any tag in

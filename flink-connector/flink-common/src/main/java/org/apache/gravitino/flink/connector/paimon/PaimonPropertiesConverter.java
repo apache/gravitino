@@ -50,6 +50,28 @@ public class PaimonPropertiesConverter
     return PaimonPropertiesUtils.GRAVITINO_CONFIG_TO_PAIMON.get(configKey);
   }
 
+  /**
+   * {@inheritDoc}
+   *
+   * <p>Several Gravitino properties can set Paimon's {@code catalog-key}. The precedence is {@code
+   * flink.bypass.catalog-key}, then {@code gravitino.bypass.catalog-key}, then {@code
+   * catalog-backend-name}.
+   */
+  @Override
+  public Map<String, String> toFlinkCatalogProperties(Map<String, String> gravitinoProperties) {
+    Map<String, String> flinkCatalogProperties =
+        CatalogPropertiesConverter.super.toFlinkCatalogProperties(gravitinoProperties);
+    String catalogKey =
+        gravitinoProperties.getOrDefault(
+            FLINK_PROPERTY_PREFIX + PaimonConstants.PAIMON_CATALOG_KEY,
+            PaimonPropertiesUtils.toPaimonCatalogProperties(gravitinoProperties)
+                .get(PaimonConstants.PAIMON_CATALOG_KEY));
+    if (catalogKey != null) {
+      flinkCatalogProperties.put(PaimonConstants.PAIMON_CATALOG_KEY, catalogKey);
+    }
+    return flinkCatalogProperties;
+  }
+
   @Override
   public Map<String, String> toGravitinoTableProperties(Map<String, String> flinkProperties) {
     Map<String, String> properties = new HashMap<>(flinkProperties);

@@ -229,8 +229,17 @@ public class PostgreSqlSchemaOperations extends JdbcDatabaseOperations {
   @Override
   protected Connection getConnection() throws SQLException {
     Connection connection = dataSource.getConnection();
-    connection.setCatalog(database);
-    return connection;
+    try {
+      connection.setCatalog(database);
+      return connection;
+    } catch (Throwable e) {
+      try {
+        connection.close();
+      } catch (Throwable closeException) {
+        e.addSuppressed(closeException);
+      }
+      throw e;
+    }
   }
 
   @Override

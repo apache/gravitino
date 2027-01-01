@@ -76,6 +76,7 @@ Builds with Apache Paimon `1.2`.
 ```
 connect to Aliyun DLF, more information can be found in the [Paimon REST Catalog](https://paimon.apache.org/docs/master/concepts/rest/).
 - The hive backend does not support the kerberos authentication now.
+- For `catalog-backend=jdbc`, `catalog-backend-name` maps to Paimon's `catalog-key`. If an existing JDBC catalog created before this mapping already sets `catalog-backend-name` and stores metadata under Paimon's previous default key (`jdbc`), set `gravitino.bypass.catalog-key=jdbc` to keep reading the existing key. Moving the metadata to the new key is only safe if no other catalog uses the existing key. See the [Migration Guide](./migration-guide.md#paimon-jdbc-catalog-catalog-backend-name-mapping-to-catalog-key).
 :::
 
 Any properties not defined by Gravitino with `gravitino.bypass.` prefix will pass to Paimon catalog properties and HDFS configuration. For example, if specify `gravitino.bypass.table.type`, `table.type` will pass to Paimon catalog properties.
@@ -196,7 +197,7 @@ Refer to [Manage Catalogs and Schemas](./manage-catalogs-and-schemas.md#schema-o
 - Supporting Column default value through table properties, such as `fields.{columnName}.default-value`, not column expression.
 
 - Doesn't support dropTable.
-- Doesn't support table distribution and sort orders.
+- Supports `HASH` table distribution; doesn't support table sort orders.
 
 :::info
 Gravitino Paimon Catalog does not support dropTable, because the dropTable in Paimon will both remove the table metadata and the table location from the file system and skip the trash, we should use purgeTable instead in Gravitino.
@@ -234,7 +235,10 @@ Refer to [Paimon DDL Create Table](https://paimon.apache.org/docs/0.8/spark/sql-
 
 ### Table Distributions
 
-- Doesn't support table distributions.
+- Supports `HASH` distribution strategy with either:
+  - A positive bucket number (`bucket` > 0): for primary-key tables, single-column `bucket-key` expressions are optional because Paimon can derive the bucket key from the primary key; for append-only tables without a primary key, an explicit `bucket-key` is required because Paimon rejects a positive `bucket` count when both primary keys and bucket keys are empty.
+  - `Distributions.AUTO` (`-1`) without `bucket-key` expressions.
+- Specifying `bucket-key` with `Distributions.AUTO` (`-1`) is rejected because Paimon requires an explicit positive bucket number when `bucket-key` is set.
 
 ### Table Indexes
 
@@ -314,8 +318,7 @@ Refer to [Manage Relational Metadata Using Gravitino](./manage-relational-metada
 - Each view must include exactly one SQL representation with dialect `query`, which serves as the canonical view definition. At most one representation per dialect is allowed.
 - Additional dialect-specific SQL representations (for example, `flink`, `spark`) can be provided alongside the required `query` representation.
 - The `defaultCatalog` and `defaultSchema` fields are stored as Paimon view options and can be used to resolve unqualified identifiers in the SQL text.
-- View support depends on the Paimon backend. The filesystem backend
-  (`catalog-backend=filesystem`) does not support creating views.
+- View support depends on the Paimon backend. The filesystem (`catalog-backend=filesystem`) and JDBC (`catalog-backend=jdbc`) backends do not support creating views.
 
 :::note
 Rename cannot be combined with other changes in a single `alterView` call. Submit rename as a standalone request.

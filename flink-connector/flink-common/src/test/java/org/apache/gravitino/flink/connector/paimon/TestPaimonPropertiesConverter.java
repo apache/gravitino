@@ -105,6 +105,26 @@ public class TestPaimonPropertiesConverter {
   }
 
   @Test
+  public void testCatalogKeyPrecedenceIgnoresPropertyOrder() {
+    String backendName = PaimonConstants.CATALOG_BACKEND_NAME;
+    String gravitinoBypass = "gravitino.bypass." + PaimonConstants.PAIMON_CATALOG_KEY;
+    String flinkBypass =
+        CatalogPropertiesConverter.FLINK_PROPERTY_PREFIX + PaimonConstants.PAIMON_CATALOG_KEY;
+
+    assertCatalogKey(null, ImmutableMap.of(PaimonConstants.CATALOG_BACKEND, "jdbc"));
+    assertCatalogKey("analytics", ImmutableMap.of(backendName, "analytics"));
+    assertCatalogKey("jdbc", ImmutableMap.of(gravitinoBypass, "jdbc"));
+
+    // ImmutableMap iterates in insertion order, so cover both orders of each pair.
+    assertCatalogKey("jdbc", ImmutableMap.of(backendName, "analytics", gravitinoBypass, "jdbc"));
+    assertCatalogKey("jdbc", ImmutableMap.of(gravitinoBypass, "jdbc", backendName, "analytics"));
+    assertCatalogKey("flink", ImmutableMap.of(backendName, "analytics", flinkBypass, "flink"));
+    assertCatalogKey("flink", ImmutableMap.of(flinkBypass, "flink", backendName, "analytics"));
+    assertCatalogKey("flink", ImmutableMap.of(gravitinoBypass, "jdbc", flinkBypass, "flink"));
+    assertCatalogKey("flink", ImmutableMap.of(flinkBypass, "flink", gravitinoBypass, "jdbc"));
+  }
+
+  @Test
   public void testToGravitinoCatalogProperties() {
     String testUser = "testUser";
     String testPassword = "testPassword";
@@ -304,5 +324,15 @@ public class TestPaimonPropertiesConverter {
         GravitinoPaimonCatalog.distributionToProperties(
             GravitinoPaimonCatalog.getDistribution(optionsExplicit));
     Assertions.assertEquals(fromBlank, fromExplicit);
+  }
+
+  private static void assertCatalogKey(String expected, Map<String, String> catalogProperties) {
+    Map<String, String> flinkCatalogProperties =
+        CONVERTER.toFlinkCatalogProperties(catalogProperties);
+    Assertions.assertEquals(
+        expected, flinkCatalogProperties.get(PaimonConstants.PAIMON_CATALOG_KEY));
+    Assertions.assertFalse(
+        flinkCatalogProperties.containsKey(
+            "gravitino.bypass." + PaimonConstants.PAIMON_CATALOG_KEY));
   }
 }

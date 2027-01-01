@@ -26,6 +26,7 @@ public class PaimonConstants {
   public static final String URI = "uri";
   public static final String WAREHOUSE = "warehouse";
   public static final String CATALOG_BACKEND_NAME = "catalog-backend-name";
+  public static final String PAIMON_CATALOG_KEY = "catalog-key";
 
   public static final String GRAVITINO_JDBC_USER = "jdbc-user";
   public static final String PAIMON_JDBC_USER = "jdbc.user";

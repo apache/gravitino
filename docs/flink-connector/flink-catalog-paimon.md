@@ -20,7 +20,7 @@ This document provides a comprehensive guide on configuring and using Apache Gra
 
 * HASH distribution via `bucket-key` and `bucket` table properties.
 * Only HASH strategy is supported. Range or other strategies are not applicable.
-* When `bucket-key` is specified without `bucket`, the bucket number defaults to auto.
+* When `bucket-key` is specified, a positive `bucket` number is required; Paimon does not allow `bucket-key` with dynamic/auto bucket (`-1`).
 
 ### Operation Types
 
@@ -162,3 +162,5 @@ Gravitino Flink connector will transform below property names which are defined 
 | `warehouse`                     | `warehouse`                          | Warehouse directory of catalog. `file:///user/hive/warehouse-paimon/` for local fs, `hdfs://namespace/hdfs/path` for HDFS , `s3://{bucket-name}/path/` for S3 or `oss://{bucket-name}/path` for Aliyun OSS |
 
 Gravitino catalog property names with the prefix `flink.bypass.` are passed to Flink Paimon connector. For example, using `flink.bypass.clients` to pass the `clients` to the Flink Paimon connector.
+
+For the JDBC backend, Paimon's `catalog-key` is taken from the first of these properties that is set: `flink.bypass.catalog-key`, `gravitino.bypass.catalog-key`, `catalog-backend-name`.

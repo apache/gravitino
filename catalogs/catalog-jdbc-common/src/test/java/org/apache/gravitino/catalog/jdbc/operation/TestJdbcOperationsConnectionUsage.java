@@ -57,6 +57,7 @@ import org.apache.gravitino.rel.indexes.Index;
 import org.apache.gravitino.rel.indexes.Indexes;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 /** Tests that JDBC operations never hold one pooled connection while borrowing another. */
 public class TestJdbcOperationsConnectionUsage {
@@ -155,6 +156,24 @@ public class TestJdbcOperationsConnectionUsage {
     Assertions.assertEquals(1, connections.peakBorrowed());
     Assertions.assertEquals(List.of(createSql), connections.executedSql());
     Assertions.assertEquals(0, connections.borrowed());
+  }
+
+  @Test
+  public void testGetConnectionClosesBorrowedConnectionWhenSetCatalogFails() throws Exception {
+    DataSource mockDataSource = Mockito.mock(DataSource.class);
+    Connection mockConnection = Mockito.mock(Connection.class);
+    Mockito.when(mockDataSource.getConnection()).thenReturn(mockConnection);
+    Mockito.doThrow(new SQLException("Unknown database 'missing_db'"))
+        .when(mockConnection)
+        .setCatalog("missing_db");
+
+    JdbcTableOperations operations = new SqliteTableOperations();
+    initialize(operations, mockDataSource);
+
+    SQLException exception =
+        Assertions.assertThrows(SQLException.class, () -> operations.getConnection("missing_db"));
+    Assertions.assertTrue(exception.getMessage().contains("missing_db"));
+    Mockito.verify(mockConnection).close();
   }
 
   @Test

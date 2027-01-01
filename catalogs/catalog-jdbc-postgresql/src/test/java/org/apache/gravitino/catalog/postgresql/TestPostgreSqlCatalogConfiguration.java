@@ -169,6 +169,45 @@ class TestPostgreSqlCatalogConfiguration {
         () -> new PostgreSqlCatalog().withCatalogConf(Map.of("jdbc-database", "demo")));
   }
 
+  @Test
+  void testShouldValidateOnCreateUsesResolvedCatalogConfForSecretUrns() {
+    Map<String, String> entityPropsWithUrns =
+        Map.of(
+            "jdbc-url", "gravitino-secret://vault/catalog:1:jdbc-url",
+            "jdbc-database", "gravitino-secret://vault/catalog:1:jdbc-database");
+    CatalogEntity entity =
+        CatalogEntity.builder()
+            .withId(1L)
+            .withName("pg_secret")
+            .withNamespace(Namespace.of("metalake"))
+            .withType(Catalog.Type.RELATIONAL)
+            .withProvider("jdbc-postgresql")
+            .withProperties(entityPropsWithUrns)
+            .withAuditInfo(AuditInfo.EMPTY)
+            .build();
+
+    PostgreSqlCatalog catalog =
+        (PostgreSqlCatalog)
+            new PostgreSqlCatalog()
+                .withCatalogConf(
+                    Map.of(
+                        "jdbc-url", "jdbc:postgresql://localhost:5432/demo",
+                        "jdbc-database", "demo"))
+                .withCatalogEntity(entity);
+    Assertions.assertTrue(catalog.shouldValidateOnCreate());
+
+    PostgreSqlCatalog skipVerifyCatalog =
+        (PostgreSqlCatalog)
+            new PostgreSqlCatalog()
+                .withCatalogConf(
+                    Map.of(
+                        "jdbc-url", "jdbc:postgresql://localhost:5432/demo",
+                        "jdbc-database", "demo",
+                        "verify-on-create", "false"))
+                .withCatalogEntity(entity);
+    Assertions.assertFalse(skipVerifyCatalog.shouldValidateOnCreate());
+  }
+
   private static Map<String, String> captureOperationsConfig(Map<String, String> config) {
     CapturingCatalog catalog = new CapturingCatalog();
     catalog.withCatalogConf(config);

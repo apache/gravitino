@@ -49,6 +49,8 @@ public class PaimonCatalogPropertiesMetadata extends BaseCatalogPropertiesMetada
   public static final String PAIMON_METASTORE = PaimonConstants.METASTORE;
   public static final String WAREHOUSE = PaimonConstants.WAREHOUSE;
   public static final String URI = PaimonConstants.URI;
+  public static final String CATALOG_BACKEND_NAME = PaimonConstants.CATALOG_BACKEND_NAME;
+  public static final String PAIMON_CATALOG_KEY = PaimonConstants.PAIMON_CATALOG_KEY;
   public static final String GRAVITINO_JDBC_USER = PaimonConstants.GRAVITINO_JDBC_USER;
   public static final String PAIMON_JDBC_USER = PaimonConstants.PAIMON_JDBC_USER;
   public static final String GRAVITINO_JDBC_PASSWORD = PaimonConstants.GRAVITINO_JDBC_PASSWORD;
@@ -70,6 +72,7 @@ public class PaimonCatalogPropertiesMetadata extends BaseCatalogPropertiesMetada
           .put(GRAVITINO_CATALOG_BACKEND, PAIMON_METASTORE)
           .put(WAREHOUSE, WAREHOUSE)
           .put(URI, URI)
+          .put(CATALOG_BACKEND_NAME, PAIMON_CATALOG_KEY)
           .put(GRAVITINO_JDBC_USER, PAIMON_JDBC_USER)
           .put(GRAVITINO_JDBC_PASSWORD, PAIMON_JDBC_PASSWORD)
           .put(GRAVITINO_JDBC_DRIVER, GRAVITINO_JDBC_DRIVER)
@@ -187,6 +190,12 @@ public class PaimonCatalogPropertiesMetadata extends BaseCatalogPropertiesMetada
             stringOptionalPropertyEntry(
                 URI,
                 "Paimon catalog uri config",
+                false /* immutable */,
+                null /* defaultValue */,
+                false /* hidden */),
+            stringOptionalPropertyEntry(
+                CATALOG_BACKEND_NAME,
+                "The catalog name passed to underlying Paimon catalog backend.",
                 false /* immutable */,
                 null /* defaultValue */,
                 false /* hidden */),
