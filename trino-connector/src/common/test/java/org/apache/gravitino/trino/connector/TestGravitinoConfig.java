@@ -664,6 +664,52 @@ public class TestGravitinoConfig {
             "\"gravitino.iceberg.rest-catalog.oauth2.credential\"='${ENV:IRC_CLIENT_CREDENTIAL}'"));
   }
 
+  @Test
+  public void testStaticConnectorResolvesSecretFromEnvironmentVariable() {
+    GravitinoConfig config =
+        new GravitinoConfig(
+            ImmutableMap.of(
+                "gravitino.metalake", "test",
+                "gravitino.client.authType", "basic",
+                "gravitino.client.basic.username", "gravitino-super",
+                "gravitino.dynamic-catalog.environment-variable.gravitino.client.basic.password",
+                    "GRAVITINO_BASIC_PASSWORD"));
+
+    // Simulate the secret being present in the process environment.
+    config.envLookup = name -> "GRAVITINO_BASIC_PASSWORD".equals(name) ? "env-secret" : null;
+    config.resolveEnvironmentVariableReferences();
+
+    // The static connector reads the resolved password through getClientConfig() ->
+    // GravitinoAuthProvider.buildBasicAuth(), so no clear text is needed in the catalog file.
+    Map<String, String> clientConfig = config.getClientConfig();
+    assertEquals("env-secret", clientConfig.get("gravitino.client.basic.password"));
+    assertEquals("gravitino-super", clientConfig.get("gravitino.client.basic.username"));
+
+    // The generated dynamic catalog properties still carry the ENV placeholder, never the clear
+    // text, so the secret is not persisted into worker catalog files.
+    String catalogConfig = config.toCatalogConfig();
+    assertTrue(
+        catalogConfig.contains(
+            "\"gravitino.client.basic.password\"='${ENV:GRAVITINO_BASIC_PASSWORD}'"));
+    assertFalse(catalogConfig.contains("env-secret"));
+  }
+
+  @Test
+  public void testUnsetEnvironmentVariableLeavesConfigUnchanged() {
+    GravitinoConfig config =
+        new GravitinoConfig(
+            ImmutableMap.of(
+                "gravitino.metalake", "test",
+                "gravitino.client.basic.password", "literal-value",
+                "gravitino.dynamic-catalog.environment-variable.gravitino.client.basic.password",
+                    "GRAVITINO_BASIC_PASSWORD"));
+
+    config.envLookup = name -> null;
+    config.resolveEnvironmentVariableReferences();
+
+    assertEquals("literal-value", config.getClientConfig().get("gravitino.client.basic.password"));
+  }
+
   private static boolean skipCatalog(String catalogName, GravitinoConfig config) {
     for (Pattern pattern : config.getSkipCatalogPatterns()) {
       if (pattern.matcher(catalogName).matches()) {
