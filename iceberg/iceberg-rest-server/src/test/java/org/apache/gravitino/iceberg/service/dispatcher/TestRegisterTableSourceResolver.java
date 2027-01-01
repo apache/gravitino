@@ -33,6 +33,7 @@ import org.apache.gravitino.iceberg.common.ops.IcebergCatalogWrapper;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.TableMetadata;
+import org.apache.iceberg.TableProperties;
 import org.apache.iceberg.catalog.Namespace;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.exceptions.NoSuchNamespaceException;
@@ -110,13 +111,14 @@ class TestRegisterTableSourceResolver {
   }
 
   @Test
-  void testBulkPointerLookupAvoidsCatalogWalkAndStorageReads() {
+  void testBulkPointerLookupAvoidsCatalogWalkAndChecksCustomRootsForNonMatchingPointers() {
     IcebergCatalogWrapper catalog = mock(IcebergCatalogWrapper.class);
     TableIdentifier target = TableIdentifier.of("mine", "copy");
     TableIdentifier parent = TableIdentifier.of("other", "parent");
     TableIdentifier child = TableIdentifier.of("other", "child");
     TableIdentifier sibling = TableIdentifier.of("other", "sibling");
-    when(catalog.getTableMetadataLocationCandidates("s3://b/a"))
+    TableIdentifier customDataSibling = TableIdentifier.of("other", "custom_data_sibling");
+    when(catalog.getAllTableMetadataLocations())
         .thenReturn(
             Optional.of(
                 Map.of(
@@ -126,13 +128,29 @@ class TestRegisterTableSourceResolver {
                     "s3a://b/a/data/metadata/v1.json",
                     sibling,
                     "s3://b/ab/metadata/v1.json",
+                    customDataSibling,
+                    "s3://b/other/metadata/v1.json",
                     target,
                     "s3://b/a/metadata/v1.json")));
+    Schema schema = new Schema(Types.NestedField.optional(1, "id", Types.LongType.get()));
+    when(catalog.loadTableMetadata(sibling))
+        .thenReturn(
+            TableMetadata.newTableMetadata(
+                schema, PartitionSpec.unpartitioned(), "s3://b/ab", Collections.emptyMap()));
+    when(catalog.loadTableMetadata(customDataSibling))
+        .thenReturn(
+            TableMetadata.newTableMetadata(
+                schema,
+                PartitionSpec.unpartitioned(),
+                "s3://b/other",
+                Map.of(TableProperties.WRITE_DATA_LOCATION, "s3://b/a/custom_data")));
     var found = RegisterTableSourceResolver.findOverlappingTables(catalog, target, "s3://b/a");
-    Assertions.assertEquals(Set.of(parent, child), Set.copyOf(found));
+    Assertions.assertEquals(Set.of(parent, child, customDataSibling), Set.copyOf(found));
     verify(catalog, never()).listNamespace(any());
     verify(catalog, never()).listTable(any());
-    verify(catalog, never()).loadTableMetadata(any());
+    verify(catalog, never()).loadTableMetadata(parent);
+    verify(catalog, never()).loadTableMetadata(child);
+    verify(catalog, never()).loadTableMetadata(target);
     verify(catalog, never()).loadTableMetadataFromLocation(any());
   }
 
@@ -170,8 +188,7 @@ class TestRegisterTableSourceResolver {
     IcebergCatalogWrapper catalog = mock(IcebergCatalogWrapper.class);
     TableIdentifier source = TableIdentifier.of("other", "secret");
     String pointer = "s3://b/shared/custom.metadata.json";
-    when(catalog.getTableMetadataLocationCandidates(TABLE_LOC, pointer))
-        .thenReturn(Optional.of(Map.of(source, pointer)));
+    when(catalog.getAllTableMetadataLocations()).thenReturn(Optional.of(Map.of(source, pointer)));
     Assertions.assertEquals(
         List.of(source),
         RegisterTableSourceResolver.findSourceTables(

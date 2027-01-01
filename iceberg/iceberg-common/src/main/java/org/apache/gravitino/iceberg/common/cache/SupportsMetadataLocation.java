@@ -58,4 +58,15 @@ public interface SupportsMetadataLocation {
       String location, @Nullable String metadataLocation) {
     return metadataLocationCandidates(location);
   }
+
+  /**
+   * Returns current metadata pointers for all tables in the catalog without reading table metadata
+   * files, enabling a single discovery pass across multiple requested paths and custom storage
+   * roots.
+   *
+   * @return all live table metadata pointers, or empty when bulk enumeration is not supported
+   */
+  default Optional<Map<TableIdentifier, String>> allTableMetadataLocations() {
+    return Optional.empty();
+  }
 }

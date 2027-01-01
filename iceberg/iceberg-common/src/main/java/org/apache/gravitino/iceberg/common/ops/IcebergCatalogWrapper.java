@@ -18,10 +18,13 @@
  */
 package org.apache.gravitino.iceberg.common.ops;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.Preconditions;
 import com.google.common.collect.Maps;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -38,6 +41,8 @@ import org.apache.gravitino.iceberg.common.IcebergConfig;
 import org.apache.gravitino.iceberg.common.cache.SupportsMetadataLocation;
 import org.apache.gravitino.iceberg.common.cache.TableMetadataCache;
 import org.apache.gravitino.iceberg.common.utils.IcebergCatalogUtil;
+import org.apache.gravitino.iceberg.common.utils.IcebergTableLocationResolver;
+import org.apache.gravitino.iceberg.common.utils.IcebergTableLocationUtils;
 import org.apache.gravitino.utils.ClassUtils;
 import org.apache.hadoop.conf.Configuration;
 import org.apache.hadoop.fs.Path;
@@ -115,6 +120,8 @@ public class IcebergCatalogWrapper implements AutoCloseable {
   // Iceberg JdbcCatalog declares iceberg_namespace_properties.property_value as VARCHAR(1000).
   private static final int MAX_JDBC_NAMESPACE_PROPERTY_VALUE_LENGTH = 1000;
 
+  private static final int STORAGE_LOCATION_CACHE_MAX_SIZE = 10_000;
+
   private final Object initializationLock = new Object();
   private volatile Catalog catalog;
   private volatile SupportsNamespaces asNamespaceCatalog;
@@ -122,6 +129,11 @@ public class IcebergCatalogWrapper implements AutoCloseable {
   private final IcebergConfig icebergConfig;
   private volatile TableMetadataCache metadataCache;
   private final Configuration configuration;
+  // Iceberg metadata files are immutable per metadata_location, so caching the effective storage
+  // roots (location, write.data.path, write.metadata.path) by normalized pointer avoids repeated
+  // metadata reads across overlap checks while automatically reflecting any new commit pointer.
+  private final Cache<String, List<String>> storageLocationsByMetadataLocation =
+      Caffeine.newBuilder().maximumSize(STORAGE_LOCATION_CACHE_MAX_SIZE).build();
 
   public IcebergCatalogWrapper(IcebergConfig icebergConfig) {
     this.icebergConfig = icebergConfig;
@@ -265,6 +277,9 @@ public class IcebergCatalogWrapper implements AutoCloseable {
       getMetadataCache().invalidate(identifier);
       ((JdbcCatalogWithMetadataLocationSupport) loadedCatalog)
           .registerTableWithMetadata(identifier, metadata, request.overwrite());
+      cacheTableStorageLocations(
+          request.metadataLocation(),
+          IcebergTableLocationResolver.extractStorageLocations(metadata));
       return LoadTableResponse.builder().withTableMetadata(metadata).build();
     }
     try {
@@ -309,7 +324,11 @@ public class IcebergCatalogWrapper implements AutoCloseable {
     }
     if (loadTableResponse != null) {
       TableIdentifier tableIdentifier = TableIdentifier.of(namespace, request.name());
-      getMetadataCache().updateTableMetadata(tableIdentifier, loadTableResponse.tableMetadata());
+      TableMetadata metadata = loadTableResponse.tableMetadata();
+      getMetadataCache().updateTableMetadata(tableIdentifier, metadata);
+      cacheTableStorageLocations(
+          metadata.metadataFileLocation(),
+          IcebergTableLocationResolver.extractStorageLocations(metadata));
     }
     return loadTableResponse;
   }
@@ -474,6 +493,49 @@ public class IcebergCatalogWrapper implements AutoCloseable {
     return Optional.empty();
   }
 
+  /**
+   * Returns current metadata pointers for all tables in the catalog without reading table metadata
+   * files.
+   *
+   * @return all live table metadata pointers, or empty when bulk enumeration is unsupported
+   */
+  public Optional<Map<TableIdentifier, String>> getAllTableMetadataLocations() {
+    Catalog loadedCatalog = getCatalog();
+    if (loadedCatalog instanceof SupportsMetadataLocation) {
+      return ((SupportsMetadataLocation) loadedCatalog).allTableMetadataLocations();
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * Looks up cached effective storage roots ({@code location}, {@code write.data.path}, {@code
+   * write.metadata.path}) for an immutable metadata pointer.
+   *
+   * @param metadataLocation current table metadata pointer
+   * @return cached effective storage roots if present
+   */
+  public Optional<List<String>> getCachedTableStorageLocations(@Nullable String metadataLocation) {
+    String normalized = IcebergTableLocationUtils.normalize(metadataLocation);
+    if (normalized.isEmpty()) {
+      return Optional.empty();
+    }
+    return Optional.ofNullable(storageLocationsByMetadataLocation.getIfPresent(normalized));
+  }
+
+  /**
+   * Caches effective storage roots for an immutable metadata pointer.
+   *
+   * @param metadataLocation current table metadata pointer
+   * @param locations effective storage roots extracted from the metadata file
+   */
+  public void cacheTableStorageLocations(
+      @Nullable String metadataLocation, List<String> locations) {
+    String normalized = IcebergTableLocationUtils.normalize(metadataLocation);
+    if (!normalized.isEmpty() && locations != null) {
+      storageLocationsByMetadataLocation.put(normalized, List.copyOf(locations));
+    }
+  }
+
   public boolean tableExists(TableIdentifier tableIdentifier) {
     return getCatalog().tableExists(tableIdentifier);
   }
@@ -521,7 +583,11 @@ public class IcebergCatalogWrapper implements AutoCloseable {
       throw new BadRequestException("Invalid table update: %s", e.getMessage());
     }
     if (loadTableResponse != null) {
-      getMetadataCache().updateTableMetadata(tableIdentifier, loadTableResponse.tableMetadata());
+      TableMetadata metadata = loadTableResponse.tableMetadata();
+      getMetadataCache().updateTableMetadata(tableIdentifier, metadata);
+      cacheTableStorageLocations(
+          metadata.metadataFileLocation(),
+          IcebergTableLocationResolver.extractStorageLocations(metadata));
     }
     return loadTableResponse;
   }

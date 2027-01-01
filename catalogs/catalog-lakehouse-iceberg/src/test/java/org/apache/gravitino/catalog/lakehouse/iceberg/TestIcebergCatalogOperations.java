@@ -19,7 +19,9 @@
 package org.apache.gravitino.catalog.lakehouse.iceberg;
 
 import com.google.common.collect.ImmutableMap;
+import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.Catalog;
 import org.apache.gravitino.NameIdentifier;
@@ -32,12 +34,14 @@ import org.apache.gravitino.iceberg.common.utils.IcebergCatalogUtil;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Table;
 import org.apache.gravitino.rel.types.Types;
+import org.apache.iceberg.TableProperties;
 import org.apache.iceberg.exceptions.BadRequestException;
 import org.apache.iceberg.exceptions.RESTException;
 import org.apache.iceberg.exceptions.ServiceUnavailableException;
 import org.apache.iceberg.rest.requests.CreateNamespaceRequest;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class TestIcebergCatalogOperations {
 
@@ -172,6 +176,80 @@ public class TestIcebergCatalogOperations {
         IcebergCatalogUtil.loadCatalogBackend(IcebergCatalogBackend.MEMORY, config);
     Assertions.assertNotSame(original, replacement);
     IcebergCatalogUtil.removeMemoryCatalog(catalogUuid);
+  }
+
+  @Test
+  void testFindOverlappingTablesDetectsLocationAndWritePathsOnBothSides(@TempDir Path warehouse) {
+    try (IcebergCatalogOperations operations = new IcebergCatalogOperations()) {
+      operations.backend =
+          IcebergBackend.create(
+              Map.of(
+                  IcebergConstants.CATALOG_BACKEND,
+                  "memory",
+                  IcebergConstants.WAREHOUSE,
+                  warehouse.toUri().toString()));
+      operations.createSchema(NameIdentifier.of(METALAKE, CATALOG, "db"), "", Map.of());
+      NameIdentifier victim = NameIdentifier.of(METALAKE, CATALOG, "db", "vic");
+      String customDataPath = warehouse.resolve("custom_vic_data").toUri().toString();
+      String customMetaPath = warehouse.resolve("custom_vic_meta").toUri().toString();
+      operations.createTable(
+          victim,
+          new Column[] {Column.of("id", Types.IntegerType.get())},
+          "",
+          Map.of(
+              TableProperties.WRITE_DATA_LOCATION,
+              customDataPath,
+              TableProperties.WRITE_METADATA_LOCATION,
+              customMetaPath));
+      Table loadedVictim = operations.loadTable(victim);
+      String victimLocation = loadedVictim.properties().get(IcebergTable.PROP_LOCATION);
+      Assertions.assertNotNull(victimLocation);
+
+      NameIdentifier target = NameIdentifier.of(METALAKE, CATALOG, "db", "copy");
+      // Direct location overlap
+      Assertions.assertEquals(
+          List.of(victim),
+          operations.findOverlappingTables(
+              target, Map.of(IcebergTable.PROP_LOCATION, victimLocation)));
+      // Request overlapping existing table's custom write.data.path and write.metadata.path
+      Assertions.assertEquals(
+          List.of(victim),
+          operations.findOverlappingTables(
+              target, Map.of(IcebergTable.PROP_LOCATION, customDataPath)));
+      Assertions.assertEquals(
+          List.of(victim),
+          operations.findOverlappingTables(
+              target, Map.of(TableProperties.WRITE_DATA_LOCATION, customDataPath + "/sub")));
+      Assertions.assertEquals(
+          List.of(victim),
+          operations.findOverlappingTables(
+              target, Map.of(TableProperties.WRITE_METADATA_LOCATION, customMetaPath)));
+      // Multi-batch lookup deduplicates across batches in a single pass
+      Assertions.assertEquals(
+          List.of(victim),
+          operations.findOverlappingTables(
+              target,
+              List.of(
+                  Map.of(IcebergTable.PROP_LOCATION, customDataPath),
+                  Map.of(IcebergTable.PROP_LOCATION, customMetaPath))));
+      // Target itself is excluded
+      Assertions.assertTrue(
+          operations
+              .findOverlappingTables(victim, Map.of(IcebergTable.PROP_LOCATION, victimLocation))
+              .isEmpty());
+      // Disjoint location returns empty
+      Assertions.assertTrue(
+          operations
+              .findOverlappingTables(
+                  target,
+                  Map.of(
+                      IcebergTable.PROP_LOCATION,
+                      warehouse.resolve("other_dir").toUri().toString()))
+              .isEmpty());
+      // Properties without location keys return empty
+      Assertions.assertTrue(
+          operations.findOverlappingTables(target, Map.of("custom.key", "val")).isEmpty());
+    }
   }
 
   private static IcebergBackend memoryBackend() {

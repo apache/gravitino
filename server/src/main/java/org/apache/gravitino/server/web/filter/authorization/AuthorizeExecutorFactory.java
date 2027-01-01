@@ -79,6 +79,12 @@ public class AuthorizeExecutorFactory {
               secondaryExpression,
               secondaryExpressionCondition,
               allowCheckExistenceExpression);
+      case CREATE_TABLE ->
+          new CreateTableAuthorizationExecutor(
+              expression, metadataContext, pathParams, entityType, parameters, args);
+      case ALTER_TABLE ->
+          new AlterTableAuthorizationExecutor(
+              expression, metadataContext, pathParams, entityType, parameters, args);
       case LOAD_VIEW ->
           new LoadViewAuthorizationExecutor(
               expression, metadataContext, pathParams, entityType, allowCheckExistenceExpression);

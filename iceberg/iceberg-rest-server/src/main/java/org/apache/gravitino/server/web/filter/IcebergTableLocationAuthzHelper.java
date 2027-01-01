@@ -20,7 +20,9 @@ package org.apache.gravitino.server.web.filter;
 
 import static org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants.LOAD_TABLE_AUTHORIZATION_EXPRESSION;
 
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
@@ -56,6 +58,14 @@ final class IcebergTableLocationAuthzHelper {
 
   static void authorizeLocation(
       Map<EntityType, NameIdentifier> identifiers, String name, String location) {
+    authorizeLocations(identifiers, name, location == null ? List.of() : List.of(location));
+  }
+
+  static void authorizeLocations(
+      Map<EntityType, NameIdentifier> identifiers, String name, Collection<String> locations) {
+    if (locations == null || locations.isEmpty()) {
+      return;
+    }
     CatalogWrapperForREST wrapper =
         IcebergRESTServerContext.getInstance()
             .catalogWrapperManager()
@@ -64,7 +74,7 @@ final class IcebergTableLocationAuthzHelper {
         TableIdentifier.of(
             Namespace.of(SCHEMA_SPLIT.split(identifiers.get(EntityType.SCHEMA).name(), -1)), name);
     for (TableIdentifier source :
-        RegisterTableSourceResolver.findOverlappingTables(wrapper, target, location)) {
+        RegisterTableSourceResolver.findOverlappingTables(wrapper, target, locations)) {
       requireCanLoadTable(identifiers, source);
     }
   }
