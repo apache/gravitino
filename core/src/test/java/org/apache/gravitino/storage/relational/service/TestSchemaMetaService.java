@@ -454,6 +454,50 @@ public class TestSchemaMetaService extends TestJDBCBackend {
   }
 
   @TestTemplate
+  void testDeleteSchemaCascadeAndGetRemovesChildrenInTheActionTransaction() throws IOException {
+    createAndInsertMakeLake(metalakeName);
+    createAndInsertCatalog(metalakeName, catalogName);
+    SchemaEntity schema = createAndInsertSchema(metalakeName, catalogName, "schema_cascade");
+    NameIdentifier ident = schema.nameIdentifier();
+    FilesetEntity fileset =
+        createFilesetEntity(
+            RandomIdGenerator.INSTANCE.nextId(),
+            Namespace.of(metalakeName, catalogName, schema.name()),
+            "fileset",
+            AUDIT_INFO);
+    backend.insert(fileset, false);
+    IllegalStateException failure = new IllegalStateException("action rejected the snapshot");
+
+    Assertions.assertSame(
+        failure,
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                backend.deleteSchemaCascadeAndGet(
+                    ident,
+                    deleted -> {
+                      Assertions.assertEquals(schema.id(), deleted.id());
+                      throw failure;
+                    })));
+    assertTrue(backend.exists(ident, Entity.EntityType.SCHEMA));
+    assertTrue(backend.exists(fileset.nameIdentifier(), Entity.EntityType.FILESET));
+
+    SchemaEntity deleted =
+        backend
+            .deleteSchemaCascadeAndGet(
+                ident, snapshot -> Assertions.assertEquals(schema.id(), snapshot.id()))
+            .orElseThrow();
+    Assertions.assertEquals(schema.id(), deleted.id());
+    assertFalse(backend.exists(ident, Entity.EntityType.SCHEMA));
+    assertFalse(backend.exists(fileset.nameIdentifier(), Entity.EntityType.FILESET));
+    assertFalse(
+        backend
+            .deleteSchemaCascadeAndGet(
+                ident, ignored -> Assertions.fail("The action must not run for a missing schema"))
+            .isPresent());
+  }
+
+  @TestTemplate
   void testDeleteSchemaAndGetPropagatesFunctionCleanupFailure() throws IOException {
     createAndInsertMakeLake(metalakeName);
     createAndInsertCatalog(metalakeName, catalogName);

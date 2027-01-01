@@ -559,6 +559,16 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
   }
 
   @Override
+  public Optional<SchemaEntity> deleteSchemaCascadeAndGet(
+      NameIdentifier ident, Consumer<SchemaEntity> postDeleteAction) throws IOException {
+    return deleteWithCallback(
+        ident,
+        Entity.EntityType.SCHEMA,
+        () -> SchemaMetaService.getInstance().deleteSchemaAndGet(ident, true, false),
+        postDeleteAction);
+  }
+
+  @Override
   public int hardDeleteLegacyData(Entity.EntityType entityType, long legacyTimeline)
       throws IOException {
     switch (entityType) {
