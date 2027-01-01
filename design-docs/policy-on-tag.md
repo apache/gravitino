@@ -310,7 +310,7 @@ Constraints and indexes:
    comparison.
 6. The table follows the same soft-delete and version fields as existing relation tables.
 
-`selector` rules:
+Phase 1 `selector` rules:
 
 1. New associations require a non-null `selector`. Persisted null selector values are read as
    `ALL_VALUES` for storage compatibility.
@@ -329,9 +329,8 @@ Constraints and indexes:
 
 ### Selector Types and Evolution Examples
 
-Phase 1 uses `ALL_VALUES` for explicit tag-presence matching and `TAG_VALUE` for exact value
-matching. Future selector versions can use `EXPRESSION` for conditions that cannot be represented
-by one tag value.
+The proposed `EXPRESSION` selector is optional. New and existing associations can continue
+to use `ALL_VALUES`, `TAG_VALUE` and `TAG_VALUES` in their current JSON formats.
 
 ```json
 {
@@ -352,34 +351,27 @@ The basic exact-value form remains:
 }
 ```
 
-A future expression selector can combine values from multiple effective tags:
+Use `TAG_VALUES` to match either `pii` or `financial` on the bound tag.
+
+```json
+{
+  "type": "TAG_VALUES",
+  "values": ["pii", "financial"]
+}
+```
+
+For a policy bound to `classification`, the proposed
+[expression selector](policy-selector.md) can also test the effective `data_domain` tag.
 
 ```json
 {
   "type": "EXPRESSION",
-  "expression": {
-    "operator": "ALL_OF",
-    "conditions": [
-      {
-        "attribute": "effectiveTags.classification.values",
-        "operator": "CONTAINS",
-        "value": "pii"
-      },
-      {
-        "attribute": "effectiveTags.data_domain.values",
-        "operator": "CONTAINS",
-        "value": "finance"
-      }
-    ]
-  }
+  "expression": "has_tag_value('classification', 'pii') AND has_tag_value('data_domain', 'finance')"
 }
 ```
 
-This expression matches effective tag assignments `classification = ["pii"]` and
-`data_domain = ["finance"]`. It does not match if either tag is absent or its effective assignment
-does not contain the required value. These examples describe selector shapes only. Phase 1 supports
-`ALL_VALUES` and `TAG_VALUE`; the expression language and cross-tag lookup contract require a
-separate design.
+This association matches when `classification` includes `pii` and `data_domain` includes
+`finance`. Both tags must be present.
 
 ### ABAC Column Masking Example
 
@@ -390,7 +382,7 @@ example:
 policy mask_finance_pii
   policyType: column_mask
   associated tag: classification
-  selector: classification contains "pii" AND data_domain contains "finance"
+  selector: has_tag_value('classification', 'pii') AND has_tag_value('data_domain', 'finance')
   mask behavior: FULL_REDACT
 
 column iceberg.sales.customers.email
