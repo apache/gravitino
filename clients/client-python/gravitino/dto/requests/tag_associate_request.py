@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -148,6 +149,12 @@ class TagValuesAssociateRequest(RESTRequest):
         if pairs is None:
             return None
 
+        if isinstance(pairs, (str, bytes, bytearray, Mapping)):
+            raise TypeError(
+                "Tag value pairs must be a list of tag names or "
+                f"{{'name': ..., 'value': ...}} dicts, not {type(pairs).__name__}"
+            )
+
         normalized_pairs = []
         for pair in pairs:
             if isinstance(pair, TagValuePairRequest):
@@ -155,6 +162,13 @@ class TagValuesAssociateRequest(RESTRequest):
             elif isinstance(pair, str):
                 normalized_pairs.append(TagValuePairRequest(pair))
             elif isinstance(pair, dict):
+                unknown_keys = set(pair) - {"name", "value"}
+                Precondition.check_argument(
+                    not unknown_keys,
+                    "Unsupported tag value pair keys: "
+                    f"{sorted(unknown_keys, key=repr)}; "
+                    "supported keys are 'name' and 'value'",
+                )
                 normalized_pairs.append(
                     TagValuePairRequest(pair.get("name"), pair.get("value"))
                 )

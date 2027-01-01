@@ -131,3 +131,33 @@ class TestTagValuesAssociateRequest(unittest.TestCase):
 
         with self.assertRaises(IllegalArgumentException):
             invalid_request6.validate()
+
+    def test_dict_pair_unknown_key_rejected(self) -> None:
+        # A typo'd key must not silently drop the value.
+        with self.assertRaises(IllegalArgumentException) as ctx:
+            TagValuesAssociateRequest(
+                [{"name": "pii", "vlaue": "email"}], None
+            ).validate()
+        self.assertIn("vlaue", str(ctx.exception))
+
+        with self.assertRaises(IllegalArgumentException):
+            TagValuesAssociateRequest(
+                None, [{"name": "pii", "vlaue": "email"}]
+            ).validate()
+
+        with self.assertRaises(IllegalArgumentException):
+            TagValuesAssociateRequest(
+                [{"name": "pii", "value": "email", "extra": "x"}], None
+            ).validate()
+
+    def test_bare_string_or_dict_container_rejected(self) -> None:
+        with self.assertRaises(TypeError):
+            TagValuesAssociateRequest("pii", None).validate()  # type: ignore[arg-type]
+
+        with self.assertRaises(TypeError):
+            TagValuesAssociateRequest(b"pii", None).validate()  # type: ignore[arg-type]
+
+        with self.assertRaises(TypeError):
+            TagValuesAssociateRequest(
+                {"name": "pii", "value": "email"}, None  # type: ignore[arg-type]
+            ).validate()
