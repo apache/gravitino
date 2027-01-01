@@ -155,6 +155,8 @@ class TestSecurableObject(unittest.TestCase):
         self.assertEqual("catalog.schema.table", table_object.full_name())
         self.assertEqual(MetadataObject.Type.TABLE, table_object.type())
         self.assertEqual(table_object, another_table_object)
+        self.assertEqual(hash(table_object), hash(another_table_object))
+        self.assertEqual(1, len({table_object, another_table_object}))
 
     def test_view_object(self) -> None:
         catalog_object = SecurableObjects.of_catalog(

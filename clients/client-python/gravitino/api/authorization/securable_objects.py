@@ -147,7 +147,7 @@ class SecurableObjects:
             return Counter(c1) == Counter(c2)
 
         def __hash__(self) -> int:
-            return hash((super().__hash__(), self._privileges))
+            return hash((super().__hash__(), frozenset(self._privileges)))
 
         def __str__(self) -> str:
             privileges_str = ",".join(

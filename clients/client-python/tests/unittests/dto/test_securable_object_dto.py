@@ -66,6 +66,39 @@ class TestSecurableObjectDTO(unittest.TestCase):
         self.assertEqual(hash(obj1), hash(obj2))
         self.assertNotEqual(obj1, obj3)
 
+    def test_equality_includes_privileges(self):
+        allow = SecurableObjectDTO(
+            "catalog.schema.table",
+            MetadataObject.Type.TABLE,
+            [PrivilegeDTO(Privilege.Name.SELECT_TABLE, Privilege.Condition.ALLOW)],
+        )
+        deny = SecurableObjectDTO(
+            "catalog.schema.table",
+            MetadataObject.Type.TABLE,
+            [PrivilegeDTO(Privilege.Name.SELECT_TABLE, Privilege.Condition.DENY)],
+        )
+        self.assertNotEqual(allow, deny)
+        self.assertEqual(2, len({allow, deny}))
+
+        reordered = SecurableObjectDTO(
+            "catalog.schema.table",
+            MetadataObject.Type.TABLE,
+            [
+                PrivilegeDTO(Privilege.Name.MODIFY_TABLE, Privilege.Condition.ALLOW),
+                PrivilegeDTO(Privilege.Name.SELECT_TABLE, Privilege.Condition.ALLOW),
+            ],
+        )
+        ordered = SecurableObjectDTO(
+            "catalog.schema.table",
+            MetadataObject.Type.TABLE,
+            [
+                PrivilegeDTO(Privilege.Name.SELECT_TABLE, Privilege.Condition.ALLOW),
+                PrivilegeDTO(Privilege.Name.MODIFY_TABLE, Privilege.Condition.ALLOW),
+            ],
+        )
+        self.assertEqual(ordered, reordered)
+        self.assertEqual(hash(ordered), hash(reordered))
+
     def test_builder_validations(self):
         with self.assertRaises(ValueError):
             SecurableObjectDTO.builder().with_type(MetadataObject.Type.CATALOG).build()
