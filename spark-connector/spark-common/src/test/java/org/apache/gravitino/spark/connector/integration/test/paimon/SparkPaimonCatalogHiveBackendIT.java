@@ -189,11 +189,10 @@ public abstract class SparkPaimonCatalogHiveBackendIT extends SparkPaimonCatalog
 
   @Test
   void testCreateTableUsingUnsupportedFormatIsNotAFormatTable() {
-    // Paimon 1.2 has no text format table, so its SparkCatalog creates a Paimon table for USING
-    // text.
-    String tableName = "test_create_using_text";
+    // Paimon 2.x added text format tables. Avro remains unsupported on both Spark lines.
+    String tableName = "test_create_using_avro";
     dropTableIfExists(tableName);
-    sql(String.format("CREATE TABLE %s (value STRING) USING text", tableName));
+    sql(String.format("CREATE TABLE %s (value STRING) USING avro", tableName));
     Map<String, String> paimonOptions = getPaimonOptions(tableName);
     Assertions.assertNotEquals("format-table", paimonOptions.get("type"));
     Assertions.assertNull(paimonOptions.get("file.format"));

@@ -21,6 +21,7 @@ package org.apache.gravitino.spark.connector.paimon;
 
 import com.google.common.collect.ImmutableMap;
 import java.util.Map;
+import org.apache.paimon.spark.SparkSource;
 import org.apache.spark.sql.connector.catalog.TableCatalog;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -148,11 +149,41 @@ public class TestPaimonPropertiesConverter {
   @Test
   void testHiveBackendPropertiesForUnsupportedFormat() {
     // A provider that Paimon does not support as a format table format keeps a Paimon table, as in
-    // Paimon's own SparkCatalog. Paimon 1.2 has no text format table.
+    // Paimon's own SparkCatalog. Neither supported Paimon version has an Avro format table.
     Assertions.assertEquals(
         ImmutableMap.of("k1", "v1"),
         paimonPropertiesConverter.toHiveBackendTableProperties(
-            ImmutableMap.of(TableCatalog.PROP_PROVIDER, "text", "k1", "v1")));
+            ImmutableMap.of(TableCatalog.PROP_PROVIDER, "avro", "k1", "v1")));
+  }
+
+  @Test
+  void testHiveBackendPropertiesForFormatTableUsesBackendDefault() {
+    Assertions.assertEquals(
+        ImmutableMap.of(
+            PaimonPropertiesConstants.PAIMON_TABLE_TYPE,
+            PaimonPropertiesConstants.PAIMON_TABLE_TYPE_FORMAT_TABLE),
+        paimonPropertiesConverter.toHiveBackendTableProperties(
+            ImmutableMap.of(
+                TableCatalog.PROP_PROVIDER,
+                "paimon",
+                PaimonPropertiesConstants.PAIMON_TABLE_TYPE,
+                PaimonPropertiesConstants.PAIMON_TABLE_TYPE_FORMAT_TABLE)));
+  }
+
+  @Test
+  void testHiveBackendPropertiesForTextAcrossPaimonVersions() {
+    Map<String, String> properties = ImmutableMap.of(TableCatalog.PROP_PROVIDER, "text");
+    if (SparkSource.FORMAT_NAMES().contains("text")) {
+      UnsupportedOperationException failure =
+          Assertions.assertThrows(
+              UnsupportedOperationException.class,
+              () -> paimonPropertiesConverter.toHiveBackendTableProperties(properties));
+      Assertions.assertEquals(
+          "Gravitino's Paimon Hive backend does not support format text", failure.getMessage());
+    } else {
+      Assertions.assertTrue(
+          paimonPropertiesConverter.toHiveBackendTableProperties(properties).isEmpty());
+    }
   }
 
   @Test

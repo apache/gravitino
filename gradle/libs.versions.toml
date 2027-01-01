@@ -93,6 +93,7 @@ iceberg4spark35 = "1.12.0"
 iceberg4spark40 = "1.12.0"
 iceberg4spark41 = "1.12.0"
 paimon = '1.2.0'
+paimon4spark40 = "2.1.1"
 # spark34 is pinned by modules other than the Spark connector for their own tests, so it stays
 # after the connector dropped 3.4; it says nothing about connector support.
 spark34 = "3.4.3"

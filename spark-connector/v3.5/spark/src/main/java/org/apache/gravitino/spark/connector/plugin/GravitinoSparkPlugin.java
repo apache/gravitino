@@ -30,8 +30,6 @@ import org.apache.gravitino.spark.connector.jdbc.postgresql.GravitinoPostgreSqlC
 import org.apache.spark.api.plugin.DriverPlugin;
 import org.apache.spark.api.plugin.ExecutorPlugin;
 import org.apache.spark.api.plugin.SparkPlugin;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * The entrypoint for Apache Gravitino Spark connector on Spark 3.5.
@@ -42,8 +40,6 @@ import org.slf4j.LoggerFactory;
  * startup.
  */
 public class GravitinoSparkPlugin implements SparkPlugin {
-
-  private static final Logger LOG = LoggerFactory.getLogger(GravitinoSparkPlugin.class);
 
   /**
    * The Paimon catalog is the one binding that cannot be a class reference: the build takes its
@@ -78,27 +74,9 @@ public class GravitinoSparkPlugin implements SparkPlugin {
             .catalog(SparkCatalogKind.JDBC, GravitinoJdbcCatalogSpark35.class)
             .catalog(SparkCatalogKind.DORIS, GravitinoDorisCatalogSpark35.class)
             .catalog(SparkCatalogKind.JDBC_POSTGRESQL, GravitinoPostgreSqlCatalogSpark35.class);
-    if (isPresent(PAIMON_CATALOG)) {
+    if (SparkBindings.isPresent(PAIMON_CATALOG)) {
       builder.catalog(SparkCatalogKind.LAKEHOUSE_PAIMON, PAIMON_CATALOG);
     }
     return builder.build();
-  }
-
-  private static boolean isPresent(String className) {
-    try {
-      Class.forName(className, false, GravitinoSparkPlugin.class.getClassLoader());
-      return true;
-    } catch (ClassNotFoundException e) {
-      // The Scala 2.13 build compiles the Paimon package out, so its jar does not carry the class.
-      LOG.debug("No Paimon catalog in this build: {} is absent.", className, e);
-      return false;
-    } catch (LinkageError e) {
-      // initialize=false still links the class, which resolves its Paimon supertypes. The class is
-      // in this jar but the Paimon runtime is not on the classpath, which is the documented default
-      // for a deployment that does not use Paimon. It is also what an incompatible Paimon version
-      // looks like, so record why rather than only that.
-      LOG.debug("No Paimon catalog available: {} does not link.", className, e);
-      return false;
-    }
   }
 }
