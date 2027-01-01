@@ -168,8 +168,8 @@ class StorageHandler(ABC):
         # if the fileset location is end with "/",
         # we should truncate this to avoid replace issues.
         if actual_prefix.endswith(SLASH) and not gvfs_path_prefix.endswith(SLASH):
-            return f"{normalized_actual_path.replace(actual_prefix[:-1], gvfs_path_prefix)}"
-        return f"{normalized_actual_path.replace(actual_prefix, gvfs_path_prefix)}"
+            return f"{normalized_actual_path.replace(actual_prefix[:-1], gvfs_path_prefix, 1)}"
+        return f"{normalized_actual_path.replace(actual_prefix, gvfs_path_prefix, 1)}"
 
     @abstractmethod
     def _get_actual_prefix(self, actual_path: str) -> str:
