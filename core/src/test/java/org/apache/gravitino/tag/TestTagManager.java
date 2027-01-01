@@ -157,6 +157,7 @@ import org.apache.gravitino.policy.TagValueSelector;
 import org.apache.gravitino.rel.Column;
 import org.apache.gravitino.rel.Representation;
 import org.apache.gravitino.rel.SQLRepresentation;
+import org.apache.gravitino.rel.types.Type;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.semantic.Dataset;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
@@ -2407,6 +2408,250 @@ public class TestTagManager {
     } finally {
       entityStore.delete(
           NameIdentifierUtil.ofPolicy(METALAKE, policyName), Entity.EntityType.POLICY);
+    }
+  }
+
+  @Test
+  public void testAssignTagRejectsRowFilterParameterTypeMismatch() throws IOException {
+    AuditInfo audit = AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build();
+    String tableName = "row_filter_type_table";
+    ColumnEntity amount =
+        ColumnEntity.builder()
+            .withId(idGenerator.nextId())
+            .withName("amount")
+            .withPosition(0)
+            .withDataType(Types.DecimalType.of(12, 2))
+            .withNullable(true)
+            .withAutoIncrement(false)
+            .withAuditInfo(audit)
+            .build();
+    entityStore.put(
+        TableEntity.builder()
+            .withId(idGenerator.nextId())
+            .withName(tableName)
+            .withColumns(Lists.newArrayList(amount))
+            .withNamespace(Namespace.of(METALAKE, CATALOG, SCHEMA))
+            .withAuditInfo(audit)
+            .build(),
+        false);
+    MetadataObject tableObject =
+        MetadataObjects.parse(CATALOG + "." + SCHEMA + "." + tableName, MetadataObject.Type.TABLE);
+    String mismatchTag = "row_filter_mismatch_tag";
+    String matchTag = "row_filter_match_tag";
+    tagManager.createTag(METALAKE, mismatchTag, null, null);
+    tagManager.createTag(METALAKE, matchTag, null, null);
+    try {
+      for (String[] pair :
+          new String[][] {
+            {mismatchTag, "row_filter_mismatch_policy", "DECIMAL(10,2)"},
+            {matchTag, "row_filter_match_policy", "DECIMAL(12,2)"}
+          }) {
+        entityStore.put(
+            PolicyEntity.builder()
+                .withId(idGenerator.nextId())
+                .withName(pair[1])
+                .withNamespace(Namespace.of(METALAKE))
+                .withPolicyType(Policy.BuiltInType.ROW_FILTER)
+                .withEnabled(true)
+                .withContent(
+                    PolicyContents.rowFilter(
+                        "(amount " + pair[2] + ") RETURNS BOOLEAN -> amount < 500"))
+                .withAuditInfo(audit)
+                .build(),
+            false);
+        tagManager.addPolicyForTag(METALAKE, pair[0], pair[1], AllValuesSelector.get());
+      }
+
+      IllegalArgumentException error =
+          Assertions.assertThrows(
+              IllegalArgumentException.class,
+              () ->
+                  tagManager.associateTagsForMetadataObject(
+                      METALAKE, tableObject, new String[] {mismatchTag}, null));
+      Assertions.assertTrue(error.getMessage().contains("amount"), error.getMessage());
+      Assertions.assertTrue(error.getMessage().contains("decimal(10,2)"), error.getMessage());
+      Assertions.assertTrue(
+          error.getMessage().toLowerCase(Locale.ROOT).contains("decimal(12,2)"),
+          error.getMessage());
+      Assertions.assertEquals(
+          0, tagManager.listTagsForMetadataObject(METALAKE, tableObject).length);
+
+      Assertions.assertArrayEquals(
+          new String[] {matchTag},
+          tagManager.associateTagsForMetadataObject(
+              METALAKE, tableObject, new String[] {matchTag}, null));
+      tagManager.associateTagsForMetadataObject(
+          METALAKE, tableObject, null, new String[] {matchTag});
+      // A disabled mismatching policy does not block assignment.
+      String disabledTag = "row_filter_disabled_tag";
+      tagManager.createTag(METALAKE, disabledTag, null, null);
+      entityStore.put(
+          PolicyEntity.builder()
+              .withId(idGenerator.nextId())
+              .withName("row_filter_disabled_policy")
+              .withNamespace(Namespace.of(METALAKE))
+              .withPolicyType(Policy.BuiltInType.ROW_FILTER)
+              .withEnabled(false)
+              .withContent(
+                  PolicyContents.rowFilter(
+                      "(amount DECIMAL(10,2)) RETURNS BOOLEAN -> amount < 500"))
+              .withAuditInfo(audit)
+              .build(),
+          false);
+      tagManager.addPolicyForTag(
+          METALAKE, disabledTag, "row_filter_disabled_policy", AllValuesSelector.get());
+      Assertions.assertArrayEquals(
+          new String[] {disabledTag},
+          tagManager.associateTagsForMetadataObject(
+              METALAKE, tableObject, new String[] {disabledTag}, null));
+      tagManager.associateTagsForMetadataObject(
+          METALAKE, tableObject, null, new String[] {disabledTag});
+
+      // A value selector only blocks the selected assignment value.
+      String valuedTag = "row_filter_valued_tag";
+      tagManager.createTag(
+          METALAKE, valuedTag, null, null, TagValueConstraint.ofAllowedValues("finance", "risk"));
+      entityStore.put(
+          PolicyEntity.builder()
+              .withId(idGenerator.nextId())
+              .withName("row_filter_valued_policy")
+              .withNamespace(Namespace.of(METALAKE))
+              .withPolicyType(Policy.BuiltInType.ROW_FILTER)
+              .withEnabled(true)
+              .withContent(
+                  PolicyContents.rowFilter(
+                      "(amount DECIMAL(10,2)) RETURNS BOOLEAN -> amount < 500"))
+              .withAuditInfo(audit)
+              .build(),
+          false);
+      tagManager.addPolicyForTag(
+          METALAKE, valuedTag, "row_filter_valued_policy", TagValueSelector.of("finance"));
+      Assertions.assertThrows(
+          IllegalArgumentException.class,
+          () ->
+              tagManager.associateTagValuesForMetadataObject(
+                  METALAKE, tableObject, new TagValue[] {TagValue.of(valuedTag, "finance")}, null));
+      Assertions.assertArrayEquals(
+          new String[] {valuedTag},
+          tagManager.associateTagValuesForMetadataObject(
+              METALAKE, tableObject, new TagValue[] {TagValue.of(valuedTag, "risk")}, null));
+      tagManager.associateTagValuesForMetadataObject(
+          METALAKE, tableObject, null, new TagValue[] {TagValue.of(valuedTag, "risk")});
+    } finally {
+      entityStore.delete(
+          NameIdentifierUtil.ofPolicy(METALAKE, "row_filter_mismatch_policy"),
+          Entity.EntityType.POLICY);
+      entityStore.delete(
+          NameIdentifierUtil.ofPolicy(METALAKE, "row_filter_match_policy"),
+          Entity.EntityType.POLICY);
+      entityStore.delete(
+          NameIdentifierUtil.ofPolicy(METALAKE, "row_filter_disabled_policy"),
+          Entity.EntityType.POLICY);
+      entityStore.delete(
+          NameIdentifierUtil.ofPolicy(METALAKE, "row_filter_valued_policy"),
+          Entity.EntityType.POLICY);
+      entityStore.delete(
+          NameIdentifierUtil.ofTable(METALAKE, CATALOG, SCHEMA, tableName),
+          Entity.EntityType.TABLE);
+    }
+  }
+
+  @Test
+  public void testAssignTagRowFilterTemporalPrecision() throws IOException {
+    AuditInfo audit = AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build();
+    String tableName = "row_filter_temporal_table";
+    List<ColumnEntity> columns = new ArrayList<>();
+    Object[][] columnDefs = {
+      {"unset_time", Types.TimeType.get()},
+      {"precise_time", Types.TimeType.of(3)},
+      {"unset_ts", Types.TimestampType.withoutTimeZone()},
+      {"precise_ts", Types.TimestampType.withoutTimeZone(3)}
+    };
+    for (int i = 0; i < columnDefs.length; i++) {
+      columns.add(
+          ColumnEntity.builder()
+              .withId(idGenerator.nextId())
+              .withName((String) columnDefs[i][0])
+              .withPosition(i)
+              .withDataType((Type) columnDefs[i][1])
+              .withNullable(true)
+              .withAutoIncrement(false)
+              .withAuditInfo(audit)
+              .build());
+    }
+    entityStore.put(
+        TableEntity.builder()
+            .withId(idGenerator.nextId())
+            .withName(tableName)
+            .withColumns(columns)
+            .withNamespace(Namespace.of(METALAKE, CATALOG, SCHEMA))
+            .withAuditInfo(audit)
+            .build(),
+        false);
+    MetadataObject tableObject =
+        MetadataObjects.parse(CATALOG + "." + SCHEMA + "." + tableName, MetadataObject.Type.TABLE);
+    // Declared TIME/TIMESTAMP carry precision 6. A column with unset precision does not
+    // conflict, while a column with a different precision set does.
+    String[][] cases = {
+      {"temporal_unset_time", "(unset_time TIME) RETURNS BOOLEAN -> unset_time IS NOT NULL", "ok"},
+      {
+        "temporal_precise_time",
+        "(precise_time TIME) RETURNS BOOLEAN -> precise_time IS NOT NULL",
+        "reject"
+      },
+      {"temporal_unset_ts", "(unset_ts TIMESTAMP) RETURNS BOOLEAN -> unset_ts IS NOT NULL", "ok"},
+      {
+        "temporal_precise_ts",
+        "(precise_ts TIMESTAMP) RETURNS BOOLEAN -> precise_ts IS NOT NULL",
+        "reject"
+      }
+    };
+    try {
+      for (String[] testCase : cases) {
+        String tag = testCase[0] + "_tag";
+        String policy = testCase[0] + "_policy";
+        tagManager.createTag(METALAKE, tag, null, null);
+        entityStore.put(
+            PolicyEntity.builder()
+                .withId(idGenerator.nextId())
+                .withName(policy)
+                .withNamespace(Namespace.of(METALAKE))
+                .withPolicyType(Policy.BuiltInType.ROW_FILTER)
+                .withEnabled(true)
+                .withContent(PolicyContents.rowFilter(testCase[1]))
+                .withAuditInfo(audit)
+                .build(),
+            false);
+        tagManager.addPolicyForTag(METALAKE, tag, policy, AllValuesSelector.get());
+        if ("ok".equals(testCase[2])) {
+          Assertions.assertArrayEquals(
+              new String[] {tag},
+              tagManager.associateTagsForMetadataObject(
+                  METALAKE, tableObject, new String[] {tag}, null));
+          tagManager.associateTagsForMetadataObject(
+              METALAKE, tableObject, null, new String[] {tag});
+        } else {
+          IllegalArgumentException error =
+              Assertions.assertThrows(
+                  IllegalArgumentException.class,
+                  () ->
+                      tagManager.associateTagsForMetadataObject(
+                          METALAKE, tableObject, new String[] {tag}, null));
+          Assertions.assertTrue(error.getMessage().contains("precise_"), error.getMessage());
+          Assertions.assertTrue(error.getMessage().contains("(3)"), error.getMessage());
+          Assertions.assertEquals(
+              0, tagManager.listTagsForMetadataObject(METALAKE, tableObject).length);
+        }
+      }
+    } finally {
+      for (String[] testCase : cases) {
+        entityStore.delete(
+            NameIdentifierUtil.ofPolicy(METALAKE, testCase[0] + "_policy"),
+            Entity.EntityType.POLICY);
+      }
+      entityStore.delete(
+          NameIdentifierUtil.ofTable(METALAKE, CATALOG, SCHEMA, tableName),
+          Entity.EntityType.TABLE);
     }
   }
 
