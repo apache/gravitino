@@ -428,6 +428,7 @@
    This product bundles various third-party components also under the
    MIT license
 
+   Microsoft JDBC Driver for SQL Server, see licenses/mssql-jdbc.txt
    SLF4J
    SLF4J-API
    Checker Framework

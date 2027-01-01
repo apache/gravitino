@@ -147,7 +147,7 @@ public class CatalogManager implements CatalogDispatcher, Closeable {
   private static final Logger LOG = LoggerFactory.getLogger(CatalogManager.class);
 
   private static final Set<String> CONTRIB_CATALOGS_TYPES =
-      ImmutableSet.of("jdbc-oceanbase", "jdbc-clickhouse", "jdbc-hologres");
+      ImmutableSet.of("jdbc-oceanbase", "jdbc-clickhouse", "jdbc-hologres", "jdbc-sqlserver");
 
   // Isolation property keys included in the ClassLoaderKey. They cover the catalog property
   // dimensions that determine the classpath or anchor per-ClassLoader static state.

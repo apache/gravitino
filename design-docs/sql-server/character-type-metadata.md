@@ -20,9 +20,8 @@
 # SQL Server character type metadata
 
 [Issue #13585](https://github.com/apache/gravitino/issues/13585) uses SQL Server as a motivating case.
-There is no SQL Server catalog in the current Gradle build. This investigation depends on the shared
-character-type API in [PR #14346](https://github.com/apache/gravitino/pull/14346). A native JDBC
-catalog is a separate deliverable.
+The [SQL Server catalog](../../docs/jdbc-sqlserver-catalog.md) uses the shared
+character-type API from [PR #14346](https://github.com/apache/gravitino/pull/14346).
 
 ## Proposed mapping
 
@@ -54,8 +53,7 @@ can reproduce it. Keep aliases and deprecated `TEXT`/`NTEXT` outside the initial
 
 - Use the requested charset to select the native family and verify that it agrees with the
   supplied collation, or with the destination's default when no collation is supplied.
-  Preserve collations as catalog-validated names. Define the default for unattributed types
-  when the new catalog's DDL contract is reviewed.
+  Preserve collations as catalog-validated names. Unattributed character types use the non-national family and the database default collation.
 - For a length-only ALTER, load the current native family, effective collation, and
   nullability, then put all three in the generated declaration. SQL Server can assign the
   database default collation when ALTER omits it.
@@ -83,16 +81,14 @@ The fixture passed on SQL Server 2022 Developer Edition (16.0.4335.5) in two
 databases, one using `SQL_Latin1_General_CP1_CI_AS` and one using
 `Latin1_General_100_BIN2_UTF8` as its default collation.
 
-Before implementing the JDBC catalog, confirm the charset naming, default behavior
-for unattributed types, and supported SQL Server versions. Then add full JDBC
-CREATE → LOAD → ALTER → LOAD integration tests, including a copy into a database with a
-different default collation and a legacy collation without supplementary character support.
+The Docker-backed catalog integration tests cover CREATE, native LOAD, ALTER, and
+table copies into a database with a different default collation. They also check a
+legacy national column and verify rollback when a later ALTER in a batch fails.
 
 ## Connector boundaries
 
-A SQL Server module could reuse `JdbcCatalog`, `JdbcCatalogOperations`, and the JDBC
-metadata-loading hooks in `JdbcTableOperations`. It would need its own provider,
-schema mapping, type converter, and T-SQL statements. The ClickHouse contributed
+The SQL Server module reuses `JdbcCatalog` and `JdbcCatalogOperations` and adds its
+own provider, schema mapping, type converter, native metadata reads, and T-SQL statements. The ClickHouse contributed
 catalog shows the Gradle and provider registration pattern. The generic read-only JDBC
 catalog proposed in [#11453](https://github.com/apache/gravitino/issues/11453) would not cover
 the SQL Server CREATE and ALTER requirements.
