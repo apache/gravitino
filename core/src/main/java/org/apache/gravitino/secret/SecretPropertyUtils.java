@@ -419,16 +419,8 @@ public final class SecretPropertyUtils {
    * Omits static credential properties that apply to this metadata object for {@code USE_SECRETS}
    * callers that lack {@code INCLUDE_CREDENTIAL_SECRETS}.
    *
-   * <p>A key is omitted when it is in the static-credential key set and any of: declared in {@code
-   * metadata}; used by a static {@code credential-providers} entry on {@code
-   * propertiesWithProviders}; or present as a key on {@code propertiesWithProviders} (covers
-   * leftover static pairs when providers list only tokens). When {@code metadata} is {@code null},
-   * omits the full static-credential key set.
-   *
-   * <p>For catalogs, pass the effective property map (including inferred {@code
-   * credential-providers} from {@code BaseCatalog#propertiesWithCredentialProviders}), not only the
-   * raw entity map, so keys for inferred static providers are omitted even when undeclared in
-   * {@code metadata}.
+   * <p>Delegates to {@link #omitStaticCredentialSecrets(Map, PropertiesMetadata, Map, Set)} with no
+   * extra catalog-declared keys.
    *
    * @param secrets plaintext secrets
    * @param metadata properties metadata for the object, or null when unavailable
@@ -440,24 +432,68 @@ public final class SecretPropertyUtils {
       @Nullable Map<String, String> secrets,
       @Nullable PropertiesMetadata metadata,
       @Nullable Map<String, String> propertiesWithProviders) {
+    return omitStaticCredentialSecrets(secrets, metadata, propertiesWithProviders, null);
+  }
+
+  /**
+   * Omits static credential properties that apply to this metadata object for {@code USE_SECRETS}
+   * callers that lack {@code INCLUDE_CREDENTIAL_SECRETS}, including any extra keys declared by the
+   * catalog.
+   *
+   * <p>A built-in key is omitted when it is in the static-credential key set and any of: declared
+   * in {@code metadata}; used by a static {@code credential-providers} entry on {@code
+   * propertiesWithProviders}; or present as a key on {@code propertiesWithProviders} (covers
+   * leftover static pairs when providers list only tokens). When {@code metadata} is {@code null},
+   * the full built-in static-credential key set is omitted. Non-blank keys in {@code
+   * additionalStaticCredentialKeys} are always omitted as well.
+   *
+   * <p>For catalogs, pass the effective property map (including inferred {@code
+   * credential-providers} from {@code BaseCatalog#propertiesWithCredentialProviders}), not only the
+   * raw entity map, so keys for inferred static providers are omitted even when undeclared in
+   * {@code metadata}.
+   *
+   * @param secrets plaintext secrets
+   * @param metadata properties metadata for the object, or null when unavailable
+   * @param propertiesWithProviders properties that carry {@code credential-providers} (explicit or
+   *     inferred) and/or stored static credential keys, or null
+   * @param additionalStaticCredentialKeys extra static credential keys declared by the catalog, or
+   *     null
+   * @return secrets without object-scoped static credential properties
+   */
+  public static Map<String, String> omitStaticCredentialSecrets(
+      @Nullable Map<String, String> secrets,
+      @Nullable PropertiesMetadata metadata,
+      @Nullable Map<String, String> propertiesWithProviders,
+      @Nullable Set<String> additionalStaticCredentialKeys) {
     return StaticCredentialSecretKeys.omit(
-        secrets, resolveStaticCredentialKeysToOmit(metadata, propertiesWithProviders));
+        secrets,
+        resolveStaticCredentialKeysToOmit(
+            metadata, propertiesWithProviders, additionalStaticCredentialKeys));
   }
 
   private static Set<String> resolveStaticCredentialKeysToOmit(
       @Nullable PropertiesMetadata metadata,
-      @Nullable Map<String, String> propertiesWithProviders) {
-    if (metadata == null) {
-      return StaticCredentialSecretKeys.allKeys();
-    }
+      @Nullable Map<String, String> propertiesWithProviders,
+      @Nullable Set<String> additionalStaticCredentialKeys) {
     Set<String> keys = new HashSet<>();
-    for (String key : StaticCredentialSecretKeys.allKeys()) {
-      if (metadata.containsProperty(key)) {
-        keys.add(key);
+    if (metadata == null) {
+      keys.addAll(StaticCredentialSecretKeys.allKeys());
+    } else {
+      for (String key : StaticCredentialSecretKeys.allKeys()) {
+        if (metadata.containsProperty(key)) {
+          keys.add(key);
+        }
+      }
+      keys.addAll(StaticCredentialSecretKeys.keysForCredentialProviders(propertiesWithProviders));
+      keys.addAll(StaticCredentialSecretKeys.keysPresentInProperties(propertiesWithProviders));
+    }
+    if (additionalStaticCredentialKeys != null) {
+      for (String key : additionalStaticCredentialKeys) {
+        if (StringUtils.isNotBlank(key)) {
+          keys.add(key);
+        }
       }
     }
-    keys.addAll(StaticCredentialSecretKeys.keysForCredentialProviders(propertiesWithProviders));
-    keys.addAll(StaticCredentialSecretKeys.keysPresentInProperties(propertiesWithProviders));
     return keys;
   }
 

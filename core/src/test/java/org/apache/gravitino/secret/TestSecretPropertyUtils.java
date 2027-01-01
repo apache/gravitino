@@ -21,10 +21,13 @@ package org.apache.gravitino.secret;
 import static org.apache.gravitino.StringIdentifier.ID_KEY;
 
 import com.google.common.collect.ImmutableMap;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import org.apache.gravitino.Config;
 import org.apache.gravitino.Configs;
 import org.apache.gravitino.connector.PropertiesMetadata;
@@ -400,6 +403,76 @@ public class TestSecretPropertyUtils {
     Assertions.assertEquals("keep", filtered.get("custom-secret"));
     Assertions.assertFalse(filtered.containsKey("s3-access-key-id"));
     Assertions.assertFalse(filtered.containsKey("s3-secret-access-key"));
+  }
+
+  @Test
+  void testOmitStaticCredentialSecretsWithAdditionalKeys() {
+    PropertiesMetadata emptyMetadata = () -> Map.of();
+    Map<String, String> secrets =
+        Map.of(
+            "custom-user",
+            "alice",
+            "custom-password",
+            "pw",
+            "s3-access-key-id",
+            "AKIA",
+            "s3-secret-access-key",
+            "s3-secret",
+            "custom-token",
+            "keep");
+    Map<String, String> raw =
+        Map.of("s3-access-key-id", "AKIA", "s3-secret-access-key", "s3-secret");
+
+    Map<String, String> withDeclared =
+        SecretPropertyUtils.omitStaticCredentialSecrets(
+            secrets, emptyMetadata, raw, Set.of("custom-user", "custom-password"));
+    Assertions.assertEquals(Map.of("custom-token", "keep"), withDeclared);
+
+    Map<String, String> withEmptyDeclared =
+        SecretPropertyUtils.omitStaticCredentialSecrets(secrets, emptyMetadata, raw, Set.of());
+    Assertions.assertEquals(
+        Map.of("custom-user", "alice", "custom-password", "pw", "custom-token", "keep"),
+        withEmptyDeclared);
+
+    Map<String, String> withNullMetadata =
+        SecretPropertyUtils.omitStaticCredentialSecrets(
+            secrets, null, null, Set.of("custom-user", "custom-password"));
+    Assertions.assertEquals(Map.of("custom-token", "keep"), withNullMetadata);
+
+    Set<String> declaredWithBlanks =
+        new HashSet<>(Arrays.asList(null, "", "   ", "custom-password"));
+    Map<String, String> secretsWithBlankKey = new HashMap<>(secrets);
+    secretsWithBlankKey.put("", "keep-empty");
+    secretsWithBlankKey.put("   ", "keep-blank");
+    Map<String, String> withBlankEntries =
+        SecretPropertyUtils.omitStaticCredentialSecrets(
+            secretsWithBlankKey, emptyMetadata, raw, declaredWithBlanks);
+    Assertions.assertEquals(
+        Map.of(
+            "custom-user", "alice", "custom-token", "keep", "", "keep-empty", "   ", "keep-blank"),
+        withBlankEntries);
+  }
+
+  @Test
+  void testOmitStaticCredentialSecretsOmitsDeclaredKeyResolvedFromUrn() {
+    try (SecretManager sm = memorySecretManager()) {
+      Map<String, String> entityProps = new HashMap<>();
+      Map<String, SecretBinding> bindings =
+          Map.of(
+              "custom-password",
+              new SecretBinding("memory", "urn-password"),
+              "other-secret",
+              new SecretBinding("memory", "keep"));
+      Map<String, String> plaintexts =
+          sm.assembleSecretPlaintexts(Map.of(), entityProps, "catalog", 7L, bindings, Map.of());
+      sm.stageSecrets(null, entityProps, "catalog", 7L, plaintexts);
+
+      Map<String, String> secrets = SecretPropertyUtils.buildSecrets(sm, entityProps);
+      Map<String, String> filtered =
+          SecretPropertyUtils.omitStaticCredentialSecrets(
+              secrets, () -> Map.of(), entityProps, Set.of("custom-password"));
+      Assertions.assertEquals(Map.of("other-secret", "keep"), filtered);
+    }
   }
 
   @Test

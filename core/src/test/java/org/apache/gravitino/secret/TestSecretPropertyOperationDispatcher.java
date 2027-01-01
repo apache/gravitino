@@ -19,9 +19,12 @@
 package org.apache.gravitino.secret;
 
 import static org.apache.gravitino.TestBasePropertiesMetadata.TEST_REQUIRED_KEY;
+import static org.apache.gravitino.TestCatalog.PROPERTY_HIDDEN_KEY;
 import static org.apache.gravitino.TestCatalog.PROPERTY_KEY1;
 import static org.apache.gravitino.TestCatalog.PROPERTY_KEY2;
 import static org.apache.gravitino.TestCatalog.PROPERTY_KEY5_PREFIX;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -29,7 +32,10 @@ import static org.mockito.Mockito.when;
 import com.google.common.collect.ImmutableMap;
 import java.io.IOException;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 import org.apache.commons.lang3.reflect.FieldUtils;
 import org.apache.gravitino.Catalog;
@@ -38,6 +44,7 @@ import org.apache.gravitino.Configs;
 import org.apache.gravitino.Entity;
 import org.apache.gravitino.GravitinoEnv;
 import org.apache.gravitino.NameIdentifier;
+import org.apache.gravitino.TestCatalog;
 import org.apache.gravitino.catalog.CatalogManager;
 import org.apache.gravitino.catalog.ModelOperationDispatcher;
 import org.apache.gravitino.catalog.SchemaDispatcher;
@@ -46,7 +53,11 @@ import org.apache.gravitino.catalog.TableOperationDispatcher;
 import org.apache.gravitino.catalog.TestOperationDispatcher;
 import org.apache.gravitino.catalog.TopicOperationDispatcher;
 import org.apache.gravitino.catalog.ViewOperationDispatcher;
+import org.apache.gravitino.connector.BaseCatalog;
+import org.apache.gravitino.connector.BaseCatalogPropertiesMetadata;
 import org.apache.gravitino.connector.HasPropertyMetadata;
+import org.apache.gravitino.connector.PropertiesMetadata;
+import org.apache.gravitino.connector.PropertyEntry;
 import org.apache.gravitino.lock.LockManager;
 import org.apache.gravitino.meta.AuditInfo;
 import org.apache.gravitino.meta.BaseMetalake;
@@ -58,6 +69,7 @@ import org.apache.gravitino.rel.expressions.transforms.Transform;
 import org.apache.gravitino.rel.types.Types;
 import org.apache.gravitino.storage.S3Properties;
 import org.apache.gravitino.utils.NameIdentifierUtil;
+import org.apache.gravitino.utils.ThrowableFunction;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -140,6 +152,92 @@ public class TestSecretPropertyOperationDispatcher extends TestOperationDispatch
       Assertions.assertFalse(
           withoutInclude.containsKey(S3Properties.GRAVITINO_S3_SECRET_ACCESS_KEY));
       Assertions.assertEquals("keep-me", withoutInclude.get("custom-token"));
+    } finally {
+      catalogManager.dropCatalog(catalogIdent, true);
+    }
+  }
+
+  @Test
+  public void testGetCatalogSecretsOmitsCatalogDeclaredStaticCredentials() {
+    NameIdentifier catalogIdent = NameIdentifier.of(metalake, "secret_declared_static_catalog");
+    Map<String, String> props =
+        ImmutableMap.<String, String>builder()
+            .put(StaticCredentialTestCatalog.CUSTOM_USER_KEY, "alice")
+            .put(StaticCredentialTestCatalog.CUSTOM_PASSWORD_KEY, "db-secret")
+            .put(StaticCredentialTestCatalog.CUSTOM_OTHER_SECRET_KEY, "keep-hidden")
+            .put("custom-token", "keep-token")
+            .put(S3Properties.GRAVITINO_S3_ACCESS_KEY_ID, "AKIA")
+            .put(S3Properties.GRAVITINO_S3_SECRET_ACCESS_KEY, "s3-secret")
+            .build();
+    catalogManager.createCatalog(
+        catalogIdent,
+        Catalog.Type.RELATIONAL,
+        StaticCredentialTestCatalog.PROVIDER,
+        "comment",
+        props);
+    try {
+      Map<String, String> withInclude =
+          secretDispatcher.getSecrets(catalogIdent, Entity.EntityType.CATALOG, true);
+      Assertions.assertEquals(
+          "alice", withInclude.get(StaticCredentialTestCatalog.CUSTOM_USER_KEY));
+      Assertions.assertEquals(
+          "db-secret", withInclude.get(StaticCredentialTestCatalog.CUSTOM_PASSWORD_KEY));
+      Assertions.assertEquals(
+          "keep-hidden", withInclude.get(StaticCredentialTestCatalog.CUSTOM_OTHER_SECRET_KEY));
+      Assertions.assertEquals("keep-token", withInclude.get("custom-token"));
+      Assertions.assertEquals("AKIA", withInclude.get(S3Properties.GRAVITINO_S3_ACCESS_KEY_ID));
+      Assertions.assertEquals(
+          "s3-secret", withInclude.get(S3Properties.GRAVITINO_S3_SECRET_ACCESS_KEY));
+
+      Map<String, String> withoutInclude =
+          secretDispatcher.getSecrets(catalogIdent, Entity.EntityType.CATALOG, false);
+      Assertions.assertFalse(
+          withoutInclude.containsKey(StaticCredentialTestCatalog.CUSTOM_USER_KEY));
+      Assertions.assertFalse(
+          withoutInclude.containsKey(StaticCredentialTestCatalog.CUSTOM_PASSWORD_KEY));
+      Assertions.assertFalse(withoutInclude.containsKey(S3Properties.GRAVITINO_S3_ACCESS_KEY_ID));
+      Assertions.assertFalse(
+          withoutInclude.containsKey(S3Properties.GRAVITINO_S3_SECRET_ACCESS_KEY));
+      Assertions.assertEquals(
+          "keep-hidden", withoutInclude.get(StaticCredentialTestCatalog.CUSTOM_OTHER_SECRET_KEY));
+      Assertions.assertEquals("keep-token", withoutInclude.get("custom-token"));
+    } finally {
+      catalogManager.dropCatalog(catalogIdent, true);
+    }
+  }
+
+  @Test
+  public void testGetCatalogSecretsWithCatalogDeclaringNoStaticKeys() {
+    Assertions.assertTrue(new TestCatalog().staticCredentialKeys().isEmpty());
+
+    NameIdentifier catalogIdent = NameIdentifier.of(metalake, "secret_no_declared_static_catalog");
+    Map<String, String> props =
+        ImmutableMap.<String, String>builder()
+            .put(PROPERTY_KEY1, "value1")
+            .put(PROPERTY_KEY2, "value2")
+            .put(PROPERTY_KEY5_PREFIX + "1", "value3")
+            .put(PROPERTY_HIDDEN_KEY, "keep-hidden")
+            .put("custom-password", "keep-custom-password")
+            .put(S3Properties.GRAVITINO_S3_ACCESS_KEY_ID, "AKIA")
+            .put(S3Properties.GRAVITINO_S3_SECRET_ACCESS_KEY, "s3-secret")
+            .build();
+    catalogManager.createCatalog(catalogIdent, Catalog.Type.RELATIONAL, "test", "comment", props);
+    try {
+      Map<String, String> withInclude =
+          secretDispatcher.getSecrets(catalogIdent, Entity.EntityType.CATALOG, true);
+      Assertions.assertEquals("keep-hidden", withInclude.get(PROPERTY_HIDDEN_KEY));
+      Assertions.assertEquals("keep-custom-password", withInclude.get("custom-password"));
+      Assertions.assertEquals("AKIA", withInclude.get(S3Properties.GRAVITINO_S3_ACCESS_KEY_ID));
+      Assertions.assertEquals(
+          "s3-secret", withInclude.get(S3Properties.GRAVITINO_S3_SECRET_ACCESS_KEY));
+
+      Map<String, String> withoutInclude =
+          secretDispatcher.getSecrets(catalogIdent, Entity.EntityType.CATALOG, false);
+      Assertions.assertFalse(withoutInclude.containsKey(S3Properties.GRAVITINO_S3_ACCESS_KEY_ID));
+      Assertions.assertFalse(
+          withoutInclude.containsKey(S3Properties.GRAVITINO_S3_SECRET_ACCESS_KEY));
+      Assertions.assertEquals("keep-hidden", withoutInclude.get(PROPERTY_HIDDEN_KEY));
+      Assertions.assertEquals("keep-custom-password", withoutInclude.get("custom-password"));
     } finally {
       catalogManager.dropCatalog(catalogIdent, true);
     }
@@ -284,5 +382,86 @@ public class TestSecretPropertyOperationDispatcher extends TestOperationDispatch
         SecretPropertyUtils.shouldRecoverSensitiveNamedSecret("aws-access-key-id", metadata));
     Assertions.assertTrue(
         SecretPropertyUtils.shouldRecoverSensitiveNamedSecret("aws-secret-access-key", metadata));
+  }
+
+  @Test
+  public void testResolveCatalogStaticCredentialKeysIgnoresNullAndBlankEntries() throws Exception {
+    CatalogManager.CatalogWrapper nullWrapper =
+        mockWrapperWithCatalog(
+            new TestCatalog() {
+              @Override
+              public Set<String> staticCredentialKeys() {
+                return null;
+              }
+            });
+    Assertions.assertTrue(
+        SecretPropertyOperationDispatcher.resolveCatalogStaticCredentialKeys(nullWrapper)
+            .isEmpty());
+
+    Set<String> declared = new HashSet<>(Arrays.asList(null, "", "   ", "custom-key"));
+    CatalogManager.CatalogWrapper mixedWrapper =
+        mockWrapperWithCatalog(
+            new TestCatalog() {
+              @Override
+              public Set<String> staticCredentialKeys() {
+                return declared;
+              }
+            });
+    Assertions.assertEquals(
+        Set.of("custom-key"),
+        SecretPropertyOperationDispatcher.resolveCatalogStaticCredentialKeys(mixedWrapper));
+  }
+
+  @SuppressWarnings("unchecked")
+  private static CatalogManager.CatalogWrapper mockWrapperWithCatalog(BaseCatalog<?> catalog)
+      throws Exception {
+    CatalogManager.CatalogWrapper wrapper = mock(CatalogManager.CatalogWrapper.class);
+    doAnswer(
+            invocation -> {
+              ThrowableFunction<BaseCatalog, Object> fn = invocation.getArgument(0);
+              return fn.apply(catalog);
+            })
+        .when(wrapper)
+        .doWithCatalog(any());
+    return wrapper;
+  }
+
+  public static class StaticCredentialTestCatalog extends TestCatalog {
+
+    public static final String PROVIDER = "test-static-credential";
+    public static final String CUSTOM_USER_KEY = "custom-user";
+    public static final String CUSTOM_PASSWORD_KEY = "custom-password";
+    public static final String CUSTOM_OTHER_SECRET_KEY = "custom-other-secret";
+
+    public StaticCredentialTestCatalog() {}
+
+    @Override
+    public String shortName() {
+      return PROVIDER;
+    }
+
+    @Override
+    public Set<String> staticCredentialKeys() {
+      return Set.of(CUSTOM_USER_KEY, CUSTOM_PASSWORD_KEY);
+    }
+
+    @Override
+    public PropertiesMetadata catalogPropertiesMetadata() throws UnsupportedOperationException {
+      return new BaseCatalogPropertiesMetadata() {
+        @Override
+        protected Map<String, PropertyEntry<?>> specificPropertyEntries() {
+          return ImmutableMap.of(
+              CUSTOM_USER_KEY,
+              PropertyEntry.stringOptionalPropertyEntry(
+                  CUSTOM_USER_KEY, "custom user", false, null, true),
+              CUSTOM_PASSWORD_KEY,
+              PropertyEntry.stringOptionalPropertyEntry(
+                  CUSTOM_PASSWORD_KEY, "custom password", false, null, true),
+              CUSTOM_OTHER_SECRET_KEY,
+              PropertyEntry.stringOptionalPropertyEntry(
+                  CUSTOM_OTHER_SECRET_KEY, "custom non-credential secret", false, null, true));
+        }
+      };
+    }
   }
 }
