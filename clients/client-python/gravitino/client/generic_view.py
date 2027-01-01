@@ -30,6 +30,7 @@ from gravitino.client.metadata_object_domain_operations import (
     MetadataObjectDomainOperations,
 )
 from gravitino.api.semantic.supports_semantic_models import SupportsSemanticModels
+from gravitino.api.glossary.supports_terms import SupportsTerms
 from gravitino.api.tag.supports_tags import SupportsTags
 from gravitino.api.tag.tag import Tag
 from gravitino.api.tag.tag_list import TagList
@@ -40,12 +41,15 @@ from gravitino.client.metadata_object_semantic_model_operations import (
     MetadataObjectSemanticModelOperations,
 )
 from gravitino.client.metadata_object_tag_operations import MetadataObjectTagOperations
+from gravitino.client.metadata_object_term_operations import (
+    MetadataObjectTermOperations,
+)
 from gravitino.dto.rel.view_dto import ViewDTO
 from gravitino.namespace import Namespace
 from gravitino.utils.http_client import HTTPClient
 
 
-class GenericView(View, SupportsTags, SupportsDomains, SupportsSecrets):
+class GenericView(View, SupportsTags, SupportsTerms, SupportsDomains, SupportsSecrets):
     """A generic implementation of the View interface."""
 
     def __init__(
@@ -77,6 +81,11 @@ class GenericView(View, SupportsTags, SupportsDomains, SupportsSecrets):
             view_namespace.level(0), view_object, rest_client
         )
         self._object_tag_operations = MetadataObjectTagOperations(
+            view_namespace.level(0),
+            view_object,
+            rest_client,
+        )
+        self._object_term_operations = MetadataObjectTermOperations(
             view_namespace.level(0),
             view_object,
             rest_client,
@@ -146,6 +155,22 @@ class GenericView(View, SupportsTags, SupportsDomains, SupportsSecrets):
 
     def supports_tags(self) -> SupportsTags:
         return self
+
+    def supports_terms(self) -> SupportsTerms:
+        return self
+
+    def list_terms(self) -> list[str]:
+        return self._object_term_operations.list_terms()
+
+    def list_terms_info(self) -> list:
+        return self._object_term_operations.list_terms_info()
+
+    def associate_terms(
+        self, terms_to_add: list[str], terms_to_remove: list[str]
+    ) -> list[str]:
+        return self._object_term_operations.associate_terms(
+            terms_to_add, terms_to_remove
+        )
 
     def support_secrets(self) -> SupportsSecrets:
         return self
