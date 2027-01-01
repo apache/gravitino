@@ -20,6 +20,7 @@ package org.apache.gravitino.storage.relational.service;
 
 import static org.apache.gravitino.metrics.source.MetricsSource.GRAVITINO_RELATIONAL_STORE_METRIC_NAME;
 
+import com.google.common.base.Preconditions;
 import com.google.common.collect.Lists;
 import java.util.Collections;
 import java.util.Comparator;
@@ -42,12 +43,18 @@ import org.apache.gravitino.storage.relational.mapper.OwnerMetaMapper;
 import org.apache.gravitino.storage.relational.mapper.TableColumnMapper;
 import org.apache.gravitino.storage.relational.mapper.TagMetadataObjectRelMapper;
 import org.apache.gravitino.storage.relational.po.ColumnPO;
+import org.apache.gravitino.storage.relational.po.ColumnRetentionCandidatePO;
+import org.apache.gravitino.storage.relational.po.ColumnRetentionLinePO;
 import org.apache.gravitino.storage.relational.po.OwnerRelForDeletion;
 import org.apache.gravitino.storage.relational.po.TablePO;
 import org.apache.gravitino.storage.relational.utils.POConverters;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class TableColumnMetaService {
+
+  private static final Logger LOG = LoggerFactory.getLogger(TableColumnMetaService.class);
 
   private static final int COLUMN_INSERT_BATCH_SIZE = 1000;
   private static final TableColumnMetaService INSTANCE = new TableColumnMetaService();
@@ -225,6 +232,93 @@ public class TableColumnMetaService {
     return SessionUtils.doWithCommitAndFetchResult(
         TableColumnMapper.class,
         mapper -> mapper.deleteColumnPOsByLegacyTimeline(legacyTimeline, limit));
+  }
+
+  @Monitored(
+      metricsSource = GRAVITINO_RELATIONAL_STORE_METRIC_NAME,
+      baseMetricName = "deleteColumnVersionsByRetentionCount")
+  public int deleteColumnVersionsByRetentionCount(Long versionRetentionCount, int limit) {
+    Preconditions.checkArgument(limit > 0, "The deletion limit must be positive: %s", limit);
+    Preconditions.checkArgument(
+        versionRetentionCount != null && versionRetentionCount > 0,
+        "The version retention count must be positive: %s",
+        versionRetentionCount);
+
+    int totalDeletedCount = 0;
+    int retiredColumnCount = 0;
+    Long lastTableId = null;
+    while (true) {
+      // Walk the tables one bounded page at a time, so the sweep never holds more than one page of
+      // table ids and one page of columns in memory, and no lookup has to aggregate the whole
+      // table.
+      Long cursor = lastTableId;
+      List<Long> tableIds =
+          SessionUtils.getWithoutCommit(
+              TableColumnMapper.class, mapper -> mapper.selectTableIdsAfter(cursor, limit));
+      if (tableIds.isEmpty()) {
+        break;
+      }
+
+      for (Long tableId : tableIds) {
+        while (true) {
+          // A column leaves the candidate set once its live rows are down to the retention count,
+          // so re-running the lookup walks this table's backlog without an offset.
+          List<ColumnRetentionCandidatePO> candidates =
+              SessionUtils.getWithoutCommit(
+                  TableColumnMapper.class,
+                  mapper ->
+                      mapper.selectColumnsByRetentionCount(tableId, versionRetentionCount, limit));
+          if (candidates.isEmpty()) {
+            break;
+          }
+
+          List<ColumnRetentionLinePO> lines = Lists.newArrayListWithCapacity(candidates.size());
+          for (ColumnRetentionCandidatePO candidate : candidates) {
+            // The candidate lookup already carries MAX(table_version), which is the retention line
+            // itself at the default retention count of 1. A larger count needs the N-th newest
+            // row, which needs ranking, and MySQL 5.7 has no window functions, so it falls back
+            // to a per-column lookup.
+            Long versionRetentionLine =
+                versionRetentionCount == 1
+                    ? candidate.getMaxTableVersion()
+                    : SessionUtils.getWithoutCommit(
+                        TableColumnMapper.class,
+                        mapper ->
+                            mapper.selectColumnRetentionLine(
+                                tableId, candidate.getColumnId(), versionRetentionCount));
+            if (versionRetentionLine != null) {
+              lines.add(
+                  new ColumnRetentionLinePO(
+                      tableId, candidate.getColumnId(), versionRetentionLine));
+            }
+          }
+          if (lines.isEmpty()) {
+            break;
+          }
+
+          int deletedCount;
+          do {
+            deletedCount =
+                SessionUtils.doWithCommitAndFetchResult(
+                    TableColumnMapper.class,
+                    mapper -> mapper.softDeleteColumnsByRetentionLines(lines, limit));
+            totalDeletedCount += deletedCount;
+          } while (deletedCount >= limit);
+          retiredColumnCount += lines.size();
+        }
+      }
+      lastTableId = tableIds.get(tableIds.size() - 1);
+    }
+
+    if (totalDeletedCount > 0) {
+      LOG.info(
+          "Soft delete column version rows count: {} for {} columns exceeding the version"
+              + " retention count: {}.",
+          totalDeletedCount,
+          retiredColumnCount,
+          versionRetentionCount);
+    }
+    return totalDeletedCount;
   }
 
   boolean isColumnUpdated(TableEntity oldTable, TableEntity newTable) {

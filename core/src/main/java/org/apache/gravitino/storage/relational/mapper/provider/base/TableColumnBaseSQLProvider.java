@@ -22,6 +22,7 @@ import java.util.List;
 import org.apache.gravitino.storage.relational.mapper.TableColumnMapper;
 import org.apache.gravitino.storage.relational.mapper.provider.DatabaseTimeSQL;
 import org.apache.gravitino.storage.relational.po.ColumnPO;
+import org.apache.gravitino.storage.relational.po.ColumnRetentionLinePO;
 import org.apache.ibatis.annotations.Param;
 
 public class TableColumnBaseSQLProvider {
@@ -118,6 +119,81 @@ public class TableColumnBaseSQLProvider {
     return "DELETE FROM "
         + TableColumnMapper.COLUMN_TABLE_NAME
         + " WHERE deleted_at > 0 AND deleted_at < #{legacyTimeline} LIMIT #{limit}";
+  }
+
+  /**
+   * Walks the tables that hold column rows, one bounded page after another.
+   *
+   * <p>The lookup deliberately does not filter on {@code deleted_at}: keeping {@code table_id} as
+   * the only predicate lets the walk stop as soon as a page is full, while a table whose rows are
+   * all soft-deleted costs one empty range scan below.
+   */
+  public String selectTableIdsAfter(
+      @Param("lastTableId") Long lastTableId, @Param("limit") int limit) {
+    return "<script>SELECT DISTINCT table_id FROM "
+        + TableColumnMapper.COLUMN_TABLE_NAME
+        + " <if test='lastTableId != null'>WHERE table_id &gt; #{lastTableId}</if>"
+        + " ORDER BY table_id LIMIT #{limit}</script>";
+  }
+
+  public String selectColumnsByRetentionCount(
+      @Param("tableId") Long tableId,
+      @Param("versionRetentionCount") Long versionRetentionCount,
+      @Param("limit") int limit) {
+    return "SELECT column_id AS columnId, MAX(table_version) AS maxTableVersion FROM "
+        + TableColumnMapper.COLUMN_TABLE_NAME
+        + " WHERE table_id = #{tableId} AND deleted_at = 0 GROUP BY column_id"
+        + " HAVING COUNT(*) > #{versionRetentionCount} LIMIT #{limit}";
+  }
+
+  public String selectColumnRetentionLine(
+      @Param("tableId") Long tableId,
+      @Param("columnId") Long columnId,
+      @Param("versionRetentionCount") Long versionRetentionCount) {
+    return "SELECT MIN(table_version) FROM ("
+        + " SELECT table_version FROM "
+        + TableColumnMapper.COLUMN_TABLE_NAME
+        + " WHERE table_id = #{tableId} AND column_id = #{columnId} AND deleted_at = 0"
+        + " ORDER BY table_version DESC LIMIT #{versionRetentionCount}) retained";
+  }
+
+  /**
+   * Soft-deletes the superseded rows of several columns in one statement, each column against its
+   * own retention line, and touches at most {@code limit} rows.
+   *
+   * <p>The batch is selected into a derived table first because neither MySQL nor PostgreSQL
+   * accepts {@code LIMIT} on a multi-table {@code UPDATE}. The outer {@code deleted_at = 0} guard
+   * keeps two nodes that retire the same batch from re-stamping rows the other one already
+   * soft-deleted, which would push their GC deadline out.
+   */
+  public String softDeleteColumnsByRetentionLines(
+      @Param("lines") List<ColumnRetentionLinePO> lines, @Param("limit") int limit) {
+    return "<script>UPDATE "
+        + TableColumnMapper.COLUMN_TABLE_NAME
+        + " SET deleted_at = "
+        + currentTimeMillisSql()
+        + " WHERE id IN (SELECT id FROM ("
+        + " SELECT x.id FROM "
+        + TableColumnMapper.COLUMN_TABLE_NAME
+        + " x JOIN ("
+        + " <foreach collection='lines' item='line' separator='UNION ALL'>"
+        + " SELECT CAST(#{line.tableId} AS DECIMAL(20,0)) AS table_id,"
+        + " CAST(#{line.columnId} AS DECIMAL(20,0)) AS column_id,"
+        + " CAST(#{line.versionRetentionLine} AS DECIMAL(20,0)) AS version_retention_line"
+        + " </foreach>"
+        + " ) cut ON x.table_id = cut.table_id AND x.column_id = cut.column_id"
+        + " WHERE x.deleted_at = 0 AND x.table_version &lt; cut.version_retention_line"
+        + " LIMIT #{limit}"
+        + " ) batch) AND deleted_at = 0</script>";
+  }
+
+  /**
+   * Returns the database-specific current-time expression.
+   *
+   * @return the database-specific current-time expression in epoch milliseconds
+   */
+  protected String currentTimeMillisSql() {
+    return DatabaseTimeSQL.MYSQL;
   }
 
   public String selectColumnIdByTableIdAndName(

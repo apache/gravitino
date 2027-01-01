@@ -25,6 +25,7 @@ import org.apache.gravitino.storage.relational.JDBCBackend;
 import org.apache.gravitino.storage.relational.mapper.provider.base.TableColumnBaseSQLProvider;
 import org.apache.gravitino.storage.relational.mapper.provider.postgresql.TableColumnPostgreSQLProvider;
 import org.apache.gravitino.storage.relational.po.ColumnPO;
+import org.apache.gravitino.storage.relational.po.ColumnRetentionLinePO;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.ibatis.annotations.Param;
 
@@ -73,6 +74,30 @@ public class TableColumnSQLProviderFactory {
   public static String deleteColumnPOsByLegacyTimeline(
       @Param("legacyTimeline") Long legacyTimeline, @Param("limit") int limit) {
     return getProvider().deleteColumnPOsByLegacyTimeline(legacyTimeline, limit);
+  }
+
+  public static String selectTableIdsAfter(
+      @Param("lastTableId") Long lastTableId, @Param("limit") int limit) {
+    return getProvider().selectTableIdsAfter(lastTableId, limit);
+  }
+
+  public static String selectColumnsByRetentionCount(
+      @Param("tableId") Long tableId,
+      @Param("versionRetentionCount") Long versionRetentionCount,
+      @Param("limit") int limit) {
+    return getProvider().selectColumnsByRetentionCount(tableId, versionRetentionCount, limit);
+  }
+
+  public static String selectColumnRetentionLine(
+      @Param("tableId") Long tableId,
+      @Param("columnId") Long columnId,
+      @Param("versionRetentionCount") Long versionRetentionCount) {
+    return getProvider().selectColumnRetentionLine(tableId, columnId, versionRetentionCount);
+  }
+
+  public static String softDeleteColumnsByRetentionLines(
+      @Param("lines") List<ColumnRetentionLinePO> lines, @Param("limit") int limit) {
+    return getProvider().softDeleteColumnsByRetentionLines(lines, limit);
   }
 
   public static String softDeleteColumnsByMetalakeId(@Param("metalakeId") Long metalakeId) {

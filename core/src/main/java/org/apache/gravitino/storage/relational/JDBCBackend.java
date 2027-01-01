@@ -686,7 +686,6 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
       case CATALOG:
       case SCHEMA:
       case TABLE:
-      case COLUMN:
       case TOPIC:
       case USER:
       case GROUP:
@@ -721,6 +720,11 @@ public class JDBCBackend implements RelationalBackend, SupportsOrphanedRelationC
       case FILESET:
         return FilesetMetaService.getInstance()
             .deleteFilesetVersionsByRetentionCount(
+                versionRetentionCount, GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
+
+      case COLUMN:
+        return TableColumnMetaService.getInstance()
+            .deleteColumnVersionsByRetentionCount(
                 versionRetentionCount, GARBAGE_COLLECTOR_SINGLE_DELETION_LIMIT);
 
       case POLICY:

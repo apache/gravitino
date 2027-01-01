@@ -77,4 +77,10 @@ public class TableColumnPostgreSQLProvider extends TableColumnBaseSQLProvider {
         + TableColumnMapper.COLUMN_TABLE_NAME
         + " WHERE deleted_at > 0 AND deleted_at < #{legacyTimeline} LIMIT #{limit})";
   }
+
+  /** {@inheritDoc} */
+  @Override
+  protected String currentTimeMillisSql() {
+    return DatabaseTimeSQL.POSTGRESQL;
+  }
 }
