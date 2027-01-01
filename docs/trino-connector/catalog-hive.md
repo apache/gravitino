@@ -76,6 +76,10 @@ CREATE TABLE catalog.schema_name.table_name
 Avro has no `tinyint` or `smallint` type and only supports string map keys, so `CREATE TABLE` refuses `tinyint` and `smallint` columns and maps with a key other than `varchar` when the table format is `AVRO`. Use `integer` instead of `tinyint` and `smallint`. Partition columns are not affected.
 :::
 
+:::note
+Hive CSV tables store every value as a string, so `CREATE TABLE` only accepts `varchar` columns without a length when the table format is `CSV`. Partition columns are not affected.
+:::
+
 ### Alter Table
 
 Support for the following alter table operations:

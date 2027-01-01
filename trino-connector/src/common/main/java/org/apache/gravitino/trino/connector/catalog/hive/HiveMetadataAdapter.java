@@ -167,10 +167,15 @@ public class HiveMetadataAdapter extends CatalogConnectorMetadataAdapter {
           "Sort columns can only be set when bucket columns and bucket count are set");
     }
 
-    if (isAvroTable(propertyMap)) {
-      tableMetadata.getColumns().stream()
-          .filter(column -> !partitionColumns.contains(column.getName()))
-          .forEach(column -> checkAvroColumnType(column.getName(), column.getType()));
+    // Partition values are not stored in the data files, so any type is fine for them.
+    List<ColumnMetadata> dataColumns =
+        tableMetadata.getColumns().stream()
+            .filter(column -> !partitionColumns.contains(column.getName()))
+            .collect(Collectors.toList());
+    if (usesHiveFormat(propertyMap, StorageFormat.AVRO)) {
+      dataColumns.forEach(column -> checkAvroColumnType(column.getName(), column.getType()));
+    } else if (usesHiveFormat(propertyMap, StorageFormat.CSV)) {
+      checkCsvColumnTypes(dataColumns);
     }
 
     Map<String, String> properties =
@@ -280,19 +285,20 @@ public class HiveMetadataAdapter extends CatalogConnectorMetadataAdapter {
 
   /**
    * Returns whether a table created with the given Trino table properties stores its data with the
-   * Hive Avro SerDe.
+   * SerDe of the given Hive storage format.
    *
    * @param properties the Trino table properties
-   * @return true if the table uses the Hive Avro SerDe
+   * @param storageFormat the Hive storage format
+   * @return true if the table uses the SerDe of the storage format
    */
-  protected boolean isAvroTable(Map<String, Object> properties) {
+  protected boolean usesHiveFormat(Map<String, Object> properties, StorageFormat storageFormat) {
     // An individually specified SerDe overrides the SerDe of the format.
     Object serde = properties.get(HivePropertyMeta.HIVE_TABLE_SERDE_LIB);
     if (serde != null) {
-      return StorageFormat.AVRO.getSerde().equals(serde);
+      return storageFormat.getSerde().equals(serde);
     }
     Object format = properties.get(HivePropertyMeta.HIVE_TABLE_FORMAT);
-    return format != null && StorageFormat.AVRO.name().equalsIgnoreCase(format.toString());
+    return format != null && storageFormat.name().equalsIgnoreCase(format.toString());
   }
 
   /**
@@ -315,6 +321,24 @@ public class HiveMetadataAdapter extends CatalogConnectorMetadataAdapter {
             String.format(
                 "Column '%s' has a non-varchar map key, which is not supported by Avro", column));
       }
+    }
+  }
+
+  /**
+   * Refuses the column types that Trino's Hive connector refuses for a new CSV table. The Hive CSV
+   * SerDe stores every value as a string of any length.
+   */
+  private static void checkCsvColumnTypes(List<ColumnMetadata> columns) {
+    String unsupportedColumns =
+        columns.stream()
+            .filter(column -> !VarcharType.VARCHAR.equals(column.getType()))
+            .map(column -> column.getName() + " " + column.getType().getDisplayName())
+            .collect(Collectors.joining(", "));
+    if (!unsupportedColumns.isEmpty()) {
+      throw new TrinoException(
+          StandardErrorCode.NOT_SUPPORTED,
+          "Hive CSV storage format only supports VARCHAR (unbounded). Unsupported columns: "
+              + unsupportedColumns);
     }
   }
 

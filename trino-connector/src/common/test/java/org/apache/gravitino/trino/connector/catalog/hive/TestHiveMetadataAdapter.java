@@ -98,6 +98,33 @@ class TestHiveMetadataAdapter {
   }
 
   @Test
+  void testCreateCsvTableRejectsColumnsOtherThanUnboundedVarchar() {
+    String message =
+        "Hive CSV storage format only supports VARCHAR (unbounded). Unsupported columns: ";
+    // Column b is an integer, so it is always listed too.
+    assertNotSupported(message + "b integer", format("CSV"), VarcharType.VARCHAR);
+    assertNotSupported(
+        message + "a tinyint, b integer",
+        formatAndSerde("TEXTFILE", StorageFormat.CSV),
+        TinyintType.TINYINT);
+    assertNotSupported(
+        message + "a varchar(10), b integer", format("csv"), VarcharType.createVarcharType(10));
+  }
+
+  @Test
+  void testCreateCsvTableAcceptsSupportedColumns() {
+    // Column b is an integer, which a partition column may be.
+    Map<String, Object> properties =
+        ImmutableMap.of(
+            HivePropertyMeta.HIVE_TABLE_FORMAT,
+            "CSV",
+            HivePropertyMeta.HIVE_PARTITION_KEY,
+            ImmutableList.of("b"));
+    assertCreated(properties, VarcharType.VARCHAR);
+    assertCreated(formatAndSerde("CSV", StorageFormat.TEXTFILE), TinyintType.TINYINT);
+  }
+
+  @Test
   void testCreateTableOfOtherFormatsAcceptsTinyintAndSmallint() {
     assertCreated(format("PARQUET"), TinyintType.TINYINT);
     assertCreated(format("PARQUET"), SmallintType.SMALLINT);

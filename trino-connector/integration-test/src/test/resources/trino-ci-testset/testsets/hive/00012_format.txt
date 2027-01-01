@@ -44,6 +44,16 @@ INSERT: 1 row
 
 <QUERY_FAILED> Column 'c_map' has a non-varchar map key, which is not supported by Avro
 
+<QUERY_FAILED> Hive CSV storage format only supports VARCHAR (unbounded). Unsupported columns: c_int integer, c_varchar varchar(10)
+
+CREATE TABLE
+
+INSERT: 1 row
+
+"ala ma kota","1"
+
+DROP TABLE
+
 DROP TABLE
 
 DROP TABLE

@@ -235,9 +235,9 @@ public class GlueMetadataAdapter extends HiveMetadataAdapter {
   }
 
   @Override
-  protected boolean isAvroTable(Map<String, Object> properties) {
-    // Iceberg tables with Avro data files do not use the Hive Avro SerDe.
-    return !createsIcebergTable(properties) && super.isAvroTable(properties);
+  protected boolean usesHiveFormat(Map<String, Object> properties, StorageFormat storageFormat) {
+    // Iceberg tables do not use Hive SerDes, whatever the format of their data files is.
+    return !createsIcebergTable(properties) && super.usesHiveFormat(properties, storageFormat);
   }
 
   /** Returns whether a table created with the given Trino table properties is an Iceberg table. */
