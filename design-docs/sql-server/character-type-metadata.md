@@ -7,6 +7,16 @@
   "License"); you may not use this file except in compliance
   with the License.  You may obtain a copy of the License at
 
+   http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing,
+  software distributed under the License is distributed on an
+  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+  KIND, either express or implied.  See the License for the
+  specific language governing permissions and limitations
+  under the License.
+-->
+
 # SQL Server character type metadata
 
 [Issue #13585](https://github.com/apache/gravitino/issues/13585) uses SQL Server as a motivating case.
@@ -68,6 +78,10 @@ the byte usage of one supplementary character in both encodings, and an explicit
 `ALTER COLUMN` against a SQL Server 2019 or later test database. Run it with
 `sqlcmd -b -S <server> -d <test-database> -i design-docs/sql-server/character-type-metadata.sql`
 using the test server's authentication settings. It uses connection-local temporary tables.
+
+The fixture passed on SQL Server 2022 Developer Edition (16.0.4335.5) in two
+databases, one using `SQL_Latin1_General_CP1_CI_AS` and one using
+`Latin1_General_100_BIN2_UTF8` as its default collation.
 
 Before implementing the JDBC catalog, confirm the charset naming, default behavior
 for unattributed types, and supported SQL Server versions. Then add full JDBC
