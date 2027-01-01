@@ -24,6 +24,7 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Set;
 import javax.annotation.Nullable;
+import org.apache.gravitino.catalog.jdbc.config.JdbcConfig;
 import org.apache.gravitino.catalog.jdbc.converter.JdbcExceptionConverter;
 import org.apache.gravitino.exceptions.BadRequestException;
 import org.apache.gravitino.exceptions.ConnectionFailedException;
@@ -54,6 +55,17 @@ public class PostgreSqlExceptionConverter extends JdbcExceptionConverter {
 
   /** SQLSTATE '28' is the class code of invalid authorization specification, a rejected login. */
   private static final String INVALID_AUTHORIZATION = "28";
+
+  /**
+   * SQLSTATE '57014' is query_canceled. The driver reports it as a plain {@code PSQLException}
+   * reading "canceling statement due to user request", not as a {@code SQLTimeoutException}, so a
+   * statement stopped by {@code jdbc-statement-timeout-seconds} is indistinguishable from one an
+   * administrator cancelled. The message names the property as a possible cause rather than
+   * asserting a timeout. See <a
+   * href="https://www.postgresql.org/docs/current/errcodes-appendix.html#ERRCODES-TABLE">PostgreSQL
+   * errcodes appendix</a>.
+   */
+  private static final String QUERY_CANCELED = "57014";
 
   /**
    * SQLSTATE classes of requests that PostgreSQL refuses because of the request itself: '22' data
@@ -105,6 +117,13 @@ public class PostgreSqlExceptionConverter extends JdbcExceptionConverter {
         return new NoSuchTableException(se, "%s", se.getMessage());
       case DEPENDENT_OBJECTS_STILL_EXIST:
         return new BadRequestException(se, "%s", se.getMessage());
+      case QUERY_CANCELED:
+        return new GravitinoRuntimeException(
+            se,
+            "The statement was cancelled, possibly because it exceeded the \"%s\" catalog property,"
+                + " or because an administrator cancelled it: %s",
+            JdbcConfig.STATEMENT_TIMEOUT_SECONDS.getKey(),
+            se.getMessage());
       default:
         if (sqlState.startsWith(CONNECTION_EXCEPTION)
             || sqlState.startsWith(INVALID_AUTHORIZATION)) {

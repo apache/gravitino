@@ -54,6 +54,7 @@ Besides the [common catalog properties](./gravitino-server-config.md#catalog-pro
 | `jdbc.pool.max-size`    | The maximum number of connections in the pool. `10` by default.                                                                                                                          | `10`          | No       |
 | `jdbc.pool.max-idle`    | Maximum idle connections retained per catalog per server; capped by `jdbc.pool.max-size`; takes precedence over `gravitino.bypass.maxIdle`. Idle connections are not evicted by default. | `8`           | No       |
 | `jdbc.pool.max-wait-ms` | The maximum Duration that the pool will wait for a connection to be returned; takes precedence over `gravitino.bypass.maxWaitMillis`.                                                    | `30000`       | No       |
+| `jdbc-statement-timeout-seconds` | The query timeout applied to table DDL (create, alter, rename, drop and purge table), in seconds. `0` means no timeout. A positive value bounds a statement that waits on a source-side lock so it fails instead of waiting as long as the source does. Table DDL only: schema-level operations are not covered. | `0` | No |
 
 :::caution
 Gravitino does not package the MySQL JDBC driver, because MySQL Connector/J is
