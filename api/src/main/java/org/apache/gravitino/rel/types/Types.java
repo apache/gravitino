@@ -963,7 +963,7 @@ public class Types {
 
     @Override
     public boolean equals(Object o) {
-      if (!super.equals(o)) {
+      if (!(o instanceof VarCharType) || !super.equals(o)) {
         return false;
       }
       VarCharType that = (VarCharType) o;
@@ -1024,7 +1024,7 @@ public class Types {
 
     @Override
     public boolean equals(Object o) {
-      if (!super.equals(o)) {
+      if (!(o instanceof FixedCharType) || !super.equals(o)) {
         return false;
       }
       FixedCharType that = (FixedCharType) o;

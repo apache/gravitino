@@ -169,9 +169,13 @@ public class MysqlTypeConverter extends JdbcTypeConverter {
     } else if (type instanceof Types.DecimalType) {
       return type.simpleString();
     } else if (type instanceof Types.VarCharType) {
-      return withCharacterMetadata(characterType(VARCHAR, ((Types.VarCharType) type).length(), 65535), (Type.CharacterType) type);
+      return withCharacterMetadata(
+          characterType(VARCHAR, ((Types.VarCharType) type).length(), 65535),
+          (Type.CharacterType) type);
     } else if (type instanceof Types.FixedCharType) {
-      return withCharacterMetadata(characterType(CHAR, ((Types.FixedCharType) type).length(), 255), (Type.CharacterType) type);
+      return withCharacterMetadata(
+          characterType(CHAR, ((Types.FixedCharType) type).length(), 255),
+          (Type.CharacterType) type);
     } else if (type instanceof Types.BinaryType) {
       return LONGBLOB;
     } else if (type instanceof Types.BooleanType) {

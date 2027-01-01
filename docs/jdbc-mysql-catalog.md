@@ -155,17 +155,20 @@ from 1 to 65535. The database can impose tighter row size and character set limi
 Existing `CHAR(0)` and `VARCHAR(0)` columns load as external types so that changing a comment
 preserves the original declaration.
 
-MySQL character columns include their effective character set and collation in the corresponding
-Gravitino `String`, `VarChar`, or `FixedChar` type. Creating or altering a MySQL table from an
-attributed character type emits `CHARACTER SET` and `COLLATE`, so these semantics survive metadata
-round trips. MySQL reports character lengths through JDBC; Gravitino does not reinterpret them as
-byte lengths.
+Gravitino reads the table defaults into the `default-charset` and `default-collation` table
+properties. Supply these properties when recreating a table to retain the defaults. A `String`,
+`VarChar`, or `FixedChar` column carries charset and collation attributes only when its effective
+settings differ from the table defaults. Columns that match the defaults retain the existing
+character type and string JSON representation.
 
-Loading a table with character columns performs one additional query to
-`information_schema.columns` to retrieve this metadata. Because attributed character types use an
-object JSON representation, clients that predate this representation read them as `UnparsedType`.
-Also, a character type created without explicit metadata does not compare equal to the effective
-attributed type returned by MySQL after loading the table.
+MySQL CREATE and ALTER statements use the attributes on a character type when provided. A
+character-to-character type change with neither attribute specified preserves the column's current
+settings. Changing only the table defaults affects newly defined columns and leaves the existing
+column encodings in place. MySQL reports character lengths through JDBC in characters.
+
+The catalog uses one per-table `information_schema.columns` lookup for character metadata and
+other column details that JDBC does not report. Clients predating the attributed object representation
+read character types with overrides as `UnparsedType`.
 
 :::info
 MySQL doesn't support Gravitino `Fixed` `Struct` `List` `Map` `IntervalDay` `IntervalYear` `Union` `UUID` type.

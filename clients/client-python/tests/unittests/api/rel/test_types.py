@@ -178,6 +178,7 @@ class TestTypes(unittest.TestCase):
         self.assertEqual(instance.simple_string(), "string")
         self.assertIsNone(instance.charset())
         self.assertIsNone(instance.collation())
+        self.assertIs(instance, Types.StringType.of())
         attributed = Types.StringType.of("utf8mb4", "utf8mb4_bin")
         self.assertEqual(attributed.charset(), "utf8mb4")
         self.assertEqual(attributed.collation(), "utf8mb4_bin")

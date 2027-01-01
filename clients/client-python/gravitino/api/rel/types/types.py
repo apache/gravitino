@@ -547,7 +547,7 @@ class Types:
 
         @classmethod
         def of(
-            cls, charset: Optional[str], collation: Optional[str]
+            cls, charset: Optional[str] = None, collation: Optional[str] = None
         ) -> Types.StringType:
             """Returns a string type with optional character metadata."""
             return cls(charset, collation)

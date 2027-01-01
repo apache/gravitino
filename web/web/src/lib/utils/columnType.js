@@ -49,3 +49,16 @@ export const formatColumnType = type => {
       return type.type ?? ''
   }
 }
+
+// The editor represents simple types as strings. Reattach existing metadata on same-kind edits.
+export const isCharacterTypeObject = type =>
+  type !== null && typeof type === 'object' && ['string', 'char', 'varchar'].includes(type.type)
+
+export const preserveCharacterMetadata = (original, edited) => {
+  if (!isCharacterTypeObject(original) || typeof edited !== 'string') return edited
+  const match = /^(string|char|varchar)(?:\((\d+)\))?$/i.exec(edited)
+  if (!match || match[1].toLowerCase() !== original.type) return edited
+  if (original.type === 'string') return original
+
+  return match[2] === undefined ? edited : { ...original, length: Number(match[2]) }
+}

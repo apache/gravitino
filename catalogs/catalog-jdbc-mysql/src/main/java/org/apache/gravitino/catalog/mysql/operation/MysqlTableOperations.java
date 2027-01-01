@@ -21,6 +21,8 @@ package org.apache.gravitino.catalog.mysql.operation;
 import static org.apache.gravitino.catalog.jdbc.converter.JdbcColumnDefaultValueConverter.CURRENT_TIMESTAMP;
 import static org.apache.gravitino.catalog.jdbc.utils.JdbcConnectorUtils.escapeSqlLiteral;
 import static org.apache.gravitino.catalog.mysql.MysqlTablePropertiesMetadata.MYSQL_AUTO_INCREMENT_OFFSET_KEY;
+import static org.apache.gravitino.catalog.mysql.MysqlTablePropertiesMetadata.MYSQL_DEFAULT_CHARSET;
+import static org.apache.gravitino.catalog.mysql.MysqlTablePropertiesMetadata.MYSQL_DEFAULT_COLLATION;
 import static org.apache.gravitino.catalog.mysql.MysqlTablePropertiesMetadata.MYSQL_ENGINE_KEY;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -185,6 +187,13 @@ public class MysqlTableOperations extends MysqlCompatibleTableOperations {
                   {
                     put(COMMENT, resultSet.getString(COMMENT));
                     put(MYSQL_ENGINE_KEY, resultSet.getString(MYSQL_ENGINE_KEY));
+                    String collation = resultSet.getString("COLLATION");
+                    if (StringUtils.isNotEmpty(collation)) {
+                      // SHOW TABLE STATUS provides the table collation, whose prefix is its
+                      // charset.
+                      put(MYSQL_DEFAULT_CHARSET, StringUtils.substringBefore(collation, "_"));
+                      put(MYSQL_DEFAULT_COLLATION, collation);
+                    }
                     String autoIncrement = resultSet.getString(MYSQL_AUTO_INCREMENT_OFFSET_KEY);
                     if (StringUtils.isNotEmpty(autoIncrement)) {
                       put(MYSQL_AUTO_INCREMENT_OFFSET_KEY, autoIncrement);
@@ -215,8 +224,8 @@ public class MysqlTableOperations extends MysqlCompatibleTableOperations {
 
   /**
    * Recover VARBINARY lengths, ENUM/SET values and temporal precision missing from older drivers.
-   * Query information_schema.columns once per table only if a column needs correction.
-   * Includes character set and collation for character columns.
+   * Query information_schema.columns once per table only if a column needs correction. Includes
+   * character set and collation for character columns.
    */
   private static void correctColumnTypes(
       Connection connection, String databaseName, String tableName, JdbcTable.Builder tableBuilder)
@@ -229,12 +238,15 @@ public class MysqlTableOperations extends MysqlCompatibleTableOperations {
 
     Map<String, MysqlColumnTypeMetadata> metadataByColumn =
         fetchColumnTypeMetadata(connection, databaseName, tableName);
+    String tableCharset = tableBuilder.properties().get(MYSQL_DEFAULT_CHARSET);
+    String tableCollation = tableBuilder.properties().get(MYSQL_DEFAULT_COLLATION);
     JdbcColumn[] correctedColumns = new JdbcColumn[columns.length];
     for (int i = 0; i < columns.length; i++) {
       JdbcColumn column = (JdbcColumn) columns[i];
       correctedColumns[i] =
           needsColumnTypeMetadata(column)
-              ? correctColumnType(column, metadataByColumn.get(column.name()))
+              ? correctColumnType(
+                  column, metadataByColumn.get(column.name()), tableCharset, tableCollation)
               : column;
     }
     tableBuilder.withColumns(correctedColumns);
@@ -255,12 +267,19 @@ public class MysqlTableOperations extends MysqlCompatibleTableOperations {
   }
 
   private static JdbcColumn correctColumnType(
-      JdbcColumn column, @Nullable MysqlColumnTypeMetadata metadata) {
+      JdbcColumn column,
+      @Nullable MysqlColumnTypeMetadata metadata,
+      @Nullable String tableCharset,
+      @Nullable String tableCollation) {
     if (metadata == null) {
       return column;
     }
     Type type = column.dataType();
     if (type instanceof Type.CharacterType) {
+      if (Objects.equals(tableCharset, metadata.charset)
+          && Objects.equals(tableCollation, metadata.collation)) {
+        return column;
+      }
       return copyWithType(
           column,
           withCharacterMetadata((Type.CharacterType) type, metadata.charset, metadata.collation));
@@ -789,15 +808,17 @@ public class MysqlTableOperations extends MysqlCompatibleTableOperations {
     String col = updateColumnType.fieldName()[0];
     JdbcColumn column = getJdbcColumnFromTable(jdbcTable, col);
     StringBuilder sqlBuilder = new StringBuilder(MODIFY_COLUMN + quote(col));
-    JdbcColumn newColumn =
-        JdbcColumn.builder()
-            .withName(col)
-            .withType(updateColumnType.getNewDataType())
-            .withComment(column.comment())
-            .withDefaultValue(column.defaultValue())
-            .withNullable(column.nullable())
-            .withAutoIncrement(column.autoIncrement())
-            .build();
+    Type newType = updateColumnType.getNewDataType();
+    if (newType instanceof Type.CharacterType requested
+        && requested.charset().isEmpty()
+        && requested.collation().isEmpty()
+        && column.dataType() instanceof Type.CharacterType existing) {
+      newType =
+          withCharacterMetadata(
+              requested, existing.charset().orElse(null), existing.collation().orElse(null));
+    }
+    // The original column definition supplies all attributes unrelated to the type change.
+    JdbcColumn newColumn = copyWithType(column, newType);
     return appendColumnDefinition(newColumn, sqlBuilder).toString();
   }
 

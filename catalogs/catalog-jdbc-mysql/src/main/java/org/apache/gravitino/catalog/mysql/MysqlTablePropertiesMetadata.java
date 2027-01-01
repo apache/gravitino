@@ -21,6 +21,7 @@ package org.apache.gravitino.catalog.mysql;
 import static org.apache.gravitino.catalog.PropertiesMetadataHelpers.checkValueFormat;
 import static org.apache.gravitino.connector.PropertyEntry.enumImmutablePropertyEntry;
 import static org.apache.gravitino.connector.PropertyEntry.integerOptionalPropertyEntry;
+import static org.apache.gravitino.connector.PropertyEntry.stringOptionalPropertyEntry;
 import static org.apache.gravitino.connector.PropertyEntry.stringReservedPropertyEntry;
 
 import com.google.common.base.Preconditions;
@@ -39,6 +40,19 @@ public class MysqlTablePropertiesMetadata extends JdbcTablePropertiesMetadata {
       MysqlConstants.GRAVITINO_AUTO_INCREMENT_OFFSET_KEY;
   public static final String MYSQL_AUTO_INCREMENT_OFFSET_KEY =
       MysqlConstants.MYSQL_AUTO_INCREMENT_OFFSET_KEY;
+
+  /** Gravitino property for the table's default character set. */
+  public static final String DEFAULT_CHARSET = "default-charset";
+
+  /** Gravitino property for the table's default collation. */
+  public static final String DEFAULT_COLLATION = "default-collation";
+
+  /** MySQL table option for the default character set. */
+  public static final String MYSQL_DEFAULT_CHARSET = "DEFAULT CHARACTER SET";
+
+  /** MySQL table option for the default collation. */
+  public static final String MYSQL_DEFAULT_COLLATION = "COLLATE";
+
   private static final Map<String, PropertyEntry<?>> PROPERTIES_METADATA =
       createPropertiesMetadata();
 
@@ -49,6 +63,8 @@ public class MysqlTablePropertiesMetadata extends JdbcTablePropertiesMetadata {
     BidiMap<String, String> map = new TreeBidiMap<>();
     map.put(GRAVITINO_ENGINE_KEY, MYSQL_ENGINE_KEY);
     map.put(GRAVITINO_AUTO_INCREMENT_OFFSET_KEY, MYSQL_AUTO_INCREMENT_OFFSET_KEY);
+    map.put(DEFAULT_CHARSET, MYSQL_DEFAULT_CHARSET);
+    map.put(DEFAULT_COLLATION, MYSQL_DEFAULT_COLLATION);
     return map;
   }
 
@@ -75,6 +91,14 @@ public class MysqlTablePropertiesMetadata extends JdbcTablePropertiesMetadata {
             true,
             null,
             false));
+    map.put(
+        DEFAULT_CHARSET,
+        stringOptionalPropertyEntry(
+            DEFAULT_CHARSET, "The default character set of the table", false, null, false));
+    map.put(
+        DEFAULT_COLLATION,
+        stringOptionalPropertyEntry(
+            DEFAULT_COLLATION, "The default collation of the table", false, null, false));
     return Collections.unmodifiableMap(map);
   }
 
@@ -145,6 +169,11 @@ public class MysqlTablePropertiesMetadata extends JdbcTablePropertiesMetadata {
   }
 
   private static <T> String validateAndEncode(PropertyEntry<T> entry, String value) {
+    if (DEFAULT_CHARSET.equals(entry.getName()) || DEFAULT_COLLATION.equals(entry.getName())) {
+      Preconditions.checkArgument(
+          value.matches("[A-Za-z0-9_]+"), "Invalid MySQL character set or collation: %s", value);
+      return value;
+    }
     T decoded = checkValueFormat(entry.getName(), value, entry::decode);
     if (decoded instanceof ENGINE) {
       return ((ENGINE) decoded).getValue();

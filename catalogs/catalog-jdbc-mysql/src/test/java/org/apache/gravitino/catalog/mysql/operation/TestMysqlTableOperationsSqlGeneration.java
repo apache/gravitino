@@ -159,7 +159,9 @@ public class TestMysqlTableOperationsSqlGeneration {
                     Distributions.NONE,
                     Indexes.EMPTY_INDEXES));
     Assertions.assertTrue(
-        error.getMessage().contains("Supported options: AUTO_INCREMENT, ENGINE"),
+        error
+            .getMessage()
+            .contains("Supported options: AUTO_INCREMENT, DEFAULT CHARACTER SET, COLLATE, ENGINE"),
         error.getMessage());
   }
 
