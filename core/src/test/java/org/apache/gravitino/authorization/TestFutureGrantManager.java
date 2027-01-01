@@ -21,9 +21,11 @@ package org.apache.gravitino.authorization;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -56,6 +58,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 
@@ -146,6 +149,7 @@ public class TestFutureGrantManager {
     manager.grantNewlyCreatedCatalog(METALAKE, catalog);
     verify(authorizationPlugin, never()).onGrantedRolesToUser(any(), any());
     verify(authorizationPlugin, never()).onGrantedRolesToGroup(any(), any());
+    verify(authorizationPlugin, never()).onRoleCreated(any());
     verify(authorizationPlugin, never()).onOwnerSet(any(), any(), any());
 
     // test only grant users
@@ -221,6 +225,7 @@ public class TestFutureGrantManager {
     verify(authorizationPlugin).onOwnerSet(any(), any(), any());
     verify(authorizationPlugin, never()).onGrantedRolesToUser(any(), any());
     verify(authorizationPlugin, never()).onGrantedRolesToGroup(any(), any());
+    verify(authorizationPlugin, never()).onRoleCreated(any());
   }
 
   @ParameterizedTest
@@ -299,6 +304,93 @@ public class TestFutureGrantManager {
         filtered.securableObjects().get(0).privileges());
     Assertions.assertEquals(3, role.securableObjects().size());
     Assertions.assertEquals(2, role.securableObjects().get(0).privileges().size());
+  }
+
+  @Test
+  void testRoleCreatedOnPluginForNewCatalog() throws IOException {
+    EntityStore store = mock(EntityStore.class);
+    OwnerManager owners = mock(OwnerManager.class);
+    SupportsRelationOperations relations = mock(SupportsRelationOperations.class);
+    when(store.relationOperations()).thenReturn(relations);
+    when(owners.getOwner(any(), any())).thenReturn(Optional.empty());
+    BaseCatalog newCatalog = mock(BaseCatalog.class);
+    when(newCatalog.name()).thenReturn("new_catalog");
+    AuthorizationPlugin plugin = mock(AuthorizationPlugin.class);
+    when(newCatalog.getAuthorizationPlugin()).thenReturn(plugin);
+    SecurableObject metalakeObject =
+        SecurableObjects.ofMetalake(
+            METALAKE,
+            Lists.newArrayList(
+                Privileges.UseCatalog.allow(),
+                Privileges.UseSchema.allow(),
+                Privileges.SelectTable.allow()));
+    RoleEntity memberlessRole =
+        RoleEntity.builder()
+            .withId(2L)
+            .withName("memberless_role")
+            .withNamespace(Namespace.of(METALAKE))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+            .withProperties(Collections.emptyMap())
+            .withSecurableObjects(Lists.newArrayList(metalakeObject))
+            .build();
+    RoleEntity userRole =
+        RoleEntity.builder()
+            .withId(3L)
+            .withName("user_role")
+            .withNamespace(Namespace.of(METALAKE))
+            .withAuditInfo(
+                AuditInfo.builder().withCreator("test").withCreateTime(Instant.now()).build())
+            .withProperties(Collections.emptyMap())
+            .withSecurableObjects(Lists.newArrayList(metalakeObject))
+            .build();
+    when(relations.listEntitiesByRelation(
+            SupportsRelationOperations.Type.METADATA_OBJECT_ROLE_REL,
+            NameIdentifier.of(METALAKE),
+            Entity.EntityType.METALAKE))
+        .thenReturn(Lists.newArrayList(memberlessRole, userRole));
+    UserEntity user = mock(UserEntity.class);
+    when(relations.listEntitiesByRelation(
+            SupportsRelationOperations.Type.ROLE_USER_REL,
+            memberlessRole.nameIdentifier(),
+            Entity.EntityType.ROLE))
+        .thenReturn(Collections.emptyList());
+    when(relations.listEntitiesByRelation(
+            SupportsRelationOperations.Type.ROLE_GROUP_REL,
+            memberlessRole.nameIdentifier(),
+            Entity.EntityType.ROLE))
+        .thenReturn(Collections.emptyList());
+    when(relations.listEntitiesByRelation(
+            SupportsRelationOperations.Type.ROLE_USER_REL,
+            userRole.nameIdentifier(),
+            Entity.EntityType.ROLE))
+        .thenReturn(Lists.newArrayList(user));
+    when(relations.listEntitiesByRelation(
+            SupportsRelationOperations.Type.ROLE_GROUP_REL,
+            userRole.nameIdentifier(),
+            Entity.EntityType.ROLE))
+        .thenReturn(Collections.emptyList());
+
+    new FutureGrantManager(store, owners).grantNewlyCreatedCatalog(METALAKE, newCatalog);
+
+    ArgumentCaptor<Role> createdRoles = ArgumentCaptor.forClass(Role.class);
+    InOrder inOrder = inOrder(plugin);
+    inOrder.verify(plugin, times(2)).onRoleCreated(createdRoles.capture());
+    inOrder.verify(plugin).onGrantedRolesToUser(any(), eq(user));
+    List<Role> created = createdRoles.getAllValues();
+    Assertions.assertEquals("memberless_role", created.get(0).name());
+    Assertions.assertEquals("user_role", created.get(1).name());
+    for (Role role : created) {
+      Assertions.assertEquals(1, role.securableObjects().size());
+      Assertions.assertEquals(MetadataObject.Type.METALAKE, role.securableObjects().get(0).type());
+      Assertions.assertEquals(
+          Lists.newArrayList(
+              Privileges.UseCatalog.allow(),
+              Privileges.UseSchema.allow(),
+              Privileges.SelectTable.allow()),
+          role.securableObjects().get(0).privileges());
+    }
+    verify(plugin, never()).onGrantedRolesToGroup(any(), any());
   }
 
   @Test
