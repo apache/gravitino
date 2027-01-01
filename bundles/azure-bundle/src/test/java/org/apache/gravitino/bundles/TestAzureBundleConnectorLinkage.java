@@ -24,6 +24,7 @@ import java.io.DataInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -40,8 +41,11 @@ import org.junit.jupiter.api.Test;
  */
 class TestAzureBundleConnectorLinkage {
   private static final File BUNDLE = new File(System.getProperty("shadowJarPath"));
-  private static final String CONNECTOR = "org/apache/hadoop/fs/azure";
   private static final String RELOCATED = "org/apache/gravitino/azure/shaded/";
+  // The ABFS and WASB connectors, the Azure SDK and MSAL.
+  private static final String[] CONNECTOR = {
+    "org/apache/hadoop/fs/azure", "com/azure/", RELOCATED + "com/microsoft/aad/msal4j/"
+  };
 
   @Test
   void testRelocatedReferencesAreBundled() throws IOException {
@@ -51,7 +55,7 @@ class TestAzureBundleConnectorLinkage {
       jar.stream().map(JarEntry::getName).forEach(bundled::add);
       for (JarEntry entry : (Iterable<JarEntry>) jar.stream()::iterator) {
         String name = entry.getName();
-        if (!name.startsWith(CONNECTOR) || !name.endsWith(".class")) {
+        if (!name.endsWith(".class") || Arrays.stream(CONNECTOR).noneMatch(name::startsWith)) {
           continue;
         }
         try (InputStream in = jar.getInputStream(entry)) {
