@@ -28,7 +28,6 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.ToString;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.gravitino.rest.RESTRequest;
 
 /** Represents a request to link a model version. */
@@ -84,14 +83,7 @@ public class ModelVersionLinkRequest implements RESTRequest {
 
   @Override
   public void validate() throws IllegalArgumentException {
-    if (aliases != null && aliases.length > 0) {
-      for (String alias : aliases) {
-        Preconditions.checkArgument(
-            StringUtils.isNotBlank(alias), "alias must not be null or empty");
-        Preconditions.checkArgument(
-            !NumberUtils.isCreatable(alias), "alias must not be a number or a number string");
-      }
-    }
+    RequestValidation.aliases(aliases);
 
     if (uris == null || uris.isEmpty()) {
       Preconditions.checkArgument(

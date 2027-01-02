@@ -18,6 +18,7 @@
  */
 package org.apache.gravitino.dto.requests;
 
+import org.apache.gravitino.dto.requests.ModelVersionUpdateRequest.UpdateModelVersionAliasesRequest;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -31,5 +32,18 @@ public class TestModelVersionUpdatesRequest {
         IllegalArgumentException.class,
         modelVersionUpdatesRequest::validate,
         "updates cannot be null");
+  }
+
+  @Test
+  public void testAliasesToAddRejectsBlankAndNumericAliases() {
+    for (String alias : new String[] {"", " ", "2"}) {
+      UpdateModelVersionAliasesRequest add =
+          new UpdateModelVersionAliasesRequest(new String[] {alias}, null);
+      Assertions.assertThrows(IllegalArgumentException.class, add::validate);
+
+      UpdateModelVersionAliasesRequest remove =
+          new UpdateModelVersionAliasesRequest(null, new String[] {alias});
+      Assertions.assertDoesNotThrow(remove::validate);
+    }
   }
 }

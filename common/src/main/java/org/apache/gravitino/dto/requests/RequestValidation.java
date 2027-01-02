@@ -20,6 +20,8 @@ package org.apache.gravitino.dto.requests;
 
 import com.google.common.base.Preconditions;
 import java.util.Map;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 
 final class RequestValidation {
   private RequestValidation() {}
@@ -42,6 +44,17 @@ final class RequestValidation {
     if (elements != null) {
       for (int i = 0; i < elements.length; i++) {
         Preconditions.checkArgument(elements[i] != null, "%s[%s] must not be null", field, i);
+      }
+    }
+  }
+
+  static void aliases(String[] aliases) {
+    if (aliases != null) {
+      for (String alias : aliases) {
+        Preconditions.checkArgument(
+            StringUtils.isNotBlank(alias), "alias must not be null or empty");
+        Preconditions.checkArgument(
+            !NumberUtils.isCreatable(alias), "alias must not be a number or a number string");
       }
     }
   }
