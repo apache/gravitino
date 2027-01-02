@@ -100,8 +100,8 @@ public class TestHDFSFileSystemProxy {
           KerberosConfig.PRINCIPAL_KEY, "test@EXAMPLE.COM",
           KerberosConfig.KEY_TAB_URI_KEY, "file:///tmp/test.keytab");
 
-  // The keytab files are fetched into this directory instead of keytabs under the working
-  // directory of the tests.
+  // The keytab files are fetched into this directory instead of one under the working directory,
+  // whose locking and cleanup KeytabNames would start.
   @TempDir File keytabRoot;
 
   private MockedStatic<KeytabNames> keytabNames;

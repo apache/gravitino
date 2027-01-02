@@ -410,8 +410,8 @@ public class HDFSFileSystemProxy implements MethodInterceptor {
         } catch (RuntimeException e) {
           // Such as a SecurityException, which a later call would get too.
           LOG.warn(
-              "Failed to add the shutdown hook that deletes the keytab files at exit, so the files "
-                  + "of the file systems still open then are left.",
+              "Failed to add the shutdown hook that deletes the keytab files at exit. A later JVM "
+                  + "on this host and in this working directory may delete them.",
               e);
         }
       }
