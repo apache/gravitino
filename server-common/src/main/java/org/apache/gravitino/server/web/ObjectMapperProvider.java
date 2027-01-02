@@ -20,6 +20,7 @@ package org.apache.gravitino.server.web;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -29,6 +30,9 @@ import com.fasterxml.jackson.datatype.jdk8.Jdk8Module;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import javax.ws.rs.ext.ContextResolver;
 import javax.ws.rs.ext.Provider;
+import org.apache.gravitino.dto.requests.OntologyCreateRequest;
+import org.apache.gravitino.dto.requests.OntologyMappingCreateRequest;
+import org.apache.gravitino.dto.requests.OntologyUpdatesRequest;
 import org.apache.gravitino.dto.responses.ErrorResponse;
 
 @Provider
@@ -45,13 +49,14 @@ public class ObjectMapperProvider implements ContextResolver<ObjectMapper> {
   }
 
   private final ObjectMapper objectMapper;
+  private final ObjectMapper ontologyRequestMapper;
 
   /**
    * Creates a provider using the backward-compatible server default, which includes error stack
    * traces.
    */
   public ObjectMapperProvider() {
-    this.objectMapper = objectMapper();
+    this(JettyServerConfig.INCLUDE_ERROR_STACK_TRACE.getDefaultValue());
   }
 
   /**
@@ -62,6 +67,8 @@ public class ObjectMapperProvider implements ContextResolver<ObjectMapper> {
    */
   public ObjectMapperProvider(boolean includeErrorStackTrace) {
     this.objectMapper = objectMapper(includeErrorStackTrace);
+    this.ontologyRequestMapper =
+        objectMapper.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
   }
 
   /**
@@ -78,6 +85,12 @@ public class ObjectMapperProvider implements ContextResolver<ObjectMapper> {
 
   @Override
   public ObjectMapper getContext(Class<?> type) {
+    // Check the entire request before duplicate keys can be lost in a definition or update.
+    if (type == OntologyCreateRequest.class
+        || type == OntologyMappingCreateRequest.class
+        || type == OntologyUpdatesRequest.class) {
+      return ontologyRequestMapper;
+    }
     return objectMapper;
   }
 

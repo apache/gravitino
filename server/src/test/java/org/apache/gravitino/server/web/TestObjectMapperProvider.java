@@ -21,13 +21,21 @@ package org.apache.gravitino.server.web;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.List;
+import org.apache.gravitino.dto.requests.OntologyCreateRequest;
+import org.apache.gravitino.dto.requests.OntologyUpdatesRequest;
+import org.apache.gravitino.dto.requests.TableCreateRequest;
 import org.apache.gravitino.dto.responses.ErrorResponse;
+import org.apache.gravitino.dto.responses.OntologyResponse;
+import org.apache.gravitino.ontology.OntologyChange;
 import org.junit.jupiter.api.Test;
 
 public class TestObjectMapperProvider {
@@ -43,6 +51,52 @@ public class TestObjectMapperProvider {
     assertEquals(
         JsonInclude.Include.NON_NULL,
         objectMapper.getSerializationConfig().getDefaultPropertyInclusion().getValueInclusion());
+  }
+
+  /** Rejects equivalent escaped names without changing the shared mapper or unrelated endpoints. */
+  @Test
+  public void testOntologyRequestScope() throws JsonProcessingException {
+    String duplicate =
+        """
+        {"name":"Sales","definition":{"ontology":[
+          {"concept":"Order","con\\u0063ept":"Order","type":"EntityType"}
+        ]}}
+        """;
+    for (boolean includeStack : List.of(true, false)) {
+      ObjectMapperProvider provider = new ObjectMapperProvider(includeStack);
+      ObjectMapper create = provider.getContext(OntologyCreateRequest.class);
+      assertThrows(
+          JsonProcessingException.class,
+          () -> create.readValue(duplicate, OntologyCreateRequest.class));
+      assertFalse(
+          provider
+              .getContext(TableCreateRequest.class)
+              .isEnabled(JsonParser.Feature.STRICT_DUPLICATE_DETECTION));
+      assertFalse(
+          provider
+              .getContext(OntologyResponse.class)
+              .isEnabled(JsonParser.Feature.STRICT_DUPLICATE_DETECTION));
+      assertFalse(
+          ObjectMapperProvider.objectMapper(includeStack)
+              .isEnabled(JsonParser.Feature.STRICT_DUPLICATE_DETECTION));
+    }
+  }
+
+  /** Repeated field names in separate updates are valid and preserve their order. */
+  @Test
+  public void testOrderedOntologyUpdates() throws JsonProcessingException {
+    String ordered =
+        """
+        {"updates":[
+          {"@type":"updateComment","newComment":"first"},
+          {"@type":"updateComment","newComment":"second"}
+        ]}
+        """;
+    ObjectMapper mapper = new ObjectMapperProvider().getContext(OntologyUpdatesRequest.class);
+    OntologyUpdatesRequest request = mapper.readValue(ordered, OntologyUpdatesRequest.class);
+    assertEquals(
+        List.of(OntologyChange.updateComment("first"), OntologyChange.updateComment("second")),
+        List.of(request.ontologyChanges()));
   }
 
   @Test
