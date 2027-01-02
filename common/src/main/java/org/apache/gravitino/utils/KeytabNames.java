@@ -37,9 +37,11 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -79,8 +81,9 @@ import org.slf4j.LoggerFactory;
  * when {@code keytabs} is a link or belongs to another user, when its group or others may write to
  * it, or when a directory above it belongs to another user than this one and the superuser, or lets
  * others rename its entries. {@link #directory()} creates {@code keytabs}, if it does not exist,
- * for its owner only. Where the file system has no POSIX permissions, as on Windows, only the owner
- * of {@code keytabs} is checked.
+ * and this copy's directory under it for their owner only. Where the file system has no POSIX
+ * permissions, as on Windows, only the owner of {@code keytabs}, each directory, and its lock file
+ * is checked.
  *
  * <p>Earlier versions wrote their keytab files into {@code keytabs} itself and did not lock them,
  * so nothing tells whether the JVM that wrote one still uses it. They are not deleted.
@@ -93,6 +96,9 @@ public final class KeytabNames {
   private static final Pattern DIRECTORY = Pattern.compile("gravitino-([0-9a-f]{16})-[0-9a-f]{16}");
   private static final String LOCK_PREFIX = ".lock-";
   private static final int STICKY = 01000;
+  private static final Path PROC_SELF = Paths.get("/proc/self");
+  private static final FileAttribute<Set<PosixFilePermission>> OWNER_ONLY =
+      PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"));
   private static final long RETRY_NANOS = TimeUnit.MINUTES.toNanos(1);
   // Tells apart the JVMs that share a working directory. The copies of this class in one JVM share
   // it through a system property, so that none opens the lock file of another, unless the property
@@ -124,7 +130,7 @@ public final class KeytabNames {
    * locked, deletes the directories of the JVMs on this host that exited without deleting theirs.
    * That runs on a daemon thread, which the caller does not wait for. After a failure, it is tried
    * again by the first call a minute later. Each attempt first creates {@code keytabs}, if it does
-   * not exist, for its owner only.
+   * not exist, and this copy's directory under it for their owner only.
    *
    * @return the directory, which may not exist yet
    */
@@ -139,10 +145,11 @@ public final class KeytabNames {
       claiming = true;
       tried = true;
       lastClaimNanos = System.nanoTime();
+      // Before any caller fetches a keytab into the directory, which would create keytabs and the
+      // per-JVM directory with the default permissions.
+      createRoot(dir.getParentFile());
+      createRoot(dir);
     }
-    // Before the caller fetches a keytab into the directory, which creates it with the default
-    // permissions.
-    createRoot(dir.getParentFile());
     try {
       Thread thread = new Thread(() -> claim(dir), "gravitino-keytab-directory");
       thread.setDaemon(true);
@@ -264,8 +271,13 @@ public final class KeytabNames {
    */
   @VisibleForTesting
   static FileChannel lock(File dir, String host) throws IOException {
-    Files.createDirectories(dir.toPath());
-    Path temp = Files.createTempFile(dir.toPath(), ".lock", ".tmp");
+    Path dirPath = dir.toPath();
+    if (dirPath.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+      Files.createDirectories(dirPath, OWNER_ONLY);
+    } else {
+      Files.createDirectories(dirPath);
+    }
+    Path temp = Files.createTempFile(dirPath, ".lock", ".tmp");
     FileChannel channel = null;
     try {
       channel = FileChannel.open(temp, StandardOpenOption.READ, StandardOpenOption.WRITE);
@@ -315,10 +327,11 @@ public final class KeytabNames {
       if (!isSecure(path, user)) {
         LOG.warn(
             "Not cleaning up the keytab files under {}: it is a link or not a directory, or a user"
-                + " other than {} could change it or a directory above it. Run `chmod go-w` on"
-                + " those that its group or others may write to.",
+                + " other than {} could change it or a directory above it. Run `chmod 700` on {}"
+                + " (or `chmod go-w` on writable directories above it).",
             root,
-            user.getName());
+            user.getName(),
+            root);
         return 0;
       }
     } catch (NoSuchFileException e) {
@@ -336,7 +349,8 @@ public final class KeytabNames {
         try {
           if (Files.readAttributes(dir, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS)
                   .isDirectory()
-              && isLockFile(lock)
+              && Files.getOwner(dir, LinkOption.NOFOLLOW_LINKS).equals(user)
+              && isLockFile(lock, user)
               && deleteIfUnlocked(dir, lock, held)) {
             directories++;
           }
@@ -377,9 +391,7 @@ public final class KeytabNames {
     Path path = root.toPath();
     try {
       if (path.getFileSystem().supportedFileAttributeViews().contains("posix")) {
-        Files.createDirectory(
-            path,
-            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        Files.createDirectory(path, OWNER_ONLY);
       } else {
         Files.createDirectory(path);
       }
@@ -449,10 +461,12 @@ public final class KeytabNames {
         : id;
   }
 
-  private static boolean isLockFile(Path lock) throws IOException {
+  @VisibleForTesting
+  static boolean isLockFile(Path lock, UserPrincipal user) throws IOException {
     try {
       return Files.readAttributes(lock, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS)
-          .isRegularFile();
+              .isRegularFile()
+          && Files.getOwner(lock, LinkOption.NOFOLLOW_LINKS).equals(user);
     } catch (AccessDeniedException e) {
       // This user cannot enter the directory, such as a 0700 one of another user.
       LOG.debug("Skipped the keytab directory of {}", lock, e);
@@ -460,19 +474,51 @@ public final class KeytabNames {
     }
   }
 
+  /**
+   * Returns the effective OS user this JVM runs as, reading {@code /proc/self} on Linux so that
+   * container UIDs missing from {@code /etc/passwd} and overridden {@code -Duser.name} properties
+   * are handled accurately, and falling back to {@code user.name} elsewhere.
+   *
+   * @return the effective user principal
+   * @throws IOException if the user cannot be resolved
+   */
+  @VisibleForTesting
+  static UserPrincipal currentUser() throws IOException {
+    return currentUser(PROC_SELF);
+  }
+
+  @VisibleForTesting
+  static UserPrincipal currentUser(Path procSelf) throws IOException {
+    return currentUser(procSelf, System.getProperty("user.name"));
+  }
+
+  @VisibleForTesting
+  static UserPrincipal currentUser(Path procSelf, String fallbackUserName) throws IOException {
+    try {
+      // Follow /proc/self to /proc/<pid>, whose owner is this process's effective UID.
+      return Files.getOwner(procSelf);
+    } catch (IOException | RuntimeException e) {
+      LOG.debug("Falling back to user.name after reading {}", procSelf, e);
+    }
+    return FileSystems.getDefault()
+        .getUserPrincipalLookupService()
+        .lookupPrincipalByName(fallbackUserName);
+  }
+
   private static void claim(File dir) {
     try {
       // Resolving the host name may take a while, so it runs here.
       String host = host();
       if (!isLocked()) {
+        // Resolve before lock() and outside CHANNELS so a failure cannot leak an open channel.
+        Path lockPath =
+            resolved(dir.getParentFile().toPath())
+                .resolve(dir.getName())
+                .resolve(LOCK_PREFIX + host);
         FileChannel channel = lock(dir, host);
         synchronized (CHANNELS) {
           // Keyed by the path that the sweep finds it under.
-          CHANNELS.put(
-              resolved(dir.getParentFile().toPath())
-                  .resolve(dir.getName())
-                  .resolve(LOCK_PREFIX + host),
-              channel);
+          CHANNELS.put(lockPath, channel);
           locked = true;
         }
         // The lock file stays after the JVM exits, so that the next JVM on this host deletes a
@@ -484,14 +530,7 @@ public final class KeytabNames {
       }
       try {
         // Not marked swept if it fails, so that a later call sweeps again.
-        sweep(
-            dir.getAbsoluteFile().getParentFile(),
-            FileSystems.getDefault()
-                .getUserPrincipalLookupService()
-                .lookupPrincipalByName(System.getProperty("user.name")),
-            JVM,
-            host,
-            held);
+        sweep(dir.getAbsoluteFile().getParentFile(), currentUser(), JVM, host, held);
       } finally {
         synchronized (CHANNELS) {
           CHANNELS.putAll(held);
@@ -528,7 +567,8 @@ public final class KeytabNames {
   // Whether the user who owns a directory, or one of its group or others, could replace an entry
   // in it with a link: any of them who may write to it, but in a sticky directory only the owner
   // of the entry or of the directory. A path whose links above it are resolved.
-  private static boolean isTrusted(Path dir, UserPrincipal user) throws IOException {
+  @VisibleForTesting
+  static boolean isTrusted(Path dir, UserPrincipal user) throws IOException {
     if (!Files.getOwner(dir, LinkOption.NOFOLLOW_LINKS).equals(user)
         && unixAttribute(dir, "uid") != 0) {
       return false;
@@ -544,7 +584,8 @@ public final class KeytabNames {
   }
 
   // An attribute of the unix view, or -1 where the file system has none.
-  private static int unixAttribute(Path path, String name) throws IOException {
+  @VisibleForTesting
+  static int unixAttribute(Path path, String name) throws IOException {
     if (!path.getFileSystem().supportedFileAttributeViews().contains("unix")) {
       return -1;
     }

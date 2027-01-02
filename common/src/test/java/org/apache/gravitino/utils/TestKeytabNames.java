@@ -43,6 +43,7 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 public class TestKeytabNames {
@@ -111,10 +112,11 @@ public class TestKeytabNames {
     runInAnotherJvm(ClaimCheck.class, workingDir, String.valueOf(failing));
   }
 
-  @Test
-  public void testDirectoryCreatesTheRootForItsOwnerOnly(@TempDir File workingDir)
-      throws Exception {
-    runInAnotherJvm(RootCheck.class, workingDir);
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void testDirectoryCreatesTheRootForItsOwnerOnly(
+      boolean existingRoot, @TempDir File workingDir) throws Exception {
+    runInAnotherJvm(RootCheck.class, workingDir, String.valueOf(existingRoot));
   }
 
   @Test
@@ -299,6 +301,7 @@ public class TestKeytabNames {
   @Test
   public void testSweepKeepsTheDirectoryThatAnotherCopyInThisJvmLocked(@TempDir File root)
       throws Exception {
+    assumeSecure(root);
     // As if a copy of this class did not see the id of this JVM.
     File other = directory(root, OTHER_JVM);
     FileChannel lock = KeytabNames.lock(other, "host");
@@ -362,7 +365,8 @@ public class TestKeytabNames {
     Files.write(new File(exited, "gravitino-id-hash-0").toPath(), new byte[] {1});
 
     // As if this JVM ran as nobody: the user who owns the root could replace a directory with a
-    // link.
+    // link. Pin isSecure() directly as well, because sweep() also checks directory/lock ownership.
+    Assertions.assertFalse(KeytabNames.isSecure(root.toPath().toRealPath(), nobody));
     Assertions.assertEquals(0, KeytabNames.sweep(root, nobody, JVM, "host", new HashMap<>()));
 
     Assertions.assertTrue(exited.exists());
@@ -381,35 +385,143 @@ public class TestKeytabNames {
     Assertions.assertEquals("rwxr-xr-x", posix(root));
   }
 
-  @Test
-  public void testSweepDeletesNothingUnderARootThatOthersCouldReplace(@TempDir File base)
-      throws Exception {
+  @ParameterizedTest
+  @CsvSource({"rwxrwx---,01770", "rwx---rwx,01707"})
+  public void testSweepDeletesNothingUnderARootThatOthersCouldReplace(
+      String permissions, String stickyOctal, @TempDir File base) throws Exception {
     Assumptions.assumeTrue(
         FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "POSIX only");
     assumeSecure(base);
-    // The group may rename the entries of a directory above, keytabs among them.
+    // Two levels above keytabs: the group or others may rename entries of an ancestor directory.
     File shared = new File(base, "shared");
     Files.createDirectory(shared.toPath());
-    File root = new File(shared, "keytabs");
+    File work = new File(shared, "work");
+    Files.createDirectory(work.toPath());
+    // Swept whatever the umask is, once the ancestor above is sticky.
+    Files.setPosixFilePermissions(work.toPath(), PosixFilePermissions.fromString("rwx------"));
+    File root = new File(work, "keytabs");
     Files.createDirectory(root.toPath());
-    // Swept whatever the umask is, once the directory above is sticky.
     Files.setPosixFilePermissions(root.toPath(), PosixFilePermissions.fromString("rwx------"));
     File exited = directory(root, OTHER_JVM);
     Files.write(new File(exited, ".lock-host").toPath(), new byte[0]);
     Files.write(new File(exited, "gravitino-id-hash-0").toPath(), new byte[] {1});
-    Files.setPosixFilePermissions(shared.toPath(), PosixFilePermissions.fromString("rwxrwx---"));
+    Files.setPosixFilePermissions(shared.toPath(), PosixFilePermissions.fromString(permissions));
     try {
       Assertions.assertEquals(0, KeytabNames.sweep(root, user(root), JVM, "host", new HashMap<>()));
       Assertions.assertTrue(exited.exists());
       // A sticky directory lets only the owner of an entry rename it.
       Assumptions.assumeTrue(
           FileSystems.getDefault().supportedFileAttributeViews().contains("unix"), "no unix view");
-      Files.setAttribute(shared.toPath(), "unix:mode", 01770);
+      Files.setAttribute(shared.toPath(), "unix:mode", Integer.decode(stickyOctal));
       Assertions.assertEquals(1, KeytabNames.sweep(root, user(root), JVM, "host", new HashMap<>()));
       Assertions.assertFalse(exited.exists());
     } finally {
       Files.setPosixFilePermissions(shared.toPath(), PosixFilePermissions.fromString("rwx------"));
     }
+  }
+
+  @Test
+  public void testIsTrustedChecksAncestorOwnerAndStickyBit(@TempDir File dir) throws Exception {
+    Assumptions.assumeTrue(
+        FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "POSIX only");
+    Assumptions.assumeTrue(
+        FileSystems.getDefault().supportedFileAttributeViews().contains("unix"), "no unix view");
+    UserPrincipal owner = user(dir);
+    Files.setPosixFilePermissions(dir.toPath(), PosixFilePermissions.fromString("rwx------"));
+    Assertions.assertTrue(KeytabNames.isTrusted(dir.toPath(), owner));
+    try {
+      Files.setPosixFilePermissions(dir.toPath(), PosixFilePermissions.fromString("rwxrwx---"));
+      Assertions.assertFalse(KeytabNames.isTrusted(dir.toPath(), owner));
+      Files.setPosixFilePermissions(dir.toPath(), PosixFilePermissions.fromString("rwx---rwx"));
+      Assertions.assertFalse(KeytabNames.isTrusted(dir.toPath(), owner));
+      Files.setAttribute(dir.toPath(), "unix:mode", 01770);
+      Assertions.assertTrue(KeytabNames.isTrusted(dir.toPath(), owner));
+      Files.setAttribute(dir.toPath(), "unix:mode", 01707);
+      Assertions.assertTrue(KeytabNames.isTrusted(dir.toPath(), owner));
+    } finally {
+      Files.setPosixFilePermissions(dir.toPath(), PosixFilePermissions.fromString("rwx------"));
+    }
+    UserPrincipal nobody = lookupNobody(dir);
+    if (nobody != null && !nobody.equals(owner)) {
+      if (KeytabNames.unixAttribute(dir.toPath(), "uid") != 0) {
+        Assertions.assertFalse(KeytabNames.isTrusted(dir.toPath(), nobody));
+      }
+      // Root-owned "/" is trusted even when checked for another user.
+      Path fsRoot = dir.toPath().toAbsolutePath().getRoot();
+      if (fsRoot != null && KeytabNames.unixAttribute(fsRoot, "uid") == 0) {
+        Assertions.assertTrue(KeytabNames.isTrusted(fsRoot, nobody));
+      }
+    }
+  }
+
+  @Test
+  public void testSweepResolvesSymlinkedAncestors(@TempDir File base) throws Exception {
+    Assumptions.assumeTrue(
+        FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "POSIX only");
+    assumeSecure(base);
+    File target = new File(base, "target");
+    Files.createDirectory(target.toPath());
+    File root = new File(target, "keytabs");
+    Files.createDirectory(root.toPath());
+    Files.setPosixFilePermissions(root.toPath(), PosixFilePermissions.fromString("rwx------"));
+    File exited = directory(root, OTHER_JVM);
+    Files.write(new File(exited, ".lock-host").toPath(), new byte[0]);
+    Files.write(new File(exited, "gravitino-id-hash-0").toPath(), new byte[] {1});
+    Path link = base.toPath().resolve("link");
+    Files.createSymbolicLink(link, target.toPath());
+    File linkedRoot = link.resolve("keytabs").toFile();
+    Files.setPosixFilePermissions(target.toPath(), PosixFilePermissions.fromString("rwxrwx---"));
+    try {
+      // The real ancestor target is group-writable, so sweeping through the link must not delete.
+      Assertions.assertEquals(
+          0, KeytabNames.sweep(linkedRoot, user(root), JVM, "host", new HashMap<>()));
+      Assertions.assertTrue(exited.exists());
+      // Once the real ancestor is 0700, sweeping through the link must succeed (even on Linux
+      // where the symlink itself has mode 0777).
+      Files.setPosixFilePermissions(target.toPath(), PosixFilePermissions.fromString("rwx------"));
+      Assertions.assertEquals(
+          1, KeytabNames.sweep(linkedRoot, user(root), JVM, "host", new HashMap<>()));
+      Assertions.assertFalse(exited.exists());
+    } finally {
+      Files.setPosixFilePermissions(target.toPath(), PosixFilePermissions.fromString("rwx------"));
+    }
+  }
+
+  @Test
+  public void testLockFileChecksOwner(@TempDir File root) throws Exception {
+    UserPrincipal nobody = lookupNobody(root);
+    Assumptions.assumeTrue(nobody != null && !nobody.equals(user(root)), "no distinct user nobody");
+    Path lock = root.toPath().resolve(".lock-host");
+    Files.write(lock, new byte[0]);
+    Assertions.assertTrue(KeytabNames.isLockFile(lock, user(root)));
+    Assertions.assertFalse(KeytabNames.isLockFile(lock, nobody));
+  }
+
+  @Test
+  public void testCurrentUserFollowsProcSelfAndFallsBackToUserName(@TempDir File dir)
+      throws Exception {
+    Path target = dir.toPath().resolve("self-target");
+    Files.createDirectory(target);
+    Path link = dir.toPath().resolve("self");
+    Files.createSymbolicLink(link, target);
+    // An unresolvable fallback ensures procSelf is used rather than falling through to user.name.
+    Assertions.assertEquals(Files.getOwner(target), KeytabNames.currentUser(link, "?"));
+    // When "/" has a different owner than a symlink created by this user, verify getOwner follows
+    // the symlink (as /proc/self is root-owned while /proc/<pid> is owned by the effective UID).
+    Path fsRoot = dir.toPath().toAbsolutePath().getRoot();
+    if (fsRoot != null && !Files.getOwner(fsRoot).equals(user(dir))) {
+      Path linkToRoot = dir.toPath().resolve("self-to-root");
+      Files.createSymbolicLink(linkToRoot, fsRoot);
+      Assertions.assertEquals(Files.getOwner(fsRoot), KeytabNames.currentUser(linkToRoot, "?"));
+    }
+    Assertions.assertEquals(user(dir), KeytabNames.currentUser());
+    UserPrincipal fallback =
+        KeytabNames.currentUser(dir.toPath().resolve("missing"), System.getProperty("user.name"));
+    Assertions.assertEquals(
+        FileSystems.getDefault()
+            .getUserPrincipalLookupService()
+            .lookupPrincipalByName(System.getProperty("user.name")),
+        fallback);
   }
 
   @Test
@@ -489,9 +601,23 @@ public class TestKeytabNames {
 
   @Test
   public void testLockFileIsNamedOnceLocked(@TempDir File root) throws Exception {
-    File dir = directory(root, OTHER_JVM);
+    File dir = new File(root, "gravitino-" + OTHER_JVM + "-" + id());
     try (FileChannel lock = KeytabNames.lock(dir, "host")) {
       Assertions.assertArrayEquals(new String[] {".lock-host"}, dir.list());
+      if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+        Assertions.assertEquals("rwx------", posix(dir));
+      }
+    }
+  }
+
+  private static UserPrincipal lookupNobody(File root) throws IOException {
+    try {
+      return root.toPath()
+          .getFileSystem()
+          .getUserPrincipalLookupService()
+          .lookupPrincipalByName("nobody");
+    } catch (UserPrincipalNotFoundException | UnsupportedOperationException e) {
+      return null;
     }
   }
 
@@ -575,10 +701,10 @@ public class TestKeytabNames {
         Files.setPosixFilePermissions(
             exited.toPath().getParent(), PosixFilePermissions.fromString("rwx------"));
       }
-      UserPrincipal user =
-          FileSystems.getDefault()
-              .getUserPrincipalLookupService()
-              .lookupPrincipalByName(System.getProperty("user.name"));
+      UserPrincipal user = KeytabNames.currentUser();
+      check(
+          user.equals(user(new File("keytabs"))),
+          "currentUser " + user + " does not match owner of keytabs");
       if (!KeytabNames.isSecure(new File("keytabs").toPath().toRealPath(), user)) {
         System.out.println("Another user could change a directory above, which is then not swept");
         System.exit(SKIPPED);
@@ -653,18 +779,32 @@ public class TestKeytabNames {
     }
   }
 
-  /** Checks that the first {@link KeytabNames#directory()} creates the root for its owner only. */
+  /**
+   * Checks that the first {@link KeytabNames#directory()} creates the root (when absent) and its
+   * per-JVM directory for their owner only.
+   */
   public static final class RootCheck {
     public static void main(String[] args) throws Exception {
       if (!FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
         System.out.println("POSIX only");
         System.exit(ClaimCheck.SKIPPED);
       }
+      boolean existingRoot = Boolean.parseBoolean(args[0]);
+      if (existingRoot) {
+        Path root = new File("keytabs").toPath();
+        Files.createDirectory(root);
+        Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("rwxr-xr-x"));
+      }
       File dir = KeytabNames.directory();
       // Before the caller writes into the directory.
-      String permissions = posix(dir.getParentFile());
-      if (!"rwx------".equals(permissions)) {
-        throw new AssertionError("keytabs is " + permissions);
+      String expectedRootPerms = existingRoot ? "rwxr-xr-x" : "rwx------";
+      String rootPerms = posix(dir.getParentFile());
+      if (!expectedRootPerms.equals(rootPerms)) {
+        throw new AssertionError("keytabs is " + rootPerms + ", expected " + expectedRootPerms);
+      }
+      String dirPerms = posix(dir);
+      if (!"rwx------".equals(dirPerms)) {
+        throw new AssertionError(dir + " is " + dirPerms);
       }
     }
   }
