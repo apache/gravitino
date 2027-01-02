@@ -42,12 +42,15 @@ import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.dto.ontology.OntologyDTO;
 import org.apache.gravitino.dto.requests.OntologyCreateRequest;
+import org.apache.gravitino.dto.requests.OntologyPreviewRequest;
 import org.apache.gravitino.dto.requests.OntologyUpdatesRequest;
 import org.apache.gravitino.dto.responses.DropResponse;
 import org.apache.gravitino.dto.responses.EntityListResponse;
 import org.apache.gravitino.dto.responses.NameListResponse;
+import org.apache.gravitino.dto.responses.OntologyPreviewResponse;
 import org.apache.gravitino.dto.responses.OntologyResponse;
 import org.apache.gravitino.ontology.OntologyDispatcher;
+import org.apache.gravitino.ontology.OntologyPreview;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
 import org.apache.gravitino.server.authorization.annotations.AuthorizationMetadata;
@@ -185,6 +188,40 @@ public class OntologyOperations {
         () -> {
           return Utils.ok(
               new OntologyResponse(OntologyDTO.from(dispatcher.loadOntology(metalake, ontology))));
+        });
+  }
+
+  /**
+   * Previews a replacement without modifying the ontology.
+   *
+   * @param metalake The containing metalake.
+   * @param ontology The ontology name.
+   * @param body The proposed definition.
+   * @return The compatibility result with caller-specific conflict details.
+   */
+  @POST
+  @Path("{ontology}/preview")
+  @AuthorizationExpression(
+      expression = AuthorizationExpressionConstants.MODIFY_ONTOLOGY_AUTHORIZATION_EXPRESSION,
+      accessMetadataType = MetadataObject.Type.ONTOLOGY)
+  public Response preview(
+      @PathParam("metalake") @AuthorizationMetadata(type = Entity.EntityType.METALAKE)
+          String metalake,
+      @PathParam("ontology") @AuthorizationMetadata(type = Entity.EntityType.ONTOLOGY)
+          String ontology,
+      OntologyPreviewRequest body) {
+    return OntologyRestSupport.run(
+        request,
+        () -> {
+          OntologyRestSupport.validate(body);
+          OntologyPreview result =
+              dispatcher.previewReplacement(
+                  metalake, ontology, body.definition(), OntologyRestSupport::canLoadMapping);
+          return Response.ok(
+                  new OntologyPreviewResponse(result.conflicts(), result.hiddenConflictCount()),
+                  VND_GRAVITINO_V1_JSON)
+              .header(HttpHeaders.CACHE_CONTROL, "no-store")
+              .build();
         });
   }
 

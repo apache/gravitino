@@ -35,6 +35,7 @@ public class TestCompatibilityUtils {
   @Test
   public void testToAuditLogOperation() {
     Object[][] testCases = {
+      {OperationType.PREVIEW_ONTOLOGY_REPLACEMENT, Operation.PREVIEW_ONTOLOGY_REPLACEMENT},
       {OperationType.CREATE_METALAKE, Operation.CREATE_METALAKE},
       {OperationType.ALTER_METALAKE, Operation.ALTER_METALAKE},
       {OperationType.DROP_METALAKE, Operation.DROP_METALAKE},

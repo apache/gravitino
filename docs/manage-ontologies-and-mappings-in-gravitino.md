@@ -202,6 +202,27 @@ matches = client.list_ontology_mappings("Sales")
 The SDKs return identifiers relative to the selected metalake. In both clients, `matches` contains
 `sales.mart.sales_model.customer_mapping`.
 
+## Preview an Ontology Replacement
+
+Use the REST API to check a complete native definition before saving it. You need permission
+to alter the ontology. For example, replacing `CustomerId` with `AccountId` would break the
+mapping imported above.
+
+```shell
+curl --fail-with-body -sS "$lake/ontologies/Sales/preview" \
+  -H 'Content-Type: application/json' \
+  -d '{"definition":{"ontology":[{"concept":"AccountId","type":"ValueType","extends":["Integer"]}]}}'
+```
+
+A completed preview returns HTTP 200. Check `compatible` before proceeding. In this example
+it is `false`. If you can read the mapping, `conflicts` contains its full identifier and the
+validation reason. Otherwise, only `hiddenConflictCount` increases. A model that has never
+been published requires modify access to see its mappings.
+
+The preview leaves `Sales` unchanged. Saving checks the live mappings again and can return
+HTTP 409 even after a compatible preview. If the server does not support preview, do not
+retry the request as a write.
+
 ## Export the Ossie Documents
 
 Save the ontology and mapping as JSON so another application can read them.

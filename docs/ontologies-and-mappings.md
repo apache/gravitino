@@ -58,7 +58,7 @@ object type when assigning ownership, attaching tags, or looking up policies.
 | --- | --- |
 | Create or import an ontology | Own the metalake or have `CREATE_ONTOLOGY` on it |
 | Load or export an ontology | Own the metalake or ontology, or have `USE_ONTOLOGY` or `MODIFY_ONTOLOGY` on the ontology |
-| Alter an ontology | Own the metalake or ontology, or have `MODIFY_ONTOLOGY` on the ontology |
+| Alter an ontology or preview a replacement | Own the metalake or ontology, or have `MODIFY_ONTOLOGY` on the ontology |
 | Drop an ontology | Own the metalake or ontology |
 | Load or export a mapping | Be able to load its parent model |
 | Create, import, or replace a mapping definition | Be able to modify its parent model and load the referenced ontology |
@@ -69,6 +69,10 @@ mappings visible to the caller. For a model that has never been published, only 
 modify access to the model can see its mappings.
 
 ## Changes to a Referenced Ontology
+
+To [preview a replacement](./manage-ontologies-and-mappings-in-gravitino.md#preview-an-ontology-replacement),
+submit its complete definition to the preview endpoint. The result accounts for all live mappings,
+including ones the caller cannot see. A preview does not reserve a version or change any metadata.
 
 Replacing a definition that would invalidate a live mapping returns HTTP 409. The error names the
 affected mappings the caller can load and gives a count for the others. Update the affected mappings

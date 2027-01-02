@@ -45,8 +45,10 @@ import org.apache.gravitino.client.GravitinoAdminClient;
 import org.apache.gravitino.client.GravitinoClient;
 import org.apache.gravitino.client.GravitinoMetalake;
 import org.apache.gravitino.client.RESTClient;
+import org.apache.gravitino.dto.requests.OntologyPreviewRequest;
 import org.apache.gravitino.dto.responses.EntityListResponse;
 import org.apache.gravitino.dto.responses.NameListResponse;
+import org.apache.gravitino.dto.responses.OntologyPreviewResponse;
 import org.apache.gravitino.exceptions.CatalogNotInUseException;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.MetalakeNotInUseException;
@@ -232,8 +234,47 @@ public class OntologyAuthorizationIT extends BaseRestApiAuthorizationIT {
     assertArrayEquals(new String[] {"ontology_label"}, flights.supportsTags().listTags());
     assertArrayEquals(new String[0], flights.supportsPolicies().listPolicies());
 
+    String previewPath = metalakePath + "/ontologies/" + ONTOLOGY + "/preview";
+    OntologyPreviewRequest replacement =
+        new OntologyPreviewRequest(definition("Unrelated").fields());
+    assertThrows(ForbiddenException.class, () -> preview(writerRest, previewPath, replacement));
     admin.grantPrivilegesToRole(
         ROLE, ontology(ONTOLOGY), List.of(Privileges.ModifyOntology.allow()));
+    try (GravitinoAdminClient unheld =
+        GravitinoAdminClient.builder(serverUri)
+            .withSimpleAuth(NORMAL_USER)
+            .withHeaders(
+                Map.of(AuthConstants.X_GRAVITINO_ACTIVE_ROLES_HEADER, "unheld_ontology_role"))
+            .build()) {
+      RESTClient unheldRest = restClient(unheld);
+      ForbiddenException failure =
+          assertThrows(
+              ForbiddenException.class, () -> preview(unheldRest, previewPath, replacement));
+      assertTrue(failure.getMessage().contains("cannot assume active role"));
+    }
+    OntologyPreviewResponse impact = preview(writerRest, previewPath, replacement);
+    assertFalse(impact.compatible());
+    assertEquals(1, impact.hiddenConflictCount());
+    assertEquals(1, impact.conflicts().size());
+    assertEquals(fullIdentifiers[0], impact.conflicts().get(0).mapping());
+    assertFalse(new ObjectMapper().writeValueAsString(impact).contains("hidden_flights"));
+    assertEquals(2, preview(restClient(client), previewPath, replacement).conflicts().size());
+    // The default publication policy publishes a model on creation.
+    MetadataObject hiddenModel =
+        MetadataObjects.of(
+            List.of(CATALOG, SCHEMA, HIDDEN_MODEL), MetadataObject.Type.SEMANTIC_MODEL);
+    admin.grantPrivilegesToRole(ROLE, hiddenModel, List.of(Privileges.UseSemanticModel.allow()));
+    OntologyPreviewResponse granted = preview(writerRest, previewPath, replacement);
+    assertEquals(0, granted.hiddenConflictCount());
+    assertEquals(2, granted.conflicts().size());
+    admin.revokePrivilegesFromRole(ROLE, hiddenModel, Set.of(Privileges.UseSemanticModel.allow()));
+    assertEquals(1, preview(writerRest, previewPath, replacement).hiddenConflictCount());
+    assertEquals(flights.definition(), writer.loadOntology(ONTOLOGY).definition());
+    admin.revokePrivilegesFromRole(
+        ROLE, ontology(ONTOLOGY), Set.of(Privileges.ModifyOntology.allow()));
+    assertThrows(ForbiddenException.class, () -> preview(writerRest, previewPath, replacement));
+    admin.grantPrivilegesToRole(
+        ROLE, ontology(ONTOLOGY), Set.of(Privileges.ModifyOntology.allow()));
     OntologyInUseException conflict =
         assertThrows(
             OntologyInUseException.class,
@@ -347,6 +388,19 @@ public class OntologyAuthorizationIT extends BaseRestApiAuthorizationIT {
       assertTrue(scoped.dropOntology(name));
       assertTrue(scoped.dropOntology("ImportedClientTerms"));
     }
+  }
+
+  private static OntologyPreviewResponse preview(
+      RESTClient rest, String path, OntologyPreviewRequest request) {
+    OntologyPreviewResponse result =
+        rest.post(
+            path,
+            request,
+            OntologyPreviewResponse.class,
+            Map.of(),
+            ErrorHandlers.ontologyErrorHandler());
+    result.validate();
+    return result;
   }
 
   private static MetadataObject ontology(String name) {

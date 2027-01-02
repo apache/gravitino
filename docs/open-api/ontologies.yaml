@@ -338,6 +338,97 @@ paths:
                 $ref: ./openapi.yaml#/components/schemas/ErrorModel
         5XX:
           $ref: ./openapi.yaml#/components/responses/ServerErrorResponse
+  /metalakes/{metalake}/ontologies/{ontology}/preview:
+    parameters:
+      - $ref: ./openapi.yaml#/components/parameters/metalake
+      - name: ontology
+        in: path
+        description: The ontology name.
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+    post:
+      tags:
+        - ontology
+      summary: Preview an ontology replacement against live mappings
+      operationId: previewOntologyReplacement
+      description: >-
+        Requires the same authority as altering the ontology. Validates a complete native
+        definition without saving it. Incompatible mappings are a successful preview result.
+        Only readable mappings have details. A later save checks all live mappings again.
+      requestBody:
+        required: true
+        content:
+          application/vnd.gravitino.v1+json:
+            schema:
+              $ref: '#/components/schemas/OntologyPreviewRequest'
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OntologyPreviewRequest'
+      responses:
+        '200':
+          description: An advisory compatibility result for this replacement.
+          headers:
+            Cache-Control:
+              description: The response contains caller-specific mapping details.
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: '#/components/schemas/OntologyPreviewResponse'
+              examples:
+                compatible:
+                  value:
+                    code: 0
+                    compatible: true
+                    conflicts: []
+                    hiddenConflictCount: 0
+                mixedVisibility:
+                  value:
+                    code: 0
+                    compatible: false
+                    conflicts:
+                      - mapping:
+                          namespace: [lake, sales, mart, revenue]
+                          name: revenue_mapping
+                        reason: "$.conceptMappings[0].linkMappings[0].children[0].relationship: relationship 'price' is not declared or inherited by 'Order'"
+                    hiddenConflictCount: 1
+                hiddenOnly:
+                  value:
+                    code: 0
+                    compatible: false
+                    conflicts: []
+                    hiddenConflictCount: 1
+        '400':
+          description: The request, document, or structured reference is invalid.
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: ./openapi.yaml#/components/schemas/ErrorModel
+        '403':
+          description: The caller lacks authority.
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: ./openapi.yaml#/components/schemas/ErrorModel
+        '404':
+          description: The object or its parent does not exist.
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: ./openapi.yaml#/components/schemas/ErrorModel
+        '409':
+          description: Concurrent activity prevented a consistent read. Retry the preview.
+          content:
+            application/vnd.gravitino.v1+json:
+              schema:
+                $ref: ./openapi.yaml#/components/schemas/ErrorModel
+        5XX:
+          $ref: ./openapi.yaml#/components/responses/ServerErrorResponse
   /metalakes/{metalake}/ontologies/{ontology}/mappings:
     parameters:
       - $ref: ./openapi.yaml#/components/parameters/metalake
@@ -1005,6 +1096,57 @@ components:
       required:
         - code
         - ontology
+    OntologyPreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [definition]
+      properties:
+        definition:
+          $ref: '#/components/schemas/OntologyDefinition'
+    OntologyPreviewResponse:
+      type: object
+      required: [code, compatible, conflicts, hiddenConflictCount]
+      properties:
+        code:
+          type: integer
+          enum: [0]
+        compatible:
+          type: boolean
+          description: True exactly when conflicts is empty and hiddenConflictCount is zero.
+        conflicts:
+          type: array
+          description: One entry per incompatible mapping the caller can read.
+          items:
+            $ref: '#/components/schemas/OntologyPreviewConflict'
+        hiddenConflictCount:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 2147483647
+          description: Count of incompatible mappings whose details the caller cannot read.
+    OntologyPreviewConflict:
+      type: object
+      required: [mapping, reason]
+      properties:
+        mapping:
+          allOf:
+            - $ref: ./openapi.yaml#/components/schemas/NameIdentifier
+            - type: object
+              properties:
+                namespace:
+                  type: array
+                  minItems: 4
+                  maxItems: 4
+                  items:
+                    type: string
+                    minLength: 1
+                name:
+                  type: string
+                  minLength: 1
+        reason:
+          type: string
+          minLength: 1
+          description: Human-readable validation detail. Clients should use the structured identifier for navigation.
     OntologyUpdatesRequest:
       type: object
       properties:

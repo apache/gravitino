@@ -33,6 +33,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.gravitino.Entity;
@@ -50,6 +51,7 @@ import org.apache.gravitino.exceptions.MetalakeNotInUseException;
 import org.apache.gravitino.exceptions.OntologyMappingAlreadyExistsException;
 import org.apache.gravitino.listener.EventBus;
 import org.apache.gravitino.listener.api.event.BaseEvent;
+import org.apache.gravitino.listener.api.event.OperationType;
 import org.apache.gravitino.listener.api.event.ontology.OntologyEvents;
 import org.apache.gravitino.meta.BaseMetalake;
 import org.apache.gravitino.meta.OntologyEntity;
@@ -91,6 +93,46 @@ class TestOntologyDispatcher {
     try (MockedStatic<OntologyMetaService> stores = mockStatic(OntologyMetaService.class)) {
       stores.when(OntologyMetaService::getInstance).thenReturn(storage);
       dispatcher = new OntologyDispatcher(env);
+    }
+  }
+
+  @Test
+  void testPreviewKeepsItsConflictSnapshot() {
+    NameIdentifier mapping = NameIdentifier.of("lake", "sales", "public", "model", "customers");
+    Map<NameIdentifier, String> conflicts = new HashMap<>();
+    conflicts.put(mapping, "unknown concept");
+    OntologyPreview preview = new OntologyPreview(conflicts, 0);
+    conflicts.clear();
+    assertEquals(Map.of(mapping, "unknown concept"), preview.conflicts());
+    assertThrows(UnsupportedOperationException.class, () -> preview.conflicts().clear());
+    assertThrows(IllegalArgumentException.class, () -> new OntologyPreview(Map.of(), -1));
+  }
+
+  @Test
+  void testPreviewEvents() {
+    OntologyDefinition candidate =
+        OntologyDefinition.of(
+            Map.of("ontology", List.of(Map.of("concept", "Order", "type", "EntityType"))));
+    OntologyPreview hidden = new OntologyPreview(Map.of(), 1);
+    when(storage.previewReplacement(eq("lake"), eq("Sales"), eq(candidate), any()))
+        .thenReturn(hidden)
+        .thenThrow(new IllegalArgumentException("Invalid definition"));
+    assertEquals(
+        hidden, dispatcher.previewReplacement("lake", "Sales", candidate, (m, published) -> false));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> dispatcher.previewReplacement("lake", "Sales", candidate, (m, published) -> false));
+
+    ArgumentCaptor<BaseEvent> events = ArgumentCaptor.forClass(BaseEvent.class);
+    verify(eventBus, times(4)).dispatchEvent(events.capture());
+    List<BaseEvent> recorded = events.getAllValues();
+    assertInstanceOf(OntologyEvents.Before.class, recorded.get(0));
+    assertInstanceOf(OntologyEvents.Success.class, recorded.get(1));
+    assertInstanceOf(OntologyEvents.Before.class, recorded.get(2));
+    assertInstanceOf(OntologyEvents.Failure.class, recorded.get(3));
+    for (BaseEvent event : recorded) {
+      assertEquals(OperationType.PREVIEW_ONTOLOGY_REPLACEMENT, event.operationType());
+      assertEquals(NameIdentifierUtil.ofOntology("lake", "Sales"), event.identifier());
     }
   }
 

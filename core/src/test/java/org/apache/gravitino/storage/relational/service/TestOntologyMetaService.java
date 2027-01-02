@@ -44,11 +44,13 @@ import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.IllegalOntologyException;
 import org.apache.gravitino.exceptions.IllegalOntologyMappingException;
 import org.apache.gravitino.exceptions.NoSuchEntityException;
+import org.apache.gravitino.exceptions.NoSuchOntologyException;
 import org.apache.gravitino.exceptions.NoSuchOntologyMappingException;
 import org.apache.gravitino.exceptions.NoSuchSemanticModelException;
 import org.apache.gravitino.exceptions.OntologyAlreadyExistsException;
 import org.apache.gravitino.exceptions.OntologyInUseException;
 import org.apache.gravitino.exceptions.OntologyMappingAlreadyExistsException;
+import org.apache.gravitino.exceptions.OptimisticLockException;
 import org.apache.gravitino.json.JsonUtils;
 import org.apache.gravitino.meta.OntologyEntity;
 import org.apache.gravitino.meta.SemanticModelEntity;
@@ -65,6 +67,8 @@ import org.apache.gravitino.semantic.SemanticModel;
 import org.apache.gravitino.semantic.SemanticModelDefinition;
 import org.apache.gravitino.storage.RandomIdGenerator;
 import org.apache.gravitino.storage.relational.TestJDBCBackend;
+import org.apache.gravitino.storage.relational.mapper.EntityChangeLogMapper;
+import org.apache.gravitino.storage.relational.mapper.OntologyMapper;
 import org.apache.gravitino.storage.relational.session.SqlSessionFactoryHelper;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.utils.HierarchicalSchemaUtil;
@@ -73,6 +77,7 @@ import org.apache.ibatis.session.SqlSession;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.TestTemplate;
 import org.junit.jupiter.api.function.Executable;
+import org.mockito.Mockito;
 
 /** Exercises the versioned ontology store on Gravitino's relational backends. */
 public class TestOntologyMetaService extends TestJDBCBackend {
@@ -262,6 +267,10 @@ public class TestOntologyMetaService extends TestJDBCBackend {
         List.of(ontology.formatted("id, email", "Integer"), ontology.formatted("id", "Account"))) {
       OntologyDefinition replacement =
           OssieOntologyDocuments.importOntology(OssieDocument.yaml(incompatible)).definition();
+      var preview =
+          STORE.previewReplacement(METALAKE, ONTOLOGY, replacement, (m, published) -> true);
+      assertFalse(preview.compatible());
+      assertEquals(1, preview.conflicts().size());
       OntologyInUseException conflict =
           assertThrows(
               OntologyInUseException.class,
@@ -271,6 +280,8 @@ public class TestOntologyMetaService extends TestJDBCBackend {
                       ONTOLOGY,
                       (mapping, published) -> true,
                       OntologyChange.replaceDefinition(replacement)));
+      assertTrue(
+          conflict.getMessage().contains(" at " + preview.conflicts().values().iterator().next()));
       assertTrue(
           conflict.getMessage().contains("$.conceptMappings[0].objectMappings[0].expression"));
       assertEquals(
@@ -339,6 +350,10 @@ public class TestOntologyMetaService extends TestJDBCBackend {
       assertEquals(1, update.executeUpdate());
       session.commit(true);
     }
+
+    // Alter skips validation for an unchanged definition, even for legacy data.
+    assertTrue(
+        STORE.previewReplacement(METALAKE, ONTOLOGY, legacy, (m, published) -> true).compatible());
 
     String repairedDocument =
         """
@@ -422,6 +437,8 @@ public class TestOntologyMetaService extends TestJDBCBackend {
         original,
         Map.of(),
         ignored -> {});
+    assertFalse(
+        STORE.previewReplacement(METALAKE, ONTOLOGY, after, (m, published) -> true).compatible());
     OntologyChange change = OntologyChange.replaceDefinition(after);
     assertThrows(
         OntologyInUseException.class,
@@ -437,6 +454,8 @@ public class TestOntologyMetaService extends TestJDBCBackend {
             .definition();
     STORE.alterMapping(
         MODEL, MAPPING, ignored -> {}, OntologyMappingChange.replaceDefinition(inferred));
+    assertTrue(
+        STORE.previewReplacement(METALAKE, ONTOLOGY, after, (m, published) -> true).compatible());
     STORE.alterOntology(METALAKE, ONTOLOGY, (m, published) -> true, change);
     assertEquals(
         after, STORE.getEntity(NameIdentifierUtil.ofOntology(METALAKE, ONTOLOGY)).definition());
@@ -473,6 +492,14 @@ public class TestOntologyMetaService extends TestJDBCBackend {
     assertEquals(
         List.of(expected),
         STORE.listOntologyMappings(METALAKE, ONTOLOGY, (ignoredMapping, published) -> true));
+    var preview =
+        STORE.previewReplacement(
+            METALAKE,
+            ONTOLOGY,
+            definition("Other"),
+            (mapping, published) -> expected.equals(mapping));
+    assertEquals(List.of(expected), List.copyOf(preview.conflicts().keySet()));
+    assertEquals(0, preview.hiddenConflictCount());
     OntologyInUseException conflict =
         assertThrows(
             OntologyInUseException.class,
@@ -553,6 +580,14 @@ public class TestOntologyMetaService extends TestJDBCBackend {
         STORE.listOntologyMappings(METALAKE, ONTOLOGY, (ignoredMapping, published) -> true));
     assertEquals(
         MAPPING_DEFINITION, STORE.loadMapping(moved, MAPPING, ignored -> true).definition());
+
+    var preview =
+        STORE.previewReplacement(
+            METALAKE,
+            ONTOLOGY,
+            definition("Other"),
+            (mapping, published) -> mapping.equals(movedMapping));
+    assertEquals(List.of(movedMapping), List.copyOf(preview.conflicts().keySet()));
 
     // Cascading the old schema leaves the moved mapping in place.
     assertTrue(
@@ -770,14 +805,32 @@ public class TestOntologyMetaService extends TestJDBCBackend {
     assertEquals(hidden, assertThrows(OntologyInUseException.class, replace).getMessage());
 
     SemanticModelMetaService models = SemanticModelMetaService.getInstance();
-    models.publishRevision(model, 1, "publisher");
+    var duringPublication =
+        STORE.previewReplacement(
+            METALAKE,
+            ONTOLOGY,
+            definition("Other"),
+            (m, published) -> {
+              assertFalse(published);
+              models.publishRevision(model, 1, "publisher");
+              return true;
+            });
+    assertTrue(duringPublication.conflicts().isEmpty());
+    assertEquals(1, duringPublication.hiddenConflictCount());
     SemanticModelEntity nextDraft = models.updateSemanticModel(model, ignored -> draft);
     assertEquals(2, nextDraft.revision());
     assertEquals(SemanticModel.Status.DRAFT, nextDraft.status());
+    assertTrue(
+        STORE
+            .previewReplacement(METALAKE, ONTOLOGY, definition("Other"), useOnly)
+            .conflicts()
+            .containsKey(identifier));
     assertEquals(List.of(identifier), STORE.listOntologyMappings(METALAKE, ONTOLOGY, useOnly));
     assertEquals(List.of(MAPPING), STORE.listModelMappings(model, cannotModify));
     assertEquals(MAPPING, STORE.loadMapping(model, MAPPING, cannotModify).name());
-    assertTrue(assertThrows(OntologyInUseException.class, drop).getMessage().contains(MAPPING));
+    assertEquals(
+        "Ontology Sales is used by " + NameIdentifier.of(CATALOG, SCHEMA, model.name(), MAPPING),
+        assertThrows(OntologyInUseException.class, drop).getMessage());
     assertTrue(
         assertThrows(OntologyInUseException.class, replace)
             .getMessage()
@@ -965,6 +1018,303 @@ public class TestOntologyMetaService extends TestJDBCBackend {
     assertEquals(0, STORE.retireVersions(true, 1, 100));
   }
 
+  /** Only mappings of the removed concept conflict, even if two mappings have the same name. */
+  @TestTemplate
+  public void testPreviewOnlyAffectedMappings() throws IOException {
+    var customer = definition("Customer");
+    createOntology(
+        OntologyDefinition.of(Map.of("ontology", List.of(entity("Customer"), entity("Account")))));
+    createMapping();
+    NameIdentifier other = NameIdentifier.of(MODEL.namespace(), "accounts");
+    insertModel(other, SemanticModel.Status.PUBLISHED);
+    STORE.createMapping(
+        RandomIdGenerator.INSTANCE,
+        other,
+        MAPPING,
+        null,
+        ONTOLOGY,
+        mappingDefinition("Account", "customer.id"),
+        Map.of(),
+        ignored -> {});
+
+    var result =
+        STORE.previewReplacement(
+            METALAKE,
+            ONTOLOGY,
+            customer,
+            (m, published) -> {
+              assertEquals(other.name(), m.namespace().level(3));
+              return true;
+            });
+    assertFalse(result.compatible());
+    assertEquals(0, result.hiddenConflictCount());
+    assertEquals(
+        List.of(NameIdentifier.of(METALAKE, CATALOG, SCHEMA, other.name(), MAPPING)),
+        List.copyOf(result.conflicts().keySet()));
+    assertTrue(STORE.dropMapping(other, MAPPING));
+    assertTrue(
+        STORE
+            .previewReplacement(METALAKE, ONTOLOGY, customer, (m, published) -> false)
+            .compatible());
+  }
+
+  /** A preview reads committed rows without waiting for the writer's identity lock. */
+  @TestTemplate
+  public void testPreviewWhileWriterHoldsLock() throws Exception {
+    OntologyEntity ontology = createOntology();
+    createMapping();
+    ExecutorService reader = Executors.newSingleThreadExecutor();
+    try (SqlSession writer =
+        SqlSessionFactoryHelper.getInstance().getSqlSessionFactory().openSession()) {
+      assertEquals(
+          ontology.id(), writer.getMapper(OntologyMapper.class).lockOntologyById(ontology.id()));
+      var preview =
+          reader.submit(
+              () ->
+                  STORE.previewReplacement(
+                      METALAKE, ONTOLOGY, definition("Other"), (m, published) -> true));
+      assertEquals(1, preview.get(10, TimeUnit.SECONDS).conflicts().size());
+      if ("h2".equals(backendType)) {
+        // Only H2 has a short lock wait timeout in these fixtures. PUT must still take the lock.
+        assertThrows(
+            OptimisticLockException.class,
+            () ->
+                STORE.alterOntology(
+                    METALAKE,
+                    ONTOLOGY,
+                    (m, published) -> true,
+                    OntologyChange.replaceDefinition(definition("Other"))));
+      }
+    } finally {
+      reader.shutdownNow();
+      assertTrue(reader.awaitTermination(10, TimeUnit.SECONDS));
+    }
+  }
+
+  /** The definition and mapping queries must see the same committed state. */
+  @TestTemplate
+  public void testPreviewReadsOneSnapshot() throws Exception {
+    createOntology();
+    OntologyDefinition candidate = definition("Other");
+    ExecutorService writer = Executors.newSingleThreadExecutor();
+    // Apply the replacement after reading the ontology. Commit a mapping before the second query.
+    try (var changes = Mockito.mockStatic(OntologyChange.class)) {
+      changes
+          .when(() -> OntologyChange.replaceDefinition(candidate))
+          .thenAnswer(
+              invocation -> {
+                writer.submit(() -> createMapping()).get(10, TimeUnit.SECONDS);
+                return invocation.callRealMethod();
+              });
+      assertTrue(
+          STORE
+              .previewReplacement(METALAKE, ONTOLOGY, candidate, (m, published) -> true)
+              .compatible());
+    } finally {
+      writer.shutdownNow();
+      assertTrue(writer.awaitTermination(10, TimeUnit.SECONDS));
+    }
+    var retry = STORE.previewReplacement(METALAKE, ONTOLOGY, candidate, (m, published) -> true);
+    assertFalse(retry.compatible());
+    assertEquals(1, retry.conflicts().size());
+  }
+
+  /** A renamed mapping must not be disclosed under either name until a new access check. */
+  @TestTemplate
+  public void testPreviewRenameAndRetry() {
+    createOntology();
+    createMapping();
+    OntologyDefinition candidate = definition("Other");
+    var stale =
+        STORE.previewReplacement(
+            METALAKE,
+            ONTOLOGY,
+            candidate,
+            (mapping, published) -> {
+              STORE.alterMapping(
+                  MODEL, MAPPING, ignored -> {}, OntologyMappingChange.rename("renamed"));
+              return true;
+            });
+    assertFalse(stale.compatible());
+    assertTrue(stale.conflicts().isEmpty());
+    assertEquals(1, stale.hiddenConflictCount());
+    var retry =
+        STORE.previewReplacement(
+            METALAKE,
+            ONTOLOGY,
+            candidate,
+            (mapping, published) -> mapping.name().equals("renamed"));
+    assertEquals(0, retry.hiddenConflictCount());
+    assertEquals(
+        List.of(NameIdentifier.of(METALAKE, CATALOG, SCHEMA, MODEL.name(), "renamed")),
+        List.copyOf(retry.conflicts().keySet()));
+  }
+
+  /** A name reused during authorization must not disclose details from the previous mapping. */
+  @TestTemplate
+  public void testPreviewMappingRecreatedDuringAuthorization() {
+    createOntology();
+    createMapping();
+    var result =
+        STORE.previewReplacement(
+            METALAKE,
+            ONTOLOGY,
+            definition("Other"),
+            (mapping, published) -> {
+              assertTrue(STORE.dropMapping(MODEL, MAPPING));
+              createMapping();
+              return true;
+            });
+    assertFalse(result.compatible());
+    assertEquals(1, result.hiddenConflictCount());
+    assertTrue(result.conflicts().isEmpty());
+  }
+
+  /** Checks validation even when there are no mappings and a new definition is invalid. */
+  @TestTemplate
+  public void testPreviewInvalidDefinitionAndMissingTarget() {
+    assertThrows(
+        NoSuchOntologyException.class,
+        () ->
+            STORE.previewReplacement(
+                METALAKE, ONTOLOGY, definition("Customer"), (m, published) -> true));
+    createOntology();
+    OntologyDefinition empty = OntologyDefinition.of(Map.of("ontology", List.of()));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> STORE.previewReplacement(METALAKE, ONTOLOGY, empty, (m, published) -> true));
+    OntologyDefinition candidate =
+        OntologyDefinition.of(
+            Map.of(
+                "ontology",
+                List.of(
+                    Map.of(
+                        "concept",
+                        "NewType",
+                        "type",
+                        "EntityType",
+                        "extends",
+                        List.of("MissingBase")))));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> STORE.previewReplacement(METALAKE, ONTOLOGY, candidate, (m, published) -> true));
+    assertEquals(
+        definition("Customer"),
+        STORE.getEntity(NameIdentifierUtil.ofOntology(METALAKE, ONTOLOGY)).definition());
+    assertEquals(0, STORE.retireVersions(false, 1, 100));
+  }
+
+  /** Tests that an advisory preview cannot authorize a subsequent incompatible save. */
+  @TestTemplate
+  public void testPreviewBeforeMappingCreation() {
+    createOntology();
+    OntologyDefinition candidate = definition("Other");
+    assertTrue(
+        STORE
+            .previewReplacement(METALAKE, ONTOLOGY, candidate, (m, published) -> true)
+            .compatible());
+    assertEquals(
+        definition("Customer"),
+        STORE.getEntity(NameIdentifierUtil.ofOntology(METALAKE, ONTOLOGY)).definition());
+    createMapping();
+    assertThrows(
+        OntologyInUseException.class,
+        () ->
+            STORE.alterOntology(
+                METALAKE,
+                ONTOLOGY,
+                (m, published) -> true,
+                OntologyChange.replaceDefinition(candidate)));
+    assertEquals(
+        definition("Customer"),
+        STORE.getEntity(NameIdentifierUtil.ofOntology(METALAKE, ONTOLOGY)).definition());
+    assertEquals(
+        MAPPING_DEFINITION, STORE.loadMapping(MODEL, MAPPING, ignored -> true).definition());
+    assertEquals(0, STORE.retireVersions(false, 1, 100));
+  }
+
+  /** Checks mixed visibility, including a model without a published revision. */
+  @TestTemplate
+  public void testPreviewVisibility() throws IOException {
+    createOntology();
+    createMapping();
+    NameIdentifier draft = NameIdentifier.of(MODEL.namespace(), "private_draft");
+    insertModel(draft, SemanticModel.Status.DRAFT);
+    STORE.createMapping(
+        RandomIdGenerator.INSTANCE,
+        draft,
+        "private_map",
+        null,
+        ONTOLOGY,
+        MAPPING_DEFINITION,
+        Map.of(),
+        ignored -> {});
+    OntologyDefinition candidate = definition("Other");
+    BiPredicate<NameIdentifier, Boolean> visible =
+        (m, published) -> {
+          assertFalse(SessionUtils.isInTransaction());
+          return published;
+        };
+    var id = NameIdentifierUtil.ofOntology(METALAKE, ONTOLOGY);
+    OntologyEntity original = STORE.getEntity(id);
+    Long changeId =
+        SessionUtils.getWithoutCommit(
+            EntityChangeLogMapper.class, EntityChangeLogMapper::selectMaxChangeId);
+    var result = STORE.previewReplacement(METALAKE, ONTOLOGY, candidate, visible);
+    assertFalse(result.compatible());
+    assertEquals(1, result.hiddenConflictCount());
+    assertEquals(1, result.conflicts().size());
+    assertTrue(
+        result
+            .conflicts()
+            .containsKey(NameIdentifier.of(METALAKE, CATALOG, SCHEMA, MODEL.name(), MAPPING)));
+    assertEquals(
+        "$.conceptMappings[0].concept: unknown concept 'Customer'",
+        result.conflicts().values().iterator().next());
+    assertFalse(result.toString().contains("private_"));
+    var denied = STORE.previewReplacement(METALAKE, ONTOLOGY, candidate, (m, published) -> false);
+    assertFalse(denied.compatible());
+    assertTrue(denied.conflicts().isEmpty());
+    assertEquals(2, denied.hiddenConflictCount());
+    assertEquals(
+        2,
+        STORE
+            .previewReplacement(METALAKE, ONTOLOGY, candidate, (m, published) -> true)
+            .conflicts()
+            .size());
+    var same = STORE.previewReplacement(METALAKE, ONTOLOGY, definition("Customer"), visible);
+    assertTrue(same.compatible());
+    assertThrows(
+        ForbiddenException.class,
+        () ->
+            STORE.previewReplacement(
+                METALAKE,
+                ONTOLOGY,
+                candidate,
+                (m, published) -> {
+                  throw new ForbiddenException("Access check failed");
+                }));
+    assertEquals(
+        changeId,
+        SessionUtils.getWithoutCommit(
+            EntityChangeLogMapper.class, EntityChangeLogMapper::selectMaxChangeId));
+    OntologyEntity current = STORE.getEntity(id);
+    assertEquals(original.auditInfo(), current.auditInfo());
+    assertEquals(original.properties(), current.properties());
+    assertEquals(original.definition(), current.definition());
+    String conflict =
+        assertThrows(
+                OntologyInUseException.class,
+                () ->
+                    STORE.alterOntology(
+                        METALAKE, ONTOLOGY, visible, OntologyChange.replaceDefinition(candidate)))
+            .getMessage();
+    assertTrue(conflict.contains(result.conflicts().values().iterator().next()));
+    assertFalse(conflict.contains("private_"));
+    assertEquals(0, STORE.retireVersions(false, 1, 100));
+    assertEquals(0, STORE.retireVersions(true, 1, 100));
+  }
+
   private SemanticModelEntity insertModel(NameIdentifier model, SemanticModel.Status status)
       throws IOException {
     Dataset dataset =
@@ -1021,18 +1371,26 @@ public class TestOntologyMetaService extends TestJDBCBackend {
   }
 
   private static OntologyMappingDefinition mappingDefinition(String expression) {
+    return mappingDefinition("Customer", expression);
+  }
+
+  private static OntologyMappingDefinition mappingDefinition(String concept, String expression) {
     return OntologyMappingDefinition.of(
         Map.of(
             "conceptMappings",
             List.of(
                 Map.of(
                     "concept",
-                    "Customer",
+                    concept,
                     "objectMappings",
                     List.of(Map.of("expression", expression))))));
   }
 
   private static OntologyDefinition definition(String concept) {
+    return OntologyDefinition.of(Map.of("ontology", List.of(entity(concept))));
+  }
+
+  private static Map<String, Object> entity(String concept) {
     Map<String, Object> id =
         Map.of(
             "name",
@@ -1041,16 +1399,14 @@ public class TestOntologyMetaService extends TestJDBCBackend {
             List.of(Map.of("concept", "Integer")),
             "verbalizes",
             List.of("id"));
-    Map<String, Object> entity =
-        Map.of(
-            "concept",
-            concept,
-            "type",
-            "EntityType",
-            "identifyBy",
-            List.of("id"),
-            "relationships",
-            List.of(id));
-    return OntologyDefinition.of(Map.of("ontology", List.of(entity)));
+    return Map.of(
+        "concept",
+        concept,
+        "type",
+        "EntityType",
+        "identifyBy",
+        List.of("id"),
+        "relationships",
+        List.of(id));
   }
 }

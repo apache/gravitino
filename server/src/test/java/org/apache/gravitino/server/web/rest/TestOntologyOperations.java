@@ -43,14 +43,17 @@ import javax.ws.rs.core.Application;
 import javax.ws.rs.core.MediaType;
 import javax.ws.rs.core.Response;
 import org.apache.gravitino.Entity.EntityType;
+import org.apache.gravitino.MetadataObject;
 import org.apache.gravitino.NameIdentifier;
 import org.apache.gravitino.dto.requests.OntologyCreateRequest;
+import org.apache.gravitino.dto.requests.OntologyPreviewRequest;
 import org.apache.gravitino.dto.requests.OntologyUpdatesRequest;
 import org.apache.gravitino.dto.responses.DropResponse;
 import org.apache.gravitino.dto.responses.EntityListResponse;
 import org.apache.gravitino.dto.responses.ErrorConstants;
 import org.apache.gravitino.dto.responses.ErrorResponse;
 import org.apache.gravitino.dto.responses.NameListResponse;
+import org.apache.gravitino.dto.responses.OntologyPreviewResponse;
 import org.apache.gravitino.dto.responses.OntologyResponse;
 import org.apache.gravitino.exceptions.ForbiddenException;
 import org.apache.gravitino.exceptions.IllegalOntologyException;
@@ -64,10 +67,12 @@ import org.apache.gravitino.meta.OntologyEntity;
 import org.apache.gravitino.ontology.OntologyChange;
 import org.apache.gravitino.ontology.OntologyDefinition;
 import org.apache.gravitino.ontology.OntologyDispatcher;
+import org.apache.gravitino.ontology.OntologyPreview;
 import org.apache.gravitino.rest.RESTUtils;
 import org.apache.gravitino.semantic.OssieDocument;
 import org.apache.gravitino.semantic.OssieFormat;
 import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
+import org.apache.gravitino.server.authorization.annotations.AuthorizationExpression;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.server.web.ObjectMapperProvider;
 import org.apache.gravitino.server.web.mapper.JsonMappingExceptionMapper;
@@ -183,6 +188,123 @@ public class TestOntologyOperations extends BaseOperationsTest {
           .thenReturn(true);
       assertTrue(OntologyRestSupport.canLoadMapping(mapping, false));
     }
+  }
+
+  /** Checks the same ontology edit authorization rule as the write endpoint. */
+  @Test
+  public void testPreviewRequiresModify() throws NoSuchMethodException {
+    var preview =
+        OntologyOperations.class.getMethod(
+            "preview", String.class, String.class, OntologyPreviewRequest.class);
+    var auth = preview.getAnnotation(AuthorizationExpression.class);
+    assertEquals(
+        AuthorizationExpressionConstants.MODIFY_ONTOLOGY_AUTHORIZATION_EXPRESSION,
+        auth.expression());
+    assertEquals(MetadataObject.Type.ONTOLOGY, auth.accessMetadataType());
+  }
+
+  /** Checks the wire format for readable and hidden conflicts and for a successful preview. */
+  @Test
+  public void testPreviewReplacement() {
+    NameIdentifier mapping = NameIdentifier.of(METALAKE, "cat", "schema", "model", "customers");
+    String reason = "$.conceptMappings[0].concept: Unknown concept";
+    when(dispatcher.previewReplacement(
+            eq(METALAKE), eq("Sales"), eq(OntologyDefinition.of(DEFINITION)), any()))
+        .thenReturn(new OntologyPreview(Map.of(mapping, reason), 1));
+    try (Response response =
+        target(ITEM + "/preview")
+            .request(GRAVITINO_JSON)
+            .post(Entity.entity(new OntologyPreviewRequest(DEFINITION), GRAVITINO_JSON))) {
+      assertEquals(200, response.getStatus());
+      assertTrue(response.getMediaType().isCompatible(GRAVITINO_JSON));
+      assertEquals("no-store", response.getHeaderString("Cache-Control"));
+      OntologyPreviewResponse result = response.readEntity(OntologyPreviewResponse.class);
+      result.validate();
+      assertEquals(0, result.getCode());
+      assertFalse(result.compatible());
+      assertEquals(1, result.hiddenConflictCount());
+      assertEquals(1, result.conflicts().size());
+      assertEquals(mapping, result.conflicts().get(0).mapping());
+      assertEquals(reason, result.conflicts().get(0).reason());
+    }
+    for (String name : List.of("ossie", "preview")) {
+      int hidden = name.equals("ossie") ? 1 : 0;
+      when(dispatcher.previewReplacement(
+              eq(METALAKE), eq(name), eq(OntologyDefinition.of(DEFINITION)), any()))
+          .thenReturn(new OntologyPreview(Map.of(), hidden));
+      try (Response response =
+          target(BASE + "/" + name + "/preview")
+              .request(GRAVITINO_JSON)
+              .post(Entity.json(Map.of("definition", DEFINITION)))) {
+        assertEquals(200, response.getStatus());
+        OntologyPreviewResponse result = response.readEntity(OntologyPreviewResponse.class);
+        result.validate();
+        assertEquals(hidden == 0, result.compatible());
+        assertTrue(result.conflicts().isEmpty());
+        assertEquals(hidden, result.hiddenConflictCount());
+      }
+    }
+  }
+
+  /** Mapping conflicts are results. Only concurrency errors return a retryable conflict. */
+  @Test
+  public void testPreviewErrors() {
+    when(dispatcher.previewReplacement(eq(METALAKE), eq("Sales"), any(), any()))
+        .thenThrow(new IllegalOntologyException("Invalid definition"))
+        .thenThrow(new ForbiddenException("Access denied"))
+        .thenThrow(new NoSuchOntologyException("Missing ontology"))
+        .thenThrow(new OptimisticLockException("Lock timeout"));
+    for (int status : List.of(400, 403, 404, 409)) {
+      try (Response response =
+          target(ITEM + "/preview")
+              .request(GRAVITINO_JSON)
+              .post(Entity.json(Map.of("definition", DEFINITION)))) {
+        assertEquals(status, response.getStatus());
+        if (status == 409) {
+          assertEquals(
+              ErrorConstants.OPTIMISTIC_LOCK_CONFLICT_CODE,
+              response.readEntity(ErrorResponse.class).getCode());
+        }
+      }
+    }
+  }
+
+  /** Rejects ambiguous inputs instead of validating only one interpretation. */
+  @Test
+  public void testAmbiguousPreviewDocuments() {
+    String valid = "{\"ontology\":[{\"concept\":\"Customer\",\"type\":\"EntityType\"}]}";
+    String request = "{\"definition\":" + valid + "}";
+    when(dispatcher.previewReplacement(any(), any(), any(), any()))
+        .thenReturn(new OntologyPreview(Map.of(), 0));
+    for (String body :
+        List.of(
+            request + "{}",
+            "{\"definition\":{},\"definition\":" + valid + "}",
+            request.replace("\"Customer\"", "\"Other\",\"concept\":\"Customer\""))) {
+      try (Response response =
+          target(ITEM + "/preview").request(GRAVITINO_JSON).post(Entity.json(body))) {
+        assertEquals(400, response.getStatus(), body);
+      }
+    }
+    verifyNoInteractions(dispatcher);
+  }
+
+  /** Rejects malformed preview requests before reaching the dispatcher. */
+  @Test
+  public void testInvalidPreviewRequest() {
+    for (String body :
+        List.of(
+            "{}",
+            "{\"definition\":{},\"properties\":{}}",
+            "{\"definition\":null}",
+            "{\"definition\":[]}",
+            "{\"definition\":{\"ontology\":[{\"concept\":\"Customer\",\"type\":\"EntityType\"}]},\"updates\":[]}")) {
+      try (Response response =
+          target(ITEM + "/preview").request(GRAVITINO_JSON).post(Entity.json(body))) {
+        assertEquals(400, response.getStatus(), body);
+      }
+    }
+    verifyNoInteractions(dispatcher);
   }
 
   @Test
