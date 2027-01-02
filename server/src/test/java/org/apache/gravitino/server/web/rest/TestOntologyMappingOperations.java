@@ -27,6 +27,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -62,6 +63,7 @@ import org.apache.gravitino.semantic.OssieDocument;
 import org.apache.gravitino.semantic.OssieFormat;
 import org.apache.gravitino.server.web.ObjectMapperProvider;
 import org.apache.gravitino.server.web.mapper.JsonMappingExceptionMapper;
+import org.apache.gravitino.server.web.mapper.JsonParseExceptionMapper;
 import org.apache.gravitino.server.web.mapper.JsonProcessingExceptionMapper;
 import org.glassfish.jersey.client.ClientConfig;
 import org.glassfish.jersey.internal.inject.AbstractBinder;
@@ -112,6 +114,7 @@ public class TestOntologyMappingOperations extends BaseOperationsTest {
     }
     return new ResourceConfig(
             OntologyMappingOperations.class,
+            JsonParseExceptionMapper.class,
             JsonProcessingExceptionMapper.class,
             JsonMappingExceptionMapper.class)
         .register(new ObjectMapperProvider())
@@ -202,6 +205,52 @@ public class TestOntologyMappingOperations extends BaseOperationsTest {
       assertEquals(200, response.getStatus());
       assertFalse(response.readEntity(DropResponse.class).dropped());
     }
+  }
+
+  /** Rejects a repeated definition even when both definitions would be valid. */
+  @Test
+  public void testRejectsDuplicateCreateKeys() {
+    OntologyMapping mapping = mapping();
+    when(dispatcher.createMapping(
+            eq(MODEL), eq("customers"), isNull(), eq("Sales"), any(), anyMap(), any()))
+        .thenReturn(mapping);
+    String body =
+        """
+        {"name":"customers","ontology":"Sales",
+         "definition":{"conceptMappings":[{"concept":"Customer","objectMappings":[{"expression":"customer.id"}]}]},
+         "definition":{"conceptMappings":[{"concept":"Customer","objectMappings":[{"expression":"customer.alt"}]}]}}
+        """;
+    try (Response response =
+        target(BASE).request(GRAVITINO_JSON).post(Entity.entity(body, GRAVITINO_JSON))) {
+      assertEquals(400, response.getStatus());
+      assertEquals(
+          ErrorConstants.ILLEGAL_ARGUMENTS_CODE,
+          response.readEntity(ErrorResponse.class).getCode());
+    }
+    verifyNoInteractions(dispatcher);
+  }
+
+  /** A duplicate expression must reject the whole request, including earlier updates. */
+  @Test
+  public void testRejectsDuplicateUpdateKeys() {
+    OntologyMapping mapping = mapping();
+    when(dispatcher.alterMapping(
+            eq(MODEL), eq("customers"), any(), any(OntologyMappingChange[].class)))
+        .thenReturn(mapping);
+    String body =
+        """
+        {"updates":[{"@type":"updateComment","newComment":"first"},
+          {"@type":"replaceDefinition","definition":{"conceptMappings":[
+            {"concept":"Customer","objectMappings":[{"expression":"customer.id","expression":"customer.alt"}]}
+          ]}}]}
+        """;
+    try (Response response = target(ITEM).request(GRAVITINO_JSON).put(Entity.json(body))) {
+      assertEquals(400, response.getStatus());
+      assertEquals(
+          ErrorConstants.ILLEGAL_ARGUMENTS_CODE,
+          response.readEntity(ErrorResponse.class).getCode());
+    }
+    verifyNoInteractions(dispatcher);
   }
 
   @Test

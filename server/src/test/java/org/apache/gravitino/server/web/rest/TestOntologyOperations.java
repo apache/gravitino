@@ -71,6 +71,7 @@ import org.apache.gravitino.server.authorization.MetadataAuthzHelper;
 import org.apache.gravitino.server.authorization.expression.AuthorizationExpressionConstants;
 import org.apache.gravitino.server.web.ObjectMapperProvider;
 import org.apache.gravitino.server.web.mapper.JsonMappingExceptionMapper;
+import org.apache.gravitino.server.web.mapper.JsonParseExceptionMapper;
 import org.apache.gravitino.server.web.mapper.JsonProcessingExceptionMapper;
 import org.apache.gravitino.utils.NamespaceUtil;
 import org.glassfish.jersey.client.ClientConfig;
@@ -115,6 +116,7 @@ public class TestOntologyOperations extends BaseOperationsTest {
     }
     return new ResourceConfig(
             OntologyOperations.class,
+            JsonParseExceptionMapper.class,
             JsonProcessingExceptionMapper.class,
             JsonMappingExceptionMapper.class)
         .register(new ObjectMapperProvider())
@@ -346,6 +348,46 @@ public class TestOntologyOperations extends BaseOperationsTest {
     try (Response response = target(BASE + "/ossie").request(GRAVITINO_JSON).delete()) {
       assertEquals(200, response.getStatus());
     }
+  }
+
+  /** Rejects ambiguous definitions before choosing which concept to store. */
+  @Test
+  public void testRejectsDuplicateCreateKeys() {
+    when(dispatcher.createOntology(eq(METALAKE), eq("Sales"), isNull(), any(), anyMap()))
+        .thenReturn(ontology());
+    String body =
+        """
+        {"name":"Sales","definition":{"ontology":[
+          {"concept":"Customer","concept":"Order","type":"EntityType"}
+        ]}}
+        """;
+    try (Response response = target(BASE).request(GRAVITINO_JSON).post(Entity.json(body))) {
+      assertEquals(400, response.getStatus());
+      assertEquals(
+          ErrorConstants.ILLEGAL_ARGUMENTS_CODE,
+          response.readEntity(ErrorResponse.class).getCode());
+    }
+    verifyNoInteractions(dispatcher);
+  }
+
+  /** A repeated updates field must not silently discard the first batch. */
+  @Test
+  public void testRejectsDuplicateUpdateKeys() {
+    when(dispatcher.alterOntology(eq(METALAKE), eq("Sales"), any(), any(OntologyChange[].class)))
+        .thenReturn(ontology());
+    String body =
+        """
+        {"updates":[{"@type":"updateComment","newComment":"first"}],
+         "updates":[{"@type":"updateComment","newComment":"last"}]}
+        """;
+    try (Response response =
+        target(ITEM).request(GRAVITINO_JSON).put(Entity.entity(body, GRAVITINO_JSON))) {
+      assertEquals(400, response.getStatus());
+      assertEquals(
+          ErrorConstants.ILLEGAL_ARGUMENTS_CODE,
+          response.readEntity(ErrorResponse.class).getCode());
+    }
+    verifyNoInteractions(dispatcher);
   }
 
   @Test
