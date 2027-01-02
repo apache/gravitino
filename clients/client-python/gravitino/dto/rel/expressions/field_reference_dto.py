@@ -28,8 +28,12 @@ class FieldReferenceDTO(NamedReference, FunctionArg):
     """Data transfer object representing a field reference."""
 
     def __init__(self, field_name: List[str]):
-        if isinstance(field_name, (str, bytes, bytearray)):
-            raise IllegalArgumentException("fieldName must be a list of strings")
+        if not isinstance(field_name, (list, tuple)) or not all(
+            isinstance(part, str) for part in field_name
+        ):
+            raise IllegalArgumentException(
+                "fieldName must be a list or tuple of strings"
+            )
         self._field_name = field_name
 
     def field_name(self) -> List[str]:

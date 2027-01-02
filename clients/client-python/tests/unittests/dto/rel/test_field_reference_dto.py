@@ -69,14 +69,25 @@ class TestFieldReferenceDTO(unittest.TestCase):
         self.assertIsInstance(dto, FieldReferenceDTO)
         self.assertEqual(dto.field_name(), ["field_name"])
 
-    def test_bare_string_field_name_rejected(self):
-        for value in ("field_name", b"field_name", bytearray(b"field_name")):
-            with self.assertRaisesRegex(
-                IllegalArgumentException, "fieldName must be a list of strings"
-            ):
+    def test_invalid_field_name_rejected(self):
+        message = "fieldName must be a list or tuple of strings"
+        for value in (
+            "field_name",
+            b"field_name",
+            bytearray(b"field_name"),
+            123,
+            {"field_name": "x"},
+            ["field_name", 1],
+        ):
+            with self.assertRaisesRegex(IllegalArgumentException, message):
                 FieldReferenceDTO.builder().with_field_name(value).build()
 
-        with self.assertRaisesRegex(
-            IllegalArgumentException, "fieldName must be a list of strings"
-        ):
+        with self.assertRaisesRegex(IllegalArgumentException, message):
             FieldReferenceDTO(field_name="field_name")
+
+    def test_tuple_field_name_accepted(self):
+        dto = FieldReferenceDTO(("field_name", "nested"))
+        self.assertEqual(("field_name", "nested"), dto.field_name())
+
+        dto = FieldReferenceDTO.builder().with_field_name(("field_name",)).build()
+        self.assertEqual(("field_name",), dto.field_name())

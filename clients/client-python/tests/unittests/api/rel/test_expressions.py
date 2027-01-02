@@ -67,16 +67,20 @@ class TestExpression(unittest.TestCase):
 
 
 class TestNamedReference(unittest.TestCase):
-    def test_field_rejects_bare_string(self):
-        for value in ("student", b"student", bytearray(b"student")):
-            with self.assertRaisesRegex(
-                IllegalArgumentException, "field_names must be a list of strings"
-            ):
+    def test_field_rejects_invalid_field_names(self):
+        message = "field_names must be a list or tuple of strings"
+        for value in (
+            "student",
+            b"student",
+            bytearray(b"student"),
+            123,
+            {"name": "student"},
+            ["student", 1],
+        ):
+            with self.assertRaisesRegex(IllegalArgumentException, message):
                 NamedReference.field(value)
 
-        with self.assertRaisesRegex(
-            IllegalArgumentException, "field_names must be a list of strings"
-        ):
+        with self.assertRaisesRegex(IllegalArgumentException, message):
             FieldReference("student")
 
     def test_field_accepts_list_and_tuple(self):

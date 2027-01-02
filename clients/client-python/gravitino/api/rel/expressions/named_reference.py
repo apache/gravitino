@@ -70,10 +70,14 @@ class FieldReference(NamedReference):
 
     def __init__(self, field_names: list[str]):
         super().__init__()
-        # A bare string would be stored as-is and serialized as a JSON string
-        # instead of an array, so reject that shape eagerly.
-        if isinstance(field_names, (str, bytes, bytearray)):
-            raise IllegalArgumentException("field_names must be a list of strings")
+        # A non-array value would be stored as-is and serialized as a non-array
+        # fieldName, so require the documented shape eagerly.
+        if not isinstance(field_names, (list, tuple)) or not all(
+            isinstance(part, str) for part in field_names
+        ):
+            raise IllegalArgumentException(
+                "field_names must be a list or tuple of strings"
+            )
         self._field_names = field_names
 
     def field_name(self) -> list[str]:

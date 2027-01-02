@@ -185,13 +185,14 @@ class TestExpressionSerdesUtils(unittest.TestCase):
             data=data,
         )
 
-        data[SerdesUtils.FIELD_NAME] = "field_name"
-        self.assertRaisesRegex(
-            IllegalArgumentException,
-            "fieldName must be a list of strings",
-            SerdesUtils.read_function_arg,
-            data=data,
-        )
+        for value in ("field_name", 123, {}, ["field_name", 1]):
+            data[SerdesUtils.FIELD_NAME] = value
+            self.assertRaisesRegex(
+                IllegalArgumentException,
+                "fieldName must be a list or tuple of strings",
+                SerdesUtils.read_function_arg,
+                data=data,
+            )
 
         data[SerdesUtils.FIELD_NAME] = self._field_reference_dto.field_name()
         result = SerdesUtils.read_function_arg(data=data)

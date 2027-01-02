@@ -93,7 +93,7 @@ class TestDistributions(unittest.TestCase):
 
     def test_fields_rejects_bare_string_field_name(self):
         with self.assertRaisesRegex(
-            IllegalArgumentException, "field_names must be a list of strings"
+            IllegalArgumentException, "field_names must be a list or tuple of strings"
         ):
             Distributions.fields(Strategy.HASH, 5, "a")
 
