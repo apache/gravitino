@@ -31,6 +31,8 @@ import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.DirectoryStream;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
@@ -40,11 +42,14 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.UserPrincipal;
 import java.time.Instant;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -70,14 +75,15 @@ import org.slf4j.LoggerFactory;
  * directory and lock file that a JVM leaves when it exits normally. Files stay when the host name
  * changes or cannot be resolved, when the JVM exits before it locks its directory, when the
  * directory cannot be locked, when this user cannot enter it or open its lock file, as for another
- * user's, and when {@code keytabs} is a link or others may write to it. Where the file system has
- * no POSIX permissions, as on Windows, the permissions are not checked.
+ * user's, and when another user could replace {@code keytabs} or a directory in it with a link:
+ * when {@code keytabs} is a link or belongs to another user, when its group or others may write to
+ * it, or when a directory above it belongs to another user than this one and the superuser, or lets
+ * others rename its entries. {@link #directory()} creates {@code keytabs}, if it does not exist,
+ * for its owner only. Where the file system has no POSIX permissions, as on Windows, only the owner
+ * of {@code keytabs} is checked.
  *
- * <p>Earlier versions, from 1.2 on, wrote their keytab files into {@code keytabs} itself and did
- * not lock them. The same cleanup deletes the files there with the names they wrote, even those
- * that a JVM of such a version sharing the working directory still uses, and skips those it cannot
- * delete. Files named after a catalog id and entity name by 1.1 and earlier, and the keytab files
- * of other catalogs there, named {@code gravitino-<name>-keytab}, are kept.
+ * <p>Earlier versions wrote their keytab files into {@code keytabs} itself and did not lock them,
+ * so nothing tells whether the JVM that wrote one still uses it. They are not deleted.
  */
 public final class KeytabNames {
 
@@ -85,30 +91,8 @@ public final class KeytabNames {
 
   private static final String ROOT = "keytabs";
   private static final Pattern DIRECTORY = Pattern.compile("gravitino-([0-9a-f]{16})-[0-9a-f]{16}");
-  // The identifier of a fileset catalog, or none for a GVFS client.
-  private static final String EARLIER_ID = "(?:gravitino\\.v[0-9]+\\.uid-?[0-9]+)?";
-  private static final String EARLIER_UUID =
-      "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
-  // The files that earlier versions wrote into the root: from 1.2 gravitino-<id>, with the
-  // temporary link of FileFetcher from 1.3 and the temporary file of RemoteFileDownloader from
-  // 2.0.0; after 2.0.0, before this cleanup, the keytab files of each proxy and the files they are
-  // fetched into.
-  private static final Pattern EARLIER_FILE =
-      Pattern.compile(
-          "gravitino-"
-              + EARLIER_ID
-              + "(?:\\.symlink\\.tmp|\\.[0-9]+\\.tmp)?"
-              + "|gravitino-"
-              + EARLIER_ID
-              + "-(?:[0-9a-f]{64}|"
-              + EARLIER_UUID
-              + ")-[0-9]+"
-              + "|gravitino-"
-              + EARLIER_ID
-              + "-fetch-"
-              + EARLIER_UUID
-              + "(?:\\.symlink\\.tmp|\\.[0-9]+\\.tmp)?");
   private static final String LOCK_PREFIX = ".lock-";
+  private static final int STICKY = 01000;
   private static final long RETRY_NANOS = TimeUnit.MINUTES.toNanos(1);
   // Tells apart the JVMs that share a working directory. The copies of this class in one JVM share
   // it through a system property, so that none opens the lock file of another, unless the property
@@ -137,9 +121,10 @@ public final class KeytabNames {
 
   /**
    * Returns the directory of the keytab files of this copy of the class, which it locks and, once
-   * locked, deletes the directories of the JVMs on this host that exited without deleting theirs
-   * and the files of earlier versions. That runs on a daemon thread, which the caller does not wait
-   * for. After a failure, it is tried again by the first call a minute later.
+   * locked, deletes the directories of the JVMs on this host that exited without deleting theirs.
+   * That runs on a daemon thread, which the caller does not wait for. After a failure, it is tried
+   * again by the first call a minute later. Each attempt first creates {@code keytabs}, if it does
+   * not exist, for its owner only.
    *
    * @return the directory, which may not exist yet
    */
@@ -155,6 +140,9 @@ public final class KeytabNames {
       tried = true;
       lastClaimNanos = System.nanoTime();
     }
+    // Before the caller fetches a keytab into the directory, which creates it with the default
+    // permissions.
+    createRoot(dir.getParentFile());
     try {
       Thread thread = new Thread(() -> claim(dir), "gravitino-keytab-directory");
       thread.setDaemon(true);
@@ -301,57 +289,53 @@ public final class KeytabNames {
 
   /**
    * Deletes the keytab directories under the root that other JVMs on this host left behind: those
-   * whose lock file for this host is not locked. Also deletes the files that earlier versions wrote
-   * into the root. Links are deleted, not their targets. Nothing is deleted under a root that
-   * others than its owner and group may write to, where a directory could be replaced by a link
-   * while it is deleted.
+   * whose lock file for this host is not locked. Links are deleted, not their targets. Nothing is
+   * deleted unless only this user, and the superuser above it, can change the root and the
+   * directories above it, as another user could replace a directory with a link while it is
+   * deleted.
    *
    * @param root the directory that holds the keytab directories
+   * @param user the user this JVM runs as, who must own the root
    * @param jvm the id of this JVM, whose directories are never opened
    * @param host the host name of this JVM
    * @param held the channels on the lock files that this JVM holds, by path, which are not opened
    *     again; receives those found, which must stay open
-   * @return the number of directories of exited JVMs whose keytab files it deleted, plus the number
-   *     of files of earlier versions it deleted
+   * @return the number of directories of exited JVMs whose keytab files it deleted
    * @throws IOException if the root, the attributes of an entry, or the files of a directory, could
    *     not be read, locked or deleted, which a later call may; the others are deleted all the same
    */
   @VisibleForTesting
-  static int sweep(File root, String jvm, String host, Map<Path, FileChannel> held)
+  static int sweep(
+      File root, UserPrincipal user, String jvm, String host, Map<Path, FileChannel> held)
       throws IOException {
-    BasicFileAttributes rootAttributes;
+    Path path;
     try {
-      rootAttributes =
-          Files.readAttributes(root.toPath(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+      // Through no link, so that the directories checked are the ones the paths below go through.
+      path = resolved(root.toPath());
+      if (!isSecure(path, user)) {
+        LOG.warn(
+            "Not cleaning up the keytab files under {}: it is a link or not a directory, or a user"
+                + " other than {} could change it or a directory above it. Run `chmod go-w` on"
+                + " those that its group or others may write to.",
+            root,
+            user.getName());
+        return 0;
+      }
     } catch (NoSuchFileException e) {
       return 0;
     }
-    if (!rootAttributes.isDirectory() || othersMayWrite(root)) {
-      LOG.warn(
-          "Not cleaning up the keytab files under {}: a link or not a directory, or writable by others",
-          root);
-      return 0;
-    }
     int directories = 0;
-    int files = 0;
     IOException failure = null;
-    try (DirectoryStream<Path> dirs = Files.newDirectoryStream(root.toPath())) {
+    try (DirectoryStream<Path> dirs = Files.newDirectoryStream(path)) {
       for (Path dir : dirs) {
-        String fileName = dir.getFileName().toString();
-        Matcher name = DIRECTORY.matcher(fileName);
+        Matcher name = DIRECTORY.matcher(dir.getFileName().toString());
         Path lock = dir.resolve(LOCK_PREFIX + host);
-        boolean earlier = EARLIER_FILE.matcher(fileName).matches();
-        if (!earlier && (!name.matches() || name.group(1).equals(jvm) || held.containsKey(lock))) {
+        if (!name.matches() || name.group(1).equals(jvm) || held.containsKey(lock)) {
           continue;
         }
         try {
-          BasicFileAttributes attributes =
-              Files.readAttributes(dir, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-          if (earlier) {
-            if (!attributes.isDirectory() && deleteEarlierFile(dir)) {
-              files++;
-            }
-          } else if (attributes.isDirectory()
+          if (Files.readAttributes(dir, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS)
+                  .isDirectory()
               && isLockFile(lock)
               && deleteIfUnlocked(dir, lock, held)) {
             directories++;
@@ -370,21 +354,76 @@ public final class KeytabNames {
         }
       }
     } finally {
-      if (directories > 0 || files > 0) {
-        // A JVM of an earlier version that still used a deleted file fails to log in again from
-        // the keytab once its ticket expires.
+      if (directories > 0) {
         LOG.info(
-            "Deleted the keytab files in {} directories of exited JVMs and {} keytab files of"
-                + " earlier versions under {}",
+            "Deleted the keytab files in {} directories of exited JVMs under {}",
             directories,
-            files,
             root);
       }
     }
     if (failure != null) {
       throw failure;
     }
-    return directories + files;
+    return directories;
+  }
+
+  /**
+   * Creates the root for its owner only, if it does not exist.
+   *
+   * @param root the directory that holds the keytab directories
+   */
+  @VisibleForTesting
+  static void createRoot(File root) {
+    Path path = root.toPath();
+    try {
+      if (path.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+        Files.createDirectory(
+            path,
+            PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+      } else {
+        Files.createDirectory(path);
+      }
+    } catch (FileAlreadyExistsException e) {
+      // Kept as it is: the cleanup checks its owner and permissions.
+    } catch (IOException | RuntimeException e) {
+      LOG.debug("Failed to create the keytab directory {}", root, e);
+    }
+  }
+
+  /**
+   * Returns whether only this user, and the superuser above it, can change the root and the
+   * directories above it, so that none of them can be replaced with a link.
+   *
+   * @param root the directory that holds the keytab directories, with the links above it resolved
+   * @param user the user this JVM runs as
+   * @return whether the root is a directory of the user that its group and others may not write to,
+   *     and each directory above it belongs to the user or the superuser and lets nobody else
+   *     rename its entries; where the file system has no POSIX permissions, whether the user owns
+   *     the root
+   * @throws IOException if the attributes cannot be read
+   */
+  @VisibleForTesting
+  static boolean isSecure(Path root, UserPrincipal user) throws IOException {
+    if (!Files.readAttributes(root, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS)
+            .isDirectory()
+        || !Files.getOwner(root, LinkOption.NOFOLLOW_LINKS).equals(user)) {
+      return false;
+    }
+    if (!root.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+      return true;
+    }
+    Set<PosixFilePermission> permissions =
+        Files.getPosixFilePermissions(root, LinkOption.NOFOLLOW_LINKS);
+    if (permissions.contains(PosixFilePermission.GROUP_WRITE)
+        || permissions.contains(PosixFilePermission.OTHERS_WRITE)) {
+      return false;
+    }
+    for (Path dir = root.getParent(); dir != null; dir = dir.getParent()) {
+      if (!isTrusted(dir, user)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   @VisibleForTesting
@@ -428,7 +467,12 @@ public final class KeytabNames {
       if (!isLocked()) {
         FileChannel channel = lock(dir, host);
         synchronized (CHANNELS) {
-          CHANNELS.put(dir.getAbsoluteFile().toPath().resolve(LOCK_PREFIX + host), channel);
+          // Keyed by the path that the sweep finds it under.
+          CHANNELS.put(
+              resolved(dir.getParentFile().toPath())
+                  .resolve(dir.getName())
+                  .resolve(LOCK_PREFIX + host),
+              channel);
           locked = true;
         }
         // The lock file stays after the JVM exits, so that the next JVM on this host deletes a
@@ -440,7 +484,14 @@ public final class KeytabNames {
       }
       try {
         // Not marked swept if it fails, so that a later call sweeps again.
-        sweep(dir.getAbsoluteFile().getParentFile(), JVM, host, held);
+        sweep(
+            dir.getAbsoluteFile().getParentFile(),
+            FileSystems.getDefault()
+                .getUserPrincipalLookupService()
+                .lookupPrincipalByName(System.getProperty("user.name")),
+            JVM,
+            host,
+            held);
       } finally {
         synchronized (CHANNELS) {
           CHANNELS.putAll(held);
@@ -467,26 +518,37 @@ public final class KeytabNames {
     }
   }
 
-  // A file that cannot be deleted is skipped, not retried: no JVM of this version writes it again,
-  // and the same failure would recur, as for the directory of another user. That includes the
-  // EPERM of another user's file in a sticky directory, which is not an AccessDeniedException.
-  private static boolean deleteEarlierFile(Path file) {
-    try {
-      // A link is deleted, not its target.
-      return Files.deleteIfExists(file);
-    } catch (IOException | RuntimeException e) {
-      LOG.debug("Failed to delete the keytab file {} of an earlier version", file, e);
-      return false;
-    }
+  // The absolute path with the links above it resolved, and the path itself kept, link or not.
+  private static Path resolved(Path path) throws IOException {
+    Path absolute = path.toAbsolutePath();
+    Path parent = absolute.getParent();
+    return parent == null ? absolute : parent.toRealPath().resolve(absolute.getFileName());
   }
 
-  private static boolean othersMayWrite(File root) throws IOException {
-    try {
-      return Files.getPosixFilePermissions(root.toPath(), LinkOption.NOFOLLOW_LINKS)
-          .contains(PosixFilePermission.OTHERS_WRITE);
-    } catch (UnsupportedOperationException e) {
+  // Whether the user who owns a directory, or one of its group or others, could replace an entry
+  // in it with a link: any of them who may write to it, but in a sticky directory only the owner
+  // of the entry or of the directory. A path whose links above it are resolved.
+  private static boolean isTrusted(Path dir, UserPrincipal user) throws IOException {
+    if (!Files.getOwner(dir, LinkOption.NOFOLLOW_LINKS).equals(user)
+        && unixAttribute(dir, "uid") != 0) {
       return false;
     }
+    Set<PosixFilePermission> permissions =
+        Files.getPosixFilePermissions(dir, LinkOption.NOFOLLOW_LINKS);
+    if (!permissions.contains(PosixFilePermission.GROUP_WRITE)
+        && !permissions.contains(PosixFilePermission.OTHERS_WRITE)) {
+      return true;
+    }
+    int mode = unixAttribute(dir, "mode");
+    return mode != -1 && (mode & STICKY) != 0;
+  }
+
+  // An attribute of the unix view, or -1 where the file system has none.
+  private static int unixAttribute(Path path, String name) throws IOException {
+    if (!path.getFileSystem().supportedFileAttributeViews().contains("unix")) {
+      return -1;
+    }
+    return (Integer) Files.getAttribute(path, "unix:" + name, LinkOption.NOFOLLOW_LINKS);
   }
 
   private static String systemJvmId() {

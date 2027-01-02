@@ -27,9 +27,13 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
-import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.UserPrincipal;
+import java.nio.file.attribute.UserPrincipalNotFoundException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
@@ -104,32 +108,19 @@ public class TestKeytabNames {
   public void testDirectoryIsLockedAndOthersLeftOnThisHostAreDeleted(
       boolean failing, @TempDir File workingDir) throws Exception {
     // In a JVM of its own, so that the cleanup stays in its working directory.
-    File log = new File(workingDir, "claim-check.log");
-    Process process =
-        new ProcessBuilder(
-                new File(System.getProperty("java.home"), "bin/java").getPath(),
-                "-cp",
-                System.getProperty("java.class.path"),
-                ClaimCheck.class.getName(),
-                String.valueOf(failing))
-            .directory(workingDir)
-            .redirectErrorStream(true)
-            .redirectOutput(log)
-            .start();
-    try {
-      boolean finished = process.waitFor(60, TimeUnit.SECONDS);
-      String output = new String(Files.readAllBytes(log.toPath()), StandardCharsets.UTF_8);
-      Assertions.assertTrue(finished, "the check did not finish: " + output);
-      Assumptions.assumeFalse(process.exitValue() == ClaimCheck.SKIPPED, output);
-      Assertions.assertEquals(0, process.exitValue(), output);
-    } finally {
-      process.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
-    }
+    runInAnotherJvm(ClaimCheck.class, workingDir, String.valueOf(failing));
+  }
+
+  @Test
+  public void testDirectoryCreatesTheRootForItsOwnerOnly(@TempDir File workingDir)
+      throws Exception {
+    runInAnotherJvm(RootCheck.class, workingDir);
   }
 
   @Test
   public void testSweepDeletesTheDirectoriesOfExitedJvmsOnThisHost(
       @TempDir File root, @TempDir File outside) throws Exception {
+    assumeSecure(root);
     File target = new File(outside, "source.keytab");
     Files.write(target.toPath(), new byte[] {1});
     // Left by a JVM that exited: its lock file is not locked.
@@ -141,13 +132,9 @@ public class TestKeytabNames {
     // Left by a JVM that exited normally, which deleted its keytab files: deleted, not counted.
     File empty = directory(root, OTHER_JVM);
     Files.write(new File(empty, ".lock-host").toPath(), new byte[0]);
-    if (FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
-      // The group, unlike others, may write to it.
-      Files.setPosixFilePermissions(root.toPath(), PosixFilePermissions.fromString("rwxrwx---"));
-    }
 
     Map<Path, FileChannel> held = new HashMap<>();
-    Assertions.assertEquals(1, KeytabNames.sweep(root, JVM, "host", held));
+    Assertions.assertEquals(1, KeytabNames.sweep(root, user(root), JVM, "host", held));
 
     Assertions.assertFalse(exited.exists());
     Assertions.assertFalse(empty.exists());
@@ -185,7 +172,7 @@ public class TestKeytabNames {
     }
 
     Map<Path, FileChannel> held = new HashMap<>();
-    Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", held));
+    Assertions.assertEquals(0, KeytabNames.sweep(root, user(root), JVM, "host", held));
 
     for (File file :
         new File[] {own, otherHost, locking, otherName, link, linkedTarget, hive, plain}) {
@@ -198,90 +185,28 @@ public class TestKeytabNames {
   }
 
   @Test
-  public void testSweepDeletesTheFilesOfEarlierVersions(@TempDir File root, @TempDir File outside)
-      throws Exception {
+  public void testSweepKeepsTheFilesOfEarlierVersions(@TempDir File root) throws Exception {
     String hash = KeytabNames.prefix("", "file:///a.keytab", new byte[] {1}, null).substring(1);
     String uuid = UUID.randomUUID().toString();
-    String[] earlier = {
-      // From 1.2, for a fileset catalog and for a GVFS client, with the temporary files of the
-      // fetch from 1.3 and 2.0.0.
+    // Written into the root without a lock by earlier versions, with the temporary files of their
+    // fetches, and by other catalogs.
+    String[] names = {
       "gravitino-gravitino.v1.uid1",
-      "gravitino-gravitino.v1.uid-1.symlink.tmp",
       "gravitino-",
+      "gravitino-gravitino.v1.uid1.symlink.tmp",
       "gravitino-gravitino.v1.uid1.123456789.tmp",
-      "gravitino-.123.tmp",
-      // After 2.0.0, before this cleanup.
       "gravitino-gravitino.v1.uid1-" + hash + "-0",
-      "gravitino--" + hash + "-12",
-      "gravitino-gravitino.v1.uid1-" + uuid + "-1",
       "gravitino-gravitino.v1.uid1-fetch-" + uuid,
-      "gravitino--fetch-" + uuid + ".symlink.tmp",
-      "gravitino-gravitino.v1.uid1-fetch-" + uuid + ".123456789.tmp"
+      "gravitino-gravitino.v1.uid1-keytab"
     };
-    for (String name : earlier) {
+    for (String name : names) {
       Files.write(new File(root, name).toPath(), new byte[] {1});
     }
-    File target = new File(outside, "source.keytab");
-    Files.write(target.toPath(), new byte[] {1});
-    File link = new File(root, "gravitino-gravitino.v1.uid2-" + hash + "-0");
-    Files.createSymbolicLink(link.toPath(), target.toPath());
-    // Other catalogs, a directory with an earlier name, and names that only look like them.
-    String[] kept = {
-      "gravitino-gravitino.v1.uid1-keytab",
-      "gravitino-lakehouse-iceberg-gravitino.v1.uid1-keytab",
-      "gravitino-lakehouse-paimon-catalog-keytab",
-      "gravitino-catalog",
-      "gravitino-gravitino.v1.uid1-" + hash.substring(1) + "-0",
-      "gravitino-gravitino.v1.uid1-fetch-" + uuid + ".tmp",
-      "gravitino-gravitino.v1.uid1.tmp",
-      "gravitino-gravitino.v1.uid1-keytab.123.tmp",
-      "gravitino-gravitino.v1.uid1-keytab.symlink.tmp",
-      ".gravitino-gravitino.v1.uid1.crc",
-      // Named by 1.1 and earlier after a catalog id and entity name.
-      "gravitino-1234567-metalake-catalog-schema",
-      "other"
-    };
-    for (String name : kept) {
-      Files.write(new File(root, name).toPath(), new byte[] {1});
-    }
-    File directory = new File(root, "gravitino-gravitino.v1.uid3");
-    Files.createDirectory(directory.toPath());
 
-    // Each file of an earlier version, and the link.
-    Assertions.assertEquals(
-        earlier.length + 1, KeytabNames.sweep(root, JVM, "host", new HashMap<>()));
+    Assertions.assertEquals(0, KeytabNames.sweep(root, user(root), JVM, "host", new HashMap<>()));
 
-    for (String name : earlier) {
-      Assertions.assertFalse(new File(root, name).exists(), name);
-    }
-    Assertions.assertFalse(Files.exists(link.toPath(), LinkOption.NOFOLLOW_LINKS));
-    Assertions.assertTrue(target.exists());
-    for (String name : kept) {
+    for (String name : names) {
       Assertions.assertTrue(new File(root, name).exists(), name);
-    }
-    Assertions.assertTrue(directory.exists());
-  }
-
-  @Test
-  public void testSweepSkipsAFileOfAnEarlierVersionItCannotDelete(@TempDir File root)
-      throws Exception {
-    Assumptions.assumeTrue(
-        FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "POSIX only");
-    File earlier = new File(root, "gravitino-gravitino.v1.uid1");
-    Files.write(earlier.toPath(), new byte[] {1});
-    File exited = directory(root, OTHER_JVM);
-    Files.write(new File(exited, ".lock-host").toPath(), new byte[0]);
-    // Files directly under the root cannot be deleted, those in the directory can.
-    Files.setPosixFilePermissions(root.toPath(), PosixFilePermissions.fromString("r-x------"));
-    try {
-      Assumptions.assumeFalse(Files.isWritable(root.toPath()), "the user ignores permissions");
-      // Not a failure: a later sweep could not delete it either. The directory, which holds only
-      // its lock file as after a normal exit, does not count.
-      Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", new HashMap<>()));
-      Assertions.assertTrue(earlier.exists());
-      Assertions.assertFalse(new File(exited, ".lock-host").exists());
-    } finally {
-      Files.setPosixFilePermissions(root.toPath(), PosixFilePermissions.fromString("rwx------"));
     }
   }
 
@@ -290,15 +215,14 @@ public class TestKeytabNames {
       throws Exception {
     File exited = directory(outside, OTHER_JVM);
     Files.write(new File(exited, ".lock-host").toPath(), new byte[0]);
-    File earlier = new File(outside, "gravitino-gravitino.v1.uid1");
-    Files.write(earlier.toPath(), new byte[] {1});
+    File keytab = new File(exited, "gravitino-id-hash-0");
+    Files.write(keytab.toPath(), new byte[] {1});
     File link = new File(root, "keytabs");
     Files.createSymbolicLink(link.toPath(), outside.toPath());
 
-    Assertions.assertEquals(0, KeytabNames.sweep(link, JVM, "host", new HashMap<>()));
+    Assertions.assertEquals(0, KeytabNames.sweep(link, user(link), JVM, "host", new HashMap<>()));
 
-    Assertions.assertTrue(new File(exited, ".lock-host").exists());
-    Assertions.assertTrue(earlier.exists());
+    Assertions.assertTrue(keytab.exists());
   }
 
   @Test
@@ -307,7 +231,7 @@ public class TestKeytabNames {
     Files.write(file.toPath(), new byte[] {1});
 
     // Not a failure: a later sweep would find the same file.
-    Assertions.assertEquals(0, KeytabNames.sweep(file, JVM, "host", new HashMap<>()));
+    Assertions.assertEquals(0, KeytabNames.sweep(file, user(file), JVM, "host", new HashMap<>()));
   }
 
   @Test
@@ -321,7 +245,7 @@ public class TestKeytabNames {
     Files.write(keytab.toPath(), new byte[] {1});
 
     Map<Path, FileChannel> held = new HashMap<>();
-    Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", held));
+    Assertions.assertEquals(0, KeytabNames.sweep(root, user(root), JVM, "host", held));
 
     Assertions.assertTrue(keytab.exists());
     Assertions.assertTrue(target.exists());
@@ -331,6 +255,7 @@ public class TestKeytabNames {
   @Test
   public void testSweepKeepsTheDirectoryThatAnotherProcessLocked(@TempDir File root)
       throws Exception {
+    assumeSecure(root);
     File other = directory(root, OTHER_JVM);
     File keytab = new File(other, "gravitino-id-hash-0");
     Files.write(keytab.toPath(), new byte[] {1});
@@ -359,7 +284,7 @@ public class TestKeytabNames {
         Thread.sleep(10);
       }
       Map<Path, FileChannel> held = new HashMap<>();
-      Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", held));
+      Assertions.assertEquals(0, KeytabNames.sweep(root, user(root), JVM, "host", held));
       Assertions.assertTrue(keytab.exists());
       Assertions.assertTrue(held.isEmpty());
     } finally {
@@ -367,7 +292,7 @@ public class TestKeytabNames {
     }
     Assertions.assertTrue(process.waitFor(30, TimeUnit.SECONDS), "the lock holder did not exit");
     // Killing the process frees its lock, and the next sweep deletes what it left.
-    Assertions.assertEquals(1, KeytabNames.sweep(root, JVM, "host", new HashMap<>()));
+    Assertions.assertEquals(1, KeytabNames.sweep(root, user(root), JVM, "host", new HashMap<>()));
     Assertions.assertFalse(other.exists());
   }
 
@@ -382,7 +307,7 @@ public class TestKeytabNames {
       Files.write(keytab.toPath(), new byte[] {1});
 
       Map<Path, FileChannel> held = new HashMap<>();
-      Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", held));
+      Assertions.assertEquals(0, KeytabNames.sweep(root, user(root), JVM, "host", held));
 
       Assertions.assertTrue(keytab.exists());
       // Closing the channel would release the lock of the other copy.
@@ -390,7 +315,7 @@ public class TestKeytabNames {
       FileChannel probe = held.values().iterator().next();
       Assertions.assertTrue(probe.isOpen());
       // A later sweep does not open the lock file again.
-      Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", held));
+      Assertions.assertEquals(0, KeytabNames.sweep(root, user(root), JVM, "host", held));
       Assertions.assertEquals(1, held.size());
       Assertions.assertSame(probe, held.values().iterator().next());
       for (FileChannel channel : held.values()) {
@@ -401,22 +326,96 @@ public class TestKeytabNames {
     }
   }
 
-  @Test
-  public void testSweepDeletesNothingUnderARootOthersMayWrite(@TempDir File root) throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"rwxrwx---", "rwx---rwx", "rwxrwxrwx"})
+  public void testSweepDeletesNothingUnderARootTheGroupOrOthersMayWrite(
+      String permissions, @TempDir File root) throws Exception {
     Assumptions.assumeTrue(
         FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "POSIX only");
     File exited = directory(root, OTHER_JVM);
     Files.write(new File(exited, ".lock-host").toPath(), new byte[0]);
-    Files.setPosixFilePermissions(root.toPath(), PosixFilePermissions.fromString("rwxrwxrwx"));
+    Files.write(new File(exited, "gravitino-id-hash-0").toPath(), new byte[] {1});
+    // Another member of the group could replace the directory with a link while it is deleted.
+    Files.setPosixFilePermissions(root.toPath(), PosixFilePermissions.fromString(permissions));
 
-    Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", new HashMap<>()));
+    Assertions.assertEquals(0, KeytabNames.sweep(root, user(root), JVM, "host", new HashMap<>()));
 
     Assertions.assertTrue(exited.exists());
   }
 
   @Test
+  public void testSweepDeletesNothingUnderARootOfAnotherUser(@TempDir File root) throws Exception {
+    UserPrincipal nobody;
+    try {
+      nobody =
+          root.toPath()
+              .getFileSystem()
+              .getUserPrincipalLookupService()
+              .lookupPrincipalByName("nobody");
+    } catch (UserPrincipalNotFoundException | UnsupportedOperationException e) {
+      Assumptions.assumeTrue(false, "no user nobody: " + e);
+      return;
+    }
+    Assumptions.assumeFalse(nobody.equals(user(root)), "the tests run as nobody");
+    File exited = directory(root, OTHER_JVM);
+    Files.write(new File(exited, ".lock-host").toPath(), new byte[0]);
+    Files.write(new File(exited, "gravitino-id-hash-0").toPath(), new byte[] {1});
+
+    // As if this JVM ran as nobody: the user who owns the root could replace a directory with a
+    // link.
+    Assertions.assertEquals(0, KeytabNames.sweep(root, nobody, JVM, "host", new HashMap<>()));
+
+    Assertions.assertTrue(exited.exists());
+  }
+
+  @Test
+  public void testRootIsCreatedForItsOwnerOnly(@TempDir File parent) throws Exception {
+    Assumptions.assumeTrue(
+        FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "POSIX only");
+    File root = new File(parent, "keytabs");
+    KeytabNames.createRoot(root);
+    Assertions.assertEquals("rwx------", posix(root));
+    // One that exists is kept as it is.
+    Files.setPosixFilePermissions(root.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"));
+    KeytabNames.createRoot(root);
+    Assertions.assertEquals("rwxr-xr-x", posix(root));
+  }
+
+  @Test
+  public void testSweepDeletesNothingUnderARootThatOthersCouldReplace(@TempDir File base)
+      throws Exception {
+    Assumptions.assumeTrue(
+        FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "POSIX only");
+    assumeSecure(base);
+    // The group may rename the entries of a directory above, keytabs among them.
+    File shared = new File(base, "shared");
+    Files.createDirectory(shared.toPath());
+    File root = new File(shared, "keytabs");
+    Files.createDirectory(root.toPath());
+    // Swept whatever the umask is, once the directory above is sticky.
+    Files.setPosixFilePermissions(root.toPath(), PosixFilePermissions.fromString("rwx------"));
+    File exited = directory(root, OTHER_JVM);
+    Files.write(new File(exited, ".lock-host").toPath(), new byte[0]);
+    Files.write(new File(exited, "gravitino-id-hash-0").toPath(), new byte[] {1});
+    Files.setPosixFilePermissions(shared.toPath(), PosixFilePermissions.fromString("rwxrwx---"));
+    try {
+      Assertions.assertEquals(0, KeytabNames.sweep(root, user(root), JVM, "host", new HashMap<>()));
+      Assertions.assertTrue(exited.exists());
+      // A sticky directory lets only the owner of an entry rename it.
+      Assumptions.assumeTrue(
+          FileSystems.getDefault().supportedFileAttributeViews().contains("unix"), "no unix view");
+      Files.setAttribute(shared.toPath(), "unix:mode", 01770);
+      Assertions.assertEquals(1, KeytabNames.sweep(root, user(root), JVM, "host", new HashMap<>()));
+      Assertions.assertFalse(exited.exists());
+    } finally {
+      Files.setPosixFilePermissions(shared.toPath(), PosixFilePermissions.fromString("rwx------"));
+    }
+  }
+
+  @Test
   public void testSweepFailsAndRetriesADirectoryItCouldNotDelete(@TempDir File root)
       throws Exception {
+    assumeSecure(root);
     Assumptions.assumeTrue(
         FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "POSIX only");
     File exited = directory(root, OTHER_JVM);
@@ -426,13 +425,14 @@ public class TestKeytabNames {
     try {
       Assumptions.assumeFalse(Files.isWritable(exited.toPath()), "the user ignores permissions");
       Assertions.assertThrows(
-          IOException.class, () -> KeytabNames.sweep(root, JVM, "host", new HashMap<>()));
+          IOException.class,
+          () -> KeytabNames.sweep(root, user(root), JVM, "host", new HashMap<>()));
       // Nothing in the directory is deleted, the lock file included.
       Assertions.assertTrue(new File(exited, ".lock-host").exists());
     } finally {
       Files.setPosixFilePermissions(exited.toPath(), PosixFilePermissions.fromString("rwx------"));
     }
-    KeytabNames.sweep(root, JVM, "host", new HashMap<>());
+    Assertions.assertEquals(1, KeytabNames.sweep(root, user(root), JVM, "host", new HashMap<>()));
     Assertions.assertFalse(exited.exists());
   }
 
@@ -448,7 +448,7 @@ public class TestKeytabNames {
     try {
       Assumptions.assumeFalse(Files.isWritable(lock), "the user ignores permissions");
       // Not a failure: a later sweep could not delete it either.
-      Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", new HashMap<>()));
+      Assertions.assertEquals(0, KeytabNames.sweep(root, user(root), JVM, "host", new HashMap<>()));
       Assertions.assertTrue(other.exists());
     } finally {
       Files.setPosixFilePermissions(lock, PosixFilePermissions.fromString("rw-------"));
@@ -465,7 +465,7 @@ public class TestKeytabNames {
     Files.setPosixFilePermissions(other.toPath(), PosixFilePermissions.fromString("---------"));
     try {
       Assumptions.assumeFalse(Files.isReadable(other.toPath()), "the user ignores permissions");
-      Assertions.assertEquals(0, KeytabNames.sweep(root, JVM, "host", new HashMap<>()));
+      Assertions.assertEquals(0, KeytabNames.sweep(root, user(root), JVM, "host", new HashMap<>()));
       Assertions.assertTrue(other.exists());
     } finally {
       Files.setPosixFilePermissions(other.toPath(), PosixFilePermissions.fromString("rwx------"));
@@ -504,10 +504,55 @@ public class TestKeytabNames {
     return UUID.randomUUID().toString().replace("-", "").substring(0, 16);
   }
 
+  private static UserPrincipal user(File root) throws IOException {
+    return Files.getOwner(root.toPath(), LinkOption.NOFOLLOW_LINKS);
+  }
+
+  // The cleanup runs under a temporary directory only if no other user could change the
+  // directories above it.
+  private static void assumeSecure(File dir) throws IOException {
+    Assumptions.assumeTrue(
+        KeytabNames.isSecure(dir.toPath().toRealPath(), user(dir)),
+        "another user could change a directory above " + dir);
+  }
+
+  private static String posix(File file) throws IOException {
+    return PosixFilePermissions.toString(Files.getPosixFilePermissions(file.toPath()));
+  }
+
+  // Runs the main method of the class in a JVM of its own, in the working directory, and fails or
+  // skips the test as it exits.
+  private static void runInAnotherJvm(Class<?> main, File workingDir, String... args)
+      throws Exception {
+    File log = new File(workingDir, main.getSimpleName() + ".log");
+    List<String> command = new ArrayList<>();
+    command.add(new File(System.getProperty("java.home"), "bin/java").getPath());
+    command.add("-cp");
+    command.add(System.getProperty("java.class.path"));
+    command.add(main.getName());
+    command.addAll(Arrays.asList(args));
+    Process process =
+        new ProcessBuilder(command)
+            .directory(workingDir)
+            .redirectErrorStream(true)
+            .redirectOutput(log)
+            .start();
+    try {
+      boolean finished = process.waitFor(60, TimeUnit.SECONDS);
+      String output = new String(Files.readAllBytes(log.toPath()), StandardCharsets.UTF_8);
+      Assertions.assertTrue(finished, "the check did not finish: " + output);
+      Assumptions.assumeFalse(process.exitValue() == ClaimCheck.SKIPPED, output);
+      Assertions.assertEquals(0, process.exitValue(), output);
+    } finally {
+      process.destroyForcibly().waitFor(10, TimeUnit.SECONDS);
+    }
+  }
+
   /**
    * Leaves the directory of an exited JVM in the working directory, then checks that the first
    * {@link KeytabNames#directory()} locks its own directory and deletes the other one, or, when the
-   * other one cannot be deleted, keeps it and deletes it on a later call.
+   * other one cannot be deleted, keeps it and deletes it on a later call. The file of an earlier
+   * version stays.
    */
   public static final class ClaimCheck {
     static final int SKIPPED = 2;
@@ -524,18 +569,25 @@ public class TestKeytabNames {
       }
       File exited = new File("keytabs", "gravitino-" + OTHER_JVM + "-" + id());
       Files.createDirectories(exited.toPath());
+      boolean posix = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
+      if (posix) {
+        // Swept whatever the umask is.
+        Files.setPosixFilePermissions(
+            exited.toPath().getParent(), PosixFilePermissions.fromString("rwx------"));
+      }
+      UserPrincipal user =
+          FileSystems.getDefault()
+              .getUserPrincipalLookupService()
+              .lookupPrincipalByName(System.getProperty("user.name"));
+      if (!KeytabNames.isSecure(new File("keytabs").toPath().toRealPath(), user)) {
+        System.out.println("Another user could change a directory above, which is then not swept");
+        System.exit(SKIPPED);
+      }
       Files.write(new File(exited, ".lock-" + host).toPath(), new byte[0]);
       Files.write(new File(exited, "gravitino-id-hash-0").toPath(), new byte[] {1});
       // Written by an earlier version.
       File earlier = new File("keytabs", "gravitino-gravitino.v1.uid1");
       Files.write(earlier.toPath(), new byte[] {1});
-      boolean posix = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
-      if (posix
-          && Files.getPosixFilePermissions(exited.toPath().getParent())
-              .contains(PosixFilePermission.OTHERS_WRITE)) {
-        System.out.println("Others may write to keytabs, which is then not swept");
-        System.exit(SKIPPED);
-      }
       if (failing) {
         if (!posix) {
           System.out.println("POSIX only");
@@ -574,10 +626,10 @@ public class TestKeytabNames {
           awaitClaimed(deadline);
         }
         check(!exited.exists() && KeytabNames.isSwept(), "the other directory is not deleted");
-        check(!earlier.exists(), "the file of an earlier version is not deleted");
+        check(earlier.exists(), "the file of an earlier version is deleted");
         // The lock stays held: as seen by another JVM id, the directory is locked by this JVM.
         Map<Path, FileChannel> held = new HashMap<>();
-        KeytabNames.sweep(new File("keytabs"), OTHER_JVM, host, held);
+        KeytabNames.sweep(new File("keytabs"), user(new File("keytabs")), OTHER_JVM, host, held);
         check(dir.exists() && !held.isEmpty(), "the lock is not held");
       } finally {
         if (failing && exited.exists()) {
@@ -597,6 +649,22 @@ public class TestKeytabNames {
     private static void check(boolean condition, String message) {
       if (!condition) {
         throw new AssertionError(message);
+      }
+    }
+  }
+
+  /** Checks that the first {@link KeytabNames#directory()} creates the root for its owner only. */
+  public static final class RootCheck {
+    public static void main(String[] args) throws Exception {
+      if (!FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+        System.out.println("POSIX only");
+        System.exit(ClaimCheck.SKIPPED);
+      }
+      File dir = KeytabNames.directory();
+      // Before the caller writes into the directory.
+      String permissions = posix(dir.getParentFile());
+      if (!"rwx------".equals(permissions)) {
+        throw new AssertionError("keytabs is " + permissions);
       }
     }
   }
