@@ -239,6 +239,9 @@ paths:
   /metalakes/{metalake}/ontologies/{ontology}/ossie:
     $ref: "./ontologies.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1ontologies~1%7Bontology%7D~1ossie"
 
+  /metalakes/{metalake}/ontologies/{ontology}/preview:
+    $ref: "./ontologies.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1ontologies~1%7Bontology%7D~1preview"
+
   /metalakes/{metalake}/ontologies/{ontology}/mappings:
     $ref: "./ontologies.yaml#/paths/~1metalakes~1%7Bmetalake%7D~1ontologies~1%7Bontology%7D~1mappings"
 

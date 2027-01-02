@@ -152,6 +152,26 @@ public final class OntologyDispatcher {
   }
 
   /**
+   * Checks a complete replacement without writing metadata. A later alter checks again.
+   *
+   * @param metalake The containing metalake.
+   * @param name The current ontology name.
+   * @param definition The proposed definition.
+   * @param visible Checks access given the mapping identifier and its model's publication state.
+   * @return The visible conflicts and the number of restricted conflicts.
+   */
+  public OntologyPreview previewReplacement(
+      String metalake,
+      String name,
+      OntologyDefinition definition,
+      BiPredicate<NameIdentifier, Boolean> visible) {
+    return operate(
+        OperationType.PREVIEW_ONTOLOGY_REPLACEMENT,
+        NameIdentifierUtil.ofOntology(metalake, name),
+        () -> storage.previewReplacement(metalake, name, definition, visible));
+  }
+
+  /**
    * Applies ontology changes, preserving compatibility with its live mappings.
    *
    * @param metalake The containing metalake.

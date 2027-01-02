@@ -642,6 +642,8 @@ public interface AuditLog {
     CREATE_ONTOLOGY,
     /** Load an ontology. */
     LOAD_ONTOLOGY,
+    /** Preview an ontology replacement. */
+    PREVIEW_ONTOLOGY_REPLACEMENT,
     /** Alter an ontology. */
     ALTER_ONTOLOGY,
     /** Drop an ontology. */

@@ -60,6 +60,7 @@ import org.apache.gravitino.ontology.OntologyDefinition;
 import org.apache.gravitino.ontology.OntologyMapping;
 import org.apache.gravitino.ontology.OntologyMappingChange;
 import org.apache.gravitino.ontology.OntologyMappingDefinition;
+import org.apache.gravitino.ontology.OntologyPreview;
 import org.apache.gravitino.ontology.OntologyReferences;
 import org.apache.gravitino.ontology.OssieOntologyDocuments;
 import org.apache.gravitino.storage.IdGenerator;
@@ -71,6 +72,7 @@ import org.apache.gravitino.storage.relational.po.MetalakePO;
 import org.apache.gravitino.storage.relational.po.OntologySnapshotPO;
 import org.apache.gravitino.storage.relational.po.SemanticModelPO;
 import org.apache.gravitino.storage.relational.po.cache.OperateType;
+import org.apache.gravitino.storage.relational.session.SqlSessions;
 import org.apache.gravitino.storage.relational.utils.ExceptionUtils;
 import org.apache.gravitino.storage.relational.utils.SessionUtils;
 import org.apache.gravitino.utils.HierarchicalSchemaUtil;
@@ -228,6 +230,76 @@ public final class OntologyMetaService {
   }
 
   /**
+   * Checks a complete replacement without writing metadata. A later alter checks again.
+   *
+   * @param metalake The containing metalake.
+   * @param name The current ontology name.
+   * @param definition The proposed definition.
+   * @param visible Checks access given the mapping identifier and its model's publication state.
+   * @return The visible conflicts and the number of restricted conflicts.
+   */
+  public OntologyPreview previewReplacement(
+      String metalake,
+      String name,
+      OntologyDefinition definition,
+      BiPredicate<NameIdentifier, Boolean> visible) {
+    // Read both the definition and its live mappings at one committed point in time.
+    // Close the snapshot before validating mappings and invoking the authorizer.
+    record Snapshot(long id, Content content, List<OntologySnapshotPO> mappings) {}
+    Snapshot snapshot =
+        SqlSessions.readSnapshot(
+            () -> {
+              long metalakeId = metalakeId(metalake);
+              return SessionUtils.getWithoutCommit(
+                  OntologyMapper.class,
+                  mapper -> {
+                    OntologySnapshotPO row = mapper.loadOntology(metalakeId, name);
+                    if (row == null) {
+                      throw missingOntology(name);
+                    }
+                    Content content = new Content(row);
+                    content.apply(OntologyChange.replaceDefinition(definition));
+                    return new Snapshot(
+                        row.getId(),
+                        content,
+                        content.changed() ? mapper.listOntologyMappings(row.getId()) : List.of());
+                  });
+            });
+    Content content = snapshot.content();
+    if (!content.replaced) {
+      return new OntologyPreview(Map.of(), 0);
+    }
+    content.validateOntology();
+    List<MappingConflict> conflicts =
+        findConflicts(metalake, snapshot.mappings(), OntologyReferences.of(definition));
+    Map<NameIdentifier, MappingConflict> readable = new LinkedHashMap<>();
+    for (MappingConflict conflict : conflicts) {
+      if (visible.test(conflict.identifier(), conflict.modelHasPublishedRevision())) {
+        readable.put(conflict.identifier(), conflict);
+      }
+    }
+
+    // A mapping may have moved or its name may have been reused while access was checked.
+    // Only disclose details for the same live identity and publication state.
+    Map<NameIdentifier, String> details = new LinkedHashMap<>();
+    if (!readable.isEmpty()) {
+      List<OntologySnapshotPO> current =
+          SessionUtils.getWithoutCommit(
+              OntologyMapper.class, mapper -> mapper.listOntologyMappingIdentities(snapshot.id()));
+      for (OntologySnapshotPO row : current) {
+        NameIdentifier identifier = mappingIdentifier(metalake, row);
+        MappingConflict conflict = readable.get(identifier);
+        if (conflict != null
+            && conflict.id() == row.getId()
+            && conflict.modelHasPublishedRevision() == (row.getSemanticModelActiveVersion() > 0)) {
+          details.put(identifier, conflict.reason());
+        }
+      }
+    }
+    return new OntologyPreview(details, conflicts.size() - details.size());
+  }
+
+  /**
    * Applies an ordered batch of ontology changes under the identity lock.
    *
    * @param metalake The containing metalake.
@@ -260,9 +332,7 @@ public final class OntologyMetaService {
             if (!content.changed()) {
               return previous;
             }
-            OntologyDefinition definition = OntologyDefinition.of(content.fields);
-            OssieOntologyDocuments.validateOntology(
-                content.name, content.comment, definition, content.properties);
+            OntologyDefinition definition = content.validateOntology();
             if (content.replaced) {
               OntologyReferences references = OntologyReferences.of(definition);
               checkMappings(metalake, name, mapper.listOntologyMappings(id), references);
@@ -701,6 +771,14 @@ public final class OntologyMetaService {
       String name,
       List<OntologySnapshotPO> mappings,
       @Nullable OntologyReferences references) {
+    List<MappingConflict> conflicts = findConflicts(metalake, mappings, references);
+    if (!conflicts.isEmpty()) {
+      throw new MappingsInUse(name, conflicts);
+    }
+  }
+
+  private static List<MappingConflict> findConflicts(
+      String metalake, List<OntologySnapshotPO> mappings, @Nullable OntologyReferences references) {
     List<MappingConflict> conflicts = new ArrayList<>();
     for (OntologySnapshotPO row : mappings) {
       String detail = "";
@@ -710,16 +788,17 @@ public final class OntologyMetaService {
               OntologyMappingDefinition.of(read(row.getDefinition(), DEFINITION)));
           continue;
         } catch (IllegalOntologyMappingException e) {
-          detail = " at " + e.getMessage();
+          detail = e.getMessage();
         }
       }
       conflicts.add(
           new MappingConflict(
-              mappingIdentifier(metalake, row), row.getSemanticModelActiveVersion() > 0, detail));
+              row.getId(),
+              mappingIdentifier(metalake, row),
+              row.getSemanticModelActiveVersion() > 0,
+              detail));
     }
-    if (!conflicts.isEmpty()) {
-      throw new MappingsInUse(name, conflicts);
-    }
+    return conflicts;
   }
 
   private static NameIdentifier mappingIdentifier(String metalake, OntologySnapshotPO row) {
@@ -870,7 +949,7 @@ public final class OntologyMetaService {
 
   @SuppressWarnings("UnusedVariable") // Read through the record accessors.
   private record MappingConflict(
-      NameIdentifier identifier, boolean modelHasPublishedRevision, String detail) {}
+      long id, NameIdentifier identifier, boolean modelHasPublishedRevision, String reason) {}
 
   /** Carries mapping conflicts out of the transaction so authorization runs without row locks. */
   private static final class MappingsInUse extends RuntimeException {
@@ -897,7 +976,7 @@ public final class OntologyMetaService {
                       identifier.namespace().level(2),
                       identifier.namespace().level(3),
                       identifier.name())
-                  + conflict.detail());
+                  + (conflict.reason().isEmpty() ? "" : " at " + conflict.reason()));
         } else {
           hidden++;
         }
@@ -942,6 +1021,12 @@ public final class OntologyMetaService {
       fields = originalFields;
       originalProperties = read(row.getProperties(), PROPERTIES);
       properties = new LinkedHashMap<>(originalProperties);
+    }
+
+    private OntologyDefinition validateOntology() {
+      OntologyDefinition definition = OntologyDefinition.of(fields);
+      OssieOntologyDocuments.validateOntology(name, comment, definition, properties);
+      return definition;
     }
 
     private void apply(OntologyChange change) {
