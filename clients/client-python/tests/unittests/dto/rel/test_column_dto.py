@@ -298,7 +298,7 @@ class TestColumnDTO(unittest.TestCase):
             "autoIncrement": False,
         }
         default_value = (
-            FieldReferenceDTO.builder().with_column_name(["field_reference"]).build()
+            FieldReferenceDTO.builder().with_column_name("field_reference").build()
         )
         for data_type in self._supported_types:
             column_dto = (
@@ -338,7 +338,7 @@ class TestColumnDTO(unittest.TestCase):
             .with_data_type(Types.StringType.get())
             .with_value("year")
             .build(),
-            FieldReferenceDTO.builder().with_column_name(["birthday"]).build(),
+            FieldReferenceDTO.builder().with_column_name("birthday").build(),
             FuncExpressionDTO.builder()
             .with_function_name("randint")
             .with_function_args(

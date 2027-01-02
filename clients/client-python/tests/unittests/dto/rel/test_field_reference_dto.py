@@ -21,6 +21,7 @@ from gravitino.api.rel.types.types import Types
 from gravitino.dto.rel.expressions.field_reference_dto import FieldReferenceDTO
 from gravitino.dto.rel.expressions.function_arg import FunctionArg
 from gravitino.dto.rel.expressions.literal_dto import LiteralDTO
+from gravitino.exceptions.base import IllegalArgumentException
 
 
 class TestFieldReferenceDTO(unittest.TestCase):
@@ -67,3 +68,26 @@ class TestFieldReferenceDTO(unittest.TestCase):
         dto = FieldReferenceDTO.builder().with_column_name("field_name").build()
         self.assertIsInstance(dto, FieldReferenceDTO)
         self.assertEqual(dto.field_name(), ["field_name"])
+
+    def test_invalid_field_name_rejected(self):
+        message = "fieldName must be a list or tuple of strings"
+        for value in (
+            "field_name",
+            b"field_name",
+            bytearray(b"field_name"),
+            123,
+            {"field_name": "x"},
+            ["field_name", 1],
+        ):
+            with self.assertRaisesRegex(IllegalArgumentException, message):
+                FieldReferenceDTO.builder().with_field_name(value).build()
+
+        with self.assertRaisesRegex(IllegalArgumentException, message):
+            FieldReferenceDTO(field_name="field_name")
+
+    def test_tuple_field_name_accepted(self):
+        dto = FieldReferenceDTO(("field_name", "nested"))
+        self.assertEqual(("field_name", "nested"), dto.field_name())
+
+        dto = FieldReferenceDTO.builder().with_field_name(("field_name",)).build()
+        self.assertEqual(("field_name",), dto.field_name())
