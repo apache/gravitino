@@ -20,16 +20,22 @@ package org.apache.gravitino.dto.requests;
 
 import com.google.common.base.Preconditions;
 import java.util.Map;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 
 final class RequestValidation {
   private RequestValidation() {}
 
   static void properties(Map<String, String> properties) {
-    if (properties != null) {
-      properties.forEach(
+    entries(properties, "properties");
+  }
+
+  static void entries(Map<String, String> entries, String field) {
+    if (entries != null) {
+      entries.forEach(
           (key, value) -> {
-            Preconditions.checkArgument(key != null, "properties must not contain null keys");
-            Preconditions.checkArgument(value != null, "properties[%s] must not be null", key);
+            Preconditions.checkArgument(key != null, "%s must not contain null keys", field);
+            Preconditions.checkArgument(value != null, "%s[%s] must not be null", field, key);
           });
     }
   }
@@ -38,6 +44,17 @@ final class RequestValidation {
     if (elements != null) {
       for (int i = 0; i < elements.length; i++) {
         Preconditions.checkArgument(elements[i] != null, "%s[%s] must not be null", field, i);
+      }
+    }
+  }
+
+  static void aliases(String[] aliases) {
+    if (aliases != null) {
+      for (String alias : aliases) {
+        Preconditions.checkArgument(
+            StringUtils.isNotBlank(alias), "alias must not be null or empty");
+        Preconditions.checkArgument(
+            !NumberUtils.isCreatable(alias), "alias must not be a number or a number string");
       }
     }
   }

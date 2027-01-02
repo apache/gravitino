@@ -282,6 +282,9 @@ public interface ModelVersionUpdateRequest extends RESTRequest {
       Preconditions.checkArgument(
           aliasesToAdd != null || aliasesToRemove != null,
           "At least one of aliasesToAdd or aliasesToRemove must be non-null");
+      RequestValidation.elements(aliasesToAdd, "aliasesToAdd");
+      RequestValidation.aliases(aliasesToAdd);
+      RequestValidation.elements(aliasesToRemove, "aliasesToRemove");
     }
   }
 }

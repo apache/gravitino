@@ -58,5 +58,6 @@ public class JobRunRequest implements RESTRequest {
     Preconditions.checkArgument(
         StringUtils.isNotBlank(jobTemplateName),
         "\"jobTemplateName\" is required and cannot be empty");
+    RequestValidation.entries(jobConf, "jobConf");
   }
 }
